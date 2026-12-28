@@ -29,7 +29,7 @@ which on GB10 is faster for a load whose address depends on the load before it
 
 # No `from __future__ import annotations`: TileLang reads the prim_func
 # annotations eagerly, and the symbolic shape must resolve.
-from functools import cache
+from functools import cache, partial
 
 import tilelang
 import tilelang.language as T
@@ -525,14 +525,43 @@ def vocab_embedding(
     )
 
 
+def _packs(weight: torch.Tensor) -> bool:
+    """Whether a table is packed to 12 bits after loading."""
+    return (
+        weight.dtype == torch.bfloat16
+        and weight.ndim == 2
+        and weight.numel() > 0
+        and weight.shape[1] % _GROUP == 0
+    )
+
+
+def _reads_rows_from_file() -> bool:
+    """Whether token rows come from the checkpoint file as they are used: on one Spark,
+    where the memory of the table is worth more as expert slots."""
+    from vllm.distributed import get_tensor_model_parallel_world_size
+
+    from spark_ds41.cluster_features import get_expert_offload_config
+
+    return (
+        get_expert_offload_config().enabled
+        and get_tensor_model_parallel_world_size() == 1
+    )
+
+
 class TileLangEmbeddingMethod(UnquantizedEmbeddingMethod):
     """The unquantized embedding's sharded weights and ties, with the tensor-parallel
     lookup in TileLang (``VocabParallelEmbedding``'s fused path).
 
     After loading, BF16 tables whose width is divisible by 128 are packed in-place
     into TileLang's exact 12-bit representation (75% of BF16 bytes) and decoded
-    on the fly during lookup.
+    on the fly during lookup. Such a table has a storage of its own, so the last
+    quarter goes back to the free memory.
+
+    On one Spark the table stays in its checkpoint file (``mapped_table``).
     """
+
+    reads_rows_from_file = False
+    mapped_table = None
 
     def create_weights(
         self,
@@ -554,6 +583,15 @@ class TileLangEmbeddingMethod(UnquantizedEmbeddingMethod):
         from vllm.model_executor.utils import set_weight_attrs
 
         shape = (sum(output_partition_sizes), input_size_per_partition)
+        if isinstance(layer, VocabParallelEmbedding) and _reads_rows_from_file():
+            weight = Parameter(
+                torch.empty(*shape, dtype=params_dtype, device="meta"),
+                requires_grad=False,
+            )
+            layer.register_parameter("weight", weight)
+            weight.weight_loader = partial(self._map_table, layer)
+            self.reads_rows_from_file = True
+            return
         data = None
         if isinstance(layer, VocabParallelEmbedding):
             from spark_ds41.worker import display_carveout
@@ -565,34 +603,49 @@ class TileLangEmbeddingMethod(UnquantizedEmbeddingMethod):
             data if data is not None else torch.empty(*shape, dtype=params_dtype),
             requires_grad=False,
         )
+        if data is None and weight.is_cuda and _packs(weight):
+            weight._direct_own_storage = True
         set_weight_attrs(weight, {"input_dim": 1, "output_dim": 0})
         layer.register_parameter("weight", weight)
         set_weight_attrs(weight, extra_weight_attrs)
+
+    def _map_table(
+        self, layer: nn.Module, param: nn.Parameter, loaded_weight: torch.Tensor
+    ) -> None:
+        """Take the table from its checkpoint file (the weight's loader)."""
+        from spark_ds41.direct_io.mapped_table import MappedTable
+        from spark_ds41.direct_io.weight_transfer import get_file_tensor_source
+
+        source = get_file_tensor_source(loaded_weight)
+        if source is None or source.shape != param.shape or source.dtype != param.dtype:
+            raise ValueError(
+                f"the token table must be a {tuple(param.shape)} {param.dtype} tensor "
+                f"of the checkpoint, got {source or tuple(loaded_weight.shape)}"
+            )
+        self.mapped_table = MappedTable(source, torch.device("cuda"))
+        replace_parameter(layer, "weight", self.mapped_table.tensor)
 
     def process_weights_after_loading(self, layer: nn.Module) -> None:
         super().process_weights_after_loading(layer)
         if getattr(layer, "_already_called_process_weights_after_loading", False):
             return
         weight = getattr(layer, "weight", None)
-        if (
-            weight is None
-            or not weight.is_cuda
-            or weight.dtype != torch.bfloat16
-            or weight.ndim != 2
-            or weight.shape[0] == 0
-            or weight.shape[1] == 0
-            or weight.shape[1] % _GROUP != 0
-        ):
+        if self.reads_rows_from_file:
+            return
+        if weight is None or not weight.is_cuda or not _packs(weight):
             return
         from .vocab import pack_bf16_weight
 
-        data = weight.data
-        in_features = int(data.shape[1])
+        in_features = int(weight.shape[1])
+        unpacked_nbytes = weight.data.nbytes
         from spark_ds41.worker import display_carveout
+        from spark_ds41.worker.mem_utils import fit_storage
 
-        packed = pack_bf16_weight(data, in_place=True)
-        del data
-        replace_parameter(layer, "weight", display_carveout.compact(packed.values))
+        packed = pack_bf16_weight(weight.data, in_place=True)
+        del weight
+        values = display_carveout.compact(packed.values)
+        replace_parameter(layer, "weight", fit_storage(values, unpacked_nbytes))
+        del values
         replace_parameter(layer, "weight_exception_rows", packed.exception_rows)
         replace_parameter(layer, "weight_exception_entries", packed.exception_entries)
         replace_parameter(layer, "weight_row_offsets", packed.row_offsets)
@@ -610,6 +663,10 @@ class TileLangEmbeddingMethod(UnquantizedEmbeddingMethod):
         declare(row_words(layer.weight))
 
     def embedding(self, layer: nn.Module, input_: torch.Tensor) -> torch.Tensor:
+        if self.reads_rows_from_file:
+            flat = input_.reshape(-1)
+            out = self.parallel_embedding(layer, flat)
+            return out.view(*input_.shape, out.shape[1])
         if not hasattr(layer, "packed_bf16_exponent_base"):
             return super().embedding(layer, input_)
         flat = input_ if input_.ndim == 1 else input_.reshape(-1)

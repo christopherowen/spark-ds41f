@@ -3962,6 +3962,8 @@ class GlobalExpertSlotPool:
             torch.cuda.empty_cache()
         if self.mapped_slots < self.total_slots and not prompt_under_way:
             self._small_steps += 1
+            if self._small_steps == 1:
+                prompt_memory.trim()
             if self._small_steps >= MEMORY_BACK_STEPS and not self._take_memory_back():
                 self._small_steps = MEMORY_BACK_STEPS - MEMORY_BACK_RETRY_STEPS
 
@@ -6350,6 +6352,10 @@ class PooledLayerSlotView:
             assert last_dispatch is not None and last_layout is not None
             if callable(shared):
                 shared = shared()
+            if out is not None and shared is not None:
+                from spark_ds41.model.kernels import wait_shared_rows
+
+                wait_shared_rows()
             combine_layout = {
                 "route_pos": combine_route_pos,
                 "layout_weights": last_layout["layout_weights"],
