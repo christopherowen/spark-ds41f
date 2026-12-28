@@ -183,7 +183,8 @@ pairs a block instead of 8, and beside it the same build against itself (`runs/t
 
 With that many pairs a build against itself reads within 0.05% on these launches, so gains of 0.1% count. The rule's noise of 0.25% is that of short
 kernels. The gate and up projection of long prompts is level in the same runs (-0.12 to +0.06%), and its +0.25 and +0.55% at 16,384 rows in the first
-two runs were noise. The strips have the directive on every shape that builds them (`strip_N` with 96-row tiles in `_grouped_fp8_fp4_gemm`).
+two runs were noise. The strips have the directive on four and three Sparks (`THROUGHPUT_STRIPS`). Three Sparks gain least: level up to 16,384 rows, +0.11 and +0.14% at 32,768, where
+all eight launches are above the control's highest. One Spark's strips are level, and on two Sparks the directive does not change the machine code.
 
 The outputs are identical but for one scratch buffer of the ticket kernel (`BandFP32`): two halves of a band share it, so
 what is left in it depends on which ends last. The build without the directive differs from itself there too.
@@ -240,7 +241,11 @@ Launches of the kernel tests' plans (`tools/test_vocab_widths.py`, `tools/test_h
   +0.3 to +12% warm and -3 to -9% cold in every run on both nodes. It had the directive after the first runs, against the rule; it is off now. In a step its
   16 MB of weights can be in the cache or not.
 - **Output head's screening pass**, 3.3% of the one-Spark trace: level, 0.0 to +0.3%. Its refinement and finish passes lose 0.1 to 22% on launches of 5 to 7 us.
-- **Row thresholds:** @@THRESHOLDS@@
+- **Row thresholds** (0.1% of the one-Spark trace; 5 to 13 us a launch), runs `vocab-2` to `vocab-5` and `head-4`, `head-5`:
+
+@@THRESHOLDS@@
+
+  On for one Spark's and two Sparks' share of the vocabulary. The variants with a bias and the coupled one were not timed and stay without it.
 - **Indexer:** decode's scores and top-k are level or slower, as on Spaceport (next section). Prefill's candidate scores gained 5.5 and 7.4% in the
   one-Spark engine; no kernel test launches that size, so dgx1 did not time them.
 

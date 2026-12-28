@@ -10,9 +10,9 @@ Call it at the kernel's outermost scope, where the directive counts for the whol
 kernel imports (TileLang takes one imported source a kernel). Both are part of the kernel's IR, so TileLang's cache tells a kernel with the
 directive from one without.
 
-The projections' makers in ``gemm.py`` serve many tiles, and the directive helps some of them and slows others. ``THROUGHPUT_GEMM`` and its
-siblings list the tiles that gained, with every setting that was timed: a tile whose settings change is no longer listed and goes without the
-directive until it is timed again. Kernels that post to the network themselves were not timed and never have it.
+Most makers serve many tiles, and the directive helps some of them and slows others. ``THROUGHPUT_GEMM`` and its siblings list the tiles that
+gained, with every setting that was timed: a tile whose settings change is no longer listed and goes without the directive until it is timed
+again. Kernels that post to the network themselves were not timed and never have it.
 """
 
 import tilelang.language as T
@@ -66,6 +66,10 @@ THROUGHPUT_SPARSE_MLA = frozenset(
         (64, 192, 0, 256, "decode", 32, 256, False),
         (64, 192, 0, 256, "extend", 32, 256, False),
     }
+)
+# _grouped_fp8_fp4_gemm in strips: (N, K, block_M, block_N, strip_N, num_stages, threads)
+THROUGHPUT_STRIPS = frozenset(
+    {(5120, 576, 96, 256, 1280, 2, 256), (5120, 768, 96, 256, 1280, 2, 256)}
 )
 
 
