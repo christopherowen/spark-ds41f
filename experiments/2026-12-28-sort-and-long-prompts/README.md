@@ -61,7 +61,7 @@ The two halves probably are two ranks of the same memory channels. That is an in
 reads lose. It loses time as well when it reads soon after a write **in the same rank**, and less if the read is in the other one.
 
 - A decode step reads expert weights and writes little. Reads from one half are faster: the sort wins.
-- A long prompt writes a lot beside its reads: hidden states, the scratch of the experts and KV. On one Spark the buffers for a 32K chunk are 7.7 GiB. With the sort, reads and writes of a layer lie in
+- A long prompt writes a lot beside its reads: hidden states, the scratch of the experts and KV. On one Spark the buffers for a 32K chunk take about 7.7 GiB. With the sort, reads and writes of a layer lie in
   the same half more often, and that could cost more than the pure reads gain.
 
 `read_write_halves.cu` measures it: reads mixed with 0 to 100% writes, with both spread over the halves, both in one half, or in different halves. **It has not been compiled or run yet.**
@@ -80,7 +80,7 @@ All from the records of the six boots:
 - Temperature, power, power limit and the waits for cooling are the same in all boots.
 - Lowest `MemAvailable`, the number and size of free blocks, and swap are the same.
 - Answers and draft acceptance are identical, so all boots did the same work.
-- The GPU clock was not recorded. A single step of it would be about as large as the loss, and prompts depend on it more than decode does. Later series should record it.
+- The GPU clock was not recorded. A slightly lower clock could slow prompts and leave decode alone, so this cannot be ruled out. Later series should record it.
 - The idea that the buffers allocated last end up in the slower, mixed remainder does not hold: the last parts of the memory pool are
   mixed in both arms, and so are the dense weights at its front.
 
