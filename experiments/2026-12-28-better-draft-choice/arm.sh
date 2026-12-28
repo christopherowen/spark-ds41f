@@ -11,6 +11,9 @@ mkdir -p "$out" cache/better-drafts-kv
 sudo -n rm -f cache/better-drafts-kv/kv_slots.bin
 rm -rf cache/better-drafts && mkdir -p cache/better-drafts/spark_ds41
 git archive "$source:packages/spark_ds41/spark_ds41" | tar -x -C cache/better-drafts/spark_ds41 || exit 1
+if [[ -n ${STEPLOG:-} ]]; then # when each step began and what the pool had read by then, for boots that look for a cause
+    patch -s -d cache/better-drafts/spark_ds41 -p4 < $here/step_log.patch && rm -f cache/better-drafts-steps.jsonl || exit 1
+fi
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node"; docker ps; exit 1; }
 if docker container inspect spark-ds41f > /dev/null 2>&1; then docker logs --timestamps spark-ds41f > "$out/replaced-container.log" 2>&1; fi
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
@@ -29,4 +32,5 @@ docker logs --timestamps spark-ds41f > "$out/engine.log" 2>&1
 grep -E "expert_pool_timing|init engine|startup complete|memory_breakdown|global_slots|Traceback|Error" "$out/engine.log" | cut -c1-600 | tail -14 >> "$out/summary.txt"
 grep MemAvailable /proc/meminfo >> "$out/summary.txt"
 bin/spark --cluster-config "$here/tp1.json" cluster stop --apply > "$out/stop.txt" 2>&1
+[[ -n ${STEPLOG:-} ]] && mv cache/better-drafts-steps.jsonl "$out/steps.jsonl"
 echo "arm $name done, client $(tail -1 "$out/client.txt" 2>/dev/null)"
