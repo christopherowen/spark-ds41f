@@ -3,7 +3,7 @@
 Makes every served kernel of the modules that use the directive again, by the calls of served.py, in a fresh cache. For a kernel whose source
 changed: is its machine code the one that was timed (the old source with the directive in front), and does it have another key in TileLang's
 cache? Exits 1 if a kernel changed without the directive, has other machine code than the timed build or kept its key."""
-import collections, concurrent.futures, glob, hashlib, inspect, json, os, pathlib, sys, tempfile
+import collections, concurrent.futures, glob, hashlib, json, os, pathlib, re, sys, tempfile
 
 MODULES = ("sparse_mla", "vocab", "indexer", "gemm")
 old_kernels = sys.argv[2]
@@ -12,6 +12,14 @@ old_kernels = sys.argv[2]
 def original(maker):
     made = getattr(maker, "func", maker)
     return getattr(made, "orig_func", None) or getattr(made, "func", made)
+
+
+def without_directive(source):
+    from spark_ds41.tilelang.throughput import MMA_THROUGHPUT_HEADER
+    assert source.count(MMA_THROUGHPUT_HEADER) == 1
+    source, calls = re.subn(r"\n[ \t]*__tl_mma_throughput\(\);", "", source.replace(MMA_THROUGHPUT_HEADER, ""))
+    assert calls == 1 and "mma_throughput" not in source
+    return source
 
 
 SPECS = {}  # classes that calls name
@@ -46,9 +54,13 @@ def check(job):
         sources = [maker(*args, **dict(kw)).kernel_source for maker in makers]
         if any(hashlib.sha256(s.encode()).hexdigest()[:12] == config for s in sources):
             return row | {"state": "unchanged"}
-        if not os.path.exists(f"{old_kernels}/{old_key}/device_kernel.cu"):  # its text can differ from build to build; without a directive it is as before
-            return row | {"state": "other text, " + ("DIRECTIVE" if any("mma_throughput" in s for s in sources) else "no directive")}
-        old = open(f"{old_kernels}/{old_key}/device_kernel.cu").read()
+        if os.path.exists(f"{old_kernels}/{old_key}/device_kernel.cu"):
+            old = open(f"{old_kernels}/{old_key}/device_kernel.cu").read()
+        elif not any("mma_throughput" in s for s in sources):  # its text can differ from build to build; without a directive it is as before
+            return row | {"state": "other text, no directive"}
+        else:  # no old source at hand: the new one with the directive taken out again. The harness puts it back in its own way.
+            old = without_directive(next(s for s in sources if "mma_throughput" in s))
+            row |= {"old_from_new": True, "old_config": hashlib.sha256(old.encode()).hexdigest()[:12]}
         target = determine_target("auto", return_object=True)
         timed = pairs.text_sections(compile_cuda(pairs.with_directive(old), target))
         plain = pairs.text_sections(compile_cuda(old, target))
@@ -77,6 +89,7 @@ if __name__ == "__main__":
     print(dict(collections.Counter(r["state"] for r in rows)))
     for r in rows:
         if r["state"] == "changed":
-            print(r["config"], "->", r["new_config"], r["name"], "directive", r["directive"], "timed code", r["timed_code"], "plain code", r["plain_code"], "bytes", r["code_bytes"], "key differs", r["key_differs"])
+            print(r["config"], "->", r["new_config"], r["name"], "directive", r["directive"], "timed code", r["timed_code"], "plain code", r["plain_code"], "bytes", r["code_bytes"], "key differs", r["key_differs"],
+                  *(["old source made from the new one, config", r["old_config"]] if r.get("old_from_new") else []))
     print(collections.Counter(r.get("error") for r in rows if r["state"] == "error").most_common(5))
     sys.exit(any(r["state"] == "error" or "DIRECTIVE" in r["state"] or r["state"] == "changed" and not (r["directive"] and (r["timed_code"] or r["plain_code"]) and r["key_differs"]) for r in rows))
