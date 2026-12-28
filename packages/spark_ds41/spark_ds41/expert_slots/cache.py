@@ -2617,7 +2617,9 @@ class GlobalExpertSlotPool:
         self._la_col_tot = np.full((4, 8), 32.0, dtype=np.float64)
         self._la_col_hits = 32.0 * np.broadcast_to(_prior_la, (4, 8)).copy()
         # Per-step pre-mutation heat journal for rejected-draft rollback (rows > 1).
-        self._step_heat_journal: dict[int, tuple[np.ndarray, dict[int, tuple[float, int, int, bool]]]] = {}
+        # By view: the step's routes, and of each route's expert the score, slot (-1: none), and
+        # the slot's last call and probation, all as they were before the step.
+        self._step_heat_journal: dict[int, tuple[np.ndarray, ...]] = {}
         self._pending_rb_host: torch.Tensor | None = None
         self._pending_rb_event: torch.cuda.Event | None = None
         self._pending_rb_spans: list[tuple[int, int]] | None = None
@@ -3533,26 +3535,18 @@ class GlobalExpertSlotPool:
             return
         if view_id == 0:
             self._step_heat_journal.clear()
+        # The layer's reads and kernels wait for this: only copy here. For routes without an
+        # expert and experts without a slot, "clip" copies what the rollback does not read.
         v = self.views[view_id]
-        flat = row_topk.reshape(-1)
-        valid = flat[(flat >= 0) & (flat < v.num_experts)]
-        if valid.size == 0:
-            return
-        uniq = np.unique(valid)
-        pre_state: dict[int, tuple[float, int, int, bool]] = {}
-        for e in uniq.tolist():
-            ei = int(e)
-            slot = int(v.expert_to_slot_np[ei])
-            if slot >= 0:
-                pre_state[ei] = (
-                    float(v.expert_scores[ei]),
-                    slot,
-                    int(self.slot_last_call[slot]),
-                    bool(self.slot_probationary[slot]),
-                )
-            else:
-                pre_state[ei] = (float(v.expert_scores[ei]), -1, 0, True)
-        self._step_heat_journal[view_id] = (row_topk.copy(), pre_state)
+        routes = row_topk.copy()
+        slots = v.expert_to_slot_np.take(routes, mode="clip")
+        self._step_heat_journal[view_id] = (
+            routes,
+            v.expert_scores.take(routes, mode="clip"),
+            slots,
+            self.slot_last_call.take(slots, mode="clip"),
+            self.slot_probationary.take(slots, mode="clip"),
+        )
 
     def rollback_rejected_draft_heat(
         self,
@@ -3578,7 +3572,7 @@ class GlobalExpertSlotPool:
             if total_rows is not None:
                 n_tot = max(0, int(total_rows))
             else:
-                n_tot = max(int(rt.shape[0]) for rt, _ in self._step_heat_journal.values())
+                n_tot = max(int(held[0].shape[0]) for held in self._step_heat_journal.values())
             mask_arr = np.zeros((n_tot,), dtype=np.bool_)
             # Row 0 is the verified input token plus ``num_accepted`` accepted drafts.
             keep_rows = min(n_tot, 1 + n_acc)
@@ -3589,7 +3583,7 @@ class GlobalExpertSlotPool:
             return 0
 
         rolled_back = 0
-        for vid, (row_topk, pre_state) in self._step_heat_journal.items():
+        for vid, (row_topk, *before) in self._step_heat_journal.items():
             if not (0 <= vid < len(self.views)):
                 continue
             v = self.views[vid]
@@ -3607,11 +3601,12 @@ class GlobalExpertSlotPool:
             rej_only = {
                 int(e) for e in rej_flat.tolist() if 0 <= int(e) < v.num_experts
             } - acc_set
+            place = {e: i for i, e in enumerate(row_topk.reshape(-1).tolist())}
+            scores, slots, last_calls, probation = (held.reshape(-1) for held in before)
             for ei in rej_only:
-                snap = pre_state.get(ei)
-                if snap is None:
-                    continue
-                prev_score, prev_slot, prev_lc, prev_prob = snap
+                i = place[ei]
+                prev_score, prev_slot = scores[i], int(slots[i])
+                prev_lc, prev_prob = last_calls[i], probation[i]
                 v.expert_scores[ei] = max(0.0, float(prev_score))
                 cur_slot = int(v.expert_to_slot_np[ei])
                 if (
@@ -6486,6 +6481,10 @@ class PooledLayerSlotView:
         is_i64 = topk_ids.dtype == torch.int64
 
         t_sync0 = time.perf_counter_ns()
+        # Needs the last step's results only, and the CPU has nothing else to do until the
+        # router is done.
+        if p._pending_rb_spans is not None:
+            p.apply_pending_rejected_draft_rollback()
         if is_i64:
             stage_host = p._topk_stage_i64_host
             stage_gpu = p._topk_stage_i64_gpu
@@ -6587,24 +6586,30 @@ class PooledLayerSlotView:
                 hit_bytes,
             ) = split_res
             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
-        if p.pair_gain is not None:
+        # Weighs this layer's experts for the choice of a slot, so before that when there is one.
+        if p.pair_gain is not None and n_misses:
             p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
-        if p.counts_prompt:
-            p.count_prompt_experts(self.view_id, stage_host.numpy()[:n_elem])
         self.hits += int(n_hits)
         self.lookahead_hits += int(la_promoted)
 
-        if self._last_la_grid is not None:
-            la_r, la_g = self._last_la_grid
-            self._last_la_grid = None
-            if max_live_row > 0:
-                st_np = stage_host.numpy()[: max_live_row * topk]
-                actual_set = {int(v) for v in st_np.tolist() if v >= 0}
-                p.record_la_outcomes(
-                    la_r, la_g, actual_set, live_row_mask=int(live_row_mask)
-                )
+        def count_routes() -> None:
+            """What later layers and steps need to know of this one: after the launch."""
+            if p.pair_gain is not None and not n_misses:
+                p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
+            if p.counts_prompt:
+                p.count_prompt_experts(self.view_id, stage_host.numpy()[:n_elem])
+            if self._last_la_grid is not None:
+                la_r, la_g = self._last_la_grid
+                self._last_la_grid = None
+                if max_live_row > 0:
+                    st_np = stage_host.numpy()[: max_live_row * topk]
+                    actual_set = {int(v) for v in st_np.tolist() if v >= 0}
+                    p.record_la_outcomes(
+                        la_r, la_g, actual_set, live_row_mask=int(live_row_mask)
+                    )
 
         if n_hits == 0 and n_misses == 0:
+            count_routes()
             if self.file_idx >= 0:
                 p.cancel_stale_bg_for_view(self.file_idx, tick)
             if p.priority_io:
@@ -6656,6 +6661,7 @@ class PooledLayerSlotView:
                 wait_w2=None,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
+            count_routes()
             if looks_ahead and pre_staged_la_rows > 0:
                 # After the launch, because starting reads takes time. The kernels under way
                 # read only slots that are protected here.
@@ -6759,6 +6765,7 @@ class PooledLayerSlotView:
                     p._reader, b"", b"", b"", False, prom_bytes_0, READS_BEFORE_LAUNCH_BYTES
                 )
                 p._w2_pending = True
+            count_routes()
 
             if self.file_idx >= 0:
                 p.cancel_stale_bg_for_view(self.file_idx, tick)
@@ -6972,6 +6979,7 @@ class PooledLayerSlotView:
             y_all = y0.index_select(0, safe_src0)
         if callable(shared):
             shared = shared()
+        count_routes()
 
         prot_all = (
             set(hit_slots_list)
