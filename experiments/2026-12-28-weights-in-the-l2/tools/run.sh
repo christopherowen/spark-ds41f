@@ -6,6 +6,8 @@ mkdir -p "$1"; out=$(realpath "$1") script=$2; shift 2; cd "$(git rev-parse --sh
 here=$PWD/experiments/2026-12-28-weights-in-the-l2/tools image=${IMAGE:-spark-ds41f:exp-candidate-91-r6}
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node"; exit 1; }
 mkdir -p cache/weights-in-the-l2/tilelang
+# The prefetch as it was at the base commit, for prefetch_pace.py.
+git show 3110838d417:packages/spark_ds41/spark_ds41/tilelang/l2_prefetch_kernel.py > cache/weights-in-the-l2/l2_prefetch_kernel_before.py || exit 1
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 60 * 1048576 )); do sleep 2; done
 under=() ; [[ ${TRACED:-} ]] && under=(-v /opt/nvidia/nsight-systems/2025.3.2:/nsys:ro -e "UNDER=/nsys/target-linux-sbsa-armv8/nsys profile --trace=cuda --sample=none --cpuctxsw=none -o /tmp/trace")
 docker run --rm --name l2-probe "${under[@]}" --gpus all --network none --ipc host --ulimit memlock=-1:-1 --security-opt seccomp=unconfined --memory 60g \
