@@ -85,6 +85,15 @@ def test_a_constant_read_of_the_kernel_before_is_found(n=4 * THREADS):
         torch.cuda.current_stream().wait_stream(side)
         constant(b, c)
 
+    def reused():
+        first = torch.zeros(n, device=DEVICE)
+        plain(a, first)
+        address = first.data_ptr()
+        del first
+        again = torch.ones(n, device=DEVICE)  # written by torch, after the kernel
+        assert again.data_ptr() == address
+        constant(again, c)
+
     source, other = "pdl_plain_reader_kernel", "pdl_constant_reader_kernel"
     wrong = [(other, "src", source, "dst", True)]
     assert _found(lambda: (plain(a, b), constant(b, c))) == wrong
@@ -94,6 +103,8 @@ def test_a_constant_read_of_the_kernel_before_is_found(n=4 * THREADS):
     assert right == [(source, "src", source, "dst", False)] and not problems(right)
     # One kernel later the writer has finished.
     assert _found(lambda: (plain(a, b), plain(a, d), constant(b, c))) == []
+    # Neither is memory that was freed and handed out again.
+    assert _found(reused) == []
 
 
 def _heads(n=1000, k=512, rank=256):

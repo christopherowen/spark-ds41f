@@ -16,7 +16,8 @@ that the kernel before stores to, with whether the waiting one reads them throug
 ``ld.global.nc``.
 
 A torch kernel between two TileLang kernels is not seen; the check then asks for more
-than it must.
+than it must. Memory that was given back since the kernel before was launched does not
+count: whoever holds it now had something else write it.
 """
 
 import contextlib
@@ -25,6 +26,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 import torch
+from torch.multiprocessing.reductions import StorageWeakRef
 
 WAIT = "cudaGridDependencySynchronize()"
 _ENTRY = re.compile(r"__global__\s+void\s+(?:__launch_bounds__\([^)]*\)\s*)?(\w+)\s*\(")
@@ -99,7 +101,8 @@ def _extent(tensor: torch.Tensor) -> tuple[int, int]:
 
 class Launches:
     def __init__(self):
-        # stream -> the kernels that may still run: (kernel, name, {buffer: extent})
+        # stream -> the kernels that may still run: (kernel, name, {buffer: (first, last,
+        # its storage)})
         self.running: dict[int, list] = {}
         self.recorded: dict[int, list] = {}  # event -> the same, when recorded
         self.kernels: dict[int, tuple] = {}  # id -> (kernel, entries)
@@ -123,16 +126,16 @@ class Launches:
         results = result if isinstance(result, (list, tuple)) else [result]
         given.update(zip((names[i] for i in returned), results))
         extents = {
-            n: _extent(t)
+            n: (*_extent(t), StorageWeakRef(t.untyped_storage()))
             for n, t in given.items()
             if isinstance(t, torch.Tensor) and t.is_cuda and t.numel()
         }
         for name, pointers, _, waits in found:  # a module's kernels, in launch order
             own = {p: extents[p] for p in pointers if p in extents}
             for writer, its_name, buffers in self.running.get(stream, []) if waits else ():
-                for param, (start, end) in own.items():
-                    for buffer, (first, last) in buffers.items():
-                        if start < last and first < end:
+                for param, (start, end, _) in own.items():
+                    for buffer, (first, last, storage) in buffers.items():
+                        if start < last and first < end and not storage.expired():
                             self.shared.add(
                                 ((id(kernel), name, param), (writer, its_name, buffer))
                             )
