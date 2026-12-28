@@ -5,7 +5,8 @@
 //   nvcc -O2 -std=c++17 -o wrong_words wrong_words.cu && ./wrong_words DIR KIND EVENT SECONDS [MIB [read|write]]
 //
 // KIND   private | shared | file | locked (private, mlock) | registered (private, cudaHostRegister) | cuda (cudaHostAlloc) |
-//        device-pointer (private, set to 0, cudaHostRegister with cudaHostRegisterMapped, read through cudaHostGetDevicePointer)
+//        device-pointer (private, set to 0, cudaHostRegister with cudaHostRegisterMapped, read through cudaHostGetDevicePointer) |
+//        locked-device-pointer (the same, mlock before cudaHostRegister)
 // EVENT  none | cold | pageout | drop (file: unmap the pages and drop them from the page cache) | move (fragment free memory and
 //        leave its compaction to the kernel) | short (a second thread writes 6 GiB over and over; for a container with less memory than that)
 //
@@ -15,6 +16,7 @@
 // flushes the process's address translations: file and shared memory would hang otherwise (unmapped_page_loop.cu).
 // With "write" the GPU writes the words, one pass a round, and the CPU checks them.
 #include <cuda_runtime.h>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cerrno>
@@ -107,8 +109,9 @@ int main(int argc, char **argv) {
     if (kind == "locked" && mlock(memory, size)) { perror("mlock"); return 1; }
     if (kind == "registered") check(cudaHostRegister(memory, size, cudaHostRegisterDefault), "cudaHostRegister");
     char *seen = memory;  // the address the GPU uses
-    if (kind == "device-pointer") {
+    if (kind == "device-pointer" || kind == "locked-device-pointer") {
         memset(memory, 0, size);
+        if (kind == "locked-device-pointer" && mlock(memory, size)) { perror("mlock"); return 1; }
         write_all(0);
         check(cudaHostRegister(memory, size, cudaHostRegisterMapped), "cudaHostRegister");
         check(cudaHostGetDevicePointer((void **)&seen, memory, 0), "cudaHostGetDevicePointer");
@@ -159,6 +162,29 @@ int main(int argc, char **argv) {
         }
     });
 
+    // Of the range: KiB in memory, KiB marked as used, KiB locked
+    auto marks = [&] {
+        char line[512]; unsigned long from = 0, to = 0; long long rss = 0, referenced = 0, locked = 0, v;
+        FILE *f = fopen("/proc/self/smaps", "r");
+        while (fgets(line, sizeof line, f)) {
+            unsigned long a, b;
+            if (sscanf(line, "%lx-%lx ", &a, &b) == 2) { from = a; to = b; continue; }
+            if (to <= (unsigned long)memory || from >= (unsigned long)memory + size) continue;
+            if (sscanf(line, "Rss: %lld", &v) == 1) rss += v;
+            if (sscanf(line, "Referenced: %lld", &v) == 1) referenced += v;
+            if (sscanf(line, "Locked: %lld", &v) == 1) locked += v;
+        }
+        fclose(f);
+        return std::array<long long, 3>{rss, referenced, locked};
+    };
+    long long looks = 0, unmarked = 0;
+    std::thread watcher([&] {
+        while (!stop) {
+            const auto m = marks();
+            looks++; unmarked += m[1] < m[0];
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    });
     word *count; Wrong *wrong;
     check(cudaMallocHost(&count, sizeof *count), "cudaMallocHost");
     check(cudaMallocHost(&wrong, kept * sizeof *wrong), "cudaMallocHost");
@@ -209,7 +235,9 @@ int main(int argc, char **argv) {
         rounds++;
     }
     stop = true;
-    eventer.join(); flusher.join();
+    eventer.join(); flusher.join(); watcher.join();
+    const auto m = marks();
+    printf("the range at the end: %lld KiB in memory, %lld marked as used, %lld locked; looks with unmarked pages: %lld of %lld\n", m[0], m[1], m[2], unmarked, looks);
     printf("RESULT %s %s%s: %.0f s, rounds %lld, %lld events, %lld pages changed place, %lld pages moved on the node, %lld page faults, %lld flushes, longest read %.1f ms; wrong: %lld rounds, %lld words\n",
            kind.c_str(), event.c_str(), gpu_writes ? ", GPU writes" : "", elapsed(), rounds, (long long)events, moved, counter("pgmigrate_success") - migrated, counter("pgfault") - faults,
            (long long)flushes, longest, bad_rounds, bad_words);
