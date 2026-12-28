@@ -3,6 +3,7 @@
 # run.sh OUT.txt test [PYTEST ARG...] the package's tests
 # run.sh all                          every test and timing of this record, into runs/; a kernel whose tests fail is not timed
 # MODEL_DIR=a snapshot in the Hub cache: tile_heights.py times the checkpoint's experts
+# SPARKNET_TREE=a SparkNet tree to use instead of the image's: slot_table.py needs one with sparknet/oneshot/host_memory.py
 set -uo pipefail
 out=$(realpath -m "$1")
 cd "$(git -C "$(dirname "$(realpath "$0")")" rev-parse --show-toplevel)" || exit 1
@@ -37,6 +38,10 @@ box=(docker run --rm --name kernel-limits-next --gpus all --network none --ipc h
     -v "$(dirname "$out"):/out" -v "$HOME/.cache/huggingface/hub:$HOME/.cache/huggingface/hub:ro" -e MODEL_DIR="${model%/}" -e EXPERT_LAYER="${EXPERT_LAYER:-20}"
     -v "$work/tilelang:/c" -v "$work/cache:/x" -e XDG_CACHE_HOME=/x -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -e TILELANG_CACHE_DIR=/c -e AB_BLOCKS="${AB_BLOCKS:-6}"
     -e PYTHONPATH=/n:/b:/w/packages/spark_ds41:/opt/spark-ds41f/candidate/vllm -w /w/packages/spark_ds41 --entrypoint python3)
+if [[ -n ${SPARKNET_TREE:-} ]]; then
+    box=("${box[@]:0:3}" -v "$(realpath "$SPARKNET_TREE"):/sparknet:ro" "${box[@]:3}")
+    box=("${box[@]/#PYTHONPATH=/PYTHONPATH=/sparknet:}")
+fi
 if [[ $tool == test ]]; then
     "${box[@]}" "$image" -m pytest -q -p no:cacheprovider "$@" 2>&1 | tee "$out"
 else
