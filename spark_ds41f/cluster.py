@@ -2088,18 +2088,6 @@ CACHE_SUMMARY_AWK = (
 CACHE_SUMMARY = f"find . -type f -printf '%s %T@\\n' 2>/dev/null | awk {shlex.quote(CACHE_SUMMARY_AWK)}"
 
 
-def cache_mount_source(cluster: dict) -> str:
-    """The node directory the profile mounts at the container's cache mount."""
-    sources = [str(source) for source, target, _ in cluster["container"]["mounts"]
-               if str(target).rstrip("/") == CACHE_MOUNT]
-    if len(sources) != 1:
-        raise ValueError(f"the profile mounts {len(sources)} directories at {CACHE_MOUNT}, not one")
-    source = PurePosixPath(host_path(cluster, sources[0]))
-    if not source.is_absolute() or ".." in source.parts or len(source.parts) < 2:
-        raise ValueError(f"the {CACHE_MOUNT} mount's source {str(source)!r} is not a directory of the node")
-    return str(source)
-
-
 def cache_host_directory(cluster: dict, container_path: str) -> str:
     """The node directory behind a container path strictly inside the cache mount.
 
@@ -2107,20 +2095,7 @@ def cache_host_directory(cluster: dict, container_path: str) -> str:
     no `..`, and lie at least two directories below the mount: never the mount itself, nor
     a directory right under it, which other state shares. No other mount may cover it,
     because its files would then live elsewhere. Anything else raises ValueError."""
-    path = PurePosixPath(container_path)
-    if not path.is_absolute() or ".." in path.parts:
-        raise ValueError(f"{container_path!r} is not an absolute path without '..'")
-    try:
-        below = path.relative_to(CACHE_MOUNT)
-    except ValueError:
-        raise ValueError(f"{container_path!r} is not under the {CACHE_MOUNT} mount") from None
-    if len(below.parts) < 2:
-        raise ValueError(f"{container_path!r} is not at least two directories below the {CACHE_MOUNT} mount")
-    for _, target, _ in cluster["container"]["mounts"]:
-        other = PurePosixPath(str(target))
-        if other != PurePosixPath(CACHE_MOUNT) and (other == path or other in path.parents):
-            raise ValueError(f"{container_path!r} is under another mount, {target}")
-    return str(PurePosixPath(cache_mount_source(cluster)) / below)
+    return cache_submount_directory(cluster, container_path, min_depth=2)
 
 
 MULTI_ROOT_CACHE_VARIABLES = frozenset({"TILELANG_CACHE_DIR"})
@@ -2269,13 +2244,6 @@ def survey_caches(cluster: dict, nodes: dict, directories: list[dict], *,
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
         return list(pool.map(one, nodes["nodes"]))
-
-
-def cache_size_text(size: int) -> str:
-    for unit, scale in (("GiB", 2**30), ("MiB", 2**20), ("KiB", 2**10)):
-        if size >= scale:
-            return f"{size / scale:.1f} {unit}"
-    return f"{size} B"
 
 
 def cache_text(cache: dict) -> str:
@@ -2427,6 +2395,296 @@ def command_cache_clear(args: argparse.Namespace) -> int:
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
         outcomes = list(pool.map(clear_node, nodes["nodes"]))
+    failed = False
+    for messages, errors in outcomes:
+        for message in messages:
+            print(message)
+        for error in errors:
+            print(f"ERROR: {error}", file=sys.stderr)
+            failed = True
+    return int(failed)
+
+
+_PRUNE_STATS_PY = """
+import os, sys
+p = sys.argv[1]
+st = os.lstat(p)
+if os.path.islink(p):
+    sys.exit(4)
+if os.path.isfile(p):
+    print("1\\t%d" % int(st.st_size))
+elif os.path.isdir(p):
+    files, total, stack = 0, 0, [p]
+    while stack:
+        cur = stack.pop()
+        with os.scandir(cur) as it:
+            for e in it:
+                if e.is_symlink():
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(e.path)
+                elif e.is_file(follow_symlinks=False):
+                    files += 1
+                    total += int(e.stat(follow_symlinks=False).st_size)
+    print("%d\\t%d" % (files, total))
+else:
+    sys.exit(4)
+"""
+
+
+def stale_cache_survey_script(cluster: dict, paths: dict, *, containers: bool) -> str:
+    """Read-only remote script listing stale model cache entries under ``/cache`` and
+    (when ``containers`` is True) running serving containers."""
+    lines: list[str] = []
+    if containers:
+        lines.append(f"names=$({serving_containers_command(cluster)} 2>&1); status=$?")
+        lines.append("printf 'containers\\t%s\\t%s\\n' \"$status\" \"$(printf '%s' \"$names\" | tr '\\n' ' ')\"")
+    lines.append(stale_cache_probe_command(paths))
+    lines.append("printf 'stale\\t%s\\n' \"$probe\"")
+    return "\n".join(lines) + "\n"
+
+
+def parse_stale_cache_survey(text: str) -> dict:
+    """Parse ``stale_cache_survey_script`` output into ``items``, ``free_bytes``,
+    ``unreadable``, ``running`` and ``docker_error``."""
+    found: dict = {"items": None, "free_bytes": None, "unreadable": False, "running": None, "docker_error": None}
+    for line in text.splitlines():
+        fields = line.split("\t", 2)
+        if fields[0] == "containers" and len(fields) == 3:
+            if fields[1] == "0":
+                found["running"] = [(name, profile or None) for name, _, profile in
+                                    (item.partition("=") for item in fields[2].split())]
+            else:
+                found["docker_error"] = fields[2].strip() or f"docker ps exited {fields[1]}"
+        elif fields[0] == "stale" and len(fields) >= 2:
+            raw = fields[1].strip()
+            if not raw:
+                raise ValueError("empty stale-cache probe output")
+            try:
+                payload = json.loads(raw)
+            except ValueError as error:
+                raise ValueError(f"invalid stale-cache JSON {raw!r}") from error
+            if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+                raise ValueError(f"malformed stale-cache report {raw!r}")
+            found["items"] = payload["items"]
+            found["free_bytes"] = payload.get("free_bytes")
+            found["unreadable"] = bool(payload.get("unreadable"))
+    if found["items"] is None:
+        raise ValueError("the node did not report stale-cache inventory")
+    return found
+
+
+def survey_stale_caches(
+    cluster: dict,
+    nodes: dict,
+    paths: dict,
+    *,
+    containers: bool,
+) -> list[tuple[dict | None, str | None]]:
+    """Survey stale model caches on every configured node concurrently."""
+    script = stale_cache_survey_script(cluster, paths, containers=containers)
+
+    def one(node: dict) -> tuple[dict | None, str | None]:
+        result = remote_shell(nodes, node, script)
+        if result.returncode == 255:
+            return None, f"unreachable: {result.stderr.strip() or 'SSH failed'}"
+        if result.returncode:
+            detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
+            return None, f"cannot inspect stale caches: {detail}"
+        try:
+            return parse_stale_cache_survey(result.stdout), None
+        except ValueError as error:
+            return None, f"cannot inspect stale caches: {error}"
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
+        return list(pool.map(one, nodes["nodes"]))
+
+
+def validate_prune_item(cluster: dict, item: dict) -> tuple[str, str, str]:
+    """Validate a surveyed stale cache entry against the profile's ``/cache`` mount and
+    entry-name whitelist. Returns ``(host_root, target_path, entry_type)``."""
+    root = PurePosixPath(cache_mount_source(cluster))
+    raw_path = str(item.get("path") or "")
+    entry_type = str(item.get("entry_type") or "")
+    kind = str(item.get("kind") or "")
+    if entry_type not in ("dir", "file"):
+        raise ValueError(f"unsupported prune entry_type {entry_type!r} for {raw_path!r}")
+    target = PurePosixPath(raw_path)
+    if not target.is_absolute() or ".." in target.parts:
+        raise ValueError(f"{raw_path!r} is not an absolute path without '..'")
+    if not SAFE_CACHE_ENTRY_RE.fullmatch(target.name):
+        raise ValueError(f"{raw_path!r} basename {target.name!r} contains disallowed characters")
+    try:
+        below = target.relative_to(root)
+    except ValueError:
+        raise ValueError(f"{raw_path!r} is not under the cache mount {str(root)!r}") from None
+    if kind == "kv-test":
+        if len(below.parts) != 1 or entry_type != "dir" or not KV_TEST_DIR_RE.fullmatch(target.name):
+            raise ValueError(f"{raw_path!r} is not a valid kv-test directory under {str(root)!r}")
+    elif len(below.parts) < 2:
+        raise ValueError(f"{raw_path!r} is not at least two levels below {str(root)!r}")
+    container_equiv = PurePosixPath(CACHE_MOUNT) / below
+    for _, mount_target, _ in cluster.get("container", {}).get("mounts", ()):
+        other = PurePosixPath(str(mount_target))
+        if other != PurePosixPath(CACHE_MOUNT) and (other == container_equiv or other in container_equiv.parents):
+            raise ValueError(f"{raw_path!r} is covered by another mount, {mount_target}")
+    return str(root), str(target), entry_type
+
+
+def cache_prune_script(cluster: dict, item: dict) -> str:
+    """Remove one validated stale model cache directory or file under ``/cache`` without ``rm``.
+
+    Refuses when any serving container is running, when the target or its parent resolves
+    outside the cache mount, or when the target itself is a symbolic link."""
+    root, target, entry_type = validate_prune_item(cluster, item)
+    kind = str(item.get("kind") or "")
+    depth_guard = (
+        '"$root"/ds41_kv_nvme*_test*)'
+        if kind == "kv-test"
+        else '"$root"/*/*)'
+    )
+    stats_cmd = f"python3 -c {shlex.quote(_PRUNE_STATS_PY)}"
+    lines = [
+        "set -u",
+        f"target={shlex.quote(target)}",
+        f"root={shlex.quote(root)}",
+        f"running=$({serving_containers_command(cluster)}) || "
+        "{ echo 'cannot list the running containers' >&2; exit 3; }",
+        "[ -z \"$running\" ] || { echo \"a serving container is running: $running\" >&2; exit 3; }",
+        "parent_dir=$(dirname -- \"$target\")",
+        "base=$(basename -- \"$target\")",
+        "[ -e \"$parent_dir\" ] || { echo absent; exit 0; }",
+        "if [ -r \"$parent_dir\" ] && [ -x \"$parent_dir\" ]; then as_root=; else as_root='sudo -n'; fi",
+        "if $as_root test -L \"$target\" 2>/dev/null; then echo \"$target is a symbolic link\" >&2; exit 4; fi",
+        "$as_root test -e \"$target\" 2>/dev/null || { echo absent; exit 0; }",
+        "root=$(cd -- \"$root\" && pwd -P) || exit 4",
+        "parent=$($as_root sh -c 'cd -- \"$1\" && pwd -P' sh \"$parent_dir\") || "
+        "{ echo \"cannot enter $parent_dir\" >&2; exit 4; }",
+        "real=\"$parent/$base\"",
+        f"case \"$real\" in {depth_guard} ;; "
+        "*) echo \"$target resolves to $real, not an allowed cache path of $root\" >&2; exit 4 ;; esac",
+        "if $as_root test -L \"$real\" 2>/dev/null; then echo \"$real is a symbolic link\" >&2; exit 4; fi",
+        f"summary=$($as_root {stats_cmd} \"$real\" 2>/dev/null) || "
+        f"summary=$(sudo -n {stats_cmd} \"$real\" 2>/dev/null) || "
+        "{ echo \"cannot stat $real\" >&2; exit 4; }",
+    ]
+    if entry_type == "dir":
+        lines.extend([
+            "$as_root test -d \"$real\" || { echo \"$real is not a directory\" >&2; exit 4; }",
+            "$as_root find \"$real\" -mindepth 1 -delete 2>/dev/null",
+            "$as_root rmdir \"$real\" 2>/dev/null || { "
+            "sudo -n find \"$real\" -mindepth 1 -delete && sudo -n rmdir \"$real\" || "
+            "{ echo 'sudo -n could not remove the directory the SSH user cannot' >&2; exit 5; }; }",
+        ])
+    else:
+        lines.extend([
+            "$as_root test -f \"$real\" || { echo \"$real is not a regular file\" >&2; exit 4; }",
+            "$as_root find \"$parent\" -mindepth 1 -maxdepth 1 -type f -name \"$base\" -delete 2>/dev/null",
+            "if [ -n \"$as_root\" ]; then left=$(sudo -n find \"$parent\" -mindepth 1 -maxdepth 1 -name \"$base\" -print -quit 2>/dev/null); "
+            "else left=$(find \"$parent\" -mindepth 1 -maxdepth 1 -name \"$base\" -print -quit 2>/dev/null); fi",
+            "if [ -n \"$left\" ]; then "
+            "sudo -n find \"$parent\" -mindepth 1 -maxdepth 1 -type f -name \"$base\" -delete || "
+            "{ echo 'sudo -n could not remove the file the SSH user cannot' >&2; exit 5; }; fi",
+        ])
+    lines.extend([
+        "if [ -n \"$as_root\" ]; then remain=$(sudo -n find \"$parent\" -mindepth 1 -maxdepth 1 -name \"$base\" -print -quit 2>/dev/null); "
+        "else remain=$(find \"$parent\" -mindepth 1 -maxdepth 1 -name \"$base\" -print -quit 2>/dev/null); fi",
+        "[ -z \"$remain\" ] || { echo 'files remain' >&2; exit 5; }",
+        "printf 'removed\\t%s\\n' \"$summary\"",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def stale_item_text(item: dict) -> str:
+    size = cache_size_text(int(item.get("bytes") or 0))
+    if item.get("entry_type") == "dir":
+        files = int(item.get("files") or 0)
+        noun = "file" if files == 1 else "files"
+        return f"{item.get('kind', 'cache')}: {size} in {files:,} {noun}"
+    return f"{item.get('kind', 'cache')}: {size}"
+
+
+def command_cache_prune(args: argparse.Namespace) -> int:
+    require_named_profile(args)
+    cluster, nodes, _ = configuration(args)
+    _, config_relative = cluster_config_path(args)
+    paths, refused = profile_model_cache_paths(cluster)
+    print(f"profile: {config_relative} on {', '.join(node['name'] for node in nodes['nodes'])}")
+    if refused or paths is None:
+        for problem in refused:
+            print(f"ERROR: {problem}", file=sys.stderr)
+        return 1
+
+    surveys = survey_stale_caches(cluster, nodes, paths, containers=True)
+    refusals: list[str] = []
+    engines: dict[tuple[str, str | None], list[str]] = {}
+    planned_by_node: dict[str, list[dict]] = {}
+    total_items = 0
+    for node, (found, problem) in zip(nodes["nodes"], surveys):
+        if problem:
+            refusals.append(f"{node['name']}: {problem}; a prune covers every configured node or none")
+            continue
+        if found.get("unreadable"):
+            refusals.append(
+                f"{node['name']}: some cache directories under {paths['root']} are closed to the SSH user and sudo -n"
+            )
+        items = list(found["items"])
+        valid_items: list[dict] = []
+        for item in items:
+            try:
+                validate_prune_item(cluster, item)
+            except ValueError as error:
+                refusals.append(f"{node['name']}: refused stale path {item.get('path')!r}: {error}")
+                continue
+            valid_items.append(item)
+            print(f"{node['name']}: remove {item['path']} ({stale_item_text(item)})")
+        planned_by_node[node["name"]] = valid_items
+        total_items += len(valid_items)
+        if found["running"] is None:
+            detail = docker_error_detail(node["name"], found["docker_error"] or "no container listing")
+            refusals.append(f"{node['name']}: cannot tell whether an engine is running: {detail}")
+        for engine in found["running"] or []:
+            engines.setdefault(engine, []).append(node["name"])
+    for (container, profile), where in engines.items():
+        refusals.append(
+            f"{container} is running on {', '.join(where)}; "
+            f"cluster stop comes first: {stop_own_profile({'profile': profile})}"
+        )
+    if total_items == 0 and not refusals:
+        print(f"nothing to prune: no stale model caches under {paths['root']}")
+        return 0
+    if not args.apply:
+        if total_items == 0:
+            print(f"no stale model caches visible under {paths['root']}")
+        for refusal in refusals:
+            print(f"--apply would refuse: {refusal}")
+        print("plan only; pass --apply to prune the stale caches")
+        return 0
+    if refusals:
+        for refusal in refusals:
+            print(f"ERROR: {refusal}", file=sys.stderr)
+        print("nothing was pruned on any node", file=sys.stderr)
+        return 1
+
+    def prune_node(node: dict) -> tuple[list[str], list[str]]:
+        messages, errors = [], []
+        for item in planned_by_node.get(node["name"], ()):
+            where = f"{node['name']}: {item['path']} ({item.get('kind', 'cache')})"
+            result = remote_shell(nodes, node, cache_prune_script(cluster, item))
+            removed = re.search(r"^removed\t(\d+)\t(\d+)\s*$", result.stdout, re.MULTILINE)
+            if result.returncode == 0 and removed:
+                files, size = int(removed.group(1)), int(removed.group(2))
+                noun = "file" if files == 1 else "files"
+                messages.append(f"{where}: removed {files:,} {noun}, {cache_size_text(size)}")
+            elif result.returncode == 0 and "absent" in result.stdout.split():
+                messages.append(f"{where}: absent, nothing to remove")
+            else:
+                detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
+                errors.append(f"{where}: not pruned: {detail}")
+        return messages, errors
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
+        outcomes = list(pool.map(prune_node, nodes["nodes"]))
     failed = False
     for messages, errors in outcomes:
         for message in messages:

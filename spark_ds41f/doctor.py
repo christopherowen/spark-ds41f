@@ -12,7 +12,7 @@ import socket
 import subprocess
 import sys
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1541,6 +1541,331 @@ def network_filesystem_warnings(node_name: str, facts: dict[str, str]) -> list[s
     return warnings
 
 
+CACHE_MOUNT = "/cache"
+MIN_CACHE_FREE_GIB = 200
+SAFE_CACHE_ENTRY_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+SNAPSHOT_TAG_RE = re.compile(r"^[0-9a-f]{40}$")
+KV_TEST_DIR_RE = re.compile(r"^ds41_kv_nvme.*_test[A-Za-z0-9._-]*$")
+
+_STALE_CACHE_PROBE_PY = """
+import json, os, re, sys
+
+cfg = json.loads(sys.argv[1])
+root = cfg["root"]
+slots_dir = cfg.get("slots")
+engram_dir = cfg.get("engram")
+active_kv = cfg.get("active_kv")
+active_tags = set(cfg.get("active_tags") or ())
+
+SAFE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+SNAP_RE = re.compile(r"^[0-9a-f]{40}$")
+TP_RANK_RE = re.compile(r"^tp\\d+-rank\\d+$")
+ENG_LEGACY_RE = re.compile(r"^engram-layer\\d+-tp\\d+-rank\\d+\\.packed$")
+ENG_HASHED_RE = re.compile(r"^(engram-layer\\d+-tp\\d+-rank\\d+)-([0-9a-f]{16})\\.packed$")
+ENG_TMP_RE = re.compile(r"^engram-layer\\d+-tp\\d+-rank\\d+(?:-[0-9a-f]{16})?\\.packed\\.tmp\\.\\d+$")
+KV_TEST_RE = re.compile(r"^ds41_kv_nvme.*_test[A-Za-z0-9._-]*$")
+
+unreadable = []
+free_bytes = None
+if os.path.isdir(root):
+    try:
+        st = os.statvfs(root)
+        free_bytes = int(st.f_bavail * st.f_frsize)
+    except OSError:
+        pass
+
+def tree_stats(path):
+    files = 0
+    total = 0
+    stack = [path]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for ent in it:
+                    try:
+                        if ent.is_symlink():
+                            continue
+                        if ent.is_dir(follow_symlinks=False):
+                            stack.append(ent.path)
+                        elif ent.is_file(follow_symlinks=False):
+                            files += 1
+                            total += int(ent.stat(follow_symlinks=False).st_size)
+                    except PermissionError:
+                        unreadable.append(ent.path)
+                    except OSError:
+                        pass
+        except PermissionError:
+            unreadable.append(cur)
+        except OSError:
+            pass
+    return files, total
+
+items = []
+
+if slots_dir and active_tags and os.path.isdir(slots_dir) and not os.path.islink(slots_dir):
+    try:
+        entries = sorted(os.scandir(slots_dir), key=lambda e: e.name)
+    except PermissionError:
+        unreadable.append(slots_dir)
+        entries = []
+    except OSError:
+        entries = []
+    for ent in entries:
+        name = ent.name
+        if name in active_tags or not SAFE_RE.fullmatch(name):
+            continue
+        try:
+            if ent.is_symlink() or not ent.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        is_slot_model = bool(SNAP_RE.fullmatch(name))
+        if not is_slot_model:
+            try:
+                with os.scandir(ent.path) as sub_it:
+                    is_slot_model = any(
+                        not s.is_symlink() and s.is_dir(follow_symlinks=False) and bool(TP_RANK_RE.fullmatch(s.name))
+                        for s in sub_it
+                    )
+            except PermissionError:
+                unreadable.append(ent.path)
+                continue
+            except OSError:
+                continue
+        if is_slot_model:
+            f_cnt, b_cnt = tree_stats(ent.path)
+            items.append({"kind": "expert-slots", "entry_type": "dir", "path": ent.path, "files": f_cnt, "bytes": b_cnt})
+
+if engram_dir and os.path.isdir(engram_dir) and not os.path.islink(engram_dir):
+    try:
+        entries = sorted(os.scandir(engram_dir), key=lambda e: e.name)
+    except PermissionError:
+        unreadable.append(engram_dir)
+        entries = []
+    except OSError:
+        entries = []
+    hashed_by_prefix = {}
+    for ent in entries:
+        name = ent.name
+        if not SAFE_RE.fullmatch(name):
+            continue
+        try:
+            if ent.is_symlink() or not ent.is_file(follow_symlinks=False):
+                continue
+            st = ent.stat(follow_symlinks=False)
+        except PermissionError:
+            unreadable.append(ent.path)
+            continue
+        except OSError:
+            continue
+        if ENG_LEGACY_RE.fullmatch(name) or ENG_TMP_RE.fullmatch(name):
+            items.append({"kind": "engram", "entry_type": "file", "path": ent.path, "files": 1, "bytes": int(st.st_size)})
+            continue
+        m = ENG_HASHED_RE.fullmatch(name)
+        if m:
+            hashed_by_prefix.setdefault(m.group(1), []).append((st.st_mtime, name, ent.path, int(st.st_size)))
+    for prefix in sorted(hashed_by_prefix):
+        group = sorted(hashed_by_prefix[prefix], key=lambda row: (row[0], row[1]))
+        for _, _, path, size in group[:-1]:
+            items.append({"kind": "engram", "entry_type": "file", "path": path, "files": 1, "bytes": size})
+
+if os.path.isdir(root):
+    try:
+        entries = sorted(os.scandir(root), key=lambda e: e.name)
+    except PermissionError:
+        unreadable.append(root)
+        entries = []
+    except OSError:
+        entries = []
+    for ent in entries:
+        name = ent.name
+        if not SAFE_RE.fullmatch(name) or not KV_TEST_RE.fullmatch(name):
+            continue
+        if active_kv and os.path.normpath(ent.path) == os.path.normpath(active_kv):
+            continue
+        try:
+            if ent.is_symlink() or not ent.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        f_cnt, b_cnt = tree_stats(ent.path)
+        items.append({"kind": "kv-test", "entry_type": "dir", "path": ent.path, "files": f_cnt, "bytes": b_cnt})
+
+print(json.dumps({"free_bytes": free_bytes, "items": items, "unreadable": bool(unreadable)}, separators=(",", ":")))
+"""
+
+
+def cache_mount_source(cluster: dict) -> str:
+    """The node directory the profile mounts at the container's cache mount."""
+    sources = [str(source) for source, target, _ in cluster.get("container", {}).get("mounts", ())
+               if str(target).rstrip("/") == CACHE_MOUNT]
+    if len(sources) != 1:
+        raise ValueError(f"the profile mounts {len(sources)} directories at {CACHE_MOUNT}, not one")
+    source = PurePosixPath(host_path(cluster, sources[0]))
+    if not source.is_absolute() or ".." in source.parts or len(source.parts) < 2:
+        raise ValueError(f"the {CACHE_MOUNT} mount's source {str(source)!r} is not a directory of the node")
+    return str(source)
+
+
+def cache_submount_directory(cluster: dict, container_path: str, *, min_depth: int = 2) -> str:
+    """The node directory behind a container path strictly inside the cache mount."""
+    path = PurePosixPath(container_path)
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"{container_path!r} is not an absolute path without '..'")
+    try:
+        below = path.relative_to(CACHE_MOUNT)
+    except ValueError:
+        raise ValueError(f"{container_path!r} is not under the {CACHE_MOUNT} mount") from None
+    if len(below.parts) < min_depth:
+        if min_depth == 2:
+            raise ValueError(f"{container_path!r} is not at least two directories below the {CACHE_MOUNT} mount")
+        raise ValueError(f"{container_path!r} is not below the {CACHE_MOUNT} mount")
+    for _, target, _ in cluster.get("container", {}).get("mounts", ()):
+        other = PurePosixPath(str(target))
+        if other != PurePosixPath(CACHE_MOUNT) and (other == path or other in path.parents):
+            raise ValueError(f"{container_path!r} is under another mount, {target}")
+    return str(PurePosixPath(cache_mount_source(cluster)) / below)
+
+
+def active_expert_slot_tags(cluster: dict) -> set[str]:
+    """The model directory tag(s) ``spark_ds41.model.model`` writes under ``ds41_expert_slots``
+    for this profile's configured model. Returns an empty set when no model is named."""
+    candidates: list[str] = []
+    if "models" in cluster:
+        try:
+            _, served = cluster_recipe.model_mounts(cluster)
+            candidates.append(PurePosixPath(served.rstrip("/")).name)
+            snap = cluster_recipe.model_snapshot(cluster)
+            candidates.append(PurePosixPath(snap.rstrip("/")).name)
+        except (KeyError, SystemExit, TypeError, ValueError):
+            pass
+    serve_args = list(cluster.get("serve_args") or cluster.get("vllm", {}).get("serve_args") or ())
+    if serve_args and isinstance(serve_args[0], str) and serve_args[0] and not serve_args[0].startswith("-"):
+        candidates.append(PurePosixPath(serve_args[0].rstrip("/")).name)
+    for index, token in enumerate(serve_args):
+        if token == "--model" and index + 1 < len(serve_args):
+            candidates.append(PurePosixPath(str(serve_args[index + 1]).rstrip("/")).name)
+        elif isinstance(token, str) and token.startswith("--model="):
+            candidates.append(PurePosixPath(token.split("=", 1)[1].rstrip("/")).name)
+    tags: set[str] = set()
+    for name in candidates:
+        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name or "")
+        if cleaned:
+            tags.add(cleaned)
+    return tags
+
+
+def profile_model_cache_paths(cluster: dict) -> tuple[dict | None, list[str]]:
+    """Host paths of the model-derived artifact caches under ``/cache`` for ``cache prune``
+    and ``doctor --live``."""
+    try:
+        root = cache_mount_source(cluster)
+    except ValueError as error:
+        return None, [f"cache mount: {error}"]
+    refused: list[str] = []
+    offload = cluster.get("expert_offload")
+    slots_container = (
+        str(offload["cache_dir"])
+        if isinstance(offload, dict) and offload.get("cache_dir")
+        else "/cache/ds41_expert_slots"
+    )
+    engram_container = str(
+        cluster.get("environment", {}).get("SPARK_DS41F_ENGRAM_PACKED_DIR")
+        or "/cache/spark-ds41f/engram-264-v1"
+    )
+    kv_cfg = cluster.get("kv_offload")
+    kv_container = (
+        str(kv_cfg["ring_dir"])
+        if isinstance(kv_cfg, dict) and kv_cfg.get("ring_dir")
+        else "/cache/ds41_kv_nvme"
+    )
+    resolved: dict[str, str | None] = {"slots": None, "engram": None, "active_kv": None}
+    for label, key, cpath in (
+        ("expert_offload.cache_dir", "slots", slots_container),
+        ("SPARK_DS41F_ENGRAM_PACKED_DIR", "engram", engram_container),
+        ("kv_offload.ring_dir", "active_kv", kv_container),
+    ):
+        try:
+            resolved[key] = cache_submount_directory(cluster, cpath, min_depth=1)
+        except ValueError as error:
+            refused.append(f"{label}={cpath}: {error}")
+    if refused:
+        return None, refused
+    return {
+        "root": root,
+        "slots": resolved["slots"],
+        "engram": resolved["engram"],
+        "active_kv": resolved["active_kv"],
+        "active_tags": sorted(active_expert_slot_tags(cluster)),
+    }, []
+
+
+def cache_size_text(size: int) -> str:
+    for unit, scale in (("TiB", 2**40), ("GiB", 2**30), ("MiB", 2**20), ("KiB", 2**10)):
+        if size >= scale:
+            return f"{size / scale:.1f} {unit}"
+    return f"{size} B"
+
+
+def stale_cache_probe_command(paths: dict) -> str:
+    """Read-only shell snippet emitting one JSON line from ``_STALE_CACHE_PROBE_PY``,
+    elevating via ``sudo -n`` only when a cache directory is closed to the SSH user."""
+    payload = json.dumps(paths, separators=(",", ":"))
+    call = f"python3 -c {shlex.quote(_STALE_CACHE_PROBE_PY)} {shlex.quote(payload)}"
+    return (
+        f"probe=$({call} 2>/dev/null) || probe=''\n"
+        "case \"$probe\" in *'\"unreadable\":true'*)\n"
+        f"  elevated=$(sudo -n {call} 2>/dev/null) && [ -n \"$elevated\" ] && probe=$elevated ;;\n"
+        "esac"
+    )
+
+
+def cache_disk_facts_query(cluster: dict) -> str:
+    """A host fact reporting free space and any stale model caches under ``/cache``."""
+    paths, refused = profile_model_cache_paths(cluster)
+    if paths is None or refused:
+        return ""
+    return (
+        "printf 'cache_disk=%s\\n' \"$(\n"
+        + stale_cache_probe_command(paths)
+        + "\nprintf '%s' \"$probe\"\n)\"\n"
+    )
+
+
+def cache_disk_warnings(node_name: str, cluster: dict, facts: dict[str, str]) -> list[str]:
+    """Warnings for low free space on ``/cache`` or stale model caches under ``/cache``."""
+    raw = facts.get("cache_disk", "").strip()
+    if not raw:
+        return []
+    try:
+        report = json.loads(raw)
+    except ValueError:
+        return []
+    if not isinstance(report, dict):
+        return []
+    paths, _ = profile_model_cache_paths(cluster)
+    cache_root = paths["root"] if paths else CACHE_MOUNT
+    warnings: list[str] = []
+    free_bytes = report.get("free_bytes")
+    if isinstance(free_bytes, int) and free_bytes < MIN_CACHE_FREE_GIB * 2**30:
+        warnings.append(Warn(
+            f"{node_name}: {cache_root} filesystem has only {free_bytes / 2**30:.1f} GiB free "
+            f"(< {MIN_CACHE_FREE_GIB} GiB recommended for image builds, checkpoints, and cache repacks)"
+        ))
+    items = [item for item in (report.get("items") or ()) if isinstance(item, dict) and item.get("path")]
+    if items:
+        total_bytes = sum(int(item.get("bytes") or 0) for item in items)
+        names = [PurePosixPath(str(item["path"])).name for item in items]
+        sample = _some(names)
+        noun = "entry" if len(items) == 1 else "entries"
+        warnings.append(Warn(
+            f"{node_name}: {cache_size_text(total_bytes)} in {len(items)} stale model cache {noun} "
+            f"under {cache_root} ({sample}); run `bin/spark --cluster-config <profile> cache prune --apply`"
+        ))
+    return warnings
+
+
 def lldp_cabled(cluster: dict, nodes: dict) -> bool:
     """Whether sparknet reads this profile's cables over LLDP: two or more nodes cabled
     to each other. It reads a switched fabric's rails from sysfs instead."""
@@ -2181,7 +2506,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         boot = run_ssh(nodes, node, "efibootmgr")
         problems.extend(boot_order_problems(node["name"], boot.stdout))
         facts = host_facts(remote_shell(
-            nodes, node, HOST_FACTS_QUERY + mount_filesystems_query(cluster)).stdout)
+            nodes, node, HOST_FACTS_QUERY + mount_filesystems_query(cluster) + cache_disk_facts_query(cluster)).stdout)
         if facts.get("kernel"):
             page_kb = facts.get("page_kb", "")
             kernels[node["name"]] = (facts["kernel"], int(page_kb) * 1024 if page_kb.isdigit() else None)
@@ -2198,6 +2523,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         problems.extend(hardware_clock_write_warnings(node["name"], facts))
         problems.extend(wireless_warnings(node["name"], facts, node=node, env=cluster.get("environment")))
         problems.extend(network_filesystem_warnings(node["name"], facts))
+        problems.extend(cache_disk_warnings(node["name"], cluster, facts))
         problems.extend(lldpd_warnings(node["name"], facts, cabled=lldp_cabled(cluster, nodes)))
         problems.extend(fan_control_problems(node["name"], facts, fan_control=fan_control))
         problems.extend(memory_block_warnings(node["name"], facts))
@@ -2469,6 +2795,13 @@ LIVE_RECOMMENDATION_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "bin/spark doctor --fragmentation-commands",
         (
             "weight shards are not at ext4's best extent count",
+        ),
+    ),
+    (
+        "prune stale model caches",
+        "bin/spark --cluster-config <profile> cache prune --apply",
+        (
+            "stale model cache",
         ),
     ),
     (

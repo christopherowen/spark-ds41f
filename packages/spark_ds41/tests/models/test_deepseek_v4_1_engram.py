@@ -1966,3 +1966,94 @@ def test_roce_all_gather_chunk_rows_respects_max_collective_bytes(monkeypatch):
     step = engram_module._roce_all_gather_chunk_rows(local_kv, 0)
     assert step == 49
     assert fake_roce.should_all_gather(local_kv[:step], 0) is True
+
+
+def test_open_disk_rows_prunes_stale_packed_siblings_even_on_cache_hit(
+    tmp_path, monkeypatch
+):
+    """When the active hashed .packed table is already cached (reused=True),
+    open_disk_rows must still remove leftover unhashed or older-digest .packed
+    tables for that (layer, tp_size, tp_rank) without touching in-flight .tmp
+    files or other ranks/layers."""
+    from types import SimpleNamespace
+    import spark_ds41.model.engram as engram_module
+    from spark_ds41 import cluster_features
+
+    weight_file = tmp_path / "weight.safetensors"
+    scale_file = tmp_path / "scale.safetensors"
+    weight_file.write_bytes(b"w" * 8192)
+    scale_file.write_bytes(b"s" * 8192)
+
+    packed_dir = tmp_path / "engram-264-v1"
+    packed_dir.mkdir()
+    monkeypatch.setattr(engram_module, "ENGRAM_PACKED_DIR", str(packed_dir))
+    monkeypatch.setattr(
+        cluster_features,
+        "get_expert_offload_config",
+        lambda: SimpleNamespace(enabled=False),
+    )
+    monkeypatch.setattr(engram_module, "_engram_row_cache_rows", lambda: 1024)
+
+    opened: list[str] = []
+
+    class FakeDiskRows:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def open(self, path: str) -> None:
+            opened.append(path)
+
+    monkeypatch.setattr(engram_module, "EngramDiskRows", FakeDiskRows)
+    monkeypatch.setattr(
+        engram_module,
+        "pack_engram_columns",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            AssertionError("reused=True must not repack")
+        ),
+    )
+
+    caps = SimpleNamespace(
+        layer_id=1, tp_size=1, tp_rank=0, device=torch.device("cpu"), max_tokens=16
+    )
+    geometry = SimpleNamespace(
+        layer_ids=(1, 14),
+        num_embeddings=(8, 8),
+        offsets=(tuple(range(0, 25 * 8, 8)), tuple(range(0, 25 * 8, 8))),
+    )
+    emb = ParallelEngramEmbedding(caps, geometry, table_memory="disk")
+    emb._disk_sources = [(str(weight_file), 0, False), (str(scale_file), 0, True)]
+
+    owned_cols = tuple(range(24))
+    _, _, _, _, owned_rows = engram_module.column_compaction_map(
+        geometry.offsets[0], 8, owned_cols
+    )
+    expected_bytes = engram_module.packed_table_bytes(int(owned_rows.sum()))
+    tag = engram_module._engram_packed_source_digest(
+        str(weight_file), 0, str(scale_file), 0, expected_bytes
+    )
+    prefix = "engram-layer1-tp1-rank0"
+    active_file = packed_dir / f"{prefix}-{tag}.packed"
+    active_file.write_bytes(b"\0" * expected_bytes)
+
+    # Stale siblings for the same (layer, tp, rank) that must be removed on reuse:
+    legacy_file = packed_dir / f"{prefix}.packed"
+    legacy_file.write_bytes(b"legacy")
+    older_digest = packed_dir / f"{prefix}-0123456789abcdef.packed"
+    older_digest.write_bytes(b"old")
+
+    # Files that must NOT be removed:
+    inflight_tmp = packed_dir / f"{prefix}-{tag}.packed.tmp.4242"
+    inflight_tmp.write_bytes(b"tmp")
+    other_layer = packed_dir / "engram-layer14-tp1-rank0.packed"
+    other_layer.write_bytes(b"other-layer")
+    other_tp = packed_dir / "engram-layer1-tp4-rank0-fedcba9876543210.packed"
+    other_tp.write_bytes(b"other-tp")
+
+    emb.open_disk_rows()
+    assert opened == [str(active_file)]
+    assert active_file.exists()
+    assert not legacy_file.exists()
+    assert not older_digest.exists()
+    assert inflight_tmp.exists()
+    assert other_layer.exists()
+    assert other_tp.exists()
