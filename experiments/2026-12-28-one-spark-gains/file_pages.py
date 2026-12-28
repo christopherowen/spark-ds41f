@@ -216,7 +216,16 @@ while time.perf_counter() < end:
             slow.append((took, faults() - before))
             if took > 0.05 or len(slow) < 6:
                 say(f"waited {took * 1e3:.1f} ms for {len(ids)} rows, {slow[-1][1]} page faults, reader {'on' if reader and reader.is_alive() else 'off'}")
-        wrong += not torch.equal(out.view(torch.uint8), true[gpu_ids].view(torch.uint8))
+        want = true[gpu_ids].view(torch.uint8)
+        if not torch.equal(out.view(torch.uint8), want):
+            wrong += 1
+            got, want = out.view(torch.uint8).cpu().numpy(), want.cpu().numpy()
+            for i in np.flatnonzero((got != want).any(axis=1))[:4]:
+                bad = np.flatnonzero(got[i] != want[i])
+                at = tensor.data_ptr() - base + ids[i] * table.row_bytes
+                say(f"WRONG row {ids[i]}, {len(ids)} read in {took * 1e3:.1f} ms: {len(bad)} of {table.row_bytes} bytes, from {bad[0]} to {bad[-1]}, i.e. bytes "
+                    f"{(at + bad[0]) % mmap.PAGESIZE} to {(at + bad[-1]) % mmap.PAGESIZE} of a page; got {got[i][bad[0]:][:16].tobytes().hex()}, zeros {not got[i][bad].any()}; "
+                    f"a second read is {'right' if torch.equal(tensor[ids[i]].view(torch.uint8).cpu(), torch.from_numpy(want[i])) else 'wrong too'}")
     if reader:
         reader.join()
     if how in ("short", "locked"):
