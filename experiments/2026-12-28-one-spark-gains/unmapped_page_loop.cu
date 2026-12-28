@@ -5,7 +5,7 @@
 // same fault again and again, although the page table has been right since the first time, until something flushes the
 // process's address translations. Private anonymous memory is not affected: the driver takes another way there, which flushes.
 //
-//   nvcc -O2 -std=c++17 -o unmapped_page_loop unmapped_page_loop.cu && ./unmapped_page_loop DIR [HELP]
+//   nvcc -O2 -std=c++17 -o unmapped_page_loop unmapped_page_loop.cu && ./unmapped_page_loop DIR [HELP [PAGES]]
 //
 // DIR is a folder on a local drive, for a temporary file. One line a case: how long the GPU took to read one word of every page,
 // the page faults of the whole node meanwhile, and what ended the read. If it has not ended after 2 s, a second thread helps:
@@ -57,14 +57,15 @@ static long long node_faults() {
 }
 
 int main(int argc, char **argv) {
-    const size_t page = sysconf(_SC_PAGESIZE), size = 64 << 20;
-    const int pages = size / page;
+    const size_t page = sysconf(_SC_PAGESIZE);
+    const int pages = argc > 3 ? atoi(argv[3]) : 1024;
+    const size_t size = pages * page;
     const std::string dir = argc > 1 ? argv[1] : ".", help = argc > 2 ? argv[2] : "flush";
     word *out;
     check(cudaMalloc(&out, pages * sizeof(word)), "cudaMalloc");
     word *there;  // the first launch loads the kernel: not in a timed case
     check(cudaMalloc(&there, pages * sizeof(word)), "cudaMalloc");
-    read_pages<<<1, 256>>>(there, 1, out, pages);
+    read_pages<<<(pages + 255) / 256, 256>>>(there, 1, out, pages);
     check(cudaDeviceSynchronize(), "the first launch");
     printf("page size %zu, %d pages\n%-8s %-31s %9s %10s %12s  %s\n", page, pages, "memory", "before the read", "in memory", "ms", "page faults", "ended by");
     for (const char *kind : {"private", "shared", "file"}) {
