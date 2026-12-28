@@ -41,7 +41,7 @@ so that it can be stacked with others. The first version of the rule, which this
 All on one Spark (sp7, 2026-12-28), image `spark-ds41f:exp-candidate-91-r6` with the `spark_ds41` named.
 
 1. **Capture**, 16:10 to 16:18 UTC, r10's package: `capture.sh ~/two-pass-head/out/capture`. 2,048 steps, 13,623 rows of prose,
-   code and other languages with one and four requests, greedy, sampled and thinking. 1,787 of the steps have 5 to 8 rows.
+   code and other languages with one and four requests, greedy, sampled and thinking. 1,777 of the steps have 5 to 8 rows.
    The inputs come from served text; they are deleted from the node.
 2. **Count, first try**: stopped by hand. The script had no import guard, the kernel compiler starts processes, and each loaded
    the head again until the node had 2 GiB left. All scripts here have the guard and a memory limit now.
@@ -57,7 +57,8 @@ All on one Spark (sp7, 2026-12-28), image `spark-ds41f:exp-candidate-91-r6` with
 
    A first pass of 3 or of 2 bits leaves nearly every row. Norms of 16 blocks of columns do not help.
 4. **Unit tests**, three failed builds first: the kernel language does not take a buffer swap by a Python conditional; the wide tiles had
-   thread counts that do not divide the byte slices; one limit on the tables' tightness was guessed too small. Then all pass.
+   thread counts that do not divide the byte slices; one limit on the tables' tightness was guessed too small. The last run
+   passed 7 of 8, with the rows built right at the bound among them; the limit was changed after it and the tests not run again.
 5. **Kernels with one norm a row** (`run.sh OUT.txt bench.py OUT.json --parts --check`, commit `da6c77b6`, `results/one-norm.json`).
    No pair differs in a bit on any of the 2,048 steps. Whole head in ms, cold L2, alternating:
 
@@ -96,5 +97,5 @@ All on one Spark (sp7, 2026-12-28), image `spark-ds41f:exp-candidate-91-r6` with
    | 64 directions coded in 4 bits, 3 groups | 4,316 | 10,254 | 5,691 | 36,518 | 0.549 |
    | 128 directions coded in 4 bits, 3 groups | 3,708 | 8,826 | 4,863 | 32,903 | 0.549 |
 
-   Built: 4 groups. The directions are fitted offline on the captured inputs (`count2.py OUT.pt --fit`) and shipped as 1.3 MB of
+   Written, not compiled or timed yet: 4 groups. The directions are fitted offline on the captured inputs (`count2.py OUT.pt --fit`) and shipped as 1.3 MB of
    8-bit values. They decide speed only: the bound holds for any orthonormal set.
