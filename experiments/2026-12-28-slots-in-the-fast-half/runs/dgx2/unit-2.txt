@@ -1,0 +1,51 @@
+..........F.                                                             [100%]
+=================================== FAILURES ===================================
+________ test_a_pool_has_its_tiles_apart_and_keeps_that_after_a_prompt _________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe936175cb570>
+
+    @needs_gpu
+    def test_a_pool_has_its_tiles_apart_and_keeps_that_after_a_prompt(monkeypatch):
+        """The real thing on 45 GiB of this node's memory, with enough slots to tell the halves."""
+        keep = max(cache.RESERVE_KEEP_AVAILABLE, cache._mem_available_bytes() - (45 << 30))
+        monkeypatch.setattr(cache, "RESERVE_KEEP_AVAILABLE", keep)
+        pool = _pool(total=1200, tail=100)
+        pool.reserve_memory()
+        reserved = sum(size for pieces in pool._reserved for _, size in pieces)
+        assert reserved >= sum(n for n, _ in pool._array_slot_bytes()) * 1100
+        assert pool.estimated_allocation_bytes() < 1 << 30
+        pool._ensure_allocated()
+        if not pool._sorted:
+            pytest.skip("this node's memory shows no two halves")
+        sides = [side for _, side in pool._array_slot_bytes()]
+        first = 8 * np.arange(128, dtype=np.int64) << 20
+        known = tuple(pool._mapped_arrays[sides.index(k)].address + first for k in (0, 1))
+    
+        def right(where) -> list[float]:
+            out = []
+            for array, side in zip(pool._mapped_arrays, sides, strict=True):
+                at = array.address + np.arange(*where(array), 4 << 20, dtype=np.int64)
+                if at.size >= 64:
+                    score = halves.compare(at, known, sweeps=6, device=pool.device)
+                    out.append(float(((score > 0) == (side == 0)).mean()))
+            return out
+    
+        assert min(right(lambda a: (0, a.body))) > 0.97
+        for _ in range(2):  # as after a long prompt
+            pool._map_tails()
+>           assert min(right(lambda a: (a.body, a.size))) > 0.9
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError
+
+tests/test_memory_halves.py:230: AssertionError
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_memory_halves.py::test_a_pool_has_its_tiles_apart_and_keeps_that_after_a_prompt
+1 failed, 11 passed, 14 warnings in 6.27s
+guard: lowest 70.0 GiB available
+exit 1

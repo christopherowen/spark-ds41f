@@ -141,6 +141,31 @@ def test_sides_lie_apart_and_the_rest_is_freed(monkeypatch):
 
 
 @needs_gpu
+def test_it_goes_on_until_it_has_enough_of_each_half(monkeypatch):
+    """The first pieces all lie in one half."""
+    made = []
+
+    def create(cuda, nbytes, device_id):
+        made.append(nbytes)
+        return _create_memory(cuda, nbytes, device_id)
+
+    looks = []
+
+    def compare(at, known, *, sweeps, device):
+        looks.append(at.size)
+        return np.full(at.size, 0.04 if len(looks) < 3 else -0.04)
+
+    monkeypatch.setattr(cache, "_create_memory", create)
+    monkeypatch.setattr(halves, "compare", compare)
+    torch.cuda.init()
+    memory = _SortedMemory([(2 * LARGE, 0), (LARGE, 1)], 0, most=0, keep=0, known=((), ()))
+    more = _SortedMemory.MORE // LARGE
+    assert made == [LARGE] * (3 + 2 * more) and looks == [8 * 3, 8 * more, 8 * more]
+    assert list(memory._score[LARGE]) == [0.04] * (3 + more) + [-0.04] * more
+    memory.release()
+
+
+@needs_gpu
 def test_it_stops_before_the_node_runs_out(monkeypatch):
     left, made = [6 * LARGE], []
 
@@ -200,9 +225,10 @@ def test_a_small_pool_takes_its_memory_as_it_comes():
 
 @needs_gpu
 def test_a_pool_has_its_tiles_apart_and_keeps_that_after_a_prompt(monkeypatch):
-    """The real thing on 45 GiB of this node's memory, with enough slots to tell the halves."""
-    keep = max(cache.RESERVE_KEEP_AVAILABLE, cache._mem_available_bytes() - (45 << 30))
-    monkeypatch.setattr(cache, "RESERVE_KEEP_AVAILABLE", keep)
+    """The real thing on a part of this node's memory, with enough slots to tell the halves."""
+    available = cache._mem_available_bytes()
+    monkeypatch.setattr(cache, "RESERVE_KEEP_AVAILABLE", max(12 << 30, available - (80 << 30)))
+    monkeypatch.setattr(cache, "MEMORY_BACK_MIN_AVAILABLE", max(12 << 30, available - (90 << 30)))
     pool = _pool(total=1200, tail=100)
     pool.reserve_memory()
     reserved = sum(size for pieces in pool._reserved for _, size in pieces)

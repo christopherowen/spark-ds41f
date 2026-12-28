@@ -590,11 +590,15 @@ class _SortedMemory:
     it needs, up to ``most`` bytes and while the node has ``keep`` bytes available, finds
     out where each piece lies, and frees the rest. ``MemoryError`` if the node has too little.
     Pieces that mix both halves are used last. Side 0 gets the half with more memory, or that
-    of ``known[0]``: addresses of pieces of either half, if they are known already.
+    of ``known[0]``: addresses of pieces of either half, if they are known already. Then it
+    goes on past ``most`` until it has enough of each.
     """
 
     LARGE = 64 << 20  # smaller handles cost more of the node's memory
     SMALL = MAP_GRANULE  # for what is left of a size
+    MORE = 256 << 20
+    # Twice this is the difference in time between a piece of one half and one of the other.
+    CLEAR = 0.02
 
     def __init__(
         self,
@@ -605,80 +609,110 @@ class _SortedMemory:
         keep: int,
         known: tuple | None = None,
     ) -> None:
-        from . import halves
-
         self._cuda = ctypes.CDLL("libcuda.so.1")
+        self._device = torch.device("cuda", device_id)
+        self._keep = keep
         self.known = known
         start = time.perf_counter()
-        sizes = [_align_up(nbytes, MAP_GRANULE) for nbytes, _ in needs]
-        need = sum(sizes)
-        large = sum(n // self.LARGE for n in sizes)
-        small = sum(n % self.LARGE // self.SMALL for n in sizes)
-        spare = max(0, most - need) // self.LARGE
+        wanted = {self.LARGE: [0, 0], self.SMALL: [0, 0]}
+        for nbytes, side in needs:
+            nbytes = _align_up(nbytes, MAP_GRANULE)
+            wanted[self.LARGE][side] += nbytes // self.LARGE
+            wanted[self.SMALL][side] += nbytes % self.LARGE // self.SMALL
+        self._need = sum(size * sum(counts) for size, counts in wanted.items())
         self._free: dict[int, list[ctypes.c_uint64]] = {self.LARGE: [], self.SMALL: []}
+        self._score = {size: np.zeros(0) for size in self._free}
         try:
-            for size, count, extra in ((self.LARGE, large, spare), (self.SMALL, small, small)):
-                for i in range(count + extra):
-                    # The node goes down if the GPU takes all of its memory: look before each step.
-                    if i * size % self.LARGE == 0:
-                        available = _mem_available_bytes() - self.LARGE
-                        if i >= count and available < keep:
-                            break
-                        if available < keep - KEEP_TOLERANCE:
-                            raise MemoryError(
-                                f"{need / 2**30:.1f} GiB for expert slots would leave the node "
-                                f"less than {(keep - KEEP_TOLERANCE) / 2**30:.1f} GiB"
-                            )
-                    self._free[size].append(_create_memory(self._cuda, size, device_id))
-            made = time.perf_counter()
-            pieces = [(handle, size) for size, free in self._free.items() for handle in free]
-            total = sum(size for _, size in pieces)
-            scratch = _MappedDeviceArray(total, total, device_id, pieces)
-            try:
-                # Look at eight places of a large piece, and three times at a small one.
-                base, of, at = scratch.address, [], []
-                for i, (_, size) in enumerate(pieces):
-                    looks = 8 if size == self.LARGE else 3
-                    of += [i] * looks
-                    at += [
-                        base + (k * (size // looks) if size == self.LARGE else 0)
-                        for k in range(looks)
-                    ]
-                    base += size
-                places, device = np.asarray(at, dtype=np.int64), torch.device("cuda", device_id)
-                if self.known is None:
-                    self.known = halves.two_kinds(places, device=device)
-                score = None
-                if self.known is not None:
-                    each = halves.compare(places, self.known, sweeps=2, device=device)
-                    score = np.bincount(of, each) / np.bincount(of)
-                torch.cuda.synchronize(device)
-            finally:
-                scratch.let_go()
+            large, small = sum(wanted[self.LARGE]), sum(wanted[self.SMALL])
+            self._create(self.LARGE, large, max(0, most - self._need) // self.LARGE)
+            self._create(self.SMALL, small, small)
+            told = self._tell()
+            for size, counts in wanted.items() if told and known is not None else ():
+                while self._lacks(size, counts) and self._create(size, 0, self.MORE // size):
+                    self._tell()
         except BaseException:
             self.release()
             raise
-        if score is None:
+        if not told:
             logger.info("The memory for the expert slots shows no two halves and stays as it came")
             return
-        gib = np.array([size for _, size in pieces]) / 2**30
-        if known is None and gib[score > 0].sum() < gib[score < 0].sum():
-            score = -score
-        n = len(self._free[self.LARGE])
-        for size, own in ((self.LARGE, score[:n]), (self.SMALL, score[n:])):
+        if known is None and sum(size * np.sign(own).sum() for size, own in self._score.items()) < 0:
+            self._score = {size: -own for size, own in self._score.items()}
+        gib = np.zeros(3)
+        for size, own in self._score.items():
             self._free[size] = [self._free[size][i] for i in np.argsort(-own, kind="stable")]
-        clear = np.abs(score) > 0.5 * np.median(np.abs(score))
+            one, other = np.count_nonzero(own > self.CLEAR), np.count_nonzero(own < -self.CLEAR)
+            gib += np.array([one, other, own.size - one - other]) * size / 2**30
         logger.info(
-            "Sorted %.1f GiB for %.1f GiB of expert slots by the half of the DRAM: %.1f GiB in "
-            "one, %.1f in the other, %.1f in both; %.2f s to allocate, %.2f s to sort",
+            "Sorted %.1f GiB for %.1f GiB of expert slots by the half of the DRAM in %.2f s: "
+            "%.2f GiB in one for %.2f, %.2f in the other for %.2f, %.2f in both",
             gib.sum(),
-            need / 2**30,
-            gib[clear & (score > 0)].sum(),
-            gib[clear & (score < 0)].sum(),
-            gib[~clear].sum(),
-            made - start,
-            time.perf_counter() - made,
+            self._need / 2**30,
+            time.perf_counter() - start,
+            gib[0],
+            sum(size * counts[0] for size, counts in wanted.items()) / 2**30,
+            gib[1],
+            sum(size * counts[1] for size, counts in wanted.items()) / 2**30,
+            gib[2],
         )
+
+    def _create(self, size: int, count: int, extra: int) -> int:
+        """Take ``count`` pieces, and up to ``extra`` while the node has memory to spare."""
+        for i in range(count + extra):
+            # The node goes down if the GPU takes all of its memory: look before each step.
+            if i * size % self.LARGE == 0:
+                available = _mem_available_bytes() - self.LARGE
+                if i >= count and available < self._keep:
+                    return i
+                if available < self._keep - KEEP_TOLERANCE:
+                    raise MemoryError(
+                        f"{self._need / 2**30:.1f} GiB for expert slots would leave the node "
+                        f"less than {(self._keep - KEEP_TOLERANCE) / 2**30:.1f} GiB"
+                    )
+            self._free[size].append(_create_memory(self._cuda, size, self._device.index))
+        return count + extra
+
+    def _lacks(self, size: int, counts: list[int]) -> bool:
+        score = self._score[size]
+        return bool(
+            np.count_nonzero(score > self.CLEAR) < counts[0]
+            or np.count_nonzero(score < -self.CLEAR) < counts[1]
+        )
+
+    def _tell(self) -> bool:
+        """Find out where the new pieces lie: ``_score``, above zero for one half."""
+        from . import halves
+
+        pieces = [
+            (handle, size)
+            for size, free in self._free.items()
+            for handle in free[self._score[size].size :]
+        ]
+        total = sum(size for _, size in pieces)
+        scratch = _MappedDeviceArray(total, total, self._device.index, pieces)
+        try:
+            # Look at eight places of a large piece, and three times at a small one.
+            base, of, at = scratch.address, [], []
+            for i, (_, size) in enumerate(pieces):
+                looks = 8 if size == self.LARGE else 3
+                step = size // looks if size == self.LARGE else 0
+                of += [i] * looks
+                at += [base + k * step for k in range(looks)]
+                base += size
+            places = np.asarray(at, dtype=np.int64)
+            if self.known is None:
+                self.known = halves.two_kinds(places, device=self._device)
+            if self.known is None:
+                return False
+            each = halves.compare(places, self.known, sweeps=2, device=self._device)
+            score = np.bincount(of, each) / np.bincount(of)
+        finally:
+            torch.cuda.synchronize(self._device)
+            scratch.let_go()
+        sizes = np.array([size for _, size in pieces])
+        for size in self._score:
+            self._score[size] = np.concatenate([self._score[size], score[sizes == size]])
+        return True
 
     def take(self, nbytes: int, side: int) -> list[tuple[ctypes.c_uint64, int]]:
         nbytes = _align_up(nbytes, MAP_GRANULE)
@@ -2663,7 +2697,7 @@ MEMORY_BACK_STEPS = 4
 MEMORY_BACK_MIN_AVAILABLE = 3 << 30
 # What the memory for the slots may cost beyond its own size (page tables and bookkeeping).
 KEEP_TOLERANCE = 512 << 20
-# Memory that is taken beyond the last slots' need, to choose from, and given back at once.
+# What is taken at first beyond the last slots' need, to choose from, and given back at once.
 TAIL_SPARE = 1 << 30
 # Slots with less memory than this are not worth sorting it.
 SORT_MIN_BYTES = 8 << 30

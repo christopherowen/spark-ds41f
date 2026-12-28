@@ -12,7 +12,7 @@ docker run --rm --name fast-half-unit --gpus all --network none --ipc host --cap
     --memory 40g --memory-swap 40g -v "$PWD/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" \
     -v "$PWD/packages/spark_ds41/tests:/t/tests:ro" -v "$PWD/cache/fast-half-jit:/cache" -w /t -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 \
     -e TILELANG_CACHE_DIR=/cache/tilelang -e CUDA_CACHE_PATH=/cache/nv-compute -e OMP_NUM_THREADS=8 -v "$PWD/experiments/2026-12-28-slots-in-the-fast-half:/e:ro" \
-    --entrypoint python3 "${IMAGE:-spark-ds41f:exp-candidate-91-r12}" /e/guard.py 55 6 -- python3 -m pytest -p no:cacheprovider -q --maxfail=20 "$@" > "$out" 2>&1
+    --entrypoint python3 "${IMAGE:-spark-ds41f:exp-candidate-91-r12}" /e/guard.py 100 8 -- python3 -m pytest -p no:cacheprovider -q --maxfail=20 "$@" > "$out" 2>&1
 code=$?
 echo "exit $code" | tee -a "$out"; grep -v "TileLang:tile" "$out" | tail -"${LINES_SHOWN:-40}"
 exit $code
