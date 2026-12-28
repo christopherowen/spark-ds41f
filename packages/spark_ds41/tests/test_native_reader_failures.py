@@ -400,3 +400,73 @@ def test_failed_engram_prefetch_is_a_miss_and_a_failed_step_is_an_error(monkeypa
     assert control[native.CTRL_ROWS_SEQ] == 1
     with pytest.raises(RuntimeError, match="short Engram row read"):
         native.prefetch(reader, others, 5.0)
+
+
+class _LargePool(_Pool):
+    """Tiles of more than three pieces of 1 MiB."""
+
+    tiles = (3 << 20) + 8192
+
+
+def test_an_expert_is_read_before_its_slot_is_chosen(monkeypatch, disk):
+    """The first pieces are on their way, or there, when the slot is named, while copies of the
+    turns before still run into the same slots."""
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+    pool = _LargePool(reader, disk, 10, 6, 40, 12, stream=KERNEL_STREAM)
+    capsule, stream = pool.capsule, pool.stream
+    started = 0
+    for turn in range(60):
+        wanted, slots = pool.rng.permutation(10)[:4], pool.rng.permutation(6)[:4]
+        count = 1 + turn % 3
+        if turn % 5 == 4:  # a guess of the layer before is on its way as well
+            pool.read(wanted[3:], slots[3:], background=True)
+        early = int(pool.rng.choice(wanted[:count]))
+        started += reader.start_expert_read(capsule, pool.layer, early, 1 + turn % 4)
+        if turn % 2:
+            time.sleep(0.02)
+            reader.drain_ready_cqes(capsule, stream)
+        pool.read(wanted[:count], slots[:count], first=turn % 3)
+        reader.wait_role(capsule, reader.ROLE_W13, stream)
+        pool.check(wanted[:count], slots[:count], ["w13"])
+        reader.wait_role(capsule, reader.ROLE_W2, stream)
+        pool.check(wanted[:count], slots[:count])
+        if turn % 5 == 4:
+            reader.wait_slot_ready(capsule, int(slots[3]), stream)
+            pool.check(wanted[3:], slots[3:])
+    assert started > 50
+    assert reader.stats(capsule)["inflight_bytes"] == 0
+
+    # An expert that is started must be read by the next call; closing waits for it.
+    assert reader.start_expert_read(capsule, pool.layer, 1, 2)
+    with pytest.raises(ValueError, match="started already"):
+        reader.start_expert_read(capsule, pool.layer, 2, 2)
+    with pytest.raises(RuntimeError, match="got no slot"):
+        pool.read([3], [0])
+    reader.close_reader(capsule)
+
+
+def test_a_first_read_that_fails_is_an_error_of_the_wait(monkeypatch, disk):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+    pool = _LargePool(reader, disk, 4, 4, 40, 12, stream=KERNEL_STREAM)
+    os.truncate(disk / "layer.pack", 4096 + 3 * pool.pack.shape[1] + (1 << 20) + 4096)
+    assert reader.start_expert_read(pool.capsule, pool.layer, 3, 2)
+    with pytest.raises(RuntimeError, match="short"):
+        pool.read([3], [0], first=1)
+        reader.wait_role(pool.capsule, reader.ROLE_W13, pool.stream)
+    reader.close_reader(pool.capsule)
+
+
+def test_no_early_read_when_the_drive_writes_to_the_slots(monkeypatch, disk):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, "")
+    pool = _LargePool(reader, disk, 4, 4, 0, 12, stream=0)
+    assert not reader.start_expert_read(pool.capsule, pool.layer, 3, 2)
+    pool.read([3], [0])
+    reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
+    pool.check([3], [0])
+    reader.close_reader(pool.capsule)

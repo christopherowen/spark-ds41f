@@ -86,6 +86,9 @@ IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used
 # has. Starting a read takes the CPU 0.2 ms an expert, and the drive needs 0.6 ms for this
 # much: the wait for the rest, after the launch, starts them in time.
 READS_BEFORE_LAUNCH_BYTES = 8 * 1024 * 1024
+# Pieces of 1 MiB of a missing expert it asks for before it even chooses a slot. That and the
+# rest of the preparation take the CPU 0.1 ms, a piece takes the drive 0.09 ms.
+FIRST_READ_PIECES = 2
 DEFAULT_PIN_ALIGN = 65536
 MAP_GRANULE = 2 << 20  # a huge page
 # Tile staging of the reader, in pieces of 1 MiB (PIECE_BYTES in _reader.c). The reader's
@@ -6529,6 +6532,18 @@ class PooledLayerSlotView:
             if p._mod is not None and hasattr(p._mod, "set_prefill_demand_depth"):
                 p._mod.set_prefill_demand_depth(int(p._prefill_demand_depth))
 
+    def _start_first_read(self, misses: bytes) -> None:
+        """Ask the drive for the first pieces of one of the experts ``misses`` (int32). They
+        land in staging, so the read can start before the expert's slot is chosen, and from
+        here on the drive sets the layer's pace. A guess that is on its way is not read again."""
+        p = self.pool
+        for expert in np.frombuffer(misses, dtype=np.int32).tolist():
+            if (self.view_id, expert) not in p.bg_inflight_map:
+                p._mod.start_expert_read(
+                    p._reader, self._ensure_file_registered(), expert, FIRST_READ_PIECES
+                )
+                return
+
     def _run_resident_first_decode_fast(
         self,
         plan,
@@ -6624,6 +6639,8 @@ class PooledLayerSlotView:
             int(topk),
             int(p.total_slots),
         )
+        if split_res[1]:
+            self._start_first_read(split_res[4])
         if len(split_res) >= 8:
             (
                 n_hits,
