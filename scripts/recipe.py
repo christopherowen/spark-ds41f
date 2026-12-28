@@ -1039,6 +1039,7 @@ EXPERT_OFFLOAD_KEYS = frozenset({
     "prefill_scratch_in_slots",
     "prefill_memory_slots",
     "drive_slots",
+    "long_chunk_memory_slots",
     "offload_dspark",
     "dspark_slots",
     "slot_memory",
@@ -1327,6 +1328,7 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
         "lookahead_cap",
         "prefill_memory_slots",
         "drive_slots",
+        "long_chunk_memory_slots",
         "prefill_protect_rows",
         "dspark_slots",
     ):
@@ -1374,6 +1376,8 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
     for key in ("prefill_memory_slots", "drive_slots"):
         if out.get(key) and out.get("slot_memory") != "device":
             raise SystemExit(f"expert_offload.{key} needs slot_memory 'device'")
+    if out.get("long_chunk_memory_slots", 0) and not out.get("prefill_memory_slots"):
+        raise SystemExit("expert_offload.long_chunk_memory_slots needs prefill_memory_slots")
     if "hotlist" in offload:
         val = offload["hotlist"]
         if val is not None:

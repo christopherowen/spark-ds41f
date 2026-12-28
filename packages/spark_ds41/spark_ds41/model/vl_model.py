@@ -473,6 +473,9 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
     def has_paused_prefill(self) -> bool:
         return self.language_model.has_paused_prefill()
 
+    def paused_prefill_rows(self) -> int:
+        return self.language_model.paused_prefill_rows()
+
     @staticmethod
     def get_model_state_cls():
         from .model_state import DeepseekV41ModelState

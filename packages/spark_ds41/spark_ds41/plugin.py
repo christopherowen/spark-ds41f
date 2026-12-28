@@ -35,6 +35,10 @@ def register() -> None:
             "spark_ds41.model.dspark:DSparkDeepseekV4ForCausalLM",
         )
 
+    from spark_ds41.scheduler.long_chunks import install_in_flight_limit
+
+    install_in_flight_limit()
+
     from vllm.distributed.kv_transfer.kv_connector.factory import KVConnectorFactory
     from vllm.v1.kv_offload.factory import OffloadingSpecFactory
 

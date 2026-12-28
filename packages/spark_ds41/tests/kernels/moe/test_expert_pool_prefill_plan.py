@@ -130,15 +130,17 @@ def test_memory_goes_and_comes_back():
     pool.memory_slots, pool.mapped_slots, pool._allocated = 4, slots - 4, True
     answer = [False, True]
 
-    def back() -> bool:
+    def back(mapped: int) -> bool:
+        assert mapped == slots
         calls.append("back")
         ok = answer.pop(0)
         pool.mapped_slots = slots if ok else slots - 4
         return ok
 
-    def release() -> None:
+    def release(mapped: int, rows: int) -> None:
+        assert (mapped, rows) == (slots - 4, 4096)
         calls.append("release")
-        pool.mapped_slots = slots - 4
+        pool.mapped_slots = mapped
 
     pool._take_memory_back, pool._release_memory = back, release
     pool.prepare_memory(16384, prompt_under_way=True)
@@ -156,6 +158,80 @@ def test_memory_goes_and_comes_back():
     assert calls == ["back", "back"]
     pool.prepare_memory(4096, prompt_under_way=False)
     assert calls == ["back", "back", "release"]
+
+
+def test_a_long_chunk_takes_more_memory_than_a_usual_one():
+    """And while one is paused, a usual chunk beside it leaves its memory alone."""
+    pool = GlobalExpertSlotPool(
+        SimpleNamespace(num_experts=EXPERTS), total_slots=32, device="cpu", allocate_on_init=False,
+        defer_allocation=True, slot_memory="device", prefill_memory_slots=4,
+        long_chunk_memory_slots=10, usual_chunk_rows=32816,
+    )
+    assert pool.mapped_slots == 22  # the start has the memory of the longest step
+    pool._allocated = True
+    moves = []
+
+    def move(mapped: int, rows: int = 0) -> bool:
+        moves.append((mapped, rows))
+        pool.mapped_slots = mapped
+        return True
+
+    pool._take_memory_back = pool._release_memory = move
+    pool.prepare_memory(32816, prompt_under_way=True)
+    pool.prepare_memory(20000, prompt_under_way=True)
+    assert moves == [(28, 32816)]
+    pool.prepare_memory(61440, prompt_under_way=True)
+    pool.prepare_memory(40000, prompt_under_way=True)
+    assert moves[1:] == [(22, 61440)]
+    pool.prepare_memory(2, prompt_under_way=True, paused_rows=40000)
+    pool.prepare_memory(9000, prompt_under_way=True, paused_rows=40000)
+    assert len(moves) == 2
+    pool.prepare_memory(9000, prompt_under_way=True)
+    assert moves[2:] == [(28, 9000)]
+    for _ in range(4):
+        pool.prepare_memory(1, prompt_under_way=False)
+    assert moves[3:] == [(32, 0)]
+
+
+def test_the_last_layers_of_a_long_chunk_have_more_slots(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: None)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    pool = GlobalExpertSlotPool(
+        SimpleNamespace(num_experts=EXPERTS), total_slots=32, device="cpu", allocate_on_init=False,
+        defer_allocation=True, slot_memory="device", prefill_memory_slots=4,
+        long_chunk_memory_slots=10, usual_chunk_rows=32816,
+    )
+    ends = []
+    pool._mapped_arrays = [SimpleNamespace(nbytes=3200, map_to=ends.append)]
+    pool.slot_ready_np = np.ones(32, dtype=np.uint8)
+    pool.slot_ready_np[22:] = 0
+    pool._free_slots = []
+    pool.end_long_chunk(32816)  # a usual chunk leaves its memory alone
+    assert pool.mapped_slots == 22 and ends == []
+    pool.end_long_chunk(40000)
+    assert pool.mapped_slots == 28 and ends == [2800]
+    assert sorted(pool._free_slots) == list(range(22, 28))
+    assert pool.slot_ready_np[:28].all() and not pool.slot_ready_np[28:].any()
+    pool.end_long_chunk(40000)
+    assert pool.mapped_slots == 28 and ends == [2800]
+    # The next chunk is a usual one: the buffers give up the rows it does not need.
+    kept = []
+    monkeypatch.setattr("spark_ds41.prompt_memory.unmap_tails", kept.append)
+    pool._allocated = True
+    pool.prepare_memory(20000, prompt_under_way=True)
+    pool.prepare_memory(20000, prompt_under_way=True)
+    assert kept == [20000]
+
+
+@pytest.mark.parametrize("slots", [{"long_chunk_memory_slots": 0}, {"long_chunk_memory_slots": 3},
+                                   {"long_chunk_memory_slots": 17}])
+def test_long_chunks_need_their_share_of_the_slots(slots: dict):
+    with pytest.raises(ValueError, match="long_chunk_memory_slots"):
+        GlobalExpertSlotPool(
+            SimpleNamespace(num_experts=EXPERTS), total_slots=32, allocate_on_init=False,
+            defer_allocation=True, slot_memory="device", prefill_memory_slots=4,
+            usual_chunk_rows=32816, **slots,
+        )
 
 
 @pytest.mark.parametrize(
