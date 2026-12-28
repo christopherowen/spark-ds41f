@@ -211,7 +211,6 @@ def test_short_single_pass_prefill_init_score_and_pump_dspark_window():
     pool._reader = None
     pool._mod = None
     pool._copy_stream = None
-    pool._pending_rb_spans = None
     pool._free_slots = list(range(S - 1, -1, -1))
     pool.slot_owner_layer = np.full(S, -1, dtype=np.int32)
     pool.slot_owner_expert = np.full(S, -1, dtype=np.int32)
@@ -465,7 +464,6 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
     pool.fast_host_route = native is not None
     pool._reader = None
     pool._mod = native
-    pool._pending_rb_spans = None
     pool._free_slots = []
     pool.slot_ready_np = np.ones(S, dtype=np.uint8)
     pool.slot_owner_layer = np.zeros(S, dtype=np.int32)
@@ -680,3 +678,36 @@ def test_a_request_that_takes_a_seat_starts_without_rows_before_it():
     past = pool.views[0].pair_past
     assert past[0, -1].tolist() == [1, 2] and (past[1] == -1).all()
     assert past[2, -1].tolist() == [1, 2]
+
+
+def test_a_step_counts_the_rows_that_run_not_the_drafts_its_budget_left_out(monkeypatch):
+    """Four requests with five drafts each, of which the budget admits three in all: the
+    batch still says six rows each, the layers run seven rows and padding."""
+    from spark_ds41.model.model_state import DeepseekV41ModelState
+
+    pool = _pair_pool()
+    pool.pause_first_fill = lambda: None
+    pool.memory_slots = 0
+    monkeypatch.setattr(GlobalExpertSlotPool, "_active_pool", pool)
+    state = object.__new__(DeepseekV41ModelState)
+    state.__dict__["_live_requests"] = set("abcd")
+    state._prepare_slot_memory(
+        SimpleNamespace(
+            num_reqs=4,
+            req_ids=list("abcd"),
+            num_scheduled_tokens=np.full(4, 6),
+            query_start_loc_np=np.array([0, 2, 4, 6, 7, 7, 7]),
+            num_computed_prefill_tokens_np=np.full(4, 100),
+            prefill_len_np=np.full(4, 100),
+        )
+    )
+    assert pool.pair_ends.tolist() == [2, 4, 6, 7]
+    ids = _routes(np.random.default_rng(5), 8)
+    ids[7] = -1
+    pool.pair_gain[0] = 7.0
+    pool.update_pair_gain(0, ids)
+    assert (pool.pair_gain[0] != 7.0).all()
+    assert pool.views[0].pair_steps == 7
+    # A layer that runs fewer rows than the requests have weighs nothing.
+    pool.update_pair_gain(0, ids[:5])
+    assert (pool.pair_gain[0] == 1.0).all() and pool.views[0].pair_steps == 7
