@@ -631,6 +631,10 @@ def test_bind_weight_arena_preserves_tied_moe_and_load_view_parameters(tmp_path)
                 torch.empty((8, 8), dtype=torch.uint8), requires_grad=False
             )
             self.table.load_view = self.table.data
+            self.vocabulary = torch.nn.Parameter(
+                torch.empty((16, 128), dtype=torch.bfloat16), requires_grad=False
+            )
+            self.vocabulary._direct_own_storage = True
             self.experts = _FakeMoE()
 
     with torch.device("cuda"):
@@ -669,6 +673,9 @@ def test_bind_weight_arena_preserves_tied_moe_and_load_view_parameters(tmp_path)
     assert model.table.data.untyped_storage().data_ptr() == table_storage_ptr
     assert model.experts.w13_weight.data.untyped_storage().data_ptr() != arena_ptr
     assert model.experts.w2_weight.data.untyped_storage().data_ptr() != arena_ptr
+    vocabulary = model.vocabulary.data
+    assert vocabulary.untyped_storage().data_ptr() != arena_ptr
+    assert vocabulary.untyped_storage().nbytes() == vocabulary.nbytes
     replace_parameter(
         model.experts,
         "w13_weight",
