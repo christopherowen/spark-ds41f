@@ -2138,12 +2138,13 @@ def _online_price(lost, *, requests=1, noise=0.0, steps=400):
 @pytest.mark.parametrize("requests", [1, 4])
 @pytest.mark.parametrize("lost", [0.0, 0.4, 1.0])
 def test_online_price_is_the_row_and_the_reads_that_are_lost(requests, lost):
-    expected = min(0.50, (0.008 + lost * 0.0012 * 18) / 0.050)
+    lost_reads = adaptive_module._ONLINE_COST_WRONG_DRAFT_LOSS * lost * 18
+    expected = min(0.50, (0.008 + lost_reads * 0.0012) / 0.050)
     assert _online_price(lost, requests=requests) == pytest.approx(expected, rel=0.12)
 
 
 def test_online_price_starts_at_the_prior_and_stands_noise():
     assert adaptive_module.OnlineStepCostModel(0.38).row_cost(1) == 0.38
-    assert _online_price(0.4, noise=0.05) == pytest.approx(0.33, rel=0.35)
+    assert _online_price(0.4, noise=0.05) == pytest.approx(0.29, rel=0.35)
     # A few steps already give a price, held by the typical costs.
     assert 0.05 < _online_price(0.4, steps=4) < 0.50
