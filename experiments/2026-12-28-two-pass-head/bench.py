@@ -66,11 +66,13 @@ def left(layer):
     return (count, int(layer._tilelang_vocab_halves_scratch[1].item())) if layer.tilelang_head_halves else (count, count)
 
 
-flush = torch.empty(64 << 20, dtype=torch.uint8, device=D)
+flush = []
 
 
 def timed(run):
-    flush.zero_()
+    if not flush:
+        flush.append(torch.empty(64 << 20, dtype=torch.uint8, device=D))
+    flush[0].zero_()
     begin, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
     begin.record(); run(); end.record()
     torch.cuda.synchronize()
@@ -95,6 +97,7 @@ class Clock:
 
 def main():
     torch.set_grad_enabled(False)
+    torch.cuda.set_per_process_memory_fraction(0.5)
     lo, hi = map(int, opt.rows.split("-"))
     steps = [s for p in sorted(Path("/head-inputs").glob("steps-*.pt")) for s in torch.load(p, weights_only=True)]
     steps = [s for s in steps if lo <= len(s["x"]) <= hi]
@@ -157,4 +160,5 @@ def main():
     return differ != 0
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

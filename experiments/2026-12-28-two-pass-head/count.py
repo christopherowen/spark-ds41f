@@ -53,6 +53,7 @@ def coarse(w, bits=4):
 
 def main():
     torch.set_grad_enabled(False)
+    torch.cuda.set_per_process_memory_fraction(0.5)
     steps = [s for p in sorted(Path("/head-inputs").glob("steps-*.pt")) for s in torch.load(p, weights_only=True)]
     head = load_head()
     w = head.float()
@@ -171,4 +172,5 @@ def main():
         json.dump(out, open(sys.argv[1], "w"), indent=1)
 
 
-main()
+if __name__ == "__main__":
+    main()
