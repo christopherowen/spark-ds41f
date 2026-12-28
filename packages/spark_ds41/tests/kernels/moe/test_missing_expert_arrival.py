@@ -37,6 +37,11 @@ def _parts(role):
     return [part for part in role if part is not None and part.numel() > 0]
 
 
+def _of_the_next(part):
+    """The same weights, each expert's in the slot of another."""
+    return part.view(torch.uint8).roll(1, 0).view(part.dtype)
+
+
 def _routes(generator):
     """Rows of four different experts out of twelve that have a slot; the last two rows are dead."""
     ids = torch.stack([torch.randperm(SLOTS, generator=generator)[:TOPK] for _ in range(ROWS)])
@@ -57,7 +62,7 @@ def test_kernels_read_each_half_only_after_its_wait(layer, late):
 
     def fill(role, wrong):
         for part, right in zip(_parts(weights[role]), held[role]):
-            part.copy_(right.roll(1, 0) if wrong else right)
+            part.copy_(_of_the_next(right) if wrong else right)
 
     def outputs(ids, slots, **waits):
         _, layout, y = plan.run_routed(x, ids, topk_weights, weights, expert_to_slot=slots, **waits)
@@ -135,7 +140,7 @@ def test_kernels_launched_early_read_nothing_before_it_is_there(layer):
         outputs(*before)  # leaves its own tile list and rows in the workspace
         for role in range(2):
             for part in _parts(weights[role]):
-                part.copy_(part.roll(1, 0))
+                part.copy_(_of_the_next(part))
         torch.cuda.synchronize()
         gates = _Gates(3)
         rescue = threading.Timer(15.0, lambda: gates.words.fill_(1))

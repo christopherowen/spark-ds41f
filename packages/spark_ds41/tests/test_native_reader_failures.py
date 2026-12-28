@@ -73,8 +73,10 @@ LATE_COPIES = """
 static struct { void *dst; const void *src; size_t n; } late_copy[65536];
 static unsigned late_issued, late_done;
 typedef struct { unsigned upto, queries; } late_event_t;
-static void late_run(unsigned upto) {
-    for (; late_done < upto; late_done++)
+static unsigned late_values[65536];
+static void late_run(unsigned upto) { /* and the values to be written right after */
+    for (; late_done < upto || (late_done < late_issued &&
+           late_copy[late_done % 65536u].src == &late_values[late_done % 65536u]); late_done++)
         memcpy(late_copy[late_done % 65536u].dst, late_copy[late_done % 65536u].src,
                late_copy[late_done % 65536u].n);
 }
@@ -106,11 +108,12 @@ static int late_wait(void *stream, void *event, unsigned flags) {
     return stream == (void *)16 ? late_sync(event) : 1;
 }
 static int late_capturing(void *stream, int *status) { (void)stream; *status = 0; return 0; }
-static unsigned late_values[65536];
 static int late_write_value(void *stream, unsigned long long word, unsigned value, unsigned flags) {
     (void)flags;
     late_values[late_issued % 65536u] = value;
-    return late_memcpy((void *)word, &late_values[late_issued % 65536u], 4, 1, stream);
+    if (late_memcpy((void *)word, &late_values[late_issued % 65536u], 4, 1, stream) != 0) return 1;
+    late_run(late_done);
+    return 0;
 }
 static int late_wait_value(void *stream, unsigned long long word, unsigned value, unsigned flags) {
     (void)value;
