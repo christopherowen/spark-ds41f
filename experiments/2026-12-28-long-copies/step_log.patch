@@ -26,6 +26,25 @@ diff -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/packages/spar
          if p.pair_gain is not None:
              p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
          if p.counts_prompt:
+diff -ruN a/packages/spark_ds41/spark_ds41/sampling/copy_drafts.py b/packages/spark_ds41/spark_ds41/sampling/copy_drafts.py
+--- a/packages/spark_ds41/spark_ds41/sampling/copy_drafts.py	2026-12-28 14:06:43
++++ b/packages/spark_ds41/spark_ds41/sampling/copy_drafts.py	2026-12-28 17:43:51
+@@ -37,6 +37,7 @@
+ from vllm.config.speculative import CopyDraftsConfig
+ from vllm.utils.torch_utils import async_tensor_h2d
+ from vllm.v1.utils import CpuGpuBuffer
++from spark_ds41 import step_log
+ from spark_ds41.sampling import tilelang_inputs
+ from spark_ds41.sampling import tilelang_copy
+ from vllm.v1.worker.gpu.states import RequestState
+@@ -336,6 +337,7 @@
+         drafts = self.drafts[:num_reqs]
+         confidences = self.confidences[:num_reqs]
+         planned = self.planned[:num_reqs]
++        step_log.source(idx_mapping, self.req_states.total_len.gpu, self.chosen[:num_reqs])
+         tilelang_copy.copy_apply(
+             idx_mapping,
+             self.req_states.all_token_ids.gpu,
 diff -ruN a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py b/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py
 --- a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-28 14:06:43
 +++ b/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-28 17:35:37
@@ -48,12 +67,13 @@ diff -ruN a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py 
                  num_reqs=num_reqs,
 diff -ruN a/packages/spark_ds41/spark_ds41/step_log.py b/packages/spark_ds41/spark_ds41/step_log.py
 --- a/packages/spark_ds41/spark_ds41/step_log.py	1970-01-01 01:00:00
-+++ b/packages/spark_ds41/spark_ds41/step_log.py	2026-12-28 17:40:15
-@@ -0,0 +1,43 @@
++++ b/packages/spark_ds41/spark_ds41/step_log.py	2026-12-28 17:43:51
+@@ -0,0 +1,50 @@
 +"""Measurement only: the rows, drafts and price of every step, and every main layer's routes.
 +
 +/cache/step-log/mode names the recording. Records are pickles, one after the other, in /cache/step-log/<mode>.pkl:
 +    ("plan", time, requests' slots, scheduled drafts, other rows, draft budget, cutoff, pure decode, fitted price, the fit's sums)
++    ("source", time, requests' slots, their lengths, [where the copy starts, drafts offered, drafts after that])
 +    ("layer", time, view, "decode" or "prompt", routes [rows, 6] or for more than ROWS rows the experts used, how many are missing)
 +"""
 +import pickle
@@ -84,6 +104,12 @@ diff -ruN a/packages/spark_ds41/spark_ds41/step_log.py b/packages/spark_ds41/spa
 +    _write(("plan", time.perf_counter(), np.array(slots), np.array(scheduled), np.array(others), int(budget),
 +            float(manager._step_cutoff), bool(pure), online.row_cost(len(scheduled)), list(online._stats.get(len(scheduled), ()))))
 +    _file.flush()
++
++
++def source(slots, lengths, chosen) -> None:
++    if MODE:
++        slots = slots.long()
++        _write(("source", time.perf_counter(), slots.cpu().numpy(), lengths[slots].cpu().numpy(), chosen.cpu().numpy()))
 +
 +
 +def layer(view, kind, routes) -> None:
