@@ -1,4 +1,4 @@
-"""Buffers whose rows past the first 1,024 have memory only during long prompts."""
+"""Buffers whose rows past the first ``BODY_ROWS`` have memory only during long prompts."""
 
 import pytest
 import torch
@@ -26,7 +26,7 @@ def test_rows_past_the_body_come_and_go():
     assert x.shape == (32816, 5120) and not x.any()
     x.fill_(3)
     tail = prompt_memory.mapped_tail_bytes()
-    assert tail > 300 << 20
+    assert tail > 270 << 20
     before = free()
     prompt_memory.unmap_tails()
     assert free() - before > tail * 0.9 and prompt_memory.mapped_tail_bytes() == 0
@@ -151,6 +151,6 @@ def test_layers_of_a_slot_pool_share_the_ticket_scratch(monkeypatch):
     (band, tickets, _), (band2, tickets2, _) = layer(True), layer(True)
     assert band.shape == (600, 256) and not tickets.view(torch.int32).any()
     assert (band.data_ptr(), tickets.data_ptr()) == (band2.data_ptr(), tickets2.data_ptr())
-    assert prompt_memory.mapped_tail_bytes() > 28 << 20
+    assert prompt_memory.mapped_tail_bytes() > 24 << 20
     (own, _, _), (own2, _, _) = layer(False), layer(False)
     assert own.data_ptr() != own2.data_ptr()

@@ -2411,7 +2411,7 @@ READ_AHEAD_MIN_CHANCE = 0.6
 PLAN_MIN_TOKENS_LEFT = 4096
 # Prompt steps of this many rows or more borrow their scratch from the slots, with
 # ``prefill_scratch_in_slots``.
-BORROW_MIN_ROWS = prompt_memory.BODY_ROWS
+BORROW_MIN_ROWS = 1024
 # ``prefill_memory_slots`` get their memory back after this many small steps without a prompt
 # under way, if this much stays available. After a refusal they ask again that many steps later.
 MEMORY_BACK_STEPS = 4
@@ -3714,7 +3714,7 @@ class GlobalExpertSlotPool:
         """
         if self.memory_slots == 0 or not self._allocated:
             return
-        if rows >= BORROW_MIN_ROWS:
+        if rows >= prompt_memory.BODY_ROWS:
             self._small_steps = 0
             if self.mapped_slots == self.total_slots:
                 self._release_memory()

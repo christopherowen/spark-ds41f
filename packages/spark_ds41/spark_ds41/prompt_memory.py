@@ -19,8 +19,9 @@ import torch
 
 logger = logging.getLogger("vllm." + __name__)
 
-# Steps of fewer rows than this never touch the rest of a buffer.
-BODY_ROWS = 1024
+# Steps of fewer rows than this never touch the rest of a buffer, and the slots keep their
+# memory during them: a prompt of a few thousand tokens then drops no experts.
+BODY_ROWS = 4096
 # Smaller tails are not worth their mapping calls.
 MIN_TAIL_BYTES = 8 << 20
 

@@ -150,9 +150,10 @@ def test_memory_goes_and_comes_back():
     assert calls == ["back"]
     pool.prepare_memory(1, prompt_under_way=False)
     assert calls == ["back", "back"]
-    pool.prepare_memory(200, prompt_under_way=False)
+    for rows in (200, 2000, 4095):  # the buffers always have the rows of these steps
+        pool.prepare_memory(rows, prompt_under_way=False)
     assert calls == ["back", "back"]
-    pool.prepare_memory(2000, prompt_under_way=False)
+    pool.prepare_memory(4096, prompt_under_way=False)
     assert calls == ["back", "back", "release"]
 
 
@@ -248,7 +249,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             reads = -sum(v.misses for v in views)
 
             for left, chunk in reversed(list(enumerate(reversed(chunks[:-1])))):
-                pool.prepare_memory(rows, prompt_under_way=True)
+                pool.prepare_memory(4096, prompt_under_way=True)
                 assert pool.mapped_slots == slots - away
                 pool.plan_prefill("a", planned, 4096 * left + 200, alone=True)
                 assert (pool.prefill_layers == planned) == on
