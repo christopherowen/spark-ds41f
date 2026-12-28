@@ -104,3 +104,25 @@ def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for():
     assert (c == 2).all()
     with pytest.raises(AssertionError):
         manager.get_simultaneous(((400 << 20,), torch.uint8))
+
+
+def test_the_runner_backs_the_workspaces_before_it_captures(monkeypatch):
+    """vLLM's runner has its own capture_model, which hides the mixin's."""
+    from spark_ds41.runner import mixin
+
+    calls = []
+    monkeypatch.setattr(mixin, "current_workspace_manager", lambda: "manager")
+    monkeypatch.setattr(prompt_memory, "back_workspaces", calls.append)
+
+    class Runner(mixin.SparkModelRunnerMixin):
+        def needs_cudagraph_capture(self):
+            return True
+
+        def capture_model(self, *, profile_only=False):
+            calls.append("capture")
+            return 0
+
+    Runner().capture_model(profile_only=True)
+    assert calls == ["capture"]
+    Runner().capture_model()
+    assert calls == ["capture", "manager", "capture"]

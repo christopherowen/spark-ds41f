@@ -107,9 +107,8 @@ def back_workspaces(manager: Any) -> None:
     """Back vLLM's scratch workspaces the same way, once they have their final size and before
     any graph uses them.
 
-    What a small step takes of a workspace does not go by its rows: from 25 rows on, the
-    experts' scratch allows for a padded tile per expert. So each keeps what the captured
-    graphs and the small steps have asked for.
+    What a small step takes of a workspace does not go by its rows. So each keeps what the
+    captured graphs and the small steps have asked for.
     """
     if not enabled() or getattr(manager, "_prompt_memory", None) is not None:
         return
@@ -132,6 +131,11 @@ def back_workspaces(manager: Any) -> None:
         buffer = _ChunkBuffer(array, torch.uint8, None)
         _buffers.append(buffer)
         backed[i] = (out, buffer)
+    logger.info(
+        "[prompt_memory] %d workspaces of %.1f MiB give their memory back between long prompts",
+        len(backed),
+        sum(out.numel() for out, _ in backed.values()) / 2**20,
+    )
     ensure = manager._ensure_workspace_size
 
     def ensure_and_keep(required_bytes: int, workspace_id: int | None = None) -> torch.Tensor:

@@ -143,6 +143,8 @@ class SparkModelRunnerMixin:
 
             @torch.inference_mode()
             def _wrapped_capture_model(self, *, profile_only: bool = False) -> int:
+                if not profile_only:
+                    prompt_memory.back_workspaces(current_workspace_manager())
                 if orig_needs is not None and orig_needs(self):
                     return orig_capture(self, profile_only=profile_only)
                 if not SparkModelRunnerMixin._speculator_needs_cudagraph_capture(self):
@@ -1572,8 +1574,6 @@ class SparkModelRunnerMixin:
 
     @torch.inference_mode()
     def capture_model(self, *, profile_only: bool = False) -> int:
-        if not profile_only:
-            prompt_memory.back_workspaces(current_workspace_manager())
         if super().needs_cudagraph_capture() or not self._speculator_needs_cudagraph_capture():
             return super().capture_model(profile_only=profile_only)
         return self._capture_speculator_only(profile_only=profile_only)
