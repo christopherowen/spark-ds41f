@@ -1,0 +1,7 @@
+#!/usr/bin/env bpftrace
+/* Every 2 MiB range that the GPU driver services through a process's ordinary page tables, by second: (process, range): faults. */
+kprobe:handle_mm_fault /comm == "UVM GPU1 BH"/ {
+  $vma = (struct vm_area_struct *)arg0;
+  @range[$vma->vm_mm->owner->tgid, $vma->vm_start, $vma->vm_end, (uint64)arg1 >> 21 << 21] = count();
+}
+interval:s:1 { $n = nsecs / 1000000; printf("%s\n", strftime("%H:%M:%S", nsecs)); print(@range, 40); clear(@range); }
