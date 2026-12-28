@@ -30,7 +30,7 @@ DIRECTIVE = 'asm volatile(".pragma \\"mma_throughput\\";");'
 ENTRY = re.compile(r"__global__\s+void\s+(?:__launch_bounds__\([^)]*\)\s+)?(\w+)\s*\(")
 state = threading.local()
 lock = threading.RLock()
-builds, cases, calls, configs = {}, {}, {}, {}
+builds, cases, calls, configs, makers = {}, {}, {}, {}, {}
 flush_buffer = None
 
 
@@ -101,12 +101,20 @@ def text_sections(cubin):
     return {name: data for name, data in sections(cubin) if name.startswith(".text")}
 
 
+def function_of(kernel):
+    """The kernel's IR. The engine's start loads kernels with an empty stub and drops the IR later: made again from the recorded call."""
+    if not getattr(kernel._mma_func, "params", None):
+        implementation, args, kwargs = makers[id(kernel)]
+        kernel._mma_func = implementation.get_tir(*args, **kwargs)
+    return kernel._mma_func
+
+
 def build(kernel, throughput):
     """A fresh build of `kernel`, and the machine code it got."""
     from tilelang.jit.kernel import JITKernel
     state.throughput, state.binary = throughput, None
     try:
-        fresh = JITKernel(func=kernel._mma_func, out_idx=getattr(kernel, "_mma_out_idx", None), execution_backend=kernel.execution_backend,
+        fresh = JITKernel(func=function_of(kernel), out_idx=getattr(kernel, "_mma_out_idx", None), execution_backend=kernel.execution_backend,
                           target=kernel.target, target_host=kernel.target_host, pass_configs=kernel.pass_configs,
                           compile_flags=kernel.compile_flags)
         return fresh, state.binary
@@ -140,7 +148,7 @@ def pair(kernel):
                 entry["text_bytes"] = [sum(map(len, a.values())), sum(map(len, b.values()))]
                 entry["registers_stack"] = [usage(code), usage(fast_code)]
                 entry["skip" if a == b else "changed"] = "same machine code" if a == b else True
-            names = [str(p.name).removesuffix("_handle") for p in kernel._mma_func.params]
+            names = [str(p.name).removesuffix("_handle") for p in function_of(kernel).params]
             entry.update(plain=plain, fast=fast, writes=[i for i, n in enumerate(names) if n in written(source)], params=names)
             missing = written(source) - set(names)
             if missing and "skip" not in entry:
@@ -293,13 +301,14 @@ def install():
     init, launch, make = kernel_module.JITKernel.__init__, kernel_module.JITKernel.__call__, jit_module.JITImpl.__call__
 
     def remember(self, func=None, out_idx=None, *args, **kwargs):
-        self._mma_out_idx, self._mma_func = out_idx, func  # the engine drops prim_func after its start
+        self._mma_out_idx, self._mma_func = out_idx, func
         return init(self, func, out_idx, *args, **kwargs)
 
     def made(self, *args, **kwargs):
         kernel = make(self, *args, **kwargs)
         if isinstance(kernel, kernel_module.JITKernel) and id(kernel) not in calls:
             name = getattr(getattr(self.func, "orig_func", self.func), "__name__", "?")
+            makers[id(kernel)] = self, args, dict(kwargs)
             calls[id(kernel)] = f"{name}({', '.join([*map(repr, args), *(f'{k}={v!r}' for k, v in kwargs.items())])})"
         return kernel
 
