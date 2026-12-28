@@ -15,7 +15,7 @@ ours || stop "the hold does not name $holder"
 [[ -z $(docker ps -q) ]] || stop "a container runs on this node"
 [[ $(getconf PAGESIZE) == 65536 ]] || stop "this node has other pages than the profile"
 [[ -z $(docker ps -aq --filter name='^spark-ds41f-draft-price$') ]] || stop "a container spark-ds41f-draft-price is left from before"
-docker image inspect spark-ds41f:exp-candidate-91-r14 > /dev/null 2>&1 || stop "the image spark-ds41f:exp-candidate-91-r14 is not on this node"
+docker image inspect spark-ds41f:exp-candidate-91-r12 > /dev/null 2>&1 || stop "the image spark-ds41f:exp-candidate-91-r12 is not on this node"
 $tools/setup.sh $without $with || stop "setup"
 trap 'sudo -n rm -rf cache/draft-price cache/draft-price-kv' EXIT
 if (( $(rows) < 2 )); then

@@ -2,8 +2,9 @@
 
 Status: prepared, not booted. Nothing promoted.
 
-- **Base commit:** `acfd7e80c68` (`exp/2026-12-28-one-spark-safe-stack`: candidate-91 r14 with the day's gains), image `spark-ds41f:exp-candidate-91-r14`, one Spark,
-  64 KiB pages.
+- **Base commit:** `acfd7e80c68` (`exp/2026-12-28-one-spark-safe-stack`: candidate-91 r14 with the day's gains), one Spark, 64 KiB pages.
+- **Image:** `spark-ds41f:exp-candidate-91-r12`; r14 was not built. It equals r14 here: from r12 to r14 the patches, the Docker files, the requirements and the lock are the
+  same, and only the `spark_ds41` package changed. Each arm puts its commit's whole package over the image's, and the reader in C is compiled from it at the start.
 - **One variable:** the draft budget's price of a row. `without`: the stack, fitted to step times from 0.38. `with`: `a2da0e417b6`, the stack with
   `exp/2026-12-28-fix-draft-price` merged (`7b8794e3f0b` the repair of the fit, `5c38cdf9a92` the fixed price, `a63c35b9f47` the stop for the old value), at 0.2.
   Each arm has its own profile, which names its price; the rendered starts differ in nothing else.
