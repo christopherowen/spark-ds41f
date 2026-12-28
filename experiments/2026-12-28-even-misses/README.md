@@ -35,6 +35,22 @@ The change is in `_next_use_order` (`expert_slots/cache.py`). It acts only with 
 The marks show 1.35 to 1.8 s of waiting, more than the model, as the real misses are in fewer layers. The first chunk reads everything and gains only from reading ahead. So a prompt of 110K tokens has two chunks
 that can gain, one of 380K tokens ten.
 
+## Where it could cost something
+
+- **The last chunk** runs all 40 layers, without a plan. It finds layers 0 to 19 each with about 250 experts, where today some have all and some few. It reads as many in all, but
+  where they fall differs. Marks (`MARKS=1`) count what each layer misses there.
+- **The first tokens after a long prompt** depend on what is in memory when decode starts. The marks list the experts of each layer at that point, and the requests of 30K, 50K and 110K tokens
+  are answered with 192 tokens.
+- **Prompts of one chunk** (up to 32K tokens) have no plan, so nothing changes. From 37K tokens on, the first chunk has a plan. Its last layers already take their slots from the full
+  first layers, so the change acts from the second chunk on.
+- **Several prompts at once:** a plan runs only for a prompt that is alone, while nobody decodes. Three prompts of 40K and four of 10K at once are measured, and a question that arrives
+  during a prompt of 110K.
+
+## Two Sparks
+
+Nothing would change. The slots of two Sparks (10,240) hold all 7,680 experts of the 20 layers, so once a plan runs there (`prefill_next_use`, not on today; `exp/2026-12-28-two-spark-prompt-plan`)
+no layer loses an expert the next chunk needs, and there is nothing to spread (`runs/layers-two-sparks.txt`, the same lines with and without). Without the plan the code is not reached.
+
 ## Rule, written before any run
 
 Two boots with the change and two without, alternating, on one node, with the requests of `2026-12-28-prompt-stack` (branch `exp/2026-12-28-prompt-stack`). It stays if prompts of some length start sooner
