@@ -1,0 +1,224 @@
+From e3523f55318217fe59f7c79172a2eab3c62be2c9 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 17:42:08 +0100
+Subject: [PATCH] Share the vocabulary between copies of a tokenizer
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus the
+series of candidate-91; made on the files of spark-ds41f:exp-candidate-91-r6.
+Rationale: The API server's thread pool deep-copies the tokenizer for each
+renderer thread, and the DeepSeek V4.1 encoder builds one more without the
+added tokens, by way of JSON. Each copy holds the vocabulary and merges again,
+about 40 MiB, and the JSON leaves another 100 MiB of heap behind. Encoding and
+decoding only read the model, so the copies share it and have only their
+settings and added tokens of their own. The API server needs 166 MiB less
+after its first prompt.
+Quality impact: None. The copies serialize to the same JSON and give the same
+token IDs.
+Tests: tests/tokenizers_/test_hf.py (two new tests) and
+tests/tokenizers_/test_deepseek_v41.py.
+Upstream status: Local; the thread pool's part can go upstream by itself.
+---
+ tests/tokenizers_/test_hf.py    | 52 +++++++++++++++++++++++++++++++--
+ vllm/tokenizers/deepseek_v41.py | 10 ++-----
+ vllm/tokenizers/hf.py           | 42 +++++++++++++++++++++++---
+ 3 files changed, 90 insertions(+), 14 deletions(-)
+
+diff --git a/tests/tokenizers_/test_hf.py b/tests/tokenizers_/test_hf.py
+index d026161..04c84f3 100644
+--- a/tests/tokenizers_/test_hf.py
++++ b/tests/tokenizers_/test_hf.py
+@@ -1,17 +1,19 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++import json
+ import pickle
+ from copy import deepcopy
+ 
+ import pytest
+-from tokenizers import Tokenizer
+-from tokenizers.models import WordLevel
++from tokenizers import AddedToken, Tokenizer, decoders, pre_tokenizers
++from tokenizers.models import BPE, WordLevel
+ from transformers import AutoTokenizer, TokenizersBackend
+ 
+ from vllm.tokenizers import TokenizerLike
+ from vllm.tokenizers.hf import (
+     CachedHfTokenizer,
+     ThreadSafeHFTokenizerMixin,
++    copy_sharing_model,
+     encode_with_special_tokens_mask,
+     get_cached_tokenizer,
+     maybe_make_thread_pool,
+@@ -44,6 +46,52 @@ def test_cached_tokenizer_preserves_standard_chat_template(local_tokenizer_dir):
+     assert tokenizer.chat_template == "standard"
+ 
+ 
++def _bpe_backend() -> Tokenizer:
++    letters = pre_tokenizers.ByteLevel.alphabet()
++    vocab = {letter: index for index, letter in enumerate(sorted(letters))}
++    vocab["he"], vocab["<in>"] = len(vocab), len(vocab) + 1
++    backend = Tokenizer(BPE(vocab, [("h", "e")]))
++    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
++    backend.decoder = decoders.ByteLevel()
++    backend.add_special_tokens(["<a>", AddedToken("<b>", lstrip=True)])
++    backend.add_tokens(["<c>", "<in>"])
++    backend.add_special_tokens(["<d>"])
++    return backend
++
++
++def test_copy_sharing_model():
++    backend = _bpe_backend()
++    text = "he said <a>  <b> hello <c><in> <d>."
++    shared = copy_sharing_model(backend)
++    assert shared.to_str() == backend.to_str()
++    assert shared.encode(text).ids == backend.encode(text).ids
++
++    # Its settings and added tokens are its own.
++    shared.enable_truncation(3)
++    shared.add_tokens(["said"])
++    assert backend.truncation is None
++    assert backend.token_to_id("said") is None
++    assert len(copy_sharing_model(shared).encode(text).ids) == 3
++
++    plain = copy_sharing_model(backend, added_tokens=False)
++    spec = json.loads(backend.to_str())
++    spec["added_tokens"] = []
++    assert json.loads(plain.to_str()) == spec
++    assert plain.encode(text).ids == Tokenizer.from_str(json.dumps(spec)).encode(text).ids
++
++
++def test_pooled_tokenizers_share_one_model():
++    tokenizer = TokenizersBackend(tokenizer_object=_bpe_backend(), eos_token="<a>")
++    text = "he said <a>  <b> hello <c><in> <d>."
++    expected = tokenizer.encode(text), tokenizer.decode(tokenizer.encode(text))
++    pooled = maybe_make_thread_pool(tokenizer, copies=2)
++    for _ in range(3):  # each copy in turn
++        assert (pooled.encode(text), pooled.decode(pooled.encode(text))) == expected
++    assert len(pooled.encode(text, truncation=True, max_length=2)) == 2
++    for _ in range(3):
++        assert pooled.encode(text) == expected[0]
++
++
+ @pytest.mark.parametrize("wrapper", ["cached", "pooled", "recached"])
+ def test_special_tokens_mask_survives_wrapping_and_pickle(local_tokenizer_dir, wrapper):
+     tokenizer = CachedHfTokenizer.from_pretrained(
+diff --git a/vllm/tokenizers/deepseek_v41.py b/vllm/tokenizers/deepseek_v41.py
+index ec7dba8..5c08f08 100644
+--- a/vllm/tokenizers/deepseek_v41.py
++++ b/vllm/tokenizers/deepseek_v41.py
+@@ -26,7 +26,7 @@ from .deepseek_v41_encoding import (
+     thinking_start_token,
+     with_thinking_mode,
+ )
+-from .hf import HfTokenizer, get_cached_tokenizer
++from .hf import HfTokenizer, copy_sharing_model, get_cached_tokenizer
+ from .protocol import TokenizerLike
+ 
+ # Keys whose values are protocol identifiers, never rendered request text.
+@@ -622,13 +622,7 @@ def _unused_private_pair(values: tuple[Any, ...]) -> tuple[str, str]:
+ 
+ def _plain_text_encoder(tokenizer: Any) -> Callable[[list[str]], list[list[int]]]:
+     """Encode text with the model vocabulary but none of the added tokens."""
+-    from tokenizers import Tokenizer as RustTokenizer
+-
+-    spec = json.loads(tokenizer.backend_tokenizer.to_str())
+-    spec["added_tokens"] = []
+-    spec["truncation"] = None
+-    spec["padding"] = None
+-    plain = RustTokenizer.from_str(json.dumps(spec))
++    plain = copy_sharing_model(tokenizer.backend_tokenizer, added_tokens=False)
+ 
+     def encode(texts: list[str]) -> list[list[int]]:
+         return [
+diff --git a/vllm/tokenizers/hf.py b/vllm/tokenizers/hf.py
+index bdd9395..6f390f4 100644
+--- a/vllm/tokenizers/hf.py
++++ b/vllm/tokenizers/hf.py
+@@ -3,9 +3,11 @@
+ import contextlib
+ import copy
+ import queue
++from itertools import groupby
+ from pathlib import Path
+ from typing import TypeAlias, TypeVar
+ 
++import tokenizers
+ from transformers import AutoTokenizer, BatchEncoding, PythonBackend, TokenizersBackend
+ 
+ from vllm.transformers_utils.config import get_sentence_transformer_tokenizer_config
+@@ -30,6 +32,38 @@ def encode_with_special_tokens_mask(
+         return encoding
+ 
+ 
++def copy_sharing_model(
++    backend: tokenizers.Tokenizer, *, added_tokens: bool = True
++) -> tokenizers.Tokenizer:
++    """A copy of ``backend`` with settings and added tokens of its own (or none) that shares
++    its model. The vocabulary and merges are nearly all of a tokenizer's memory (about 40
++    MiB for 128K tokens), and encoding and decoding only read them, from any thread."""
++    result = tokenizers.Tokenizer(backend.model)
++    for part in ("normalizer", "pre_tokenizer", "post_processor", "decoder"):
++        if (value := getattr(backend, part)) is not None:
++            setattr(result, part, value)
++    if not added_tokens:
++        return result
++    tokens = [token for _, token in sorted(backend.get_added_tokens_decoder().items())]
++    for special, group in groupby(tokens, key=lambda token: token.special):
++        (result.add_special_tokens if special else result.add_tokens)(list(group))
++    if backend.truncation is not None:
++        result.enable_truncation(**backend.truncation)
++    if backend.padding is not None:
++        result.enable_padding(**backend.padding)
++    result.encode_special_tokens = backend.encode_special_tokens
++    return result
++
++
++def _copy_tokenizer(tokenizer: TokenizersBackend) -> TokenizersBackend:
++    """A deep copy of ``tokenizer``, except that both use one model."""
++    backend = tokenizer._tokenizer
++    shared = copy_sharing_model(backend)
++    if shared.get_added_tokens_decoder() != backend.get_added_tokens_decoder():
++        return copy.deepcopy(tokenizer)
++    return copy.deepcopy(tokenizer, {id(backend): shared})
++
++
+ class ThreadSafeHFTokenizerMixin:
+     """Mixin class for thread-safe HF fast tokenizers."""
+ 
+@@ -39,13 +73,13 @@ class ThreadSafeHFTokenizerMixin:
+ def maybe_make_thread_pool(tokenizer: _T, copies: int = 1):
+     """If `tokenizer` is a `TokenizersBackend`, modify the tokenizer
+     in-place to make the public interface thread-safe by routing calls
+-    through a deep-copied tokenizer pool.
++    through a pool of tokenizer copies.
+ 
+     Note that:
+     - Only `TokenizerLike`'s public interface is thread-safe.
+       This doesn't include `_tokenizer` property nor any mutation
+       methods like `add_special_tokens` or `add_tokens`.
+-    - Adjacent method calls could happen on different deep copies.
++    - Adjacent method calls could happen on different copies.
+     """
+     if not isinstance(tokenizer, TokenizersBackend) or isinstance(
+         tokenizer, ThreadSafeHFTokenizerMixin
+@@ -56,7 +90,7 @@ def maybe_make_thread_pool(tokenizer: _T, copies: int = 1):
+ 
+     tokenizer_pool: queue.Queue[TokenizersBackend] = queue.Queue()
+     for _ in range(copies):
+-        tokenizer_pool.put(copy.deepcopy(og_tokenizer))
++        tokenizer_pool.put(_copy_tokenizer(og_tokenizer))
+ 
+     @contextlib.contextmanager
+     def _borrow_from_pool():
+@@ -64,7 +98,7 @@ def maybe_make_thread_pool(tokenizer: _T, copies: int = 1):
+             tok = tokenizer_pool.get_nowait()
+             yield tok
+         except queue.Empty:
+-            tok = copy.deepcopy(og_tokenizer)
++            tok = _copy_tokenizer(og_tokenizer)
+             yield tok
+         finally:
+             tokenizer_pool.put(tok)
+-- 
+2.54.0 (Apple Git-157)
+

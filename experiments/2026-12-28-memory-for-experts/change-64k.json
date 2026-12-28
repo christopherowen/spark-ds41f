@@ -1,0 +1,44 @@
+{
+  "notes": "base-64k with the change and the same 5,640 slots. size_slots.py makes slots-64k.local.json from its free memory and base-64k's.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {
+      "path": "{home}/memory-for-experts/repo"
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    },
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/memory-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ],
+        [
+          "{checkout}/cache/memory/vllm/vllm/tokenizers/hf.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/tokenizers/hf.py",
+          "ro"
+        ],
+        [
+          "{checkout}/cache/memory/vllm/vllm/tokenizers/deepseek_v41.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/tokenizers/deepseek_v41.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
