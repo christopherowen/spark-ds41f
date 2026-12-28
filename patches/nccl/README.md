@@ -1,5 +1,12 @@
 # NCCL patch stack
 
+No longer applied: the build stopped compiling or installing custom NCCL with
+`experiments/2026-12-28-retire-nccl` (SparkNet carries every multi-node serving
+and training collective over ConnectX-7 RoCE without creating NCCL
+communicators). This directory stays because the released locks up to
+`spark-ds41f-1221` name its series. Delete it in the promotion that replaces the
+`1221` lock.
+
 Base: `NVIDIA/nccl@73cf112295c33aee2b895f329f592f2a9b4b0f97` (release tag
 `v2.30.7-1`), the version the runtime base image ships as the
 `nvidia-nccl-cu13` wheel. The image rebuilds it for SM121 and replaces the

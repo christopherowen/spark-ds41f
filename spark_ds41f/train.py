@@ -55,10 +55,20 @@ GATE_SECONDS = 5400
 LOOK_SECONDS = 30
 LOST_LOOKS = 6  # consecutive failed looks at a node before the session gives up
 STOP_PATIENCE = 2700  # seconds a stop waits for the next checkpoint when no step has been timed
-# The serving environment a trainer container keeps: transport, kernel caches, allocator and
-# offline settings. Everything vLLM reads stays out.
-KEPT_ENVIRONMENT = ("NCCL_", "CUDA_", "GLOO_", "HF_", "MALLOC_", "OMP_", "TILELANG_", "TRITON_",
-                    "TORCH_NCCL_", "TRANSFORMERS_", "XDG_", "DO_NOT_TRACK", "MAX_JOBS")
+# The serving environment a trainer container keeps: SparkNet RoCE fabric/topology/proxy, Gloo
+# rendezvous, kernel caches, allocator and offline settings. Serving-only vLLM caps and retired
+# NCCL settings stay out.
+KEPT_ENVIRONMENT = ("SPARKNET_", "CUDA_", "GLOO_", "HF_", "MALLOC_", "OMP_", "TILELANG_", "TRITON_",
+                    "TRANSFORMERS_", "XDG_", "DO_NOT_TRACK", "MAX_JOBS")
+SERVING_ONLY_ENVIRONMENT = (
+    "SPARKNET_ROCE_DIRECT_MESH_MB",
+    "SPARKNET_ROCE_ALLREDUCE_",
+    "SPARKNET_ROCE_ALLGATHER_",
+    "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES",
+    "SPARKNET_ROCE_PREFILL_POLL_BUSY",
+    "SPARKNET_ROCE_HOST_WAKE",
+    "SPARKNET_ROCE_IDLE_SPIN_MS",
+)
 MEMORY_OPTIONS = {"available-gib", "moe-chunk-tokens", "ce-chunk-tokens"}  # taken by train and gate3
 DEFAULTS = {"lora_rank": 32, "batch_size": 4, "epochs": 2, "learning_rate": 1e-4, "eval_every": 20,
             "seed": 0}
@@ -146,6 +156,15 @@ def checkout(source: dict | None = None) -> Path:
     return path
 
 
+def cluster_shape(cluster: dict) -> str | None:
+    """The profile's shape name, whether resolved from the recipe or inferred from an arm overlay."""
+    shape = cluster.get("shape")
+    if isinstance(shape, str) and shape:
+        return shape
+    inferred = getattr(spark, "_cluster_shape", None)
+    return inferred(cluster) if callable(inferred) else None
+
+
 def shape_settings(source: dict, shape: str | None) -> dict:
     """The trainer's settings on this shape. An arm or a trained adapter's profile carries no
     shape: a run is trained against the recipe it extends."""
@@ -199,8 +218,8 @@ def read_run(name: str) -> dict:
 def run_problems(run: dict, cluster: dict, source: dict) -> list[str]:
     """Why a session of this run cannot continue it: what it was checked with has changed."""
     problems = []
-    if run["shape"] != cluster.get("shape"):
-        problems.append(f"it was checked for {run['shape']}, not {cluster.get('shape')}")
+    if run["shape"] != cluster_shape(cluster):
+        problems.append(f"it was checked for {run['shape']}, not {cluster_shape(cluster)}")
     if run["base_model"] != base_model(cluster):
         problems.append("it was checked against another model revision")
     if run["trainer"] != {"revision": source["revision"], "tree": source["patched_tree"]}:
@@ -302,7 +321,7 @@ def offline_command(cluster: dict, script: str, binds: list[str], arguments: lis
 
 def trainer_environment(cluster: dict, nodes: dict, node: dict, entry: dict) -> dict[str, str]:
     kept = {key: value for key, value in spark.expected_environment(cluster, node).items()
-            if key.startswith(KEPT_ENVIRONMENT)}
+            if key.startswith(KEPT_ENVIRONMENT) and not key.startswith(SERVING_ONLY_ENVIRONMENT)}
     return {
         **kept,
         "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True,garbage_collection_threshold:0.6",
@@ -319,7 +338,8 @@ def trainer_command(cluster: dict, nodes: dict, node: dict, source: dict, argume
     and its own kernel cache, so training adds nothing to serving's."""
     repo = spark.repository_path(cluster)
     command = ["docker", "run", "-d", "--name", CONTAINER, "--restart=no", *cluster["container"]["docker_run_args"]]
-    for key, value in sorted(trainer_environment(cluster, nodes, node, source["shapes"][cluster["shape"]]).items()):
+    shape = cluster_shape(cluster)
+    for key, value in sorted(trainer_environment(cluster, nodes, node, source["shapes"][shape]).items()):
         command.extend(["--env", f"{key}={value}"])
     for bind in (*model_binds(cluster), f"{repo}/{checkout_folder(source)}:{TRAINER_MOUNT}:ro",
                  f"{repo}/{CHECKOUTS}/cache:/cache:rw", f"{repo}/{RUNS}:/runs:rw"):
@@ -354,7 +374,8 @@ def gate_arguments(step: dict, cluster: dict, nodes: dict, source: dict) -> list
     if step["gate"] == "gradients":
         # It keeps every layer's activations once. The published check holds 128 tokens a node.
         return ["gate2", "--model-dir", model, "--seq-len", str(128 * len(nodes["nodes"]))]
-    return ["gate3", "--model-dir", model, "--seq-len", str(step["tokens"]), *memory_options(source, cluster["shape"])]
+    return ["gate3", "--model-dir", model, "--seq-len", str(step["tokens"]),
+            *memory_options(source, cluster_shape(cluster))]
 
 
 # ---------------------------------------------------------------- checkpoints and session control
@@ -518,7 +539,7 @@ def step_problems(step: dict) -> list[str]:
     try:
         cluster, _, _ = spark.configuration(argparse.Namespace(cluster_config=step["config"]))
         source = pin()
-        shape_settings(source, cluster.get("shape"))
+        shape_settings(source, cluster_shape(cluster))
         if step.get("gate") and not step.get("name"):
             return []
         return [f"run {step['name']}: {p}" for p in run_problems(read_run(step["name"]), cluster, source)]
@@ -657,7 +678,8 @@ def split_examples(rows: list[dict], held_out: float, limit: int, drop_long: boo
 def command_check(args: argparse.Namespace) -> int:
     cluster, nodes, _ = spark.configuration(args)
     source = pin()
-    limit = example_limit(source, cluster.get("shape"), args.max_example_tokens, args.unqualified_shape)
+    shape = cluster_shape(cluster)
+    limit = example_limit(source, shape, args.max_example_tokens, args.unqualified_shape)
     require_head(cluster, nodes)
     folder, data = run_folder(args.name), Path(args.data).resolve()
     if not data.is_file():
@@ -682,7 +704,7 @@ def command_check(args: argparse.Namespace) -> int:
                                            for r in chosen), encoding="utf-8")
     run = {
         "schema": RUN_SCHEMA, "name": args.name, "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "shape": cluster["shape"], "base_model": base_model(cluster), "image": cluster["container"]["image"],
+        "shape": shape, "base_model": base_model(cluster), "image": cluster["container"]["image"],
         "trainer": {"revision": source["revision"], "tree": source["patched_tree"]},
         "data": {"file": data.name, "sha256": file_sha256(data)}, "max_example_tokens": limit,
         "examples": {"train": len(train), "held_out": len(held_out), "left_out": len(long)},
@@ -739,7 +761,7 @@ def command_run(args: argparse.Namespace) -> int:
         raise SystemExit("--hours must be positive")
     cluster, nodes, _ = spark.configuration(args)
     run = read_run(args.name)
-    example_limit(pin(), cluster.get("shape"), run["max_example_tokens"], args.unqualified_shape)
+    example_limit(pin(), cluster_shape(cluster), run["max_example_tokens"], args.unqualified_shape)
     if args.apply:
         require_head(cluster, nodes)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -750,7 +772,7 @@ def command_run(args: argparse.Namespace) -> int:
 def command_gate(args: argparse.Namespace) -> int:
     cluster, nodes, _ = spark.configuration(args)
     source = pin()
-    shape_settings(source, cluster.get("shape"))
+    shape_settings(source, cluster_shape(cluster))
     if args.gate == "image":
         require_head(cluster, nodes)
         return subprocess.run(offline_command(

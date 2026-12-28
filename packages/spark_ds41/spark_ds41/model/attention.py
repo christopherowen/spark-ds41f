@@ -4102,62 +4102,33 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             side.wait_stream(main_stream)
             joined = False
             try:
-                ev_p1 = sp_rows.exchange_many_ring4_phased(
-                    side, (xq_send, xq_recv), (sf_send, sf_recv)
+                with torch.cuda.stream(side):
+                    sp_rows.exchange_many_into(
+                        (xq_send, xq_recv), (sf_send, sf_recv)
+                    )
+                _run_span(own_lo, own_hi)
+                if release_inputs is not None:
+                    release_inputs()
+                parts = torch.empty(
+                    (world, local, self.hidden_size),
+                    dtype=torch.bfloat16,
+                    device=device,
                 )
-                if ev_p1 is not None:
-                    _run_span(own_lo, own_hi)
-                    if release_inputs is not None:
-                        release_inputs()
-                    parts = torch.empty(
-                        (world, local, self.hidden_size),
-                        dtype=torch.bfloat16,
-                        device=device,
-                    )
-                    wo._project_sp_shard(
-                        rank, xq_send[rank], sf_send[rank], parts[rank], real, local
-                    )
-                    main_stream.wait_event(ev_p1)
-                    nxt, prv, opp = (rank + 1) % 4, (rank + 3) % 4, (rank + 2) % 4
-                    wo._project_sp_shard(
-                        nxt, xq_recv[nxt], sf_recv[nxt], parts[nxt], real, local
-                    )
-                    wo._project_sp_shard(
-                        prv, xq_recv[prv], sf_recv[prv], parts[prv], real, local
-                    )
-                    main_stream.wait_stream(side)
-                    joined = True
-                    wo._project_sp_shard(
-                        opp, xq_recv[opp], sf_recv[opp], parts[opp], real, local
-                    )
-                else:
-                    with torch.cuda.stream(side):
-                        sp_rows.exchange_many_into(
-                            (xq_send, xq_recv), (sf_send, sf_recv)
+                wo._project_sp_shard(
+                    rank, xq_send[rank], sf_send[rank], parts[rank], real, local
+                )
+                main_stream.wait_stream(side)
+                joined = True
+                for peer in range(world):
+                    if peer != rank:
+                        wo._project_sp_shard(
+                            peer,
+                            xq_recv[peer],
+                            sf_recv[peer],
+                            parts[peer],
+                            real,
+                            local,
                         )
-                    _run_span(own_lo, own_hi)
-                    if release_inputs is not None:
-                        release_inputs()
-                    parts = torch.empty(
-                        (world, local, self.hidden_size),
-                        dtype=torch.bfloat16,
-                        device=device,
-                    )
-                    wo._project_sp_shard(
-                        rank, xq_send[rank], sf_send[rank], parts[rank], real, local
-                    )
-                    main_stream.wait_stream(side)
-                    joined = True
-                    for peer in range(world):
-                        if peer != rank:
-                            wo._project_sp_shard(
-                                peer,
-                                xq_recv[peer],
-                                sf_recv[peer],
-                                parts[peer],
-                                real,
-                                local,
-                            )
             finally:
                 if not joined:
                     main_stream.wait_stream(side)

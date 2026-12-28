@@ -174,8 +174,8 @@ class ProbeLifecycleAndTimingTest(unittest.TestCase):
             self.assertEqual(actual.values, expected.values)
 
         fake_dist = types.ModuleType('torch.distributed')
-        fake_dist.all_reduce = lambda tensor: setattr(tensor, 'values', [float(total) for _ in tensor.values])
-        fake_dist.broadcast = lambda tensor, src=0: None
+        fake_dist.all_reduce = lambda tensor, group=None: setattr(tensor, 'values', [float(total) for _ in tensor.values])
+        fake_dist.broadcast = lambda tensor, src=0, group=None: None
         fake_dist.barrier = lambda group=None: events.append(f'barrier:{group}')
 
         fake_torch = types.ModuleType('torch')
@@ -227,7 +227,7 @@ class ProbeLifecycleAndTimingTest(unittest.TestCase):
                 events.append('adapter.close')
 
         communicator = types.SimpleNamespace(
-            pynccl_comm=types.SimpleNamespace(disabled=False),
+            pynccl_comm=None,
         )
         if roce:
             setattr(communicator, attr_name, _FakeAdapter())
@@ -400,21 +400,9 @@ class ProbeLifecycleAndTimingTest(unittest.TestCase):
             ],
         )
 
-    def test_nccl_ring_skips_proxy_wake_and_prints_passed_after_cleanup(self):
-        events, lines = self._run_probe(roce=False, benchmark=True)
-        self.assertEqual(lines[-1]['passed'], True)
-        self.assertEqual(lines[-1]['transport'], 'nccl-ring')
-        self.assertNotIn('wake_proxies', events)
-        self.assertNotIn('adapter.close', events)
-        self.assertNotIn('destroy_model_parallel', events)
-        self.assertEqual(
-            events[-3:],
-            [
-                'barrier:tp_cpu_group',
-                'destroy_distributed_environment',
-                'print_passed',
-            ],
-        )
+    def test_missing_roce_topology_or_active_pynccl_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'SPARKNET_ROCE_TOPOLOGY is required'):
+            self._run_probe(roce=False, benchmark=False)
 
 
 if __name__ == '__main__':

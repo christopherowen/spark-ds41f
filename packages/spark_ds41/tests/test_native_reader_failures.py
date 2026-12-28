@@ -3,6 +3,7 @@
 """The native disk readers when the kernel or the drive misbehaves: no GPU, only a C
 compiler, liburing and a filesystem with O_DIRECT (READER_TEST_DIR, default /cache)."""
 
+import ctypes
 import faulthandler
 import importlib.util
 import os
@@ -29,9 +30,40 @@ static inline int short_submit(struct io_uring *ring) {
 #define io_uring_submit short_submit
 """
 
+# Notes every read handed to the kernel, and refuses all after the first ``submits.limit``.
+NOTED_SUBMIT = """
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <errno.h>
+#include <liburing.h>
+struct { unsigned limit, count, kind[4096]; } submits = {.limit = 4096u};
+static inline int noted_submit(struct io_uring *ring) {
+    unsigned head = *ring->sq.khead, take = io_uring_sq_ready(ring);
+    if (take > submits.limit - submits.count) take = submits.limit - submits.count;
+    if (take == 0u) return -ENXIO;
+    for (unsigned i = 0; i < take; i++) {
+        const struct io_uring_sqe *sqe = &ring->sq.sqes[(head + i) & ring->sq.ring_mask];
+        submits.kind[submits.count++] = (unsigned)(sqe->user_data >> 20) & 15u;
+    }
+    __atomic_store_n(ring->sq.ktail, ring->sq.sqe_tail, __ATOMIC_RELEASE);
+    return io_uring_enter(ring->ring_fd, take, 0, 0, NULL);
+}
+#define io_uring_submit noted_submit
+"""
+
+
+class _Submits(ctypes.Structure):
+    _fields_ = [("limit", ctypes.c_uint), ("count", ctypes.c_uint), ("kind", ctypes.c_uint * 4096)]
+
+    @classmethod
+    def of(cls, reader):
+        return cls.in_dll(ctypes.CDLL(reader.__file__), "submits")
+
 
 # A GPU whose copies run late: a copy happens when an event recorded after it is waited for,
-# or on the third time that event is queried.
+# or on the third time that event is queried. The kernels' stream is busy for ``late_busy``
+# queries.
 LATE_COPIES = """
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -41,7 +73,8 @@ LATE_COPIES = """
 #include <string.h>
 static struct { void *dst; const void *src; size_t n; } late_copy[65536];
 static unsigned late_issued, late_done;
-typedef struct { unsigned upto, queries; } late_event_t;
+unsigned late_busy;
+typedef struct { unsigned upto, queries, busy; } late_event_t;
 static void late_run(unsigned upto) {
     for (; late_done < upto; late_done++)
         memcpy(late_copy[late_done % 65536u].dst, late_copy[late_done % 65536u].src,
@@ -59,12 +92,14 @@ static int late_create(void **event, unsigned flags) {
     return (*event = calloc(1, sizeof(late_event_t))) == NULL;
 }
 static int late_record(void *event, void *stream) {
-    ((late_event_t *)event)->upto = late_issued;
+    ((late_event_t *)event)->upto = stream == (void *)8 ? late_issued : 0;
     ((late_event_t *)event)->queries = 0;
-    return stream != (void *)8;
+    ((late_event_t *)event)->busy = stream == (void *)8 ? 0 : late_busy;
+    return stream != (void *)8 && stream != (void *)16;
 }
 static int late_sync(void *event) { late_run(((late_event_t *)event)->upto); return 0; }
 static int late_query(void *event) {
+    if (((late_event_t *)event)->busy > 0) { ((late_event_t *)event)->busy--; return 600; }
     if (late_done < ((late_event_t *)event)->upto && ++((late_event_t *)event)->queries < 3) return 600;
     return late_sync(event);
 }
@@ -161,12 +196,19 @@ class _Pool:
         return (held[role + "_tiles"].ctypes.data, self.tiles, held[role + "_codes"].ctypes.data,
                 self.codes, 0, 0, held[role + "_base"].ctypes.data, self.base, self.meta)
 
-    def read(self, experts, slots, background=False):
+    def read(self, experts, slots, background=False, first=0):
         experts, slots = (np.asarray(ids, dtype=np.int32) for ids in (experts, slots))
         layers = np.full(experts.size, self.layer, dtype=np.int32)
         self.reader.submit_pool_reads(
-            self.capsule, layers.tobytes(), experts.tobytes(), slots.tobytes(), background
+            self.capsule, layers.tobytes(), experts.tobytes(), slots.tobytes(), background, b"", first
         )
+
+    def guess(self, experts, slots, chance):
+        experts, slots = (np.asarray(ids, dtype=np.int32) for ids in (experts, slots))
+        layers = np.full(experts.size, self.layer, dtype=np.int32)
+        steps, chances = np.ones(experts.size, np.int64), np.full(experts.size, chance, np.float32)
+        arrays = (layers, experts, slots, steps, chances)
+        self.reader.enqueue_pool_bg_reads(self.capsule, *(a.tobytes() for a in arrays))
 
     def check(self, experts, slots, roles=("w13", "w2")):
         for role in roles:
@@ -192,12 +234,14 @@ def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(
     reader = _load(_native, monkeypatch, disk, shim + copies)
     experts = 300
     pool = _Pool(reader, disk, experts, experts, *staging, stream=KERNEL_STREAM if copies else 0)
-    order, slots = pool.rng.permutation(experts), np.arange(experts)
-    pool.read(order, slots)
-    reader.wait_role(pool.capsule, reader.ROLE_W13, pool.stream)
-    pool.check(order, slots, ["w13"])
-    reader.wait_role(pool.capsule, reader.ROLE_W2, pool.stream)
-    pool.check(order, slots)
+    slots = np.arange(experts)
+    for first in (0, 1):  # everything at once, or one expert before the wait
+        order = pool.rng.permutation(experts)
+        pool.read(order, slots, first=first)
+        reader.wait_role(pool.capsule, reader.ROLE_W13, pool.stream)
+        pool.check(order, slots, ["w13"])
+        reader.wait_role(pool.capsule, reader.ROLE_W2, pool.stream)
+        pool.check(order, slots)
     # Closing with reads in flight waits for them.
     pool.read(order, slots)
     reader.close_reader(pool.capsule)
@@ -222,7 +266,7 @@ def test_expert_slots_hold_their_last_expert_however_late_the_copies(monkeypatch
         pool.read(wanted[11:], dropped, background=True)
         reader.cancel_stale_bg(capsule, pool.layer, 1 << 40)
         pool.read(wanted[6:11], background, background=True)
-        pool.read(wanted[:6], demand)
+        pool.read(wanted[:6], demand, first=turn % 3)
         reader.wait_role(capsule, reader.ROLE_W13, stream)
         pool.check(wanted[:6], demand, ["w13"])
         reader.wait_role(capsule, reader.ROLE_W2, stream)
@@ -241,6 +285,152 @@ def test_expert_slots_hold_their_last_expert_however_late_the_copies(monkeypatch
     assert stats["inflight_bytes"] == stats["pending_bg"] == 0
     reader.sync_copies(capsule)
     reader.close_reader(capsule)
+
+
+def test_a_call_starts_the_first_reads_and_the_waits_the_rest(monkeypatch, disk):
+    """The caller launches kernels between the calls: asking starts no more reads than it allows,
+    the wait for W13 no guess, and the drive gets W13, then W2, then the guesses."""
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT)
+    pool, submits = _Pool(reader, disk, 60, 40, 300, 64, stream=0), _Submits.of(reader)
+    order, slots = pool.rng.permutation(60)[:40], np.arange(40)
+    pool.read(order[:12], slots[:12], first=1)
+    pool.read(order[12:], slots[12:], background=True)
+    assert list(submits.kind[: submits.count]) == [1, 2]  # tiles and metadata of one W13
+    reader.wait_role(pool.capsule, reader.ROLE_W13, 0)
+    pool.check(order[:12], slots[:12], ["w13"])
+    assert max(submits.kind[: submits.count]) <= 4
+    reader.wait_role(pool.capsule, reader.ROLE_W2, 0)
+    pool.check(order[:12], slots[:12])
+    for slot in slots[12:]:
+        reader.wait_slot_ready(pool.capsule, int(slot), 0)
+    pool.check(order, slots)
+    turns = [0 if kind <= 2 else 1 if kind <= 4 else 2 for kind in submits.kind[: submits.count]]
+    assert len(turns) == 40 * 4 and turns == sorted(turns)
+    reader.close_reader(pool.capsule)
+
+
+def test_collecting_what_has_arrived_starts_no_guess_unless_told_to(monkeypatch, disk):
+    """A layer looks at what is there, asks for what it needs, and only then sends guesses."""
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT)
+    pool, submits = _Pool(reader, disk, 60, 12, 300, 64, stream=0), _Submits.of(reader)
+    reader.set_queue_limits(pool.capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+    needed, guessed = np.arange(4), np.arange(4, 12)
+    pool.read(guessed, guessed, background=True)
+    sent = submits.count
+    assert sent == 2
+    for _ in range(100):
+        reader.drain_ready_cqes(pool.capsule, 0, False)
+        time.sleep(1e-4)
+    assert submits.count == sent and reader.stats(pool.capsule)["pending_bg"] == 0
+    pool.read(needed, needed)
+    assert all(kind <= 4 for kind in submits.kind[sent : submits.count])
+    reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
+    pool.check(needed, needed)
+    while not pool.ready[guessed].all():
+        reader.drain_ready_cqes(pool.capsule, 0)
+    pool.check(guessed, guessed)
+    reader.close_reader(pool.capsule)
+
+
+@pytest.mark.parametrize("staging", [(64, 64), (2, 1), (0, 64)], ids=["ample-staging", "short-staging", "into-slots"])
+def test_guesses_are_sent_while_the_cpu_waits_for_the_gpu(monkeypatch, disk, staging):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT + LATE_COPIES)
+    stream = KERNEL_STREAM if staging[0] else 0
+    pool, submits = _Pool(reader, disk, 60, 12, *staging, stream=stream), _Submits.of(reader)
+    busy = ctypes.c_uint.in_dll(ctypes.CDLL(reader.__file__), "late_busy")
+    reader.set_queue_limits(pool.capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+    guessed = np.arange(12)
+    reader.wait_stream(pool.capsule, KERNEL_STREAM)  # nothing to do, and the GPU is done
+    pool.guess(guessed, guessed, 0.9)
+    assert submits.count <= 2 and reader.guesses_waiting(pool.capsule) == 12
+    reader.wait_stream(pool.capsule, KERNEL_STREAM)
+    assert submits.count <= 2  # the GPU was done at once: no time to send
+    busy.value = 1_000_000
+    reader.wait_stream(pool.capsule, KERNEL_STREAM)
+    assert submits.count == 12 * 6 and reader.guesses_waiting(pool.capsule) == 0
+    reader.drain_ready_cqes(pool.capsule, pool.stream, False)
+    assert pool.ready[guessed].all()
+    pool.check(guessed, guessed)
+    # A read that fails is an error of the wait, raised once the GPU is done.
+    os.truncate(disk / "layer.pack", 4096 + 30 * pool.pack.shape[1])
+    pool.read([50], [1], background=True)
+    with pytest.raises(RuntimeError, match="short io_uring read"):
+        reader.wait_stream(pool.capsule, KERNEL_STREAM)
+    reader.close_reader(pool.capsule)
+
+
+def test_unlikely_guesses_do_not_start_shortly_before_the_routes(monkeypatch, disk):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT + LATE_COPIES)
+    pool, submits = _Pool(reader, disk, 60, 12, 600, 300, stream=KERNEL_STREAM), _Submits.of(reader)
+    busy = ctypes.c_uint.in_dll(ctypes.CDLL(reader.__file__), "late_busy")
+    reader.set_queue_limits(pool.capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+    for _ in range(3):  # the GPU takes 1 ms at most from one wait to the next
+        reader.wait_stream(pool.capsule, KERNEL_STREAM)
+    pool.guess(np.arange(6), np.arange(6), 0.3)
+    pool.guess(np.arange(6, 12), np.arange(6, 12), 0.7)
+    time.sleep(0.005)  # the routes are due
+    busy.value = 1_000_000
+    reader.wait_stream(pool.capsule, KERNEL_STREAM)
+    reader.drain_ready_cqes(pool.capsule, pool.stream, False)
+    assert pool.ready[6:12].all() and not pool.ready[1:6].any()
+    assert reader.guesses_waiting(pool.capsule) in (5, 6)  # one had begun when it was queued
+    reader.close_reader(pool.capsule)
+
+
+@pytest.mark.parametrize(
+    ("first", "taken"), [(0, 0), (0, 9), (1, 2), (1, 9)],
+    ids=["none", "some", "none-of-the-rest", "some-of-the-rest"],
+)
+def test_refused_reads_are_an_error_and_never_run_later(monkeypatch, disk, first, taken):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT)
+    pool, submits = _Pool(reader, disk, 60, 8, 300, 64, stream=0), _Submits.of(reader)
+    submits.limit = taken
+    if first:
+        pool.read(np.arange(8), np.arange(8), first=first)
+    with pytest.raises(RuntimeError, match="No such device or address"):
+        if first:
+            reader.wait_role(pool.capsule, reader.ROLE_W13, 0)
+        else:
+            pool.read(np.arange(8), np.arange(8))
+    submits.limit = 4096
+    reader.close_reader(pool.capsule)  # waits for the reads the kernel did take
+    assert submits.count == taken
+    # A new reader works as if nothing had happened.
+    again = _Pool(reader, disk, 60, 8, 300, 64, stream=0)
+    again.read(np.arange(8), np.arange(8), first=first)
+    reader.wait_role(again.capsule, reader.ROLE_ALL, 0)
+    again.check(np.arange(8), np.arange(8))
+    reader.close_reader(again.capsule)
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["needed", "guessed"])
+def test_a_read_the_drive_cannot_serve_is_an_error_of_the_wait(monkeypatch, disk, background):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk)
+    pool = _Pool(reader, disk, 60, 8, 300, 64, stream=0)
+    os.truncate(disk / "layer.pack", 4096 + 30 * pool.pack.shape[1])
+    pool.read([3], [0])
+    reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
+    pool.check([3], [0])
+    pool.read([4, 50], [1, 2], background)
+    with pytest.raises(RuntimeError, match="short io_uring read"):
+        if background:
+            reader.wait_slot_ready(pool.capsule, 1, 0)
+            reader.wait_slot_ready(pool.capsule, 2, 0)
+        else:
+            reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
+    reader.close_reader(pool.capsule)
 
 
 @pytest.mark.parametrize("tokens", [2, 64], ids=["one-ring", "parallel-rings"])

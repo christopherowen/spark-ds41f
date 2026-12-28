@@ -1393,6 +1393,9 @@ class TileLangGateRouter(TileLangRouter):
         gate.pack_bf16 = True  # the router gate is stored in 12 bits, like the head
         self._mask_variants = _routing_mask_variants(vllm_config)
         self._lite_moe: tuple[object, int] | None = None
+        # What guesses this router's choice one layer earlier, if anything does
+        # (expert_slots.RouterLookaheadPredictor): it learns from every decode step.
+        self.guesser: object | None = None
 
     def _partials_kernels(self) -> dict[tuple, prepare.TileLangCall]:
         """``route_partials`` for each (input ids' dtype, routing mask) a decode
@@ -1537,6 +1540,8 @@ class TileLangGateRouter(TileLangRouter):
         )
 
         gate = self.gate
+        guesser = self.guesser
+        guessed_rows = 0 if guesser is None else guesser.take_guessed_rows()
         x = router_logits.reshape(-1, _bf16_shape(gate)[1])
         post_gate = getattr(self, "_post_gate_hook", None)
         if post_gate is not None:
@@ -1630,6 +1635,9 @@ class TileLangGateRouter(TileLangRouter):
             topk_weights,
             self.routed_scaling_factor,
         )
+        if guesser is not None:
+            # Here, because later kernels reuse the memory of the partials.
+            guesser.learn_captured_gpu(partials, topk_ids, guessed_rows)
         if sp_rows is None and self._lite_moe is not None:
             hook, layer_idx = self._lite_moe
             hook.maybe_prune(layer_idx, topk_ids, topk_weights)
