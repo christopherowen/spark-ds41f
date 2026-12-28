@@ -17,14 +17,10 @@ one step of a block of the first pass reads one contiguous piece.
 
 The bound of a row is a sum over ``GROUPS`` orthogonal subspaces of (norm of the input in it)
 times (norm of what the table leaves over in it). That holds for any orthonormal directions;
-one group is the usual Cauchy-Schwarz bound. ``head_directions.bin`` stores the 512 directions
-that carry most of the energy of the head's inputs, fitted offline on inputs of served text
-(experiments/2026-12-28-two-pass-head): they decide how many rows the later passes read, never
-which token wins.
-
-Between the two passes a middle one reads ``mid``: what ``hi`` leaves over of a surviving row
-along those directions, in 4 bits each. Its 256 bytes a row spare most survivors the 2,560 of
-``lo``.
+one group is the usual Cauchy-Schwarz bound. ``head_directions.bin`` stores the 256 directions
+that carry two thirds of the energy of the head's inputs, fitted offline on inputs of served
+text (experiments/2026-12-28-two-pass-head): they decide how many rows the second pass reads,
+never which token wins.
 """
 
 import dataclasses
@@ -41,8 +37,8 @@ from spark_ds41.tilelang import vocab as V
 
 GROUP, HALF = 128, 64  # as in vocab.py, which imports this module
 VEC = 16  # columns of each half that one 16-byte load of codes holds
-DIRECTIONS = 512  # all of them are coded in the middle table
-GROUP_ENDS = (16, 64, 256)  # directions of the bound's groups; the last group is everything else
+DIRECTIONS = 256
+GROUP_ENDS = (16, 64, DIRECTIONS)  # the last group is everything outside the directions
 GROUPS = len(GROUP_ENDS) + 1
 TILE_ROWS = 32
 _CHUNK = 256  # columns one block multiplies with the directions
@@ -52,12 +48,6 @@ FIRST_CONFIGS = {
     16: dict(block_N=32, threads=128, step_groups=4, num_stages=3, act_stages=1),
     32: dict(block_N=32, threads=128, step_groups=2, num_stages=4, act_stages=2),
     64: dict(block_N=32, threads=256, step_groups=1, num_stages=4),
-    128: dict(block_N=32, threads=256, step_groups=1, num_stages=2),
-}
-BOTH_CONFIGS = {
-    16: dict(block_N=32, threads=128, step_groups=2, num_stages=3, act_stages=1),
-    32: dict(block_N=32, threads=128, step_groups=2, num_stages=3, act_stages=1),
-    64: dict(block_N=32, threads=256, step_groups=1, num_stages=3, act_stages=1),
     128: dict(block_N=32, threads=256, step_groups=1, num_stages=2),
 }
 SECOND_CONFIGS = {
@@ -105,6 +95,26 @@ __device__ __forceinline__ void vllm_vocab_decode_q4_vec32(
     oa[2 * w + 1] = __hsub2(*reinterpret_cast<const __nv_bfloat162*>(&a23), off);
     ob[2 * w + 0] = __hsub2(*reinterpret_cast<const __nv_bfloat162*>(&b01), off);
     ob[2 * w + 1] = __hsub2(*reinterpret_cast<const __nv_bfloat162*>(&b23), off);
+  }
+}
+
+// hi + ratio * lo of the same 32 columns, rounded once to BF16.
+__device__ __forceinline__ void vllm_vocab_decode_q4_sum_vec32(
+    const void* __restrict__ hi_ptr,
+    const void* __restrict__ lo_ptr,
+    __nv_bfloat16 ratio,
+    void* __restrict__ out_a_ptr,
+    void* __restrict__ out_b_ptr) {
+  __nv_bfloat162 lo_a[8], lo_b[8];
+  vllm_vocab_decode_q4_vec32(hi_ptr, out_a_ptr, out_b_ptr);
+  vllm_vocab_decode_q4_vec32(lo_ptr, lo_a, lo_b);
+  __nv_bfloat162* oa = reinterpret_cast<__nv_bfloat162*>(out_a_ptr);
+  __nv_bfloat162* ob = reinterpret_cast<__nv_bfloat162*>(out_b_ptr);
+  const __nv_bfloat162 r = __halves2bfloat162(ratio, ratio);
+  #pragma unroll
+  for (int w = 0; w < 8; ++w) {
+    oa[w] = __hfma2(lo_a[w], r, oa[w]);
+    ob[w] = __hfma2(lo_b[w], r, ob[w]);
   }
 }
 
@@ -181,24 +191,22 @@ __device__ __forceinline__ void vllm_vocab_lower_half_epilogue(
 
 // Upper bounds of an input's norms in the subspaces, from its products with the stored directions. The stored directions
 // are a rounded orthonormal set and the products are rounded: together less than eps of the input's norm in any subspace.
-template <int CHUNKS, int D, int END0, int END1, int END2, int THREADS>
+template <int CHUNKS, int D, int END0, int END1, int THREADS>
 __device__ __forceinline__ void vllm_head_input_norms(
     const float* __restrict__ products,
     const float* __restrict__ x_norm,
     float* __restrict__ x_norms,
-    void* __restrict__ projected_ptr,
     float eps, int M, int row, int tx, float* __restrict__ squares, float* __restrict__ sums) {
   for (int d = tx; d < D; d += THREADS) {
     float p = 0.0f;
     #pragma unroll
     for (int c = 0; c < CHUNKS; ++c) p += products[((size_t)c * M + row) * D + d];
-    reinterpret_cast<__nv_bfloat16*>(projected_ptr)[(size_t)row * D + d] = __float2bfloat16_rn(p);
     squares[d] = p * p;
   }
   __syncthreads();
   if (tx < 3) {
     const int begin = tx == 0 ? 0 : tx == 1 ? END0 : END1;
-    const int end = tx == 0 ? END0 : tx == 1 ? END1 : END2;
+    const int end = tx == 0 ? END0 : tx == 1 ? END1 : D;
     float sum = 0.0f;
     for (int d = begin; d < end; ++d) sum += squares[d];
     sums[tx] = sqrtf(sum);
@@ -237,25 +245,18 @@ class HeadHalves:
     scale_lo: torch.Tensor
     row_bound: torch.Tensor  # [N, GROUPS]: norms of the rest after hi
     row_drop: torch.Tensor  # [N, GROUPS]: how much less each is after lo
-    row_bound_both: torch.Tensor  # [N, GROUPS]: norms of the rest after both
-    ones: torch.Tensor  # [N]
-    mid: torch.Tensor  # [N, DIRECTIONS / 2]: codes of the rest after hi along the directions
-    scale_mid: torch.Tensor  # [N]
-    mid_drop: torch.Tensor  # [N, GROUPS]: how much less each norm of the rest is after hi and mid
+    row_bound_both: torch.Tensor  # [N, GROUPS]: norms of the rest after the rounded sum of both
+    ratio: torch.Tensor  # [N] BF16: scale_lo / scale_hi
     row_mma_tol: torch.Tensor  # [N]: rounding of a full-precision score, as with the 8-bit copy
     directions: torch.Tensor  # [DIRECTIONS, K] BF16
     eps: float  # how far products with the stored directions may be off, of the input's norm
 
 
 def in_one_pass(rows: int, top_k: int) -> bool:
-    """Whether a step reads both halves of every row at once, as fast as the 8-bit copy, instead of ``lo`` for the rows that
-    can still win. The more rows a step holds and the more winners each row asks for, the more vocabulary rows are left."""
-    return rows > 16 or (top_k > 1 and rows > 8)
-
-
-def has_middle(rows: int) -> bool:
-    """Whether a step reads ``mid`` of the survivors before ``lo``."""
-    return True
+    """Whether a step reads both halves of every row at once, as the 8-bit copy was read, instead of ``lo`` for the rows that can
+    still win. For each row's best token two passes are faster at every width measured (2 to 32 rows). The best few of many
+    rows leave most of the vocabulary to the second pass, and then one pass is."""
+    return top_k > 1 and rows > 8
 
 
 def reads_halves(layer: nn.Module) -> bool:
@@ -298,9 +299,16 @@ def _pack(codes: torch.Tensor) -> torch.Tensor:
     return (pairs[:, :, 0] | (pairs[:, :, 1] << 4)).reshape(len(codes), -1)
 
 
+def _summed(upper: torch.Tensor, lower: torch.Tensor, ratio: torch.Tensor) -> torch.Tensor:
+    """What the one-pass kernel multiplies, to the bit: hi + ratio * lo rounded once to BF16. The sum before it needs fewer
+    than 24 bits for any ratio above 2^-11, so FP32 holds it exactly."""
+    value = lambda codes: (2 * codes.float() - 15) / 32
+    return (value(upper) + ratio.float()[:, None] * value(lower)).bfloat16().float()
+
+
 def _group_norms(rest: torch.Tensor, basis: torch.Tensor, slack: torch.Tensor) -> torch.Tensor:
     """Upper bounds of the norms of ``rest``'s rows in every group, with the slack for rounded scores."""
-    squares = (rest @ basis[:, : GROUP_ENDS[-1]]).double().square()
+    squares = (rest @ basis).double().square()
     parts = [squares[:, a:z].sum(1) for a, z in zip((0, *GROUP_ENDS), GROUP_ENDS)]
     whole = rest.double().square().sum(1)
     parts.append((whole * (1 + 1e-5) - sum(parts)).clamp_min(0))
@@ -318,13 +326,11 @@ def build(packed: "V.PackedBf16Weight", *, out: torch.Tensor | None = None, rows
     hi = out.view(-1)[:bytes_hi].view(tiles, k // GROUP, TILE_ROWS, HALF)
     lo = out.view(-1)[bytes_hi : bytes_hi + n * k // 2].view(n, k // 2)
     assert rows_at_once % TILE_ROWS == 0
-    scale_hi, scale_lo, scale_mid, tol = (torch.empty(n, dtype=torch.float32, device=device) for _ in range(4))
-    bound, drop, both, mid_drop = (torch.empty((n, GROUPS), dtype=torch.float32, device=device) for _ in range(4))
-    mid = torch.empty((n, DIRECTIONS // 2), dtype=torch.uint8, device=device)
+    scale_hi, scale_lo, tol = (torch.empty(n, dtype=torch.float32, device=device) for _ in range(3))
+    bound, drop, both = (torch.empty((n, GROUPS), dtype=torch.float32, device=device) for _ in range(3))
+    ratio = torch.empty(n, dtype=torch.bfloat16, device=device)
     exact = _orthonormal(k, device)
     basis = exact.float()
-    directions = basis.T.bfloat16().contiguous()
-    eps = torch.linalg.matrix_norm(directions.double() - exact.T, ord=2).item() * 1.001 + 8e-4
     offsets = packed.row_offsets.tolist()
     for a in range(0, n, rows_at_once):
         z = min(a + rows_at_once, n)
@@ -343,30 +349,27 @@ def build(packed: "V.PackedBf16Weight", *, out: torch.Tensor | None = None, rows
         norm = torch.linalg.vector_norm(weight, dim=1)
         # Covers the rounding of both passes' products many times over, as the 8-bit copy's does.
         slack = norm * 5e-4 + 1e-7
-        codes, scale_hi[a:z], values = _encode(weight)
-        rows = _pack(codes)
+        upper, scale_hi[a:z], values = _encode(weight)
+        rows = _pack(upper)
         full = nn.functional.pad(rows, (0, 0, 0, -len(rows) % TILE_ROWS))
         first_tile = a // TILE_ROWS
         full = full.view(-1, TILE_ROWS, k // GROUP, HALF).transpose(1, 2)
         hi[first_tile : first_tile + len(full)] = full
         rest = weight - values
         one = _group_norms(rest, basis, slack)
-        codes, scale_mid[a:z], along = _encode(rest @ basis)
-        mid[a:z] = _pack(codes)
-        # The kernel multiplies ``mid`` with rounded products of the input and rounded directions.
-        off = torch.linalg.vector_norm(along, dim=1) * (eps + 2.1 / 1024)
-        between = _group_norms(rest - along @ basis.T, basis, slack + off)
-        mid_drop[a:z] = torch.where(finite[:, None], one - between - 2e-7 * (one + between), 0.0)
-        codes, scale_lo[a:z], values = _encode(rest)
-        lo[a:z] = _pack(codes)
+        lower, scale_lo[a:z], values = _encode(rest)
+        lo[a:z] = _pack(lower)
         two = _group_norms(rest - values, basis, slack)
+        ratio[a:z] = torch.where(scale_hi[a:z] > 0, scale_lo[a:z] / scale_hi[a:z], 0.0).bfloat16()
+        merged = _group_norms(weight - _summed(upper, lower, ratio[a:z]) * scale_hi[a:z, None], basis, slack)
         # A row with an infinity or a NaN is always read in full.
         bound[a:z] = torch.where(finite[:, None], one, float("inf"))
-        both[a:z] = torch.where(finite[:, None], two, float("inf"))
+        both[a:z] = torch.where(finite[:, None], merged, float("inf"))
         drop[a:z] = torch.where(finite[:, None], one - two - 2e-7 * (one + two), 0.0)
         tol[a:z] = norm * 5e-4 + 1e-6
-    return HeadHalves(hi, lo, scale_hi, scale_lo, bound, drop, both, torch.ones_like(tol), mid, scale_mid, mid_drop, tol,
-                      directions, eps)
+    directions = basis.T.bfloat16().contiguous()
+    off = torch.linalg.matrix_norm(directions.double() - exact.T, ord=2).item()
+    return HeadHalves(hi, lo, scale_hi, scale_lo, bound, drop, both, ratio, tol, directions, off * 1.001 + 8e-4)
 
 
 def rows_of_hi(halves: HeadHalves) -> torch.Tensor:
@@ -418,7 +421,7 @@ def direction_products(K: int, threads: int = 64, block_D: int = 32, block_M: in
 
 @_JIT
 def input_norms(K: int, threads: int = 256):
-    """Every input's products with the directions, and upper bounds of its norm in each group (``vllm_head_input_norms``)."""
+    """Upper bounds of every input's norm in each group (``vllm_head_input_norms``)."""
     chunks = K // _CHUNK
     M = T.dynamic("M")
 
@@ -427,7 +430,6 @@ def input_norms(K: int, threads: int = 256):
         products: T.Tensor((chunks, M, DIRECTIONS), T.float32),
         x_norm: T.Tensor((M,), T.float32),
         x_norms: T.Tensor((M, GROUPS), T.float32),
-        projected: T.Tensor((M, DIRECTIONS), T.bfloat16),
         eps: T.float32,
     ):
         with T.Kernel(M, threads=threads) as (row,):
@@ -437,9 +439,9 @@ def input_norms(K: int, threads: int = 256):
             sums = T.alloc_shared((3,), T.float32)
             tx = T.get_thread_binding()
             T.call_extern(
-                "handle", f"vllm_head_input_norms<{chunks}, {DIRECTIONS}, {GROUP_ENDS[0]}, {GROUP_ENDS[1]}, {GROUP_ENDS[2]}, {threads}>",
+                "handle", f"vllm_head_input_norms<{chunks}, {DIRECTIONS}, {GROUP_ENDS[0]}, {GROUP_ENDS[1]}, {threads}>",
                 T.address_of(products[0, 0, 0]), T.address_of(x_norm[0]),
-                T.address_of(x_norms[0, 0]), T.address_of(projected[0, 0]), eps, M, row, tx, T.address_of(squares[0]), T.address_of(sums[0]))
+                T.address_of(x_norms[0, 0]), eps, M, row, tx, T.address_of(squares[0]), T.address_of(sums[0]))
 
     return vocab_input_norms
 
@@ -476,7 +478,7 @@ def first_half_partials(
         partial_idxs: T.Tensor((M, num_tiles), T.int32),
         tile_max_u: T.Tensor((M, num_tiles), T.float32),
         u_buf: T.Tensor((M, N), T.float32),
-        counts: T.Tensor((2,), T.int32),
+        next_count: T.Tensor((1,), T.int32),
         vocab: T.int32,
         vocab_start: T.int32,
     ):
@@ -495,8 +497,7 @@ def first_half_partials(
             out_b = T.alloc_local((VEC,), T.bfloat16)
             tx = T.get_thread_binding()
             if bx == 0 and by == 0 and tx == 0:
-                counts[0] = 0
-                counts[1] = 0
+                next_count[0] = 0
             T.clear(C_local)
             last = num_stages - 1
             act_stage = 0 if act_stages is None else last - act_stages + 1
@@ -542,10 +543,11 @@ def first_half_partials(
 
 @_JIT
 def both_halves_partials(
-    N: int, K: int, block_M: int = 16, block_N: int = 32, num_stages: int = 3, threads: int = 128, step_groups: int = 2,
+    N: int, K: int, block_M: int = 16, block_N: int = 32, num_stages: int = 4, threads: int = 128, step_groups: int = 2,
     act_stages: int | None = None, coupled: bool = False,
 ):
-    """``first_half_partials`` that adds ``lo`` of every row in the same pass: today's bytes, and few full rows after it."""
+    """``first_half_partials`` on the sum of both halves: the bytes and the products of the 8-bit copy, and few full rows after
+    it. The sum is rounded to BF16, which ``row_bound_both`` allows for."""
     assert block_N == TILE_ROWS
     STEP, HSTEP = GROUP * step_groups, HALF * step_groups
     steps = K // STEP
@@ -564,8 +566,7 @@ def both_halves_partials(
         W_hi: T.Tensor((num_tiles, K // GROUP, TILE_ROWS, HALF), T.uint8),
         W_lo: T.Tensor((N, K // 2), T.uint8),
         scale_hi: T.Tensor((N,), T.float32),
-        scale_lo: T.Tensor((N,), T.float32),
-        ones: T.Tensor((N,), T.float32),
+        ratio: T.Tensor((N,), T.bfloat16),
         row_bound: T.Tensor((N, GROUPS), T.float32),
         x_norms: T.Tensor((M, GROUPS), T.float32),
         row_temp: T.Tensor((M,), T.float32),
@@ -584,24 +585,27 @@ def both_halves_partials(
             A_shared = T.alloc_shared((block_M, STEP), T.bfloat16)
             hi_shared = T.alloc_shared((step_groups, block_N, HALF), T.uint8)
             lo_shared = T.alloc_shared((block_N, HSTEP), T.uint8)
-            B_hi = T.alloc_shared((block_N, STEP), T.bfloat16)
-            B_lo = T.alloc_shared((block_N, STEP), T.bfloat16)
+            B_shared = T.alloc_shared((block_N, STEP), T.bfloat16)
+            ratio_shared = T.alloc_shared((block_N,), T.bfloat16)
             smem_v = T.alloc_shared((block_M * warps_n,), T.float32)
             smem_i = T.alloc_shared((block_M * warps_n,), T.int32)
             smem_u = T.alloc_shared((block_M * warps_n,), T.float32)
             C_local = T.alloc_fragment((block_M, block_N), T.float32)
-            C_lo = T.alloc_fragment((block_M, block_N), T.float32)
             codes = T.alloc_local((VEC,), T.uint8)
+            codes_lo = T.alloc_local((VEC,), T.uint8)
             out_a = T.alloc_local((VEC,), T.bfloat16)
             out_b = T.alloc_local((VEC,), T.bfloat16)
             tx = T.get_thread_binding()
             T.clear(C_local)
-            T.clear(C_lo)
+            for j_init in T.serial(T.ceildiv(block_N, threads)):
+                if j_init * threads + tx < block_N:
+                    ratio_shared[j_init * threads + tx] = ratio[T.min(bx * block_N + j_init * threads + tx, N - 1)]
+            T.sync_threads()
             last = num_stages - 1
             act_stage = 0 if act_stages is None else last - act_stages + 1
             for s in (
                 T.serial(steps) if num_stages <= 1
-                else T.Pipelined(steps, order=[0, 1, 2, 3, 4, 5, 6], stage=[act_stage, 0, 0, last, last, last, last])
+                else T.Pipelined(steps, order=[0, 1, 2, 3, 4], stage=[act_stage, 0, 0, last, last])
             ):
                 T.copy(A[by * block_M, s * STEP], A_shared)
                 T.copy(W_hi[bx, s * step_groups : (s + 1) * step_groups, :, :], hi_shared)
@@ -614,42 +618,26 @@ def both_halves_partials(
                         c = item % slices * VEC
                         for v in T.vectorized(VEC):
                             codes[v] = hi_shared[g, j, c + v]
-                        T.call_extern("handle", "vllm_vocab_decode_q4_vec32", T.address_of(codes[0]),
-                                      T.address_of(out_a[0]), T.address_of(out_b[0]))
                         for v in T.vectorized(VEC):
-                            B_hi[j, g * GROUP + c + v] = out_a[v]
+                            codes_lo[v] = lo_shared[j, g * HALF + c + v]
+                        T.call_extern("handle", "vllm_vocab_decode_q4_sum_vec32", T.address_of(codes[0]), T.address_of(codes_lo[0]),
+                                      ratio_shared[j], T.address_of(out_a[0]), T.address_of(out_b[0]))
                         for v in T.vectorized(VEC):
-                            B_hi[j, g * GROUP + HALF + c + v] = out_b[v]
-                for step in T.serial(T.ceildiv(items, threads)):
-                    item = step * threads + tx
-                    if items % threads == 0 or item < items:
-                        j = item // (step_groups * slices)
-                        g = item // slices % step_groups
-                        c = item % slices * VEC
+                            B_shared[j, g * GROUP + c + v] = out_a[v]
                         for v in T.vectorized(VEC):
-                            codes[v] = lo_shared[j, g * HALF + c + v]
-                        T.call_extern("handle", "vllm_vocab_decode_q4_vec32", T.address_of(codes[0]),
-                                      T.address_of(out_a[0]), T.address_of(out_b[0]))
-                        for v in T.vectorized(VEC):
-                            B_lo[j, g * GROUP + c + v] = out_a[v]
-                        for v in T.vectorized(VEC):
-                            B_lo[j, g * GROUP + HALF + c + v] = out_b[v]
-                T.gemm(A_shared, B_hi, C_local, transpose_B=True)
-                T.gemm(A_shared, B_lo, C_lo, transpose_B=True)
-            for i, j in T.Parallel(block_M, block_N):
-                col = T.min(bx * block_N + j, N - 1)
-                C_local[i, j] = C_local[i, j] * scale_hi[col] + C_lo[i, j] * scale_lo[col]
+                            B_shared[j, g * GROUP + HALF + c + v] = out_b[v]
+                T.gemm(A_shared, B_shared, C_local, transpose_B=True)
             if coupled:
                 T.call_extern(
                     "handle", "vllm_head_first_half_coupled_epilogue", block_M, block_N, threads,
-                    T.address_of(ones[0]), T.address_of(row_bound[0, 0]), T.address_of(x_norms[0, 0]), T.address_of(row_temp[0]),
+                    T.address_of(scale_hi[0]), T.address_of(row_bound[0, 0]), T.address_of(x_norms[0, 0]), T.address_of(row_temp[0]),
                     T.address_of(row_word_seed[0]), T.address_of(cut_cols[0]), T.address_of(u_buf[0, 0]), T.address_of(smem_v[0]),
                     T.address_of(smem_i[0]), T.address_of(smem_u[0]), T.address_of(partial_vals[0, 0]),
                     T.address_of(partial_idxs[0, 0]), T.address_of(tile_max_u[0, 0]), by, bx, M, N, vocab, vocab_start, num_tiles, tx)
             else:
                 T.call_extern(
                     "handle", "vllm_head_first_half_epilogue", block_M, block_N, threads,
-                    T.address_of(ones[0]), T.address_of(row_bound[0, 0]), T.address_of(x_norms[0, 0]), T.address_of(cut_cols[0]),
+                    T.address_of(scale_hi[0]), T.address_of(row_bound[0, 0]), T.address_of(x_norms[0, 0]), T.address_of(cut_cols[0]),
                     T.address_of(u_buf[0, 0]), T.address_of(smem_v[0]), T.address_of(smem_i[0]), T.address_of(smem_u[0]),
                     T.address_of(partial_vals[0, 0]), T.address_of(partial_idxs[0, 0]), T.address_of(tile_max_u[0, 0]),
                     by, bx, M, N, vocab, num_tiles, tx)
@@ -724,8 +712,7 @@ def first_half_scores(N: int, K: int, block_M: int = 16, block_N: int = 32, num_
 
 @_JIT
 def second_half_columns(N: int, K: int, block_M: int = 16, block_N: int = 8, threads: int = 32, step_groups: int = 2, grid_x: int = 384):
-    """4-bit codes of ``active_cols`` (``lo``, or ``mid`` with the inputs' products as ``A``) against every token row: the columns
-    that some row can still pick, compacted."""
+    """The lower halves of ``active_cols`` against every token row: the columns that some row can still pick, compacted."""
     STEP = GROUP * step_groups
     steps = K // STEP
     slices = HALF // VEC
@@ -816,10 +803,9 @@ def other_calls(n: int, k: int, row_tiles: tuple[int, ...]) -> dict:
         "products": prepare.call(direction_products, k),
         "norms": prepare.call(input_norms, k),
         **{tile: prepare.call(second_half_columns, n, k, block_M=tile, **SECOND_CONFIGS[tile]) for tile in row_tiles},
-        **{("middle", tile): prepare.call(second_half_columns, n, DIRECTIONS, block_M=tile, **SECOND_CONFIGS[tile]) for tile in row_tiles},
         **{
             ("both", tile, coupled): prepare.call(
-                both_halves_partials, n, k, block_M=tile, coupled=coupled, **V.screen_tile_config(tile, k, BOTH_CONFIGS))
+                both_halves_partials, n, k, block_M=tile, coupled=coupled, **V.screen_tile_config(tile, k, FIRST_CONFIGS))
             for tile in row_tiles for coupled in (False, True) if tile <= 64 or not coupled
         },
     }
@@ -847,10 +833,8 @@ class Pass:
 
     products: torch.Tensor
     x_norms: torch.Tensor
-    projected: torch.Tensor
     next_cols: torch.Tensor
-    mid_cols: torch.Tensor
-    counts: torch.Tensor  # of next_cols and of mid_cols
+    next_count: torch.Tensor
     zero_temp: torch.Tensor  # a greedy step's temperatures and seeds
     zero_seed: torch.Tensor
 
@@ -863,14 +847,13 @@ def _buffers(layer: nn.Module, x: torch.Tensor) -> Pass:
         cap = max(rows, V.ROW_TILES[-1])
         make = functools.partial(torch.zeros, device=x.device)
         scratch = Pass(
-            make(k // _CHUNK * cap * DIRECTIONS), make((cap, GROUPS)),
-            make((cap, DIRECTIONS), dtype=torch.bfloat16), make(n, dtype=torch.int32), make(n, dtype=torch.int32),
-            make(2, dtype=torch.int32), make(cap), make(cap, dtype=torch.uint32))
+            make(k // _CHUNK * cap * DIRECTIONS), make((cap, GROUPS)), make(n, dtype=torch.int32),
+            make(1, dtype=torch.int32), make(cap), make(cap, dtype=torch.uint32))
         layer._tilelang_vocab_halves_scratch = scratch
     V.retain_cuda_graph_capture_resource(scratch)
     chunks = k // _CHUNK
     return Pass(scratch.products[: chunks * rows * DIRECTIONS].view(chunks, rows, DIRECTIONS), scratch.x_norms[:rows],
-                scratch.projected[:rows], scratch.next_cols, scratch.mid_cols, scratch.counts, scratch.zero_temp[:rows], scratch.zero_seed[:rows])
+                scratch.next_cols, scratch.next_count, scratch.zero_temp[:rows], scratch.zero_seed[:rows])
 
 
 def first_pass(layer, kernel, x, x_norm, cut_cols, partial_vals, partial_idxs, tile_max_u, u_buf, vocab, vocab_start,
@@ -879,25 +862,21 @@ def first_pass(layer, kernel, x, x_norm, cut_cols, partial_vals, partial_idxs, t
     the kernel of token tile ``both``."""
     halves, step, kernels = ensure(layer), _buffers(layer, x), layer._tilelang_vocab_halves_kernels
     kernels["products"](x, halves.directions, step.products)
-    kernels["norms"](step.products, x_norm, step.x_norms, step.projected, halves.eps)
+    kernels["norms"](step.products, x_norm, step.x_norms, halves.eps)
     sampling = (step.zero_temp, step.zero_seed) if row_temp is None else (row_temp, row_word_seed)
     if both is not None:
         kernels["both", both, row_temp is not None](
-            x, halves.hi, halves.lo, halves.scale_hi, halves.scale_lo, halves.ones, halves.row_bound_both, step.x_norms,
+            x, halves.hi, halves.lo, halves.scale_hi, halves.ratio, halves.row_bound_both, step.x_norms,
             *sampling, cut_cols, partial_vals, partial_idxs, tile_max_u, u_buf, vocab, vocab_start)
     else:
         kernel(x, halves.hi, halves.scale_hi, halves.row_bound, step.x_norms, *sampling, cut_cols, partial_vals, partial_idxs,
-               tile_max_u, u_buf, step.counts, vocab, vocab_start)
+               tile_max_u, u_buf, step.next_count, vocab, vocab_start)
 
 
 def second_pass(layer, tile, x, row_thresh, u_buf, active_cols, active_count, row_temp=None) -> tuple[torch.Tensor, torch.Tensor]:
-    """After the first compaction: the columns that can still win once ``mid``, and then ``lo``, are added, and their count."""
-    halves, step, kernels = ensure(layer), _buffers(layer, x), layer._tilelang_vocab_halves_kernels
-    next_count, mid_count = step.counts[:1], step.counts[1:]
-    given = (step.x_norms, step.zero_temp if row_temp is None else row_temp, row_thresh, u_buf)
-    if has_middle(len(x)):
-        kernels["middle", tile](step.projected, halves.mid, halves.scale_mid, halves.mid_drop, *given, active_cols, active_count,
-                                step.mid_cols, mid_count)
-        active_cols, active_count = step.mid_cols, mid_count
-    kernels[tile](x, halves.lo, halves.scale_lo, halves.row_drop, *given, active_cols, active_count, step.next_cols, next_count)
-    return step.next_cols, next_count
+    """After the first compaction: the columns that can still win once ``lo`` is added, and their count."""
+    halves, step = ensure(layer), _buffers(layer, x)
+    layer._tilelang_vocab_halves_kernels[tile](
+        x, halves.lo, halves.scale_lo, halves.row_drop, step.x_norms, step.zero_temp if row_temp is None else row_temp,
+        row_thresh, u_buf, active_cols, active_count, step.next_cols, step.next_count)
+    return step.next_cols, step.next_count

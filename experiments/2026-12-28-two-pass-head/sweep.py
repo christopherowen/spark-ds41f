@@ -1,6 +1,6 @@
 """Settings of the two passes and of the full read, each timed inside the whole head on captured steps, in turn on the same step.
 
-    sweep.py OUT.json [first|middle|second|full|both ...] [--rows LO-HI] [--steps N]
+    sweep.py OUT.json [first|second|full|both ...] [--rows LO-HI] [--steps N]
 
 Every variant's pairs must have the bits of the served setting."""
 import argparse, json, statistics, sys
@@ -41,13 +41,11 @@ def main():
     variants = [("served", None, None)]
     if "first" in opt.what:
         variants += [("first", c, lambda c=c: H.first_half_partials(n, k, block_M=tile, block_N=32, step_groups=c[0], num_stages=c[1], act_stages=c[2], threads=c[3])) for c in first]
-    if "middle" in opt.what:
-        variants += [("middle", c, lambda c=c: H.second_half_columns(n, H.DIRECTIONS, block_M=tile, block_N=c[0], threads=c[1], step_groups=c[2], grid_x=c[3])) for c in second if c[2] <= 4]
     if "second" in opt.what:
         variants += [("second", c, lambda c=c: H.second_half_columns(n, k, block_M=tile, block_N=c[0], threads=c[1], step_groups=c[2], grid_x=c[3])) for c in second]
     if "both" in opt.what:
         variants += [("both", c, lambda c=c: H.both_halves_partials(n, k, block_M=tile, block_N=32, step_groups=c[0], num_stages=c[1], act_stages=c[2], threads=c[3])) for c in (
-            (2, 3, 1, 128), (2, 2, 1, 128), (2, 4, 1, 128), (2, 4, 2, 128), (1, 4, 1, 128), (1, 6, 1, 128), (2, 3, 1, 64), (2, 3, 1, 256), (1, 4, 1, 256))]
+            (2, 3, 1, 128), (2, 2, 1, 128), (2, 4, 1, 128), (4, 2, 1, 128), (4, 3, 1, 128), (2, 4, 2, 128), (1, 4, 1, 128), (1, 6, 1, 128), (2, 3, 1, 64), (2, 3, 1, 256), (1, 4, 1, 256))]
     if "full" in opt.what and tile == 16:
         bn, th, sg = V._refine_tile_config(n, k, tile, V.screen_tile_config(tile, k))
         variants += [("full", (g,), lambda g=g: V.refine_vocab_greedy_partials(n, k, base, block_M=tile, block_N=bn, threads=th, step_groups=sg, out_dtype=V.T.float32, grid_x=g)) for g in (20, 80, 160)]
@@ -61,7 +59,6 @@ def main():
             continue
         ready[kind, setting] = kernel
     second_served, both_served = layer._tilelang_vocab_halves_kernels[tile], layer._tilelang_vocab_halves_kernels["both", tile, False]
-    middle_served = layer._tilelang_vocab_halves_kernels["middle", tile]
 
     def use(kind, setting):
         kernels, two, one = list(served), second_served, both_served
@@ -75,7 +72,6 @@ def main():
         elif kind == "both":
             one = ready[kind, setting]
         layer._tilelang_vocab_halves_kernels["both", tile, False] = clock.wrap("both", one)
-        layer._tilelang_vocab_halves_kernels["middle", tile] = clock.wrap("middle", ready[kind, setting] if kind == "middle" else middle_served)
         kernels[1], kernels[4], two = clock.wrap("first", kernels[1]), clock.wrap("full", kernels[4]), clock.wrap("second", two)
         layer.tilelang_vocab_greedy[tile] = tuple(kernels)
         layer._tilelang_vocab_halves_kernels[tile] = two
