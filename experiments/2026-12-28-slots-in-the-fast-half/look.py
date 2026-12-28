@@ -44,6 +44,7 @@ def _names():
 
 
 def _look(pool):
+    gc.unfreeze()  # vLLM freezes what exists after the start, and get_objects leaves that out
     arrays = [(a._base.value, a.body) for a in pool._mapped_arrays]
     per_slot = [body // pool.mapped_slots for _, body in arrays]
     segments = [(s["address"], s["address"] + s["total_size"]) for s in torch.cuda.memory_snapshot()]
@@ -81,6 +82,6 @@ def _look(pool):
             g[0] += 1; g[1] += n; g[2] += a * n; g[3] += max(a, 1 - a) * n
     out["others"] = [dict(name=k, tensors=c, gib=round(n / 2**30, 3), share_a=round(a / n, 3), purity=round(p / n, 3))
                      for k, (c, n, a, p) in sorted(sums.items(), key=lambda kv: -kv[1][1])][:60]
-    n, a, p = (sum(g[i] for g in sums.values()) for i in (1, 2, 3))
+    n, a, p = (sum(g[i] for g in sums.values()) or 1 for i in (1, 2, 3))
     out["all_others"] = dict(gib=round(n / 2**30, 2), share_a=round(a / n, 3), purity=round(p / n, 3))
     return out
