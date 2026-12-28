@@ -33,6 +33,10 @@ WAYS = {
     "workers-2-near": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS=0x38000u",
     "workers-2-far": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS=0x3e0u",
 }
+for cpus, mask in (("near", "0x38000u"), ("other", "0x783ffu")):  # other: all but the thread's own
+    for needed, guessed in ((0, 0), (2, 0), (4, 0), (4, 2), (8, 0), (10, 0)):
+        WAYS[f"own-{needed}-{guessed}-{cpus}"] = (f"-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS={mask} "
+                                                 f"-DOWN_NEEDED={needed}u -DOWN_GUESSED={guessed}u")
 WAYS = {way: flags for way, flags in WAYS.items() if way in (sys.argv[5:] or WAYS)}
 SLOTS, PIECES, METAS = 96, 512, 64
 CASES = [(1, 0), (2, 0), (3, 0), (5, 0), (1, 2), (2, 2), (0, 1), (0, 2)]
