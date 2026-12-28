@@ -593,7 +593,7 @@ def test_pair_gain_is_the_same_in_c_and_python():
             ids[: rows[0]] = -1
         for pool, dtype in ((c, np.int32 if step % 2 else np.int64), (py, np.int64)):
             pool.set_step_requests(names, rows)
-            pool.update_pair_gain(0, ids.astype(dtype))
+            pool.update_pair_gain(0, ids.astype(dtype), weigh=step % 7 > 0)
         np.testing.assert_array_equal(c.pair_gain, py.pair_gain)
     a, b = c.views[0], py.views[0]
     assert a.pair_steps == b.pair_steps < 4096
@@ -623,6 +623,27 @@ def test_pair_counts_do_not_depend_on_the_size_of_the_steps(in_c: bool):
     assert counts[1, False].any()
     for (size, beside), got in counts.items():
         np.testing.assert_array_equal(got, counts[1, beside])
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+def test_a_prompt_step_counts_the_last_rows_of_each_request(in_c: bool):
+    """At most PAIR_PROMPT_ROWS rows of each, and the weights stay as they are. A layer
+    that ran only some rows of several prompts is not counted."""
+    last = slot_cache.PAIR_PROMPT_ROWS
+    a, b = _routes(np.random.default_rng(1), last + 40), _routes(np.random.default_rng(2), 30)
+    both = np.concatenate([a, b])
+    prompt, steps = (_pair_pool(_load_native() if in_c else None) for _ in range(2))
+    prompt.set_step_requests(["a", "b"], np.array([len(a), len(b)]))
+    prompt.update_pair_gain(0, both[:-1], weigh=False)
+    assert prompt.views[0].pair_steps == 0
+    prompt.update_pair_gain(0, both, weigh=False)
+    assert (prompt.pair_gain == 1.0).all()
+    steps.set_step_requests(["a", "b"], np.array([last, len(b)]))
+    steps.update_pair_gain(0, both[40:])
+    got, want = prompt.views[0], steps.views[0]
+    assert got.pair_steps == want.pair_steps == last + len(b)
+    np.testing.assert_array_equal(got.pair_counts, want.pair_counts)
+    np.testing.assert_array_equal(got.pair_past, want.pair_past)
 
 
 def test_pair_gain_is_the_mean_over_the_requests():

@@ -83,9 +83,10 @@ IDLE_PROMPT_STEPS = 8  # a prompt step's weight in the shares is one in this man
 IDLE_READ_SHARE = 0.5  # read an expert that at least this share of the prompt steps used
 IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used
 
-# Pair counts (``update_pair_gain``): the requests whose latest rows are kept, and the two
+# Pair counts (``update_pair_gain``): the requests whose latest rows are kept, and the
 # limits that _reader.c has under the same names.
 PAIR_SEATS = 64
+PAIR_PROMPT_ROWS = 256
 PAIR_ROWS_BACK = 12
 PAIR_TOPK_MAX = 16
 
@@ -4301,7 +4302,7 @@ class GlobalExpertSlotPool:
         self.pair_seats = seats
         self.pair_ends = np.cumsum(rows, dtype=np.int32)
 
-    def update_pair_gain(self, view_id: int, ids: np.ndarray) -> None:
+    def update_pair_gain(self, view_id: int, ids: np.ndarray, *, weigh: bool = True) -> None:
         """Weigh a layer's experts by how often they were used together with the
         experts ``ids`` ([rows, top-k], -1 for a dead row) of this decode step, then
         count the step's rows.
@@ -4311,7 +4312,9 @@ class GlobalExpertSlotPool:
         together with the current experts. Each row is counted with the rows shortly
         before it in its request, whatever the step's size, and a step's requests are
         weighed one by one. Rows of rejected drafts count too: the same text routed
-        them."""
+        them. A prompt step only counts (``weigh`` false), at most the last
+        PAIR_PROMPT_ROWS rows of each request: its victims are chosen by another rule,
+        but the answer that follows is of the same text."""
         if self.pair_gain is None:
             return
         v = self.views[view_id]
@@ -4329,6 +4332,8 @@ class GlobalExpertSlotPool:
         if self.pair_ends is None:
             ends, seats = np.array([n_rows], np.int32), np.zeros(1, np.int32)
         else:
+            if n_rows < self.pair_ends[-1:].sum() and self.pair_ends.size > 1:
+                return  # a layer that runs some of the prompts' rows: whose is not known
             # Rows past the last request's are padding.
             ends, seats = np.minimum(self.pair_ends, n_rows), self.pair_seats
         gain = self.pair_gain[view_id]
@@ -4349,6 +4354,7 @@ class GlobalExpertSlotPool:
                 *v.pair_ptrs,
                 int(gain.ctypes.data),
                 int(v.pair_steps),
+                weigh,
             )
             return
         # The same arithmetic as update_pair_gain in _reader.c, which explains it.
@@ -4356,7 +4362,7 @@ class GlobalExpertSlotPool:
         ids = np.where((ids >= 0) & (ids < v.num_experts), ids, -1)
         lift = f32(16 * (v.pair_steps + 1)) / (v.pair_uses + 1).astype(f32)
         total, weighed, start = np.zeros(width, dtype=f32), 0, 0
-        for end in ends:
+        for end in ends if weigh else ():
             cur = np.unique(ids[start:end])
             cur, start = cur[cur >= 0], end
             if cur.size == 0:
@@ -4370,12 +4376,13 @@ class GlobalExpertSlotPool:
             log2_gain = (diff >> 10).sum(axis=0, dtype=np.int64) * share >> 12
             log2_gain = np.clip(log2_gain, -20 * 8192, 20 * 8192)
             total += (0x3F800000 + log2_gain * 1024).astype(np.int32).view(f32)
-        if weighed == 0:
-            return
-        gain[:] = total * (f32(1) / f32(weighed))
+        if weigh:
+            if weighed == 0:
+                return
+            gain[:] = total * (f32(1) / f32(weighed))
         start = 0
         for end, seat in zip(ends, seats):
-            for row in ids[start:end]:
+            for row in ids[start if weigh else max(start, end - PAIR_PROMPT_ROWS) : end]:
                 cur = row[row >= 0]
                 cur = cur[np.sort(np.unique(cur, return_index=True)[1])]
                 if cur.size == 0:
@@ -5764,6 +5771,8 @@ class PooledLayerSlotView:
             )
 
         if is_prefill:
+            if not self.nowait_decode:
+                p.update_pair_gain(self.view_id, topk_np, weigh=False)
             return self._run_prefill(
                 plan,
                 x,
