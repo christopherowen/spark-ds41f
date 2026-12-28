@@ -14,7 +14,12 @@ def original(maker):
     return getattr(made, "orig_func", None) or getattr(made, "func", made)
 
 
+SPECS = {}  # classes that calls name
+
+
 def start():
+    from spark_ds41.tilelang import roce_direct
+    SPECS.update({n: v for n, v in vars(roce_direct).items() if isinstance(v, type)})
     os.environ["TILELANG_CACHE_DIR"] = tempfile.mkdtemp()
 
 
@@ -37,10 +42,12 @@ def check(job):
                     makers.append(maker)
         if not makers:
             return row | {"state": "other module"}
-        args, kw = eval("(" + rest, {"dtype": lambda n: getattr(T, {"bfloat": "bfloat16"}.get(n, n))} | {n: getattr(T, n) for n in ("bfloat16", "float32")})
+        args, kw = eval("(" + rest, SPECS | {"dtype": lambda n: getattr(T, {"bfloat": "bfloat16"}.get(n, n))} | {n: getattr(T, n) for n in ("bfloat16", "float32")})
         sources = [maker(*args, **dict(kw)).kernel_source for maker in makers]
         if any(hashlib.sha256(s.encode()).hexdigest()[:12] == config for s in sources):
             return row | {"state": "unchanged"}
+        if not os.path.exists(f"{old_kernels}/{old_key}/device_kernel.cu"):  # its text can differ from build to build; without a directive it is as before
+            return row | {"state": "other text, " + ("DIRECTIVE" if any("mma_throughput" in s for s in sources) else "no directive")}
         old = open(f"{old_kernels}/{old_key}/device_kernel.cu").read()
         target = determine_target("auto", return_object=True)
         timed = pairs.text_sections(compile_cuda(pairs.with_directive(old), target))
@@ -62,7 +69,8 @@ if __name__ == "__main__":
     served = {}
     for path in sys.argv[3:]:
         served |= {r["config"]: r for r in json.load(open(path))}
-    jobs = [(c, known[c]["key"], r["name"], r["call"]) for c, r in served.items()]
+    only = os.environ.get("ONLY", "").split()  # these configurations alone
+    jobs = [(c, known[c]["key"], r["name"], r["call"]) for c, r in served.items() if not only or c in only]
     with concurrent.futures.ProcessPoolExecutor(int(os.environ.get("JOBS", "12")), initializer=start) as pool:
         rows = list(pool.map(check, jobs, chunksize=4))
     json.dump(rows, open("/out/check-branch.json", "w"), indent=0)
@@ -71,4 +79,4 @@ if __name__ == "__main__":
         if r["state"] == "changed":
             print(r["config"], "->", r["new_config"], r["name"], "directive", r["directive"], "timed code", r["timed_code"], "plain code", r["plain_code"], "bytes", r["code_bytes"], "key differs", r["key_differs"])
     print(collections.Counter(r.get("error") for r in rows if r["state"] == "error").most_common(5))
-    sys.exit(any(r["state"] == "changed" and not (r["directive"] and (r["timed_code"] or r["plain_code"]) and r["key_differs"]) for r in rows))
+    sys.exit(any(r["state"] == "error" or "DIRECTIVE" in r["state"] or r["state"] == "changed" and not (r["directive"] and (r["timed_code"] or r["plain_code"]) and r["key_differs"]) for r in rows))
