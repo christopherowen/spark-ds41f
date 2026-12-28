@@ -1,0 +1,39 @@
+{
+  "notes": "candidate-91's one-Spark profile for 64 KiB pages (5,640 slots), r12's image, with the spark_ds41 that arm.sh unpacks. setup.sh writes the node map of the node it runs on. The file for saved conversations is 16 GiB in every boot, not 128: the first boot filled the node's disk with it.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {
+      "path": "{home}/projects/slots-in-the-fast-half"
+    },
+    "container": {
+      "name": "spark-ds41f-fast-half",
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/fast-half-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/fast-half/engine",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ],
+      "image": "spark-ds41f:exp-candidate-91-r12",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "b5f4d98f11700a98ce3287dffe555a24a4287c893696b30d379add7b9f6ea7c4"
+      }
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    }
+  }
+}
