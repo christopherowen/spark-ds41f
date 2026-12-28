@@ -21,6 +21,9 @@ temperature 0. Time to the first token and decode speed are reported apart.
 
 None yet: it waits for a node with 64 KiB pages. About 45 minutes for the four boots, 5 for the tests.
 
+The tests beside the change passed on a node with 4 KiB pages and the image of r7 (`runs/tests-on-r7.txt`: 234 passed, 1
+skipped); they are to be repeated with r12's image.
+
     ./tests.sh OUT/tests
     ./boots.sh OUT four,copy1,four,one 1-without:cb9958078c6:15 2-with:aa5c4b3b326:15 3-with:aa5c4b3b326:15 4-without:cb9958078c6:15
     ./compare.py OUT 1-without 2-with 3-with 4-without

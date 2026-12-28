@@ -20,9 +20,9 @@ def decode(groups):
 
 
 def table(title, value, form):
-    print(f"\n{title:16s}" + "".join(f"{b:>12s}" for b in boots))
+    print(f"\n{title:16s}" + "".join(f"{b:>16s}" for b in boots))
     for k in keys:
-        print(f"{k[0]} {k[1]:14s}" + "".join(f"{value(of(b, k)):12{form}}" for b in boots))
+        print(f"{k[0]} {k[1]:14s}" + "".join(f"{value(of(b, k)):16{form}}" for b in boots))
 
 
 def per(groups, a, b):
