@@ -1051,3 +1051,48 @@ def test_multi_wave_run_stripped_scatter_no_overwrite_and_tall_512_agreement():
             col_offset=strip_idx * plan.strip_cols,
         )
     assert torch.equal(out_waves.view(torch.int16), out_ref.view(torch.int16))
+
+
+@pytest.mark.parametrize(
+    "intermediate, world_size, rows, height",
+    [(768, 3, 205, 32), (768, 3, 511, 64), (576, 4, 255, 32), (576, 4, 409, 64), (576, 4, 768, 96)],
+)
+def test_split_steps_give_the_same_bits_in_bands(
+    intermediate: int, world_size: int, rows: int, height: int
+):
+    """A step whose output is split over three or four Sparks, from the first such row count:
+    the kernel that projects down and sums at once, band by band, against whole rows."""
+    _require_sm120()
+    num_experts, topk, hidden = 64, 6, 5120
+    w13_packed, w13_sf = _experts(num_experts, 2 * intermediate, hidden, 91)
+    w2_packed, w2_sf = _experts(num_experts, hidden, intermediate, 92)
+    gen = torch.Generator("cuda").manual_seed(93)
+    x = (torch.randn((rows, hidden), generator=gen, device="cuda") * 0.5).bfloat16()
+    shared = torch.randn((rows, hidden), generator=gen, device="cuda").bfloat16()
+    ids, route_weights = _routes(rows, num_experts, topk, 94, torch.int64)
+    tokens = cast_mxfp8(x)
+    plan = _bound_plan(
+        num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT,
+        out_dtype=torch.bfloat16, idx_dtypes=(torch.int64,), world_size=world_size,
+    )
+    assert plan.tile_height(rows) == height
+    weights = plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
+
+    want = torch.empty((rows, hidden), dtype=torch.bfloat16, device="cuda")
+    combine = plan.run(
+        tokens, ids, route_weights, weights, None, None, shared,
+        defer_out=torch.empty_like(want),
+    )
+    combine(0, rows, want)
+
+    bands, local = plan._default_bands, -(-rows // world_size)
+    run_band = plan.run_banded(tokens, ids, route_weights, weights, bands=bands, shared=shared)
+    blocks = torch.empty(
+        (bands, world_size, local, hidden // bands), dtype=torch.bfloat16, device="cuda"
+    )
+    for band in range(bands):
+        run_band._sp_banded_direct(
+            band, blocks[band], blocks[band, 0], 0, world_size, local, 0
+        )
+    got = blocks.permute(1, 2, 0, 3).reshape(-1, hidden)[:rows]
+    assert torch.equal(got.view(torch.int16), want.view(torch.int16))
