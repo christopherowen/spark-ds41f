@@ -2,12 +2,16 @@
 # One boot on this node: arm.sh NAME COMMIT GROUPS OUTDIR
 # Starts the engine with that commit's spark_ds41, runs client.py, keeps the log and stops the engine. Needs SONAR.
 # MARKS=1: the GPU's waits in each chunk, and what is read ahead and used in each layer (slower, not for timing).
+# DRIVE=256: so many of the slots are written by the drive itself (exp/2026-12-28-prompt-stack only).
 # FLAT=1: without the 96-row prompt kernels of 2026-12-28-tall-prompt-kernels.
 set -uo pipefail
 name=$1 version=$2 groups=$3; out=$(realpath -m "$4")/$1
 cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-28-prompt-gaps profile=$here/tp1.local.json engine=prompt-gaps
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node"; exit 1; }
+if [[ -n ${DRIVE:-} ]]; then
+    jq --argjson drive "$DRIVE" '.set.expert_offload.drive_slots = $drive' $profile > $here/tp1-drive.local.json && profile=$here/tp1-drive.local.json || exit 1
+fi
 rm -rf cache/engine && mkdir -p "$out" cache/engine cache/kv
 sudo -n rm -f cache/kv/kv_slots.bin # each boot starts without saved prompts
 git archive "$version:packages/spark_ds41/spark_ds41" | tar -x -C cache/engine || exit 1
