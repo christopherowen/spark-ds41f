@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # run.sh OUT.jsonl TOOL.py [ARG...]   one timing tool in the image, with this checkout's package; on a node held for it
 # run.sh OUT.txt test [PYTEST ARG...]  the package's tests
+# run.sh OUT.txt order [PYTEST ARG...] the tests' launches under order.py; results in OUT.txt.d
 set -uo pipefail
 out=$(realpath -m "$1") tool=$2; shift 2
 cd "$(git rev-parse --show-toplevel)"
@@ -15,6 +16,11 @@ box=(docker run --rm --name kernel-limits --gpus all --network none --ipc host -
     -e PYTHONPATH=/b:/w/packages/spark_ds41:/opt/spark-ds41f/candidate/vllm -w /w/packages/spark_ds41 --entrypoint python3 "$image")
 if [[ $tool == test ]]; then
     "${box[@]}" -m pytest -q -p no:cacheprovider "$@" 2>&1 | tee "$out"
+elif [[ $tool == order ]]; then
+    mkdir -p "$out.d" "$work/pragmas"
+    git show 77e4e1ee75d:experiments/2026-12-28-compiler-pragmas/tools/pairs.py > "$work/pragmas/pairs.py"
+    "${box[@]:0:5}" -v "$work/pragmas:/pragmas:ro" -v "$out.d:/order" -e PAIRS_OUT=/order -e PAIRS_TIME=1 -e PAIRS_COMPARE=2 -e PAIRS_SHAPES="${PAIRS_SHAPES:-4}" \
+        -e AB_BLOCKS="${AB_BLOCKS:-4}" "${box[@]:5}" -m pytest -q -p order -p no:cacheprovider "$@" 2>&1 | tee "$out" | tail -3
 else
     "${box[@]:0:5}" -e AB_OUT="/out/$(basename "$out")" "${box[@]:5}" "/b/$tool" "$@" 2>&1 | tee "${out%.jsonl}.txt"
 fi
