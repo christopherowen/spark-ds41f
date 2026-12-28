@@ -22,6 +22,7 @@ ask.add_argument("out"); ask.add_argument("--first", action="append", default=[]
 ask.add_argument("--refine-grid", type=int); ask.add_argument("--rows", default="1-127"); ask.add_argument("--timed", type=int, default=30)
 ask.add_argument("--repeats", type=int, default=5); ask.add_argument("--parts", action="store_true"); ask.add_argument("--check", action="store_true")
 ask.add_argument("--one-pass", choices=("served", "never", "always"), default="served"); ask.add_argument("--join", type=int, default=0)
+ask.add_argument("--gap", type=float, default=0.0, help="best four of greedy steps only within this gap of the best, as relaxed acceptance asks")
 ask.add_argument("--directions", help="KIND: time only this kind of text, with directions fitted on the other kinds (directions.py --save writes them)")
 opt = ask.parse_args()
 if opt.directions:
@@ -63,7 +64,8 @@ def load_layers():
 def head(layer, step, top_k=1):
     x = step["x"]
     if step["kind"] == "greedy":
-        found = V.project_head_greedy_pairs(layer, x, top_k=top_k)
+        gap = opt.gap if opt.gap and top_k > 1 and layer.tilelang_head_halves else float("inf")
+        found = V.project_head_greedy_pairs(layer, x, top_k=top_k, gap=gap)
         return found[1] if top_k > 1 else found[:, :2]
     found = V.project_head_coupled_pairs(layer, x, top_k=top_k, **{k: step[k] for k in ("expanded_idx_mapping", "temperature", "seeds", "pos")})
     return found[1] if top_k > 1 else found[:, :2]
@@ -151,6 +153,10 @@ def main():
             for s in got if opt.check else chosen:
                 a = head(old, s, top_k).clone(); full = left(old, s, top_k)[1]
                 b = head(new, s, top_k).clone(); counts.append((full, *left(new, s, top_k)))
+                if opt.gap and top_k > 1 and kind == "greedy":  # what ``best - value <= gap`` can see
+                    seen, there = (t[:, :1] - t[:, :4] <= opt.gap for t in (a, b))
+                    differ += not (torch.equal(seen, there) and torch.equal(a[:, :4][seen], b[:, :4][seen]) and torch.equal(a[:, 4:][seen], b[:, 4:][seen]))
+                    continue
                 differ += not torch.equal(a.contiguous().view(torch.int32), b.contiguous().view(torch.int32))
             for s in chosen:
                 mine = {"old": [], "new": []}

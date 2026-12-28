@@ -253,6 +253,41 @@ def test_rows_that_sit_right_at_the_bound(which, way):
                 assert torch.equal(one[:, 0], values[:, 0]) and torch.equal(one[:, 1], indices[:, 0])
 
 
+def _same_within(gap, got, want):
+    """Whether two tables of the best four agree in all that a rule ``best - value <= gap`` can see."""
+    values, columns, exact, right = got[:, :4], got[:, 4:], want[:, :4], want[:, 4:]
+    seen, there = exact[:, :1] - exact <= gap, values[:, :1] - values <= gap
+    return torch.equal(seen, there) and torch.equal(values[seen], exact[seen]) and torch.equal(columns[seen], right[seen])
+
+
+@pytest.mark.parametrize("halves", [True, False])
+def test_best_four_within_a_gap(halves, way):
+    """With ``gap`` the threshold rises to just under best - gap: rivals just inside, at and just outside it."""
+    n, k, rows, gap = 4096, 5120, 100, 0.75
+    generator = torch.Generator(device=DEVICE).manual_seed(33)
+    x = (torch.randn(rows, k, generator=generator, device=DEVICE) * 0.5).bfloat16()
+    size = (x.double() ** 2).sum(1)
+    inside = 0
+    for offsets in ((0.0, 0.74, 0.75, 0.7501, 0.76), (0.7499, 0.75, 0.75, 0.7502, 2.0), (0.1, 0.2, 0.3, 0.4, 0.5), (0.0, 0.0, 0.0, 0.0, 0.0)):
+        weight = _head(n, k, seed=35)
+        weight[weight == 2.5] = 0.01
+        # Column 40 * i + 100 + j of row i scores 30 - offset for that row and next to nothing for the others.
+        for j, offset in enumerate((0.0, *offsets)):
+            weight[100 + 40 * torch.arange(rows, device=DEVICE)[:99] + j] = (x.double() * ((30 - offset) / size)[:, None])[:99].bfloat16()
+        layer = _layer(weight, halves=halves)
+        for width in (1, 6, 9, 16, 17, 33, 64, 99):
+            part = x[:width].contiguous()
+            values, indices = _dense(layer, part, n, 0, 4)
+            want = torch.cat((values, indices), dim=1)
+            pairs, found = V.project_head_greedy_pairs(layer, part, top_k=4, gap=gap)
+            assert torch.equal(pairs[:, 0], values[:, 0]) and torch.equal(pairs[:, 1], indices[:, 0])
+            assert _same_within(gap, found, want), (offsets, width)
+            inside += int((values[:, :1] - values <= gap).sum())
+            _, found = V.project_head_greedy_pairs(layer, part, top_k=4)
+            assert torch.equal(found, want), (offsets, width)
+    assert inside > 1000
+
+
 def test_sampled_pairs_have_the_bits_of_the_full_head(way):
     n, k = 4096, 5120
     weight = _head(n, k, seed=12)

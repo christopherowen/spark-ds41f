@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Everything this change still needs, on one node: node.sh tests|boots|all|wide
+# Everything this change still needs, on one node: node.sh tests|boots|all|more|gap
 #   tests  unit tests, then the kernels on the captured inputs in ~/two-pass-head/inputs; no engine; about 20 minutes
 #   boots  four boots of the one-Spark engine, without and with the change in turn; about 80 minutes
 #   all    boots after the tests, only if none failed
-#   wide   unit tests again, then steps joined to 48 rows with directions fitted on other text, and to 100 rows as served; about 10 minutes
+#   more   unit tests, then the kernels with the best four certified only within 0.75 of the best, with the shipped directions and with
+#          directions fitted on other text, and steps joined to 24, 48 and 100 rows; about 12 minutes
+#   gap    two boots with that; about 22 minutes. Uses the engine file the other boots left, and leaves it
 # Runs only while the holder in ~/spark-hold.json is "one-spark work: two-pass-head" (or "... output head"), keeps its heartbeat while it
 # runs, and stops at the first failed test. It never stops an engine it did not start. Results: ~/two-pass-head/out.
 set -uo pipefail
@@ -47,18 +49,32 @@ boots() {
     done
     python3 $here/compare.py $out base-1 change-1 base-2 change-2 | tee $out/compare.txt
 }
-wide() {
+more() {
     run unit-halves-2 -m pytest -q $tests/test_deepseek_v41_tilelang_head_halves.py -p no:cacheprovider || exit 1
+    for way in never always; do
+        run gap-$way bench.py /t/here/gap-$way.json --one-pass $way --gap 0.75 --parts --check || exit 1
+    done
     run fit directions.py /t/here/fit-held-out.json --save || exit 1
-    for kind in code prose other; do for rows in 24 48; do
-        run held-$kind-join$rows bench.py /t/here/held-$kind-join$rows.json --directions $kind --one-pass never --join $rows
-    done; done
+    for kind in code prose other; do
+        run held-$kind bench.py /t/here/held-$kind.json --directions $kind --one-pass never
+        run held-$kind-gap bench.py /t/here/held-$kind-gap.json --directions $kind --one-pass never --gap 0.75
+        for rows in 24 48; do run held-$kind-gap-join$rows bench.py /t/here/held-$kind-gap-join$rows.json --directions $kind --one-pass never --join $rows --gap 0.75; done
+    done
     run join100-served bench.py /t/here/join100-served.json --join 100 --check
+}
+gap() {  # two boots more, with the best four certified only as far as relaxed acceptance looks
+    for name in gap-1 gap-2; do
+        ours || { echo "the hold has changed hands; stopping before $name"; exit 1; }
+        (( $(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) >= 40 )) || { echo "less than 40 GiB free; stopping before $name"; exit 1; }
+        $here/boot.sh $name $change boot straight,four,kinds,sampled $out
+    done
+    python3 $here/compare.py $out base-1 change-1 base-2 change-2 gap-1 gap-2 | tee $out/compare-gap.txt
 }
 case ${1:-} in
 tests) tests ;;
 boots) boots ;;
 all) tests && boots ;;
-wide) wide ;;
-*) sed -n 2,9p "$0"; exit 2 ;;
+more) more ;;
+gap) gap ;;
+*) sed -n 2,12p "$0"; exit 2 ;;
 esac

@@ -1927,7 +1927,7 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
     float* __restrict__ smem_v,
     int* __restrict__ smem_i,
     int* __restrict__ smem_chosen,
-    int m, int N, int vocab, int num_tiles, int E, int top_k, int tx,
+    int m, int N, int vocab, int num_tiles, int E, int top_k, float gap, int tx,
     const float* __restrict__ bias_buf = nullptr) {
   constexpr int WARPS = THREADS >> 5;
   const int warp_id = tx >> 5;
@@ -1937,7 +1937,7 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
     return;
   }
   const int n_sel = (top_k < 1) ? 1 : top_k;
-  float min_t_val = -CUDART_INF_F;
+  float min_t_val = -CUDART_INF_F, max_t_val = -CUDART_INF_F;
   const int base = m * num_tiles;
   constexpr int ROW_BYTES = K + K / 2;
   constexpr int GROUPS = K / 128;
@@ -2076,6 +2076,7 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
           t_val = -CUDART_INF_F;
         }
         min_t_val = (k_idx == 0) ? t_val : fminf(min_t_val, t_val);
+        max_t_val = fmaxf(max_t_val, t_val);
         u_buf[(size_t)m * N + v_hat] = CUDART_INF_F;
         tile_max_u[m * num_tiles + (v_hat / BN)] = CUDART_INF_F;
       }
@@ -2083,7 +2084,8 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
     __syncthreads();
   }
   if (tx == 0) {
-    row_thresh[m] = min_t_val;
+    // A column further than ``gap`` below the row's best may be left out (gap = inf: none is).
+    row_thresh[m] = fmaxf(min_t_val, max_t_val - gap);
   }
 }
 
@@ -3521,7 +3523,7 @@ def row_thresholds_kernel(
     E = T.dynamic("E")
 
     @T.macro
-    def _body(A, W, exception_entries, row_offsets, x_norm, row_mma_tol, partial_vals, partial_idxs, tile_max_u, u_buf, row_thresh, vocab, top_k, bias_buf=None):
+    def _body(A, W, exception_entries, row_offsets, x_norm, row_mma_tol, partial_vals, partial_idxs, tile_max_u, u_buf, row_thresh, vocab, top_k, gap, bias_buf=None):
         with T.Kernel(M, threads=threads) as (m,):
             pdl.chain()
             T.import_source(_GREEDY_HEADER)
@@ -3553,6 +3555,7 @@ def row_thresholds_kernel(
                     num_tiles,
                     E,
                     top_k,
+                    gap,
                     tx,
                     T.address_of(bias_buf[0, 0]),
                 )
@@ -3580,6 +3583,7 @@ def row_thresholds_kernel(
                     num_tiles,
                     E,
                     top_k,
+                    gap,
                     tx,
                 )
 
@@ -3601,7 +3605,7 @@ def row_thresholds_kernel(
             vocab: T.int32,
             top_k: T.int32,
         ):
-            _body(A, W, exception_entries, row_offsets, x_norm, row_mma_tol, partial_vals, partial_idxs, tile_max_u, u_buf, row_thresh, vocab, top_k, bias_buf)
+            _body(A, W, exception_entries, row_offsets, x_norm, row_mma_tol, partial_vals, partial_idxs, tile_max_u, u_buf, row_thresh, vocab, top_k, T.infinity(T.float32), bias_buf)
 
         return vocab_markov_row_thresholds
 
@@ -3620,8 +3624,9 @@ def row_thresholds_kernel(
         row_thresh: T.Tensor((M,), T.float32),
         vocab: T.int32,
         top_k: T.int32,
+        gap: T.float32,
     ):
-        _body(A, W, exception_entries, row_offsets, x_norm, row_mma_tol, partial_vals, partial_idxs, tile_max_u, u_buf, row_thresh, vocab, top_k)
+        _body(A, W, exception_entries, row_offsets, x_norm, row_mma_tol, partial_vals, partial_idxs, tile_max_u, u_buf, row_thresh, vocab, top_k, gap)
 
     return vocab_row_thresholds
 
@@ -5501,6 +5506,7 @@ def project_head_greedy_pairs(
     scratch_pairs: bool = False,
     cut_cols: torch.Tensor | None = None,
     top_k: int = 1,
+    gap: float = float("inf"),
 ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     """Each row's ``(max, global index)`` pair of ``x[rows, K]`` through a prepared
     packed head over its ``vocab`` real columns starting at ``vocab_start``, written
@@ -5508,7 +5514,8 @@ def project_head_greedy_pairs(
     (``rows >= _WIDE_GREEDY_MIN_ROWS``) on heads with TMA single-read wide kernels,
     projects with ``project_head`` and reduces in one vectorized pass (0-ULP
     bit-identical). When ``top_k > 1``, also returns ``[rows, 2 * top_k]`` FP32
-    per-row top candidates (``values`` then ``global_indices``)."""
+    per-row top candidates (``values`` then ``global_indices``). With ``gap``, a candidate whose value is more than ``gap``
+    below its row's best may be replaced by any other such column; everything within the gap is exact and in order."""
     if not x.is_contiguous():
         x = x.contiguous()
     rows = x.shape[0]
@@ -5650,6 +5657,7 @@ def project_head_greedy_pairs(
         row_thresh,
         vocab,
         top_k,
+        gap + 1e-3,  # over the rounding of the caller's own ``best - value <= gap``
     )
     compact_kernel(
         row_thresh,
