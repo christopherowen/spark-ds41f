@@ -169,6 +169,26 @@ mean over its row counts and runs, the brackets the lowest and highest block of 
 - **None meets the rule written first.** Seven of the 17 gain at least 1% in the state they are served in, but no tile has every block above
   zero: single blocks of kernels this short scatter by 10% and more. The evidence is the mean over blocks and runs, against the harness's own noise.
 
+## Expert kernels: left as they are
+
+Timed on dgx1 (64 KiB pages, driver 580.196.07, image r12) with 384 experts at the sizes of one and four Sparks, from one row to 16,384, both builds on that
+node (`runs/third/experts-*.json.gz`, summary in `runs/experts-verdict.txt`).
+
+| Kernel | Four Sparks, % | One Spark, % |
+| --- | --- | --- |
+| Gate and up, steps (1-bit scales, 1 to 512 rows) | -0.1 to +0.1 | -0.2 to +0.1 |
+| Down and combine, steps | -0.8 to +0.2 | -0.3 to -0.1 |
+| Gate and up, prompts, 32 rows | -0.3 | -0.4 |
+| Gate and up, prompts, 64 rows | not served | -0.4 |
+| Gate and up, prompts, 96 rows | 0.0 to +0.2 | 0.0 to +0.1 |
+| Down, prompts, bands or 64 rows | -0.1 to +0.2 | 0.0 |
+| Down, prompts, 96 rows in strips | -0.2 to +0.5 | -0.2 to +1.2 |
+| Down by ticket, prompts | -0.7 to -0.1 | -0.1 to 0.0 |
+
+They are the largest group of kernels, 39% of the GPU time in the one-Spark trace, and the directive does nothing for them. I did not look into why.
+The outputs are identical but for one scratch buffer of the ticket kernel (`BandFP32`): two halves of a band share it, so
+what is left in it depends on which ends last. The build without the directive differs from itself there too.
+
 ## Files from the node
 
 `runs/first/` and `runs/second/` hold every timed and compared launch. `runs/second/branch-check*.json.gz` is the compile check of `49228d18a18` and of the

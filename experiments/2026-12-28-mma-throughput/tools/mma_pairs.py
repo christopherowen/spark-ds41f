@@ -265,10 +265,12 @@ def timed(torch, build_, args, kwargs, cold, repeats, reset=()):
 def middle(values, single=False):
     """Mean without the lowest and highest eighth. A median of times on the timer's 1.024 us ticks would jump by whole ticks.
     Short single launches: mean of all within two ticks (or a tenth) of the median. Most of them read the same tick, so cutting the ends
-    would throw away the few that read another, and with them the difference."""
+    would throw away the few that read another, and with them the difference. Times in two groups have a median between them: then the first way."""
     if single:
         near = statistics.median(values)
-        return statistics.fmean(v for v in values if abs(v - near) <= max(2.1, near / 10))
+        kept = [v for v in values if abs(v - near) <= max(2.1, near / 10)]
+        if len(kept) > len(values) / 2:
+            return statistics.fmean(kept)
     values, cut = sorted(values), len(values) // 8
     return statistics.fmean(values[cut: len(values) - cut])
 
