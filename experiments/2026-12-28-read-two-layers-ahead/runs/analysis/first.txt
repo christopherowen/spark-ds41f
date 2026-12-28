@@ -1,0 +1,37 @@
+layers with nothing missing, by guesses sent: count, ms until the CPU reaches the next layer, ms it then waits for the GPU {0: (21807, 0.452, 1.133), 1: (7740, 0.911, 1.206), 2: (2900, 0.95, 1.33), 3: (317, 1.04, 1.892)}
+gap between the last read or routes of a step and the first routes of the next, ms: median, p10, p90 [11.39, 10.88, 12.22]
+missing experts of layers 0, 1, 2, 3 and all, test prompts: [1.53, 1.74, 1.34, 1.13] 50.5
+share of the steps with nothing missing in layer 0: 0.35
+today                                                           134.9 ms,  0.0% shorter than today, -6.8% than the best plan; right  0.0 wrong  0.0
+best plan for the next layer                                    126.3 ms,  6.4% shorter than today,  0.0% than the best plan; right  0.0 wrong  0.0
+  and perfect, first 1 layers, 10 ms                            124.6 ms,  7.7% shorter than today,  1.3% than the best plan; right  1.5 wrong  0.0
+  and perfect, first 2 layers, 10 ms                            123.3 ms,  8.6% shorter than today,  2.4% than the best plan; right  2.8 wrong  0.0
+  and perfect, first 3 layers, 10 ms                            122.7 ms,  9.0% shorter than today,  2.8% than the best plan; right  3.4 wrong  0.0
+  and b, one layer before, first 1 layers, 10 ms                125.3 ms,  7.2% shorter than today,  0.8% than the best plan; right  0.8 wrong  0.8
+  and b, one layer before, first 2 layers, 10 ms                124.6 ms,  7.6% shorter than today,  1.3% than the best plan; right  1.4 wrong  1.4
+  and b, one layer before, first 3 layers, 10 ms                124.3 ms,  7.9% shorter than today,  1.6% than the best plan; right  1.8 wrong  1.7
+  and b, three layers before, first 1 layers, 10 ms             125.7 ms,  6.9% shorter than today,  0.5% than the best plan; right  0.5 wrong  0.4
+  and b, three layers before, first 2 layers, 10 ms             125.1 ms,  7.3% shorter than today,  0.9% than the best plan; right  1.0 wrong  0.8
+  and b, three layers before, first 3 layers, 10 ms             124.8 ms,  7.5% shorter than today,  1.1% than the best plan; right  1.3 wrong  1.0
+  and a token's own history, 23% right, first 1 layers, 10 ms   125.9 ms,  6.7% shorter than today,  0.3% than the best plan; right  0.3 wrong  0.9
+  and a token's own history, 23% right, first 2 layers, 10 ms   125.7 ms,  6.8% shorter than today,  0.5% than the best plan; right  0.5 wrong  1.6
+  and a token's own history, 23% right, first 3 layers, 10 ms   125.6 ms,  6.9% shorter than today,  0.6% than the best plan; right  0.6 wrong  2.0
+  and a token's own history, 15% right, first 1 layers, 10 ms   126.1 ms,  6.5% shorter than today,  0.2% than the best plan; right  0.2 wrong  1.0
+  and a token's own history, 15% right, first 2 layers, 10 ms   126.0 ms,  6.6% shorter than today,  0.3% than the best plan; right  0.3 wrong  1.8
+  and a token's own history, 15% right, first 3 layers, 10 ms   125.9 ms,  6.7% shorter than today,  0.3% than the best plan; right  0.4 wrong  2.1
+  and perfect, first 1 layers, 5 ms                             124.8 ms,  7.5% shorter than today,  1.2% than the best plan; right  1.3 wrong  0.0
+  and perfect, first 2 layers, 5 ms                             124.1 ms,  8.0% shorter than today,  1.7% than the best plan; right  2.0 wrong  0.0
+  and perfect, first 3 layers, 5 ms                             123.9 ms,  8.2% shorter than today,  1.9% than the best plan; right  2.2 wrong  0.0
+  and b, one layer before, first 1 layers, 5 ms                 125.5 ms,  7.0% shorter than today,  0.6% than the best plan; right  0.6 wrong  0.6
+  and b, one layer before, first 2 layers, 5 ms                 125.2 ms,  7.2% shorter than today,  0.9% than the best plan; right  1.0 wrong  0.9
+  and b, one layer before, first 3 layers, 5 ms                 125.0 ms,  7.3% shorter than today,  1.0% than the best plan; right  1.1 wrong  1.0
+  and b, three layers before, first 1 layers, 5 ms              125.8 ms,  6.8% shorter than today,  0.4% than the best plan; right  0.4 wrong  0.3
+  and b, three layers before, first 2 layers, 5 ms              125.4 ms,  7.1% shorter than today,  0.7% than the best plan; right  0.8 wrong  0.6
+  and b, three layers before, first 3 layers, 5 ms              125.2 ms,  7.2% shorter than today,  0.8% than the best plan; right  0.9 wrong  0.7
+  and a token's own history, 23% right, first 1 layers, 5 ms    126.0 ms,  6.6% shorter than today,  0.2% than the best plan; right  0.2 wrong  0.6
+  and a token's own history, 23% right, first 2 layers, 5 ms    125.9 ms,  6.7% shorter than today,  0.3% than the best plan; right  0.3 wrong  1.0
+  and a token's own history, 23% right, first 3 layers, 5 ms    125.9 ms,  6.7% shorter than today,  0.3% than the best plan; right  0.4 wrong  1.2
+  and a token's own history, 15% right, first 1 layers, 5 ms    126.2 ms,  6.5% shorter than today,  0.1% than the best plan; right  0.1 wrong  0.5
+  and a token's own history, 15% right, first 2 layers, 5 ms    126.1 ms,  6.5% shorter than today,  0.1% than the best plan; right  0.1 wrong  0.9
+  and a token's own history, 15% right, first 3 layers, 5 ms    126.1 ms,  6.6% shorter than today,  0.2% than the best plan; right  0.2 wrong  1.1
+exit 0

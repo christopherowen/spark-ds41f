@@ -258,6 +258,23 @@ experts' worth a step instead of 8.7). Its slot stays on probation, as today, an
 correction is 61 KB in all, and the guessed scores of a layer's rows are kept until the next layer has run. **Outputs** do not change: a
 guess only decides what is read early.
 
+## The first layers, read before the step starts
+
+Between the last reads of a step and the first routes of the next (head, drafter, first layers) the drive has nothing to do for 11.4 ms (10.9 to 12.2 for 80% of the steps), time for about 8 experts. The first three layers with
+experts miss 1.5, 1.7 and 1.3 of the 50.5 missing experts of a step. `first_layers.py` puts guesses for them into that gap, on top of the best plan for the next layer (126.3 ms). It draws the names at random with an assumed quality,
+because no guesser for this place exists yet (`runs/analysis/first.txt`):
+
+| Guesser | Missing experts named | Names that are right | First layer only | First 3 layers | First 3 layers, 5 ms of the gap |
+|---|---:|---:|---:|---:|---:|
+| perfect, the limit | 100% | 100% | 1.3% | 2.8% | 1.9% |
+| as good as guesser b for the next layer | 59% | 49.5% | 0.8% | 1.6% | 1.0% |
+| as good as guesser b three layers ahead | 32% | 56% | 0.5% | 1.1% | 0.8% |
+| a token's own history | 23% | 23% | 0.3% | 0.6% | 0.3% |
+| a token's own history, worse case | 15% | 15% | 0.2% | 0.3% | 0.2% |
+
+So a table of what each token used before would give 0.2 to 0.6%, if it is as good as assumed here. More needs a guess from the state that enters the layers, which exists only after the embedding of the next tokens. It is not
+built. If it is, it is a change of its own after the next-layer part.
+
 ## What failed or is not covered
 
 - The first replay left out the two effects above. It gave today's step within 0.6% as well, because one fitted constant
@@ -278,3 +295,10 @@ bash experiments/2026-12-28-read-two-layers-ahead/arm.sh log-1 log-1 ~/read-ahea
 The analysis ran in r7's image without network, the experiment folder, the recording and the checkpoint mounted:
 `guess.py RECORDING CLIENT.json MODEL OUT`, `replay.py OUT/guesses.pkl OUT/replay.json 19`, `check.py`, `slot_price.py`,
 `router_cost.py`; `drive.py EXPERT_FILE ROW_FILE` ran on the host, read-only, with the engine stopped. Outputs are in `runs/`.
+`first_layers.py guesses.pkl first.json 10` and `learned_from.py guesses.pkl learned-absent.json 10` need only a CPU and numpy, and ran on another machine.
+
+The recordings are kept outside the repository: `log-1.pkl` (9,114,014,135 bytes, sha256 `c88d32aec9e82c24e0489b50b3e607004e627c64eb2eaa524132632f5866939f`) and `guesses.pkl` (301,018,456 bytes, sha256
+`f646f79fe65511e91f4b5fbdae35e024a01a02e1aea9a3914c09b6238577f716`).
+
+Not run yet, because they need a GPU, the checkpoint or torch: `guess.py ... all` with `learned_from.py` on its result, `fitted.py`, `online.py` and `rejected_experts.py`. With guesses learned from missing experts only,
+as in the engine, `learned_from.py` gives 6.4% from a least chance of 0.2 on (`runs/analysis/learned-absent.txt`); this is the half to compare with.
