@@ -101,6 +101,24 @@ only write its cache.
 
 If the repair is not clearly nearer, it is not taken (decided before the runs).
 
+## Cluster shapes
+
+- **Acts on:** every shape. All of them go on from cached decoder rows, with the same rule for their window; nothing in the repair knows how many
+  nodes there are. On more nodes the workers of the others have to hear of the start as well, which `test_decoder_rows_reach_every_node.py` covers
+  without a second node.
+- **Measured on:** nothing yet; one Spark is next (`node.sh boots`).
+- **To test on two and four Sparks:** the same two builds, about 30 minutes a shape, with a hold that names `prompt-against-decode` on every node. On the shape's first node:
+
+  ```bash
+  mkdir -p ~/prompt-against-decode && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-29-prompt-against-decode
+  git show FETCH_HEAD:experiments/2026-12-29-prompt-against-decode/shape.sh > ~/prompt-against-decode/shape.sh
+  setsid -f bash ~/prompt-against-decode/shape.sh two > ~/prompt-against-decode/two.txt 2>&1 < /dev/null        # or: four
+  ```
+
+  Right is: 0 repeated answers differ in the build with the repair, and it is not farther from the reference than the build without.
+- **A build that already runs**, of any shape, needs only the questions: `python3 turns.py http://HEAD:8000 OUT.json 4` (about 3 minutes, a guess) must end with "0 of 24 repeated
+  answers differ".
+
 ## Sonar
 
 No scenario continues a conversation after its answer, so none could see this. `sonar-turns.patch` adds one
