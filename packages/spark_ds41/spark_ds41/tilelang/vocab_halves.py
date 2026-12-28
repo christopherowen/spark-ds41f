@@ -534,23 +534,6 @@ def both_halves_partials(
     if block_M == 16 and N * K > V._SINGLE_TILE_EVICT_MIN_ELEMS:
         source += V._EVICT_FIRST_16B_HEADER
 
-    @T.macro
-    def decode(q_shared, B_shared, codes, out_a, out_b, tx, tiled):
-        for step in T.serial(T.ceildiv(items, threads)):
-            item = step * threads + tx
-            if items % threads == 0 or item < items:
-                j = item // (step_groups * slices)
-                g = item // slices % step_groups
-                c = item % slices * VEC
-                for v in T.vectorized(VEC):
-                    codes[v] = q_shared[g, j, c + v] if tiled else q_shared[j, g * HALF + c + v]
-                T.call_extern("handle", "vllm_vocab_decode_q4_vec32", T.address_of(codes[0]),
-                              T.address_of(out_a[0]), T.address_of(out_b[0]))
-                for v in T.vectorized(VEC):
-                    B_shared[j, g * GROUP + c + v] = out_a[v]
-                for v in T.vectorized(VEC):
-                    B_shared[j, g * GROUP + HALF + c + v] = out_b[v]
-
     @T.prim_func
     def vocab_both_halves_partials(
         A: T.Tensor((M, K), T.bfloat16),
@@ -599,9 +582,35 @@ def both_halves_partials(
                 T.copy(A[by * block_M, s * STEP], A_shared)
                 T.copy(W_hi[bx, s * step_groups : (s + 1) * step_groups, :, :], hi_shared)
                 T.copy(W_lo[bx * block_N, s * HSTEP], lo_shared)
-                decode(hi_shared, B_hi, codes, out_a, out_b, tx, True)
+                for step in T.serial(T.ceildiv(items, threads)):
+                    item = step * threads + tx
+                    if items % threads == 0 or item < items:
+                        j = item // (step_groups * slices)
+                        g = item // slices % step_groups
+                        c = item % slices * VEC
+                        for v in T.vectorized(VEC):
+                            codes[v] = hi_shared[g, j, c + v]
+                        T.call_extern("handle", "vllm_vocab_decode_q4_vec32", T.address_of(codes[0]),
+                                      T.address_of(out_a[0]), T.address_of(out_b[0]))
+                        for v in T.vectorized(VEC):
+                            B_hi[j, g * GROUP + c + v] = out_a[v]
+                        for v in T.vectorized(VEC):
+                            B_hi[j, g * GROUP + HALF + c + v] = out_b[v]
+                for step in T.serial(T.ceildiv(items, threads)):
+                    item = step * threads + tx
+                    if items % threads == 0 or item < items:
+                        j = item // (step_groups * slices)
+                        g = item // slices % step_groups
+                        c = item % slices * VEC
+                        for v in T.vectorized(VEC):
+                            codes[v] = lo_shared[j, g * HALF + c + v]
+                        T.call_extern("handle", "vllm_vocab_decode_q4_vec32", T.address_of(codes[0]),
+                                      T.address_of(out_a[0]), T.address_of(out_b[0]))
+                        for v in T.vectorized(VEC):
+                            B_lo[j, g * GROUP + c + v] = out_a[v]
+                        for v in T.vectorized(VEC):
+                            B_lo[j, g * GROUP + HALF + c + v] = out_b[v]
                 T.gemm(A_shared, B_hi, C_local, transpose_B=True)
-                decode(lo_shared, B_lo, codes, out_a, out_b, tx, False)
                 T.gemm(A_shared, B_lo, C_lo, transpose_B=True)
             for i, j in T.Parallel(block_M, block_N):
                 col = T.min(bx * block_N + j, N - 1)
