@@ -22,12 +22,11 @@ from spark_ds41.tilelang.moe import MoeExpertsV41Plan, workspace_bytes
 
 EXPERTS, OUT = Path(sys.argv[1]), Path(sys.argv[2])
 E, TOPK, HIDDEN, INTER, LAYERS, ROWS = 384, 6, 5120, 2304, 40, 6
-REGIONS, REGION = ("UL", "LU", "UU", "LL", "sL"), 608
-SLOTS, FLUSH, MISSES, MOST = REGION * len(REGIONS), 512 << 20, 2, 15
+REGIONS, REGION = ["UL", "LU", "UU", "LL"], 608
+FLUSH, MISSES, MOST = 512 << 20, 2, 15
 LIVE = tuple(int(x) for x in os.environ.get("LIVE", "2,3,4").split(","))
 ROUNDS, REPEATS = int(os.environ.get("ROUNDS", 6)), int(os.environ.get("REPEATS", 10))
 GIB = float(os.environ.get("GIB", 92))
-ARMS = [f"{region}/{other}" for region in ("mixed", *REGIONS) for other in "UL"]
 HIT_LAYERS, MISS_LAYERS = 15.3, 24.7
 device = torch.device("cuda", 0)
 rng = np.random.default_rng(20261228)
@@ -37,6 +36,13 @@ def say(*what):
     print(time.strftime("%H:%M:%S", time.gmtime()), *what, flush=True)
 
 
+memory = Memory(GIB, OUT)
+say(memory.story)
+if len(memory.free["s"]) > 4000:  # enough for the W1/W3 of a region
+    REGIONS.append("sL")
+SLOTS = REGION * len(REGIONS)
+ARMS = [f"{region}/{other}" for region in ("mixed", *REGIONS) for other in "UL"]
+
 plan = MoeExpertsV41Plan(E, TOPK, HIDDEN, INTER, swiglu_limit=10.0, out_dtype=torch.bfloat16, idx_dtypes=(torch.int64,),
                          world_size=1, num_slots=SLOTS, slot_map=True)
 decode_only = {k: v for k, v in plan.kernels().items() if not k.startswith(("mid_", "prefill_", "tall_"))}
@@ -44,9 +50,6 @@ plan.kernels = lambda: decode_only
 plan._dispatches = lambda: tuple(plan.decode_dispatch.values())
 plan.declare_kernels()
 say("kernels ready:", *decode_only)
-
-memory = Memory(GIB, OUT)
-say(memory.story)
 
 
 # ---- the pool on that memory ----------------------------------------------------------------------------------------
