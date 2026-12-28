@@ -41,6 +41,8 @@ Boots on one node in the order first, keep, r10, keep, first; 44 requests each a
 - 19:10 UTC: all tests before the boots, stopped at 12% (above).
 - 19:16 UTC: tests of the changed files passed (`first` 102, `keep` 101). No boot started, r10's included, because the profile named no node map: "distributed.master_addr must
   match the API head's management_ip". The profile names it now, and the script stops at a boot that does not start.
+- 19:21 UTC: the same refusal. The node's main checkout has a `config/site.json` for the switched cluster, whose `master_addr` wins over a one-node map.
+  The boots run from a checkout of their own now, `~/one-spark-decode-repo`, with a node map for that node alone (`config/nodes-tp1.local.json`).
 
 ## Commands
 
