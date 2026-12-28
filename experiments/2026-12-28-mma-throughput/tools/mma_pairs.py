@@ -350,7 +350,8 @@ def on_launch(kernel, args, kwargs):
         os.makedirs(OUT, exist_ok=True)
         with open(f"{OUT}/last-{os.getpid()}.txt", "w") as f:
             f.write(key)
-    outputs = [args[i] for i in entry["writes"] if i < len(args) and isinstance(args[i], torch.Tensor)]
+    numbers = [i for i in entry["writes"] if i < len(args) and isinstance(args[i], torch.Tensor)]
+    outputs = [args[i] for i in numbers]
     size = sum(t.numel() * t.element_size() for t in outputs)
     free = torch.cuda.mem_get_info()[0]
     if size * 4 > free:
@@ -361,11 +362,13 @@ def on_launch(kernel, args, kwargs):
     if case["compared"] < COMPARE:
         first = once(torch, entry["plain"], args, kwargs, saved, outputs)
         fast = once(torch, entry["fast"], args, kwargs, saved, outputs)
-        equal = all(same(a, b) for a, b in zip(first, fast))
-        if not equal:  # is the plain build itself repeatable on these bytes?
-            again = once(torch, entry["plain"], args, kwargs, saved, outputs)
-            case["plain_differs"] += not all(same(a, b) for a, b in zip(first, again))
+        where = lambda copies: [i for i, a, b in zip(numbers + ["result"] * len(copies), first, copies) if not same(a, b)]
+        if found := where(fast):  # is the plain build itself repeatable on these bytes? The numbers are those of the differing arguments.
+            repeated = [i for _ in range(3) for i in where(once(torch, entry["plain"], args, kwargs, saved, outputs))]
+            case["plain_differs"] += bool(repeated)
             case["differs"] += 1
+            case["differs_in"] = sorted(set(case.get("differs_in", [])) | set(found), key=str)
+            case["plain_differs_in"] = sorted(set(case.get("plain_differs_in", [])) | set(repeated), key=str)
         case["compared"] += 1
         del first, fast
     if time_it:
