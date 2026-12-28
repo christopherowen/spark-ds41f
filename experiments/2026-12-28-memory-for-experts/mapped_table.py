@@ -32,7 +32,9 @@ for attribute in ("PAGEABLE_MEMORY_ACCESS", "PAGEABLE_MEMORY_ACCESS_USES_HOST_PA
     print(attribute, driver.cuDeviceGetAttribute(getattr(driver.CUdevice_attribute, "CU_DEVICE_ATTRIBUTE_" + attribute), 0)[1])
 
 fd = os.open(source.path, os.O_RDONLY)
-start = source.offset // 4096 * 4096
+PAGE = mmap.PAGESIZE
+SPAN = -(-(row_bytes + PAGE - 1) // PAGE) * PAGE  # the pages a row can lie in
+start = source.offset // PAGE * PAGE
 length = source.offset - start + rows * row_bytes
 view = mmap.mmap(fd, length, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ, offset=start)
 view.madvise(mmap.MADV_RANDOM)
@@ -61,9 +63,9 @@ def drop():
 
 
 def cached_mib():
-    vector = (ctypes.c_ubyte * ((length + 4095) // 4096))()
+    vector = (ctypes.c_ubyte * ((length + PAGE - 1) // PAGE))()
     libc.mincore(ctypes.c_void_p(buffer.data_ptr()), ctypes.c_size_t(length), vector)
-    return sum(v & 1 for v in bytes(vector)) * 4096 / 2**20
+    return sum(v & 1 for v in bytes(vector)) * PAGE / 2**20
 
 
 def lookup(ids, weight):
@@ -125,8 +127,8 @@ for n in (80, 4096, 0):
         if state != "in it":
             drop()
             ids = [rng.randrange(rows) for _ in range(n or 4096)]
-        spans = [(base + i * row_bytes) // 4096 * 4096 for i in ids]
-        spans = [(a, 16384) for a in spans] if n else [(buffer.data_ptr(), length)]
+        spans = [(base + i * row_bytes) // PAGE * PAGE for i in ids]
+        spans = [(a, SPAN) for a in spans] if n else [(buffer.data_ptr(), length)]
         t = [time.perf_counter()]
         for advice in (3, 22):
             for a, size in spans:

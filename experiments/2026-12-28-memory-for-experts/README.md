@@ -85,7 +85,7 @@ Each is a commit, or a few, that merges alone. "For good" is memory that is free
 | the drafter's token table in the display memory | profiles with `display_carveout_weights` off | 0.03 GiB | net of the table it displaces |
 | one vocabulary for the API server's tokenizers | all (a vLLM patch) | 0.16 GiB in a process of its own, 0.04 in the server | see below |
 | rotary position tables in files | one Spark | 0.44 GiB | 512 MiB less the 64 locked |
-| the row readers' host memory lent | one Spark | 0.62 GiB between long prompts | sizes, not yet in a boot |
+| the row readers' host memory lent | one Spark | 0.62 GiB between long prompts | sizes; in a boot only together with the rest |
 
 How they merge: every part but these applies to the base by itself. The token rows need the
 ends of the tables; the shared early buffers need the cache rows in them; the lent host memory
@@ -164,7 +164,9 @@ GiB in the engine's boots.
 
 ## With 64 KiB pages (the `tp1` profile, not measured yet)
 
-Read from the code; `base-64k.json` and `change-64k.json` are for the measurement. That profile
+Read from the code. `node.sh COMMIT` makes the measurement on one node, in about 95 minutes: unit
+tests, the two timings that depend on the page size, a boot without the change, a short one that
+sizes the slots, and the other three. It uses candidate-91 r10, as here. That profile
 serves 5,640 slots and keeps weights in the display memory (1,968 MiB of it).
 
 - **Ends of the tables, drafter's token table:** nothing to gain. The tables lie in the display
@@ -187,8 +189,65 @@ serves 5,640 slots and keeps weights in the display memory (1,968 MiB of it).
 - **Network ports:** the 310 MiB of receive pages a port were read with 4 KiB pages. The driver
   sizes its buffers by the page, so the number there is not known, and two ports carry the ring.
 
-So about 3.7 of the 4.5 GiB should be there too. The slots follow from one boot of `base-64k` and
-one of `change-64k`.
+So about 3.7 of the 4.5 GiB should be there too, some 210 slots. `size_slots.py` sets the number.
+
+## The timed boots
+
+`timed.sh` on 2026-12-28 from 19:10 UTC, commit `917ff6c7bd0`, alternating, 15 to 16 minutes each.
+`base` is candidate-91 r10 with 5,472 slots, `slots` the whole change with 5,730. The files are in
+`results/`; `compare.py results` prints all of it.
+
+| decode from the first token, tok/s | base-1 | base-2 | slots-1 | slots-2 | change |
+|---|---:|---:|---:|---:|---:|
+| one request, prose | 17.22 | 17.21 | 17.53 | 17.61 | +2.1% |
+| one request, code | 20.94 | 20.89 | 21.57 | 21.65 | +3.3% |
+| one request, low-latency name | 27.65 | 28.02 | 28.60 | 28.54 | +2.7% |
+| four requests, prose | 26.15 | 26.41 | 27.24 | 27.72 | +4.6% |
+| four requests, code | 26.63 | 26.74 | 28.31 | 28.44 | +6.3% |
+| after prompts of 400 to 3,500 tokens | 17.22 | 17.04 | 17.42 | 17.52 | +2.0% |
+| after prompts of about 30,000 | 17.31 | 17.27 | 17.14 | 17.74 | +0.8%, within the spread |
+| after prompts of about 120,000 | 16.81 | 16.72 | 16.98 | 16.84 | +0.9% |
+
+| time to the first token, s | base-1 | base-2 | slots-1 | slots-2 | change |
+|---|---:|---:|---:|---:|---:|
+| one request, prose | 1.84 | 1.84 | 1.77 | 1.77 | -3.7% |
+| one request, code | 1.55 | 1.56 | 1.45 | 1.46 | -6.5% |
+| 400 to 3,500 tokens | 7.70 | 7.73 | 7.49 | 7.49 | -2.9% |
+| about 30,000 tokens | 20.64 | 20.61 | 20.11 | 20.05 | -2.7% |
+| about 120,000 tokens | 50.82 | 51.23 | 49.80 | 49.76 | -2.4% |
+
+- **Reads from the drive** in decode: 4.8 to 7.3% less in the groups with one and four requests, the
+  same within the spread after 120,000 tokens.
+- **Lowest MemAvailable while serving:** 3.73 and 3.75 GiB without, 4.03 and 4.09 with; while
+  starting 4.41 and 4.44 against 4.49 and 4.61.
+- **Start:** 73 and 76 s without; 140 and 76 s with. The 140 s are the first boot of this code with
+  this number of slots, whose log shows the kernels being compiled; the others found them all.
+- **Answers:** the 46 to the usual name are identical in all four boots. The six to the low-latency
+  name differ, and five of the six differ between `base-1` and `base-2` too: that name does not
+  repeat its answers with or without the change.
+
+## Conclusion
+
+The rule is met: both boots with the change beat both without it in one-request decode, on prose
+and on code, nothing is slower beyond the spread, and the answers of the usual name are identical.
+Keep all parts. 258 more expert slots (4.7%), 221 of them for good and 37 between long prompts,
+with 0.3 GiB more left over than before.
+
+What these runs do not show:
+
+- The speed of a single part. Only the sum was timed; the parts were sized by memory, and the ones
+  that touch a kernel's input were timed alone in that kernel.
+- Whether single decode steps wait for a token row from the file. No step was traced; the sum shows
+  no loss.
+- Other shapes. The row reader's parts and the tokenizers act on every shape and have only been run
+  on one Spark here.
+- 0.5 GiB: the boot with every part had 4.5 GiB more than the base on short prompts, the parts add
+  up to 3.9 there.
+
+The change to the start's check of the display memory came after these boots. Its unit test passes;
+this profile does not use the check.
+
+`exp/2026-12-28-memory-for-experts-r12` has the parts as one commit each on candidate-91 r12.
 
 ## Looked at and left
 

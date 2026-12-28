@@ -4,7 +4,9 @@ import json, statistics, sys
 from pathlib import Path
 
 ARMS = ("base-1", "base-2", "slots-1", "slots-2")
-runs = {arm: json.loads(Path(sys.argv[1], arm, "client.json").read_text())["groups"] for arm in ARMS}
+folder = Path(sys.argv[1])  # as arm.sh writes it, or results/
+files = {arm: folder / f"{arm}.json" if (folder / f"{arm}.json").exists() else folder / arm / "client.json" for arm in ARMS}
+runs = {arm: json.loads(files[arm].read_text())["groups"] for arm in ARMS}
 names = list(dict.fromkeys(g["name"] for g in runs[ARMS[0]]))
 
 
