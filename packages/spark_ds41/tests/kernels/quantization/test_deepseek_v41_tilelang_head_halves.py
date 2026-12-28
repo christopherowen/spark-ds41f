@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""The whole head's screening copy as two halves of 4 bits: certified bounds, and the bits of the full head."""
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from vllm.platforms import current_platform
+
+if not (
+    current_platform.is_cuda() and current_platform.is_device_capability_family(120)
+):
+    pytest.skip("TileLang V4.1 kernels target SM120/SM121", allow_module_level=True)
+
+pytest.importorskip("tilelang")
+
+from spark_ds41.sampling.tilelang_sampling import coupled_shard_pair_and_topk  # noqa: E402
+from spark_ds41.tilelang import vocab as V  # noqa: E402
+
+DEVICE = "cuda"
+GROUP, HALF = V.GROUP, V.HALF
+ROWS = (1, 2, 6, 16, 17, 32, 33, 48, 64, 65, 100, 127)
+
+
+def _head(n, k, seed):
+    """Head-like rows with values outside any exponent window, equal rows and a row of zeros."""
+    generator = torch.Generator(device=DEVICE).manual_seed(seed)
+    weight = (torch.randn(n, k, generator=generator, device=DEVICE) * 0.02).bfloat16()
+    picks = torch.randint(0, weight.numel(), (24,), generator=generator, device=DEVICE)
+    weight.view(-1)[picks[:16]] = -1.5e-7
+    weight.view(-1)[picks[16:]] = 2.5
+    weight[77] = 0.0
+    weight[n // 2] = weight[5]
+    weight[n - 3] = weight[5]
+    return weight
+
+
+def _layer(weight, halves=True):
+    packed = V.pack_bf16_weight(weight.clone())
+    layer = SimpleNamespace(
+        weight=packed.values,
+        weight_exception_rows=packed.exception_rows,
+        weight_exception_entries=packed.exception_entries,
+        weight_row_offsets=packed.row_offsets,
+        packed_bf16_in_features=weight.shape[1],
+        packed_bf16_exponent_base=packed.exponent_base,
+        tilelang_vocab_dtype=torch.float32,
+        tilelang_head_halves=halves,
+    )
+    V.prepare_packed_head(layer, torch.float32)
+    return layer
+
+
+def _values(table, scale):
+    """The weights a table of codes stands for, in FP64."""
+    n, half = table.shape
+    grouped = table.view(n, half // HALF, 1, HALF)
+    codes = torch.cat((grouped & 15, grouped >> 4), dim=2).reshape(n, half * 2)
+    return (2 * codes.double() - 15) / 32 * scale.double()[:, None]
+
+
+def _bits(t):
+    return t.contiguous().view(torch.int32)
+
+
+def _dense(layer, x, vocab, vocab_start, top_k, cut=None):
+    """The best pairs of the full-precision logits, first index first on a tie."""
+    logits = V.project_head(layer, x)[:, :vocab].double()
+    if cut is not None:
+        held = cut >= 0
+        logits[torch.arange(len(x), device=DEVICE)[held], cut[held].long()] = -float("inf")
+    order = torch.sort(logits, dim=1, descending=True, stable=True)
+    return order.values[:, :top_k].float(), (order.indices[:, :top_k] + vocab_start).float()
+
+
+def test_both_bounds_hold_for_every_row():
+    n, k = 1000, 5120
+    weight = _head(n, k, seed=1)
+    weight[11, 0] = float("inf")
+    weight[12, 0] = float("nan")
+    layer = _layer(weight)
+    halves = V._ensure_halves(layer)
+    whole = weight.double()
+    fine = torch.isfinite(whole).all(dim=1)
+    hi, lo = _values(halves.hi, halves.scale_hi), _values(halves.lo, halves.scale_lo)
+    first = torch.linalg.vector_norm(whole - hi, dim=1)
+    second = torch.linalg.vector_norm(whole - hi - lo, dim=1)
+    assert (first <= halves.row_bound.double())[fine].all()
+    assert (second <= (halves.row_bound - halves.row_drop).double())[fine].all()
+    assert torch.isinf(halves.row_bound[~fine]).all() and int((~fine).sum()) == 2
+    norm = torch.linalg.vector_norm(whole, dim=1)
+    usual = fine & (weight.float().abs().amax(1) < 1) & (norm > 0)
+    assert (first / norm)[usual].max() < 0.13 and (second / norm)[usual].max() < 0.015
+
+
+@pytest.mark.parametrize("n,k", [(1000, 512), (4096, 5120), (129280, 5120)])
+def test_greedy_pairs_have_the_bits_of_the_full_head(n, k):
+    weight = _head(n, k, seed=n)
+    weight[200] = weight[5]
+    weight[200, 0] = (weight[200, 0].float() + 1e-4).bfloat16()
+    layer, eight = _layer(weight), _layer(weight, halves=False)
+    generator = torch.Generator(device=DEVICE).manual_seed(n + 1)
+    x = (torch.randn(127, k, generator=generator, device=DEVICE) * 0.5).bfloat16()
+    x[0] = 0.0
+    x[2] = weight[200] * 30  # against its near and equal copies
+    x[3] = weight[77 + 1] * 30
+    x[5:40] += weight[300:335] * 12  # a clear winner, as in served steps
+    for rows in ROWS:
+        part = x[:rows].contiguous()
+        for vocab, start in ((n, 0), (n - 37, 32320)):
+            values, indices = _dense(layer, part, vocab, start, 4)
+            pairs = V.project_head_greedy_pairs(layer, part, vocab=vocab, vocab_start=start)
+            old = V.project_head_greedy_pairs(eight, part, vocab=vocab, vocab_start=start)
+            assert torch.equal(_bits(pairs[:, :2]), _bits(old[:, :2])), (rows, vocab)
+            assert torch.equal(pairs[:, 0], values[:, 0]) and torch.equal(pairs[:, 1], indices[:, 0]), (rows, vocab)
+            pairs, best = V.project_head_greedy_pairs(layer, part, vocab=vocab, vocab_start=start, top_k=4)
+            assert torch.equal(best[:, :4], values) and torch.equal(best[:, 4:], indices), (rows, vocab)
+        cut = V.project_head_greedy_pairs(layer, part)[:, 1].int().contiguous()
+        values, indices = _dense(layer, part, n, 0, 1, cut)
+        pairs = V.project_head_greedy_pairs(layer, part, cut_cols=cut)
+        assert torch.equal(pairs[:, 0], values[:, 0]) and torch.equal(pairs[:, 1], indices[:, 0]), rows
+
+
+def test_a_row_of_nan_matches_the_8_bit_copy():
+    weight = _head(1000, 1024, seed=4)
+    weight[31, 3] = float("inf")
+    layer, eight = _layer(weight), _layer(weight, halves=False)
+    x = (torch.randn(3, 1024, device=DEVICE) * 0.5).bfloat16()
+    x[1, 13] = float("nan")
+    new, old = (V.project_head_greedy_pairs(one, x)[:, :2].clone() for one in (layer, eight))
+    assert torch.equal(_bits(new), _bits(old))
+
+
+@pytest.mark.parametrize("which", ["first", "second"])
+def test_rows_that_sit_right_at_the_bound(which):
+    """The winner's coarse score is as far below its true score as the bound allows, and a rival that the
+    coarse table shows in full comes within a hair of it, just below or just above."""
+    n, k, rows = 2048, 5120, 16
+    weight = _head(n, k, seed=9)
+    halves = V._ensure_halves(_layer(weight))
+    picks = torch.arange(400, 400 + rows, device=DEVICE)
+    rest = weight.double() - _values(halves.hi, halves.scale_hi)
+    if which == "second":
+        rest = rest - _values(halves.lo, halves.scale_lo)
+    # Inputs along what the table leaves over of one row: Cauchy-Schwarz is then an equality.
+    x = (rest[picks] / torch.linalg.vector_norm(rest[picks], dim=1, keepdim=True) * 40).bfloat16()
+    for above in (False, True):
+        for hair in (3e-3, 3e-4, 3e-5, 0.0):
+            trial = weight.clone()
+            score = (x.double() * weight[picks].double()).sum(1)
+            size = (x.double() ** 2).sum(1)
+            factor = score * (1 + hair if above else 1 - hair) / size
+            trial[picks + 600] = (x.double() * factor[:, None]).bfloat16()
+            layer = _layer(trial)
+            table = V._ensure_halves(layer)
+            xn = torch.linalg.vector_norm(x.double(), dim=1)
+            coarse, bound = _values(table.hi, table.scale_hi)[picks], table.row_bound[picks].double()
+            if which == "second":
+                coarse = coarse + _values(table.lo, table.scale_lo)[picks]
+                bound = bound - table.row_drop[picks].double()
+            tight = (score - (x.double() * coarse).sum(1)) / (xn * bound)
+            assert (tight > (0.99 if which == "first" else 0.8)).all(), tight.min()
+            for width in (1, 6, rows):
+                part = x[:width].contiguous()
+                values, indices = _dense(layer, part, n, 0, 4)
+                pairs, best = V.project_head_greedy_pairs(layer, part, top_k=4)
+                one = V.project_head_greedy_pairs(layer, part)
+                assert torch.equal(best[:, :4], values) and torch.equal(best[:, 4:], indices)
+                assert torch.equal(one[:, 0], values[:, 0]) and torch.equal(one[:, 1], indices[:, 0])
+
+
+def test_sampled_pairs_have_the_bits_of_the_full_head():
+    n, k = 4096, 5120
+    weight = _head(n, k, seed=12)
+    layer, eight = _layer(weight), _layer(weight, halves=False)
+    temperature = torch.tensor([0.0, 0.7, 1.0, 1.6], device=DEVICE)
+    seeds = torch.tensor([101, 20202, 99991, 7], dtype=torch.int64, device=DEVICE)
+    x = (torch.randn(64, k, device=DEVICE) * 0.5).bfloat16()
+    x[8:40] += weight[300:332] * 12
+    for rows in (1, 6, 16, 17, 32, 33, 64):
+        part = x[:rows].contiguous()
+        slots = torch.arange(rows, device=DEVICE) % 4
+        pos = torch.arange(10, 10 + rows, device=DEVICE)
+        state = dict(expanded_idx_mapping=slots, temperature=temperature, seeds=seeds, pos=pos)
+        full = coupled_shard_pair_and_topk(V.project_head(layer, part), n, 1000, slots, temperature, seeds, pos)
+        new = V.project_head_coupled_pairs(layer, part, vocab=n, vocab_start=1000, **state).clone()
+        old = V.project_head_coupled_pairs(eight, part, vocab=n, vocab_start=1000, **state).clone()
+        assert torch.equal(new[:, :2], full[:, :2]), rows
+        assert torch.equal(_bits(new[:, :2]), _bits(old[:, :2])), rows

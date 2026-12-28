@@ -908,7 +908,14 @@ SCREEN_TILE_CONFIGS = {
 }
 
 
-# The second pass over the lower halves of the columns that are left (second_half_columns).
+# The first pass over the upper halves of a whole head (first_half_partials), and the second over
+# the lower halves of the columns that are left (second_half_columns).
+FIRST_HALF_CONFIGS = {
+    16: dict(block_N=32, threads=128, step_groups=4, num_stages=3, act_stages=1),
+    32: dict(block_N=32, threads=128, step_groups=2, num_stages=4, act_stages=2),
+    64: dict(block_N=32, threads=256, step_groups=1, num_stages=4),
+    128: dict(block_N=32, threads=256, step_groups=1, num_stages=2),
+}
 SECOND_HALF_CONFIGS = {
     16: dict(block_N=8, threads=32, step_groups=2, grid_x=384),
     32: dict(block_N=32, threads=128, step_groups=1, grid_x=192),
@@ -940,11 +947,11 @@ def tile_config(block_M: int, k: int) -> dict:
     return config
 
 
-def screen_tile_config(block_M: int, k: int) -> dict:
-    """The token tile's configuration for 8-bit vocabulary screening."""
+def screen_tile_config(block_M: int, k: int, configs: dict = SCREEN_TILE_CONFIGS) -> dict:
+    """The token tile's configuration for 8-bit vocabulary screening, or the first of two halves."""
     if k <= 2 * GROUP:
         return dict(block_N=32, threads=128, step_groups=1, num_stages=1)
-    config = dict(SCREEN_TILE_CONFIGS[block_M])
+    config = dict(configs[block_M])
     while config["step_groups"] > 1 and k % (GROUP * config["step_groups"]):
         config["step_groups"] //= 2
     if k // (GROUP * config["step_groups"]) < config["num_stages"]:
@@ -4994,7 +5001,11 @@ def _packed_head_greedy_kernels(layer: nn.Module, out_dtype: torch.dtype) -> dic
         r_nt = (n + r_bn - 1) // r_bn
         if reads_halves(layer):
             screens[block_M] = prepare.call(
-                first_half_partials, n, k, block_M=block_M, **config
+                first_half_partials,
+                n,
+                k,
+                block_M=block_M,
+                **screen_tile_config(block_M, k, FIRST_HALF_CONFIGS),
             )
             seconds[block_M] = prepare.call(
                 second_half_columns, n, k, block_M=block_M, **SECOND_HALF_CONFIGS[block_M]
@@ -9983,7 +9994,12 @@ def _packed_head_coupled_kernels(layer: nn.Module, out_dtype: torch.dtype) -> di
         cfg = screen_tile_config(block_M, k)
         if reads_halves(layer):
             screens[block_M] = prepare.call(
-                first_half_partials, n, k, block_M=block_M, coupled=True, **cfg
+                first_half_partials,
+                n,
+                k,
+                block_M=block_M,
+                coupled=True,
+                **screen_tile_config(block_M, k, FIRST_HALF_CONFIGS),
             )
         else:
             screens[block_M] = prepare.call(
