@@ -4,6 +4,7 @@ sharded/greedy TileLang verification, and sink decoding helpers."""
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import inspect
 import math
@@ -123,6 +124,14 @@ def request_rows(
     return offsets, (starts[req] + local).long(), slots < offsets[-1]
 
 
+def _expert_slots_in_use():
+    """Around whatever runs the model: no expert may be read in the background meanwhile."""
+    from spark_ds41.expert_slots import GlobalExpertSlotPool
+
+    pool = GlobalExpertSlotPool.get_active_pool()
+    return contextlib.nullcontext() if pool is None else pool.step()
+
+
 class SparkModelRunnerMixin:
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -197,9 +206,10 @@ class SparkModelRunnerMixin:
         ):
 
             def _wrapped_sample_tokens(self, grammar_output: GrammarOutput | None):
-                return SparkModelRunnerMixin._run_spark_sample_tokens(
-                    self, orig_sample_tokens, grammar_output
-                )
+                with _expert_slots_in_use():
+                    return SparkModelRunnerMixin._run_spark_sample_tokens(
+                        self, orig_sample_tokens, grammar_output
+                    )
 
             _wrapped_sample_tokens._spark_wrapped = True  # type: ignore[attr-defined]
             _wrapped_sample_tokens.__wrapped__ = orig_sample_tokens  # type: ignore[attr-defined]
@@ -234,7 +244,8 @@ class SparkModelRunnerMixin:
                 if model_state is not None:
                     model_state._skip_engram_prefetch = restored is not None
                 try:
-                    out = orig_execute_model(self, scheduler_output, *args, **kwargs)
+                    with _expert_slots_in_use():
+                        out = orig_execute_model(self, scheduler_output, *args, **kwargs)
                 finally:
                     if model_state is not None:
                         model_state._skip_engram_prefetch = False

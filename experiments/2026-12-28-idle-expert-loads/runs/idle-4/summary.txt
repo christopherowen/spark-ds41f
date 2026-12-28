@@ -1,0 +1,26 @@
+start exit 0 after 78.885224685 s
+2026-12-28T11:41:15.171127063Z (EngineCore pid=81) INFO 12-28 11:41:15 [prepared.py:161] Prepared expert files of 40 layers are good (160 experts compared with the checkpoint): 92160 expert tensors stay unread
+2026-12-28T11:41:16.639127547Z (EngineCore pid=81) INFO 12-28 11:41:16 [direct_loader.py:1549] Loading weights took 5.72 seconds
+2026-12-28T11:41:17.328943858Z (EngineCore pid=81) INFO 12-28 11:41:17 [direct_loader.py:1421] Direct loader: weights loaded, 13.83 GB of checkpoint payload in 5.72 s (2.42 GB/s); 13.86 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T11:41:19.173392823Z (EngineCore pid=81) INFO 12-28 11:41:19 [prepared.py:161] Prepared expert files of 3 layers are good (12 experts compared with the checkpoint): 2304 expert tensors stay unread
+2026-12-28T11:41:19.325517738Z (EngineCore pid=81) INFO 12-28 11:41:19 [direct_loader.py:1549] Loading weights took 0.54 seconds
+2026-12-28T11:41:23.218961061Z (EngineCore pid=81) INFO 12-28 11:41:23 [direct_loader.py:1421] Direct loader: weights loaded, 0.94 GB of checkpoint payload in 0.54 s (1.75 GB/s); 0.94 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T11:41:30.803193541Z (EngineCore pid=81) INFO 12-28 11:41:30 [cache.py:2751] Read 4946 of 4946 experts in 7.7 s beside the start
+2026-12-28T11:41:44.181271400Z (EngineCore pid=81) INFO 12-28 11:41:44 [mixin.py:391] [memory_breakdown] rank=0 weights=11.4 GiB kv_cache=2.56 GiB workspace=0.66 GiB other_torch_allocated=0.0 GiB torch_allocated=14.09 GiB torch_reserved=14.21 GiB torch_allocator_slack=0.12 GiB peak_activation=0.0 GiB cudagraph=1.84 GiB non_torch_cuda=104.36 GiB free_memory=4.61 GiB
+2026-12-28T11:41:44.182233325Z (EngineCore pid=81) INFO 12-28 11:41:44 [core.py:460] init engine (profile, create kv cache, warmup model) took 19.87 s
+2026-12-28T11:41:45.381906689Z INFO:     Application startup complete.
+2026-12-28T11:42:20.198169416Z (EngineCore pid=81) INFO 12-28 11:42:20 [cache.py:3641] [expert_pool_timing] steps=256 (+256) sync=31.81 ms/step host_route_evict=27.40 ms/step w13_wait=49.16 ms/step (bg_busy=5.70 [910] bg_idle=43.45 [4650]) w2_wait=28.42 ms/step hit_rate=89.8% misses=63.63/step la_hits=11.41/17.16/step draft_misses=0.68/19.43/step MiB=1370.6/step bg_MiB=275.1/step prom=2562 cancel=92/545
+2026-12-28T11:42:50.251756308Z (EngineCore pid=81) INFO 12-28 11:42:50 [cache.py:2751] Read 451 of 451 experts in 0.6 s while nothing ran
+2026-12-28T11:43:05.556040588Z (EngineCore pid=81) INFO 12-28 11:43:05 [cache.py:2751] Read 288 of 288 experts in 0.4 s while nothing ran
+2026-12-28T11:43:21.560585605Z (EngineCore pid=81) INFO 12-28 11:43:21 [cache.py:2751] Read 442 of 442 experts in 0.6 s while nothing ran
+2026-12-28T11:43:33.773722290Z (EngineCore pid=81) INFO 12-28 11:43:33 [cache.py:3641] [expert_pool_timing] steps=512 (+256) sync=41.16 ms/step host_route_evict=29.78 ms/step w13_wait=91.10 ms/step (bg_busy=12.12 [1875] bg_idle=78.98 [4439]) w2_wait=48.56 ms/step hit_rate=83.0% misses=105.45/step la_hits=21.24/31.93/step draft_misses=0.25/23.47/step MiB=2318.6/step bg_MiB=497.0/step prom=4737 cancel=50/1168
+2026-12-28T11:43:36.902952926Z (EngineCore pid=81) INFO 12-28 11:43:36 [cache.py:2751] Read 480 of 480 experts in 0.7 s while nothing ran
+2026-12-28T11:43:52.527395394Z (EngineCore pid=81) INFO 12-28 11:43:52 [cache.py:2751] Read 540 of 540 experts in 0.8 s while nothing ran
+2026-12-28T11:44:07.843060841Z (EngineCore pid=81) INFO 12-28 11:44:07 [cache.py:2751] Read 559 of 559 experts in 0.8 s while nothing ran
+2026-12-28T11:44:39.499410652Z (EngineCore pid=81) INFO 12-28 11:44:39 [cache.py:2751] Read 629 of 629 experts in 0.9 s while nothing ran
+2026-12-28T11:44:46.916913177Z (EngineCore pid=81) INFO 12-28 11:44:46 [cache.py:3641] [expert_pool_timing] steps=768 (+256) sync=44.11 ms/step host_route_evict=24.87 ms/step w13_wait=81.05 ms/step (bg_busy=10.34 [1392] bg_idle=70.71 [3687]) w2_wait=42.68 ms/step hit_rate=83.9% misses=92.55/step la_hits=16.72/25.75/step draft_misses=0.30/24.27/step MiB=2003.8/step bg_MiB=410.0/step prom=3806 cancel=22/810
+2026-12-28T11:45:05.524621464Z (EngineCore pid=81) INFO 12-28 11:45:05 [cache.py:2751] Read 610 of 610 experts in 0.9 s while nothing ran
+2026-12-28T11:45:31.855611282Z (EngineCore pid=81) INFO 12-28 11:45:31 [cache.py:3641] [expert_pool_timing] steps=1024 (+256) sync=41.30 ms/step host_route_evict=29.59 ms/step w13_wait=42.34 ms/step (bg_busy=11.92 [1787] bg_idle=30.41 [4129]) w2_wait=22.71 ms/step hit_rate=90.5% misses=51.59/step la_hits=20.57/31.46/step draft_misses=0.13/23.44/step MiB=1392.9/step bg_MiB=489.2/step prom=4750 cancel=36/1190
+2026-12-28T11:45:34.112863999Z (EngineCore pid=81) INFO 12-28 11:45:34 [cache.py:2751] Read 459 of 459 experts in 0.7 s while nothing ran
+2026-12-28T11:45:59.573362610Z (EngineCore pid=81) INFO 12-28 11:45:59 [cache.py:2751] Read 399 of 399 experts in 0.6 s while nothing ran
+2026-12-28T11:40:52.448632862Z 
