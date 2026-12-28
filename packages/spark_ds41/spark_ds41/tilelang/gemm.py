@@ -1353,7 +1353,6 @@ def _mxfp8_gemm_rope_mxfp4_decode(
             T.import_source(_E2M1_HEADER)
             if swizzle_panel:
                 T.use_swizzle(panel_size=swizzle_panel)
-            pdl.chain()
             tx = T.get_thread_binding()
             col_pair = tx % pairs_per_row
             row_in_iter = tx // pairs_per_row
@@ -1363,8 +1362,8 @@ def _mxfp8_gemm_rope_mxfp4_decode(
             in_head = col0 % head_dim
             c0 = 2 * col_pair
 
-            # The rotations do not depend on the product: read now, they arrive with the
-            # first weights. Read in the loop below, each pair of rows waits twice for L2.
+            # The rotations depend neither on the product nor on the kernel before: read while
+            # that one runs. Read in the loop below, each pass waits twice for L2.
             pos_v = T.alloc_local((iters,), T.int64)
             cos_v = T.alloc_local((iters,), T.float32)
             sin_v = T.alloc_local((iters,), T.float32)
@@ -1382,6 +1381,7 @@ def _mxfp8_gemm_rope_mxfp4_decode(
                     if by * block_M + it * rows_per_iter + row_in_iter < M:
                         cos_v[it] = CosSin[pos_v[it], pair_base + p]
                         sin_v[it] = CosSin[pos_v[it], rope_half + pair_base + p]
+            pdl.chain()
             A_shared = T.alloc_shared((block_M, block_K), in_dtype)
             B_shared = T.alloc_shared((block_N, block_K), in_dtype)
             SFA_shared = T.alloc_shared((block_M, block_words), T.uint32)
@@ -2768,29 +2768,12 @@ def packed_bf16_gemm_partials(
         with T.Kernel(
             T.ceildiv(N, block_N), shards, T.ceildiv(M, block_M), threads=threads
         ) as (bx, s, by):
-            pdl.chain()
             T.import_source(
                 _PACKED_BF16_HEADER
                 + ("\n" + _EVICT_FIRST_16B_HEADER if evict_first else "")
             )
-            if blocked:
-                A0_shared = T.alloc_shared((block_M, _PACKED_HALF), T.bfloat16)
-                A1_shared = T.alloc_shared((block_M, _PACKED_HALF), T.bfloat16)
-                B0_shared = T.alloc_shared((block_N, _PACKED_HALF), T.bfloat16)
-                if not single_b:
-                    B1_shared = T.alloc_shared((block_N, _PACKED_HALF), T.bfloat16)
-                C_block = T.alloc_fragment((block_M, block_N), T.float32)
-            else:
-                A_shared = T.alloc_shared((block_M, _PACKED_GROUP), T.bfloat16)
-                B_shared = T.alloc_shared((block_N, _PACKED_GROUP), T.bfloat16)
-            low_shared = T.alloc_shared((block_N, _PACKED_GROUP), T.uint8)
-            code_shared = T.alloc_shared((block_N, _PACKED_HALF), T.uint8)
-            C_local = T.alloc_fragment((block_M, block_N), T.float32)
-            low_a = T.alloc_local((_PACKED_VEC,), T.uint8)
-            low_b = T.alloc_local((_PACKED_VEC,), T.uint8)
-            codes = T.alloc_local((_PACKED_VEC,), T.uint8)
-            out_a = T.alloc_local((iters, _PACKED_VEC), T.bfloat16)
-            out_b = T.alloc_local((iters, _PACKED_VEC), T.bfloat16)
+            # Two binary searches a row, each step a wait for L2, before the first weight can
+            # be asked for. The tables never change, so this runs while the kernel before does.
             exc_s = T.alloc_local((iters,), T.int32)
             exc_e = T.alloc_local((iters,), T.int32)
             tx = T.get_thread_binding()
@@ -2815,6 +2798,25 @@ def packed_bf16_gemm_partials(
                 else:
                     exc_s[step] = 0
                     exc_e[step] = 0
+            pdl.chain()
+            if blocked:
+                A0_shared = T.alloc_shared((block_M, _PACKED_HALF), T.bfloat16)
+                A1_shared = T.alloc_shared((block_M, _PACKED_HALF), T.bfloat16)
+                B0_shared = T.alloc_shared((block_N, _PACKED_HALF), T.bfloat16)
+                if not single_b:
+                    B1_shared = T.alloc_shared((block_N, _PACKED_HALF), T.bfloat16)
+                C_block = T.alloc_fragment((block_M, block_N), T.float32)
+            else:
+                A_shared = T.alloc_shared((block_M, _PACKED_GROUP), T.bfloat16)
+                B_shared = T.alloc_shared((block_N, _PACKED_GROUP), T.bfloat16)
+            low_shared = T.alloc_shared((block_N, _PACKED_GROUP), T.uint8)
+            code_shared = T.alloc_shared((block_N, _PACKED_HALF), T.uint8)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            low_a = T.alloc_local((_PACKED_VEC,), T.uint8)
+            low_b = T.alloc_local((_PACKED_VEC,), T.uint8)
+            codes = T.alloc_local((_PACKED_VEC,), T.uint8)
+            out_a = T.alloc_local((iters, _PACKED_VEC), T.bfloat16)
+            out_b = T.alloc_local((iters, _PACKED_VEC), T.bfloat16)
             T.clear(C_local)
             last = pipe_stages - 1
             for gb in (

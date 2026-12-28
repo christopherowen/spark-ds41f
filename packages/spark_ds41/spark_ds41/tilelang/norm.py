@@ -192,8 +192,6 @@ def get_norm_forward_and_per_token_cast_kernel_cuda(
                 T.assume(residual_out_stride % 16 == 0)
                 T.assume(residual_out_batch_stride % 16 == 0)
             T.annotate_min_blocks_per_sm(5)
-            if use_pdl:
-                T.pdl_sync()
             tid = T.get_thread_binding()
             row_id = tid // row_threads
             row_offset = tid % row_threads
@@ -230,6 +228,16 @@ def get_norm_forward_and_per_token_cast_kernel_cuda(
                 sf_local = T.alloc_local((num_thread_vec,), out_config.sf_dtype)
                 amax_local = T.alloc_local((num_thread_vec,), T.float32)
 
+            # The weight does not depend on the kernel before: read while that one runs.
+            if with_weight:
+                for vi in T.unroll(num_thread_vec):
+                    token_offset = (vi * row_threads + row_offset) * vec_size
+                    if token_offset < hidden:
+                        for j in T.vectorized(vec_size):
+                            weight_local[vi, j] = weight[token_offset + j]
+            if use_pdl:
+                T.pdl_sync()
+
             # All reads before the first store and the barrier: no load moves over either, so
             # read vector by vector, each would wait for L2 behind the one before it.
             for vi in T.unroll(num_thread_vec):
@@ -244,10 +252,6 @@ def get_norm_forward_and_per_token_cast_kernel_cuda(
                             ]
                 else:
                     T.clear(x_local[vi, :])
-                if with_weight:
-                    if token_offset < hidden:
-                        for j in T.vectorized(vec_size):
-                            weight_local[vi, j] = weight[token_offset + j]
 
             T.clear(sum_local)
             for vi in T.unroll(num_thread_vec):

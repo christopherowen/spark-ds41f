@@ -68,6 +68,11 @@ Every kernel below has a fault of its own at the row counts where a setting won.
 8. **The norm with its cast** (`norm_forward_and_per_token_cast`, 86 launches a step of 2.3 to 2.6 us on every number of Sparks) reads its weight in three to five steps after a barrier, with
    stores between them; `copy_valid_routes` (45 a step, one and two Sparks) copies a row in three such steps. Both now read first and store after.
 
+9. **The router's projection** (`gemm_packed_bf16_partials`, 40 launches a step of 19 us, on every number of Sparks) starts with two offsets and two binary searches for the weights outside
+   the 12-bit window, each step a wait for L2, and only then asks for its first weight. Its early exit for "no such weight" never acts, as the caller passes one empty entry. The tables never
+   change after loading, so the search now runs before the wait, while the kernel before still works. The rotations of 6 and the weight of 8 are read there too. This helps only behind
+   another kernel, which is how a step launches them; a single launch shows nothing. How many weights lie outside the window is counted first (`tools/exceptions.py`).
+
 `tools/chained.py` lists every loop of the package that reads an input tensor and stores to an output tensor in turn, the pattern of 3 and 4.
 
 ## Before any run: what a trace of real decode steps shows

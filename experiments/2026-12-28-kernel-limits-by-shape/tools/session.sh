@@ -41,7 +41,7 @@ for step in "$@"; do
         done
         wait;;
     timings)
-        timing small small_rows.py; timing context context_rows.py; timing lookahead lookahead_rows.py; timing rope gemm_rows.py rope
+        timing small small_rows.py; timing context context_rows.py; timing lookahead lookahead_rows.py; timing rope gemm_rows.py rope; timing packed packed_rows.py
         timing scorer scorer_rows.py score; timing plan scorer_rows.py plan; timing head head_rows.py
         timing gemm-one gemm_rows.py one; timing gemm-four gemm_rows.py four; timing attention mla_rows.py 64 32 24 16;;
     esac
