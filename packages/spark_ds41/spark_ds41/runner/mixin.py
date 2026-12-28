@@ -193,7 +193,6 @@ class SparkModelRunnerMixin:
 
             def _wrapped_prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
                 input_batch = orig_prepare_inputs(self, *args, **kwargs)
-                SparkModelRunnerMixin._note_prepared_step(self)
                 return SparkModelRunnerMixin._mark_contiguous_logits_rows(
                     self, input_batch
                 )
@@ -4161,16 +4160,8 @@ class SparkModelRunnerMixin:
             input_batch._logits_rows_contiguous = True
         return input_batch
 
-    def _note_prepared_step(self) -> None:
-        step_prepared = getattr(
-            getattr(self, "adaptive_verification", None), "step_prepared", None
-        )
-        if step_prepared is not None:
-            step_prepared()
-
     def prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
         input_batch = super().prepare_inputs(*args, **kwargs)
-        self._note_prepared_step()
         return self._mark_contiguous_logits_rows(input_batch)
 
     def _spark_try_sample(
