@@ -200,7 +200,7 @@ def test_a_row_of_nan_matches_the_8_bit_copy(way):
     assert torch.equal(_bits(new), _bits(old))
 
 
-def test_the_first_pass_scores_are_those_of_its_tables(way):
+def test_the_first_pass_scores_are_those_of_its_tables(way, monkeypatch):
     """Every upper bound the kernels write is the tables' score plus the bound: a kernel that misreads a table would still
     find the right tokens, because nearly every row would then be read in full."""
     n, k = 4096, 5120
@@ -210,18 +210,22 @@ def test_the_first_pass_scores_are_those_of_its_tables(way):
     coarse = _values(H.rows_of_hi(table), table.scale_hi)
     both = coarse + _values(table.lo, table.scale_lo)
     x = (torch.randn(100, k, device=DEVICE) * 0.5).bfloat16()
+    served, wrote = H.first_pass, []
+
+    def first_pass(layer, kernel, x, x_norm, cut, vals, idxs, most, u_buf, *rest, **more):
+        served(layer, kernel, x, x_norm, cut, vals, idxs, most, u_buf, *rest, **more)
+        wrote.append(u_buf.double())  # the next kernels mark the candidates in it and write full scores over it
+
+    monkeypatch.setattr(H, "first_pass", first_pass)
     for rows in (1, 6, 16, 17, 32, 33, 64, 65, 100):
         for top_k in (1, 4):
             part = x[:rows].contiguous()
             V.project_head_greedy_pairs(layer, part, top_k=top_k)
-            wrote = layer._tilelang_vocab_greedy_scratch[4][: rows * n].view(rows, n).double()
             one_pass = H.in_one_pass(rows, top_k)
             values, bound = (both, table.row_bound_both) if one_pass else (coarse, table.row_bound)
             norms = H._buffers(layer, part).x_norms.double()
             want = part.double() @ values.double().T + norms @ bound.double().T
-            cut = wrote == float("-inf")  # the one column a row may never pick
-            assert (cut.sum(1) <= 1).all() and torch.isfinite(wrote[~cut]).all()
-            off = (wrote - want)[~cut].abs().max()
+            off = (wrote.pop() - want).abs().max()
             assert off < 2e-3, (rows, top_k, off)
 
 

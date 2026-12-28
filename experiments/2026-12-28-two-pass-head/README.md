@@ -108,7 +108,8 @@ there and deleted at the end.
    the constant for the columns a 16-byte load holds became 32 instead of 16, so half of every decoded vector was left-over
    stack. The scores were garbage, nearly every row was then read in full, and the token was still right nearly every time, which
    is why most tests passed. Runs 1 to 6 used the old constant and stand. Fixed in `dd4cd81f26d`; a new test compares the first pass's scores
-   themselves. That test still fails on infinite values in the buffer and is not explained yet; the tests at the bound pass in all ways.
+   themselves. The tests at the bound pass in all ways since. The new test itself failed in this window: it read the buffer after the next kernels had
+   marked the candidates in it with infinity. It copies the buffer right after the first pass now, not run again yet.
 8. **Kernels with 4 groups**, after the fix. No pair differs in a bit on any of the 2,048 steps, in any of the five runs. Whole head in ms,
    cold L2, alternating. "Held out": every kind of text is timed with directions fitted on the other two
    (`directions.py OUT.json --save`, then `bench.py OUT.json --directions code|prose|other --one-pass never --parts --check`,
