@@ -2616,6 +2616,7 @@ class GlobalExpertSlotPool:
         self._step_heat_journal: dict[int, tuple[np.ndarray, dict[int, tuple[float, int, int, bool]]]] = {}
         self._pending_rb_host: torch.Tensor | None = None
         self._pending_rb_event: torch.cuda.Event | None = None
+        self._routes_event = torch.cuda.Event()  # a decode layer's routes are computed
         self._pending_rb_spans: list[tuple[int, int]] | None = None
         self._la_turnover_steps: int = max(16, int(S // 64))
         self.call_counter: int = 1
@@ -6508,7 +6509,12 @@ class PooledLayerSlotView:
                         pre_staged_la_rows = int(
                             enq_cap(lookahead_hidden, max_pred_rows=la_max_rows)
                         )
-            torch.cuda.current_stream(self.device).synchronize()
+            # The shared expert does not need the routes. The GPU computes it while the host
+            # reads them and picks slots; the event keeps the host from waiting for it.
+            p._routes_event.record(torch.cuda.current_stream(self.device))
+            if callable(shared):
+                shared = shared()
+            p._routes_event.synchronize()
         else:
             stage_host[:n_elem].copy_(topk_ids.reshape(-1))
         p.host_sync_ns += time.perf_counter_ns() - t_sync0
