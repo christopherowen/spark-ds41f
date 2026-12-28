@@ -13,11 +13,14 @@ MMA_OUT: directory of the results, one JSON file a process. MMA_GATE: a file; no
 on made-up inputs). MMA_COMPARE: launches compared for each case (default 12). MMA_BLOCKS, MMA_PAIRS: timing blocks and pairs a block (10, 8).
 MMA_SHAPES: timed shapes for each configuration (default 8). MMA_KNOWN: output of code_check.py; kernels it found unchanged are not built again.
 MMA_SERVED: a file of configurations (one a line); only these are timed.
+MMA_ALL: a directory. Instead of all that, every kernel this process compiles gets the directive, with a line for each in compiled-PID.txt there.
+Needs a TILELANG_CACHE_DIR of its own: the kernel cache cannot see the difference.
 """
 import atexit, hashlib, importlib.abc, importlib.util, json, os, re, statistics, struct, sys, threading, time
 
 OUT = os.environ.get("MMA_OUT")
 GATE = os.environ.get("MMA_GATE")
+ALL = os.environ.get("MMA_ALL")
 TIME = os.environ.get("MMA_TIME") == "1"
 COMPARE = int(os.environ.get("MMA_COMPARE", "12"))
 BLOCKS, PAIRS = int(os.environ.get("MMA_BLOCKS", "10")), int(os.environ.get("MMA_PAIRS", "8"))
@@ -289,6 +292,16 @@ def install():
     import tvm_ffi
     compile_ = backend.tilelang_callback_cuda_compile
 
+    def compile_all(code, target, pass_config=None):
+        with open(f"{ALL}/compiled-{os.getpid()}.txt", "a") as f:
+            f.write(f"{hashlib.sha256(code.encode()).hexdigest()[:12]} {len(list(entries(code)))}\n")
+        return compile_(with_directive(code), target, pass_config)
+
+    if ALL:
+        os.makedirs(ALL, exist_ok=True)
+        tvm_ffi.register_global_func("tilelang_callback_cuda_compile", f=compile_all, override=True)
+        return
+
     def compile_cuda(code, target, pass_config=None):
         throughput = getattr(state, "throughput", None)
         binary = compile_(with_directive(code) if throughput else code, target, pass_config)
@@ -353,7 +366,7 @@ class AfterImport(importlib.abc.MetaPathFinder):
         return spec
 
 
-if OUT:
+if OUT or ALL:
     if "tilelang" in sys.modules:
         install()
     else:
