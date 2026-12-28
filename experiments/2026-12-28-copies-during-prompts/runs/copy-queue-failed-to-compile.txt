@@ -1,0 +1,17 @@
+2512-     */
+2513:    cudaMemcpyFlagPreferOverlapWithCompute = 0x1
+2514-};
+2515-
+2516-enum __device_builtin__ cudaMemcpySrcAccessOrder {
+/e/copy_queue.cu(48): error: argument of type "cudaError_t" (aka "cudaError") is incompatible with parameter of type "cudaEvent_t *" (aka "CUevent_st **")
+    for (cudaEvent_t* e : {&begin, &middle, &end, &first, &last}) do { cudaError_t e = (cudaEventCreateWithFlags(e, 0x02)); if (e) { printf("%s: %s\n", "cudaEventCreateWithFlags(e, cudaEventDisableTiming)", cudaGetErrorString(e)); exit(1); } } while (0);
+                                                                                                                 ^
+
+/e/copy_queue.cu(48): warning #549-D: variable "e" is used before its value is set
+    for (cudaEvent_t* e : {&begin, &middle, &end, &first, &last}) do { cudaError_t e = (cudaEventCreateWithFlags(e, 0x02)); if (e) { printf("%s: %s\n", "cudaEventCreateWithFlags(e, cudaEventDisableTiming)", cudaGetErrorString(e)); exit(1); } } while (0);
+                                                                                                                 ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+1 error detected in the compilation of "/e/copy_queue.cu".
+exit 2

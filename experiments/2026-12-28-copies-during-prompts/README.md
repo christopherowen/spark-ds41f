@@ -1,7 +1,7 @@
 # One Spark: experts that wait for their copy while a prompt runs
 
 - **Date:** 2026-12-28
-- **Status:** open, nothing run yet
+- **Status:** open; the first idea is refuted by its probe, a second one is being measured
 - **Base commit:** `3110838d417` (candidate-91 r10)
 - **One variable:** how an expert read from the drive gets from the staging buffer to its slot while a prompt runs.
 
@@ -33,6 +33,20 @@ If so, there are three ways out, each to be measured: expert copies that do not 
 `2026-12-26-resident-experts-gpu-memory/runs/memory-types.txt`, 84 against 50 GB/s for pieces of 1 MiB), a hint to the driver, or no queued
 copies in attention.
 
+**Result of step 1: refuted.** `runs/copy-queue-1.txt` and `-2.txt`, sp5, 2026-12-28 (the probe as of `5ed93e390c1`, with a name that did not
+compile put right by hand; `copy-queue-failed-to-compile.txt` is the run before that). Whatever is queued on the compute stream, the first piece
+is there after 0.2 ms and all 96 after 10.3 ms, long before the compute stream's middle at 107 ms. The hint to the driver changes nothing. The
+part with "4 kernels" says nothing: those kernels were as short as the others.
+
+**What it shows instead:** 96 MiB in 10.3 ms are 10 GB/s, a fifth of what the copy engine does on an idle GPU (50 GB/s,
+`2026-12-26-resident-experts-gpu-memory/runs/memory-types.txt`). As a kernel the same copies take 5.2 ms. A layer that misses experts needs
+4 to 5 GB within 0.4 s, so the copies may be what the GPU waits for there, and not the drive.
+
+## Second idea
+
+Copies get only what the kernels leave of the memory. `copy_rate.cu` measures how much that is beside different kernels, short and long, for the
+copy engine and for a kernel, and what the copies cost the kernels.
+
 ## Steps
 
 1. `run.sh OUTFILE`: `copy_queue.cu` queues 200 ms of kernels with one other operation in the middle, then issues expert copies on a second
@@ -46,7 +60,7 @@ On one Spark, at one pushed commit, with Sonar's checkout (`config/sonar.json`'s
 
 ```bash
 D=experiments/2026-12-28-copies-during-prompts
-$D/run.sh ~/copies-runs/copy-queue.txt                                    # step 1
+$D/run.sh ~/copies-runs/probes.txt                                       # step 1 and the second idea
 SONAR=... $D/trace.sh base 3110838d417 ~/copies-runs                      # step 2
 $D/unit.sh ~/copies-runs/unit.txt                                         # unit tests of the checkout
 SONAR=... $D/arm.sh base-1 3110838d417 prompts,small,c1,c4 ~/copies-runs  # one boot of that commit's spark_ds41
