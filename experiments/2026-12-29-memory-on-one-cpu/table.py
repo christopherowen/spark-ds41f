@@ -24,6 +24,15 @@ for folder in sorted(glob.glob(sys.argv[1] + "/*/")):
         print("  ", line)
     if os.path.exists(folder + "client.json"):
         answers[name] = json.load(open(folder + "client.json"))
+        for ask in answers[name]:
+            if ask["prompt"] in ("2K", "3K", "4K", "30K"):
+                h, m, s = map(int, ask["at"].split(":")); begin = h * 3600 + m * 60 + s
+                near = [(sum(int(x) * f for x, f in zip(r["t"].split(":"), (3600, 60, 1))) - begin, r) for r in rows]
+                before = [r for dt, r in near if -2 <= dt < 0] or rows[:1]
+                step = [r for dt, r in near if 0 <= dt <= ask["first_s"] + 1]
+                if step:
+                    low = min(step, key=lambda r: r["available"])
+                    print(f"   {ask['tokens']} tokens: available {before[-1]['available']} -> {low['available']} MiB, on lists {before[-1]['lists']} -> {low['lists']}, both {before[-1]['available'] + before[-1]['lists']} -> {low['available'] + low['lists']}; first token {ask['first_s']} s")
         print("   first token s", [r["first_s"] for r in answers[name]], "tok/s of the short ones", [r["tok_s"] for r in answers[name] if r["prompt"] == "short"])
 if answers:
     first = next(iter(answers))

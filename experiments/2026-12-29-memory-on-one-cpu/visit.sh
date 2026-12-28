@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# All of it on one node with 64 KiB pages, about 17 minutes: visit.sh HOLDER   HOLDER is a word in this node's hold.
+# All of it on one node with 64 KiB pages, about 20 minutes: visit.sh HOLDER   HOLDER is a word in this node's hold.
 # Changes no setting under /proc or /sys. Works in ~/memory-one-cpu with a checkout and a container of its own; leaves the hold in place. Start:
 #   mkdir -p ~/memory-one-cpu && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-29-memory-on-one-cpu \
 #     && git show FETCH_HEAD:experiments/2026-12-29-memory-on-one-cpu/visit.sh > ~/memory-one-cpu/visit.sh \

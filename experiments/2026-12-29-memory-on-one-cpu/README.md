@@ -82,13 +82,14 @@ more than the largest size needs, on three it gets the smallest size with or wit
 ## Commands
 
 ```
-experiments/2026-12-29-memory-on-one-cpu/visit.sh HOLDER     # all of it, about 17 minutes; the start command is in its first lines
+experiments/2026-12-29-memory-on-one-cpu/visit.sh HOLDER     # all of it, about 20 minutes; the start command is in its first lines
 experiments/2026-12-29-memory-on-one-cpu/table.py ~/memory-one-cpu/runs
 ```
 
 `visit.sh` runs the unit tests (the new ones three times), then boots `old-1 new-1 new-2 old-2`, each with an empty kernel cache, and
-records the lists twice a second. `client.py` sends nine prompts of up to 40,000 tokens at temperature 0 and keeps a hash of
-every answer; `threads.py` writes down on which CPUs the engine's threads may run, after the start and at the end.
+records the lists ten times a second. `client.py` sends 13 prompts of up to 30,000 tokens at temperature 0 and keeps a hash of
+every answer; the last ones are prompts of 4,040 and 2,000 tokens after one of 30,000, for the record on middle prompts.
+`marks.py` adds the same log lines to both arms: what PyTorch holds before and after every step of 1,000 rows or more. `threads.py` writes down on which CPUs the engine's threads may run, after the start and at the end.
 
 ## Results
 
