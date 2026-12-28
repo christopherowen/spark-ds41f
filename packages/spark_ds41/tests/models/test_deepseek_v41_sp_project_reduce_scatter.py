@@ -69,30 +69,35 @@ def test_moe_slices():
 
 
 def _fake_exchange(monkeypatch, rank, world, own_rows, events=None):
-    """The TP group and ``exchange_into`` faked for one rank: each call's chunks are
-    cloned as sent, and every other rank's partial of this rank's rows is stood in
-    by this rank's own (``own_rows``, ``(L, ...)``), delivered on the exchange's
-    stream; the slice comes from the parts' row offset. Returns the sent clones."""
+    """The TP group and ``roce_ar_comm.exchange_into`` faked for one rank: each call's
+    chunks are cloned as sent, and every other rank's partial of this rank's rows is
+    stood in by this rank's own (``own_rows``, ``(L, ...)``), delivered on the
+    exchange's stream; the slice comes from the parts' row offset. Returns the sent
+    clones."""
     from types import SimpleNamespace
 
-    from spark_ds41.tilelang import collectives
-
-    group = SimpleNamespace(device_communicator=SimpleNamespace(pynccl_comm="comm"))
-    monkeypatch.setattr(sp_prefill, "get_tp_group", lambda: group)
     sent = []
 
-    def exchange_into(comm, chunks, parts, r, w):
-        assert (comm, r, w) == ("comm", rank, world)
-        lo = parts.storage_offset() // parts.stride(1)
-        hi = lo + parts.shape[1]
-        if events is not None:
-            events.append(("exchange", lo, hi))
-        sent.append(chunks.clone())
-        for peer in range(world):
-            if peer != rank:
-                parts[peer].copy_(own_rows[lo:hi])
+    class _Roce:
+        disabled = False
 
-    monkeypatch.setattr(collectives, "exchange_into", exchange_into)
+        def should_exchange(self, chunks, parts):
+            return chunks.shape[0] == world and parts.shape[0] == world
+
+        def exchange_into(self, chunks, parts):
+            lo = parts.storage_offset() // parts.stride(1)
+            hi = lo + parts.shape[1]
+            if events is not None:
+                events.append(("exchange", lo, hi))
+            sent.append(chunks.clone())
+            for peer in range(world):
+                if peer != rank:
+                    parts[peer].copy_(own_rows[lo:hi])
+
+    group = SimpleNamespace(
+        device_communicator=SimpleNamespace(roce_ar_comm=_Roce(), pynccl_comm=None)
+    )
+    monkeypatch.setattr(sp_prefill, "get_tp_group", lambda: group)
     return sent
 
 
@@ -312,107 +317,6 @@ def test_row_exchange_gives_each_rank_its_rows_of_every_block(
             )
 
 
-class _Fabric:
-    """PyNCCL ranks as threads: when every rank has ended a group, each receive takes
-    the next send from its peer to it (NCCL's per-pair order), shapes checked and
-    every send consumed. Records which pairs exchanged."""
-
-    def __init__(self, world: int):
-        self.world = world
-        self.barrier = threading.Barrier(world, timeout=30)
-        self.ops: list[list] = [[] for _ in range(world)]
-        self.pairs: set[frozenset] = set()
-
-    def comm(self, rank: int):
-        from vllm.distributed.device_communicators.pynccl import PyNcclCommunicator
-
-        comm = PyNcclCommunicator.__new__(PyNcclCommunicator)
-        comm.disabled, comm.world_size, comm.rank = False, self.world, rank
-        comm.group_start = lambda: None
-        comm.send = lambda t, peer, stream: self.ops[rank].append(("send", peer, t))
-        comm.recv = lambda t, peer, stream: self.ops[rank].append(("recv", peer, t))
-        comm.group_end = lambda: self._end(rank)
-        return comm
-
-    def _end(self, rank: int) -> None:
-        self.barrier.wait()
-        if rank == 0:
-            sends = collections.defaultdict(collections.deque)
-            for source, ops in enumerate(self.ops):
-                for kind, peer, tensor in ops:
-                    if kind == "send":
-                        sends[(source, peer)].append(tensor)
-            for destination, ops in enumerate(self.ops):
-                for kind, peer, tensor in ops:
-                    if kind == "recv":
-                        sent = sends[(peer, destination)].popleft()
-                        assert sent.shape == tensor.shape, (peer, destination)
-                        tensor.copy_(sent)
-                        self.pairs.add(frozenset((peer, destination)))
-            assert not any(sends.values()), "a send nobody received"
-            self.ops = [[] for _ in range(self.world)]
-        self.barrier.wait()
-
-
-@pytest.fixture(params=[None, "direct"])
-def topology(request, monkeypatch):
-    """``SPARKNET_ROCE_TOPOLOGY`` unset (a ring, or any fabric) or ``direct`` (a
-    switch); ``ring4_relay`` caches its reading, so the cache is cleared around it."""
-    from vllm.distributed.device_communicators.pynccl import ring4_relay
-
-    if request.param is None:
-        monkeypatch.delenv("SPARKNET_ROCE_TOPOLOGY", raising=False)
-    else:
-        monkeypatch.setenv("SPARKNET_ROCE_TOPOLOGY", request.param)
-    ring4_relay.cache_clear()
-    yield request.param
-    ring4_relay.cache_clear()
-
-
-@pytest.mark.parametrize("world", [3, 4, 5, 6, 7, 8])
-@pytest.mark.parametrize("short", [0, 3, 9, 10, 25])
-def test_row_all_to_all_over_cabled_pairs(topology, world, short, rows=10):
-    """PyNCCL's ``all_to_all_rows``, every rank a thread: each rank receives every
-    rank's block of its real rows bit for bit and later rows stay unwritten, with the
-    last blocks short or empty; at four ranks on the switchless ring only neighbours
-    exchange, since ranks two apart share no cable, and behind a switch
-    (``SPARKNET_ROCE_TOPOLOGY=direct``) ranks two apart exchange directly."""
-    total = max(1, world * rows - short)
-    fabric = _Fabric(world)
-    inputs = [torch.randn(total, 6) for _ in range(world)]
-    outputs = [torch.full((world, rows, 6), float("nan")) for _ in range(world)]
-    errors = []
-
-    def run(rank: int) -> None:
-        try:
-            fabric.comm(rank).all_to_all_rows(
-                outputs[rank], inputs[rank], rows, stream=object()
-            )
-        except BaseException as error:  # reported below, with the rank
-            errors.append((rank, error))
-            fabric.barrier.abort()
-
-    threads = [threading.Thread(target=run, args=(r,)) for r in range(world)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert not errors, errors
-    for me in range(world):
-        real = max(0, min(rows, total - me * rows))
-        for source in range(world):
-            got = outputs[me][source]
-            assert torch.equal(got[:real], inputs[source][me * rows : me * rows + real])
-            assert got[real:].isnan().all(), (me, source)
-    if world == 4:
-        ring = {frozenset((r, (r + 1) % 4)) for r in range(4)}
-        if topology is None:
-            assert fabric.pairs <= ring, sorted(map(sorted, fabric.pairs - ring))
-        else:
-            assert fabric.pairs - ring, "no pair two apart exchanged directly"
-
-
-
 def test_engram_slices():
     assert sp_prefill.engram_slices(2048) == 1
     assert sp_prefill.engram_slices(6143) == 1
@@ -422,83 +326,15 @@ def test_engram_slices():
 @pytest.mark.parametrize("world", [3, 4])
 @pytest.mark.parametrize("short", [0, 3, 9, 25])
 @pytest.mark.parametrize("slices", [1, 2])
-def test_project_exchange_rows_over_cabled_pairs(
-    monkeypatch, topology, world, short, slices, rows=10
+def test_project_exchange_rows_cuda_over_roce_comm(
+    monkeypatch, world, short, slices, rows=10
 ):
-    """``SPRows.project_exchange_rows`` over ``_Fabric`` on CUDA streams: each rank
-    projects peer blocks into send slots, exchanges them on the side stream with
-    ``copy_self=False``, projects its own block straight into ``out[rank]``, and
-    produces the exact same BF16 blocks as ``all_to_all_rows``."""
+    """``SPRows.project_exchange_rows`` on CUDA streams projects full rows, runs
+    ``then()``, and delegates to ``tensor_model_parallel_all_to_all_rows`` over
+    ``roce_ar_comm`` without any PyNCCL communicator."""
     from types import SimpleNamespace
 
     total = max(1, world * rows - short)
-    fabric = _Fabric(world)
-    inputs = [
-        torch.randn(total, 6, device="cuda", dtype=torch.bfloat16)
-        for _ in range(world)
-    ]
-    outputs: list[torch.Tensor | None] = [None] * world
-    local_comm = threading.local()
-    monkeypatch.setattr(
-        sp_prefill,
-        "get_tp_group",
-        lambda: SimpleNamespace(
-            device_communicator=SimpleNamespace(
-                pynccl_comm=local_comm.comm, roce_ar_comm=None
-            )
-        ),
-    )
-    errors = []
-
-    def run(rank: int) -> None:
-        try:
-            local_comm.comm = fabric.comm(rank)
-            sp = sp_prefill.SPRows(num_tokens=total, world_size=world, rank=rank)
-            outputs[rank] = sp.project_exchange_rows(
-                lambda start, stop, dest: dest.copy_(inputs[rank][start:stop]),
-                (6,),
-                torch.bfloat16,
-                inputs[rank].device,
-                slices=slices,
-            )
-            torch.cuda.synchronize()
-        except BaseException as error:
-            errors.append((rank, error))
-            fabric.barrier.abort()
-
-    threads = [threading.Thread(target=run, args=(r,)) for r in range(world)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert not errors, errors
-    local = sp_prefill.SPRows(num_tokens=total, world_size=world, rank=0).local_rows
-    for me in range(world):
-        real = max(0, min(local, total - me * local))
-        for source in range(world):
-            got = outputs[me][source]
-            assert torch.equal(
-                got[:real].view(torch.int16),
-                inputs[source][me * local : me * local + real].view(torch.int16),
-            )
-
-
-@pytest.mark.parametrize("roce_fits", [True, False])
-@pytest.mark.parametrize("slices", [1, 2])
-def test_project_exchange_rows_cuda_with_active_roce_comm(
-    monkeypatch, topology, roce_fits, slices, world=4, rows=10
-):
-    """On CUDA streams when ``roce_ar_comm`` is active alongside ``pynccl_comm``:
-    - at ``slices=1``, one full-row projection, then ``then()``, then the TP group's
-      row exchange (``exchange_rows``: ``roce_ar_comm`` when its
-      ``should_all_to_all_rows`` accepts the rows, else ``pynccl_comm``), in order
-      on the current stream;
-    - at ``slices=2``, sliced ``copy_self=False`` exchange runs over ``pynccl_comm``
-      and ``roce_ar_comm`` is not used."""
-    from types import SimpleNamespace
-
-    total = world * rows - 3
-    fabric = _Fabric(world)
     inputs = [
         torch.randn(total, 6, device="cuda", dtype=torch.bfloat16)
         for _ in range(world)
@@ -513,18 +349,15 @@ def test_project_exchange_rows_cuda_with_active_roce_comm(
         "get_tp_group",
         lambda: SimpleNamespace(
             device_communicator=SimpleNamespace(
-                pynccl_comm=local_state.comm, roce_ar_comm=local_state.roce
+                pynccl_comm=None, roce_ar_comm=local_state.roce
             )
         ),
     )
 
-    def all_to_all_rows(x, n):  # the TP group's row exchange, as CudaCommunicator's
+    def all_to_all_rows(x, n):
         steps[local_state.rank].append("exchange")
-        if local_state.roce.should_all_to_all_rows(x, n):
-            return local_state.roce.all_to_all_rows(x, n)
-        out = x.new_empty((world, n, *x.shape[1:]))
-        local_state.comm.all_to_all_rows(out, x.contiguous(), n)
-        return out
+        assert local_state.roce.should_all_to_all_rows(x, n)
+        return local_state.roce.all_to_all_rows(x, n)
 
     monkeypatch.setattr(
         sp_prefill, "tensor_model_parallel_all_to_all_rows", all_to_all_rows
@@ -534,7 +367,6 @@ def test_project_exchange_rows_cuda_with_active_roce_comm(
     def run(rank: int) -> None:
         try:
             local_state.rank = rank
-            local_state.comm = fabric.comm(rank)
             sp = sp_prefill.SPRows(num_tokens=total, world_size=world, rank=rank)
             real = sp.real_rows
 
@@ -542,7 +374,7 @@ def test_project_exchange_rows_cuda_with_active_roce_comm(
                 disabled = False
 
                 def should_all_to_all_rows(self, x, l_rows):
-                    return roce_fits
+                    return True
 
                 def all_to_all_rows(self, x, l_rows):
                     roce_counts[rank] += 1
@@ -572,7 +404,6 @@ def test_project_exchange_rows_cuda_with_active_roce_comm(
             torch.cuda.synchronize()
         except BaseException as error:
             errors.append((rank, error))
-            fabric.barrier.abort()
 
     threads = [threading.Thread(target=run, args=(r,)) for r in range(world)]
     for thread in threads:
@@ -582,13 +413,8 @@ def test_project_exchange_rows_cuda_with_active_roce_comm(
     assert not errors, errors
     local = sp_prefill.SPRows(num_tokens=total, world_size=world, rank=0).local_rows
     for me in range(world):
-        assert steps[me].count("then") == 1
-        if slices == 1:
-            assert steps[me] == ["project", "then", "exchange"]
-            assert roce_counts[me] == (1 if roce_fits else 0)
-        else:
-            assert steps[me].count("project") > 1 and "exchange" not in steps[me]
-            assert roce_counts[me] == 0
+        assert steps[me] == ["project", "then", "exchange"]
+        assert roce_counts[me] == 1
         real = max(0, min(local, total - me * local))
         for source in range(world):
             got = outputs[me][source]

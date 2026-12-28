@@ -188,27 +188,30 @@ class KernelBackendTest(unittest.TestCase):
         for name in kernel_backend.SOURCES:
             self.assertTrue(any(f"source {name}" in e for e in errors))
 
-    def test_tile_kernels_is_not_built_and_its_recorded_tree_is_still_checked(self):
-        """A lock written before TileKernels left the build may still list it: the
-        build ignores the entry, and the image tree its profile records is checked."""
-        cluster, lock, manifest, _ = self.ready()
-        retired_lock = copy.deepcopy(lock)
-        retired_lock["sources"].setdefault("tile_kernels", {"kind": "git", "version": "2.0.0"})
-        self.assertNotIn("tile_kernels", spark.build_projects(retired_lock["sources"]))
-        label = source_labels.key(cluster["container"]["expected_labels"], "tile_kernels.tree")
-        manifest["tile_kernels"] = {"expected_tree": "1" * 40}
-        cluster["container"]["expected_labels"][label] = "2" * 40
-        errors = kernel_backend.source_problems(cluster, retired_lock, manifest)
-        self.assertTrue(any(".tile_kernels.tree" in e for e in errors), errors)
-        cluster["container"]["expected_labels"][label] = "1" * 40
-        errors = kernel_backend.source_problems(cluster, retired_lock, manifest)
-        self.assertFalse(any(".tile_kernels.tree" in e for e in errors), errors)
-        # A lock without the entry asks for no such label.
-        current_lock = copy.deepcopy(lock)
-        current_lock["sources"].pop("tile_kernels", None)
-        cluster["container"]["expected_labels"].pop(label)
-        errors = kernel_backend.source_problems(cluster, current_lock, manifest)
-        self.assertFalse(any("tile_kernels" in e for e in errors), errors)
+    def test_retired_sources_are_not_built_and_their_recorded_trees_are_still_checked(self):
+        """A lock written before TileKernels or custom NCCL left the build may still list
+        them: the build ignores those entries, and the image trees recorded on pre-removal
+        profiles are still checked while new locks without them forbid stale labels."""
+        for retired_name in ("tile_kernels", "nccl"):
+            with self.subTest(retired=retired_name):
+                cluster, lock, manifest, _ = self.ready()
+                retired_lock = copy.deepcopy(lock)
+                retired_lock["sources"][retired_name] = {"kind": "git", "version": "2.0.0"}
+                self.assertNotIn(retired_name, spark.build_projects(retired_lock["sources"]))
+                label = source_labels.key(cluster["container"]["expected_labels"], f"{retired_name}.tree")
+                manifest[retired_name] = {"expected_tree": "1" * 40}
+                cluster["container"]["expected_labels"][label] = "2" * 40
+                errors = kernel_backend.source_problems(cluster, retired_lock, manifest)
+                self.assertTrue(any(f".{retired_name}.tree" in e for e in errors), errors)
+                cluster["container"]["expected_labels"][label] = "1" * 40
+                errors = kernel_backend.source_problems(cluster, retired_lock, manifest)
+                self.assertFalse(any(f".{retired_name}.tree" in e for e in errors), errors)
+                # A lock without the entry asks for no such label.
+                current_lock = copy.deepcopy(lock)
+                current_lock["sources"].pop(retired_name, None)
+                cluster["container"]["expected_labels"].pop(label, None)
+                errors = kernel_backend.source_problems(cluster, current_lock, manifest)
+                self.assertFalse(any(retired_name in e for e in errors), errors)
 
     def test_serve_arguments_must_match_the_backend(self):
         for flag in FLAGS:

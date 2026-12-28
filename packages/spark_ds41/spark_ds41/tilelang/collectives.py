@@ -4,14 +4,11 @@
 
 sparknet's one-shot all-reduce adds the ranks' BF16 partials in FP32 in rank order
 (source 0, then 1, 2, ..., world - 1) and rounds once, so a row has the same bits
-whatever the message size, the row's position or the rank. NCCL's reduce-scatter,
-which prefill sequence parallelism uses from 205 rows, adds a chunk around the ring
-starting after its owner and rounds to BF16 after every hop: a row's bits change with
-the step's row count. ``reduce_scatter_rank_order`` exchanges the chunks unreduced
-(NCCL send/recv on the same communicator, the same bytes) and adds them as the
-one-shot all-reduce does, so a row reduces to the same bits on every path.
+whatever the message size, the row's position or the rank. ``reduce_scatter_rank_order``
+exchanges the chunks unreduced and adds them as the one-shot all-reduce does, so a
+row reduces to the same bits on every path.
 
-At four ranks only the neighbours (rank +-1, the cable order sparknet and NCCL use)
+At four ranks only the neighbours (rank +-1, sparknet's cable order)
 exchange, as sparknet's switchless four-node ring needs: each half of the opposite
 rank's chunk is relayed through one neighbour, so the four links carry equal bytes.
 On a fabric that reaches every peer in one hop (``SPARKNET_ROCE_TOPOLOGY=direct``: a
@@ -31,8 +28,16 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from vllm.distributed.device_communicators.pynccl import ring4_relay
 from spark_ds41.tilelang import pdl, prepare
+
+
+def ring4_relay() -> bool:
+    """Whether a four-rank exchange relays the opposite rank's rows through a
+    neighbour (`SPARKNET_ROCE_TOPOLOGY != "direct"`)."""
+    return os.environ.get("SPARKNET_ROCE_TOPOLOGY") != "direct"
+
+
+ring4_relay.cache_clear = lambda: None  # type: ignore[attr-defined]
 
 
 def chain3_relay() -> bool:
@@ -631,73 +636,6 @@ def rank_order_sum(
     return out
 
 
-_RING4_RELAY_CACHE: dict[tuple, torch.Tensor] = {}
-
-
-def _ring4_relay_buf(template: torch.Tensor, tag: int) -> torch.Tensor:
-    """Per-(device, stream, tag) reusable CUDA relay buffer for ring4_relay."""
-    if not template.is_cuda:
-        return torch.empty_like(template)
-    nbytes = template.numel() * template.element_size()
-    stream_id = torch.cuda.current_stream(template.device).cuda_stream
-    key = (template.device, stream_id, tag)
-    buf = _RING4_RELAY_CACHE.get(key)
-    if buf is None or buf.numel() < nbytes:
-        buf = torch.empty(max(nbytes, 1), dtype=torch.uint8, device=template.device)
-        _RING4_RELAY_CACHE[key] = buf
-    return buf[:nbytes].view(template.dtype).view(template.shape)
-
-
-def exchange_many_into_ring4(
-    comm,
-    pairs,
-    rank: int,
-    world: int,
-    *,
-    phase1_event: torch.cuda.Event | None = None,
-    stream: torch.cuda.Stream | None = None,
-) -> None:
-    """Grouped 2-phase ring4_relay for one or more (chunks, parts) pairs.
-
-    Phase 1 delivers parts[prv] and parts[nxt] plus relay halves; if phase1_event
-    is provided, it is recorded on ``stream`` right after Phase 1 so the caller
-    can consume parts[nxt]/parts[prv] while Phase 2 relays parts[opp].
-    """
-    assert world == 4
-    nxt, prv, opp = (rank + 1) % 4, (rank + 3) % 4, (rank + 2) % 4
-    staged = []
-    for idx, (chunks, parts) in enumerate(pairs):
-        half = -(-chunks.shape[1] // 2)
-        opp_a = chunks[opp, :half]
-        opp_b = chunks[opp, half:]
-        relay_a = _ring4_relay_buf(opp_a, idx * 2)
-        relay_b = _ring4_relay_buf(opp_b, idx * 2 + 1)
-        staged.append((chunks, parts, opp_a, opp_b, relay_a, relay_b, half))
-    comm.group_start()
-    for chunks, parts, opp_a, opp_b, relay_a, relay_b, _half in staged:
-        _send(comm, chunks[nxt], nxt)
-        _send(comm, opp_a, nxt)
-        _send(comm, chunks[prv], prv)
-        _send(comm, opp_b, prv)
-        _recv(comm, parts[prv], prv)
-        _recv(comm, relay_a, prv)
-        _recv(comm, parts[nxt], nxt)
-        _recv(comm, relay_b, nxt)
-    comm.group_end()
-    if phase1_event is not None:
-        if stream is not None:
-            phase1_event.record(stream)
-        else:
-            phase1_event.record()
-    comm.group_start()
-    for _chunks, parts, _opp_a, _opp_b, relay_a, relay_b, half in staged:
-        _send(comm, relay_a, nxt)
-        _send(comm, relay_b, prv)
-        _recv(comm, parts[opp][:half], prv)
-        _recv(comm, parts[opp][half:], nxt)
-    comm.group_end()
-
-
 def exchange_into(
     comm, chunks: torch.Tensor, parts: torch.Tensor, rank: int, world: int
 ) -> None:
@@ -705,8 +643,8 @@ def exchange_into(
     into ``parts[r]``; ``chunks[rank]`` and ``parts[rank]`` are not touched.
 
     ``chunks`` and ``parts`` are ``(world, L, ...)``, each ``[r]`` contiguous (a
-    row range of a larger buffer will do). ``comm`` is the group's PyNCCL
-    communicator (``send``, ``recv``, ``group_start``, ``group_end``)."""
+    row range of a larger buffer will do). ``comm`` implements ``send``, ``recv``,
+    ``group_start``, and ``group_end``."""
     if world == 4 and ring4_relay():
         nxt, prv, opp = (rank + 1) % 4, (rank + 3) % 4, (rank + 2) % 4
         half = -(-chunks.shape[1] // 2)
@@ -774,52 +712,6 @@ def exchange_into(
                 _send(comm, chunks[peer], peer)
                 _recv(comm, parts[peer], peer)
         comm.group_end()
-
-
-def all_gather_chain3(
-    comm,
-    dst: torch.Tensor,
-    src: torch.Tensor,
-    rank: int,
-    stream: torch.cuda.Stream | None = None,
-) -> None:
-    """Two-round neighbour-only PyNCCL all-gather on a 3-node open chain (1 - 0 - 2).
-
-    Round 1 exchanges direct neighbours (0<->1 and 0<->2); round 2 forwards rank 1's
-    shard to rank 2 and rank 2's shard to rank 1 through middle rank 0 so no QP is
-    ever opened between end ranks 1 and 2.
-    """
-    shards = dst.view(3, *src.shape)
-    if stream is not None:
-        with torch.cuda.stream(stream):
-            shards[rank].copy_(src)
-    else:
-        shards[rank].copy_(src)
-    if not src.numel():
-        return
-    kw = {} if stream is None else {"stream": stream}
-    comm.group_start()
-    if rank == 0:
-        comm.send(src, 1, **kw)
-        comm.send(src, 2, **kw)
-        comm.recv(shards[1], 1, **kw)
-        comm.recv(shards[2], 2, **kw)
-    elif rank == 1:
-        comm.send(src, 0, **kw)
-        comm.recv(shards[0], 0, **kw)
-    else:  # rank == 2
-        comm.send(src, 0, **kw)
-        comm.recv(shards[0], 0, **kw)
-    comm.group_end()
-    comm.group_start()
-    if rank == 0:
-        comm.send(shards[1], 2, **kw)
-        comm.send(shards[2], 1, **kw)
-    elif rank == 1:
-        comm.recv(shards[2], 0, **kw)
-    else:  # rank == 2
-        comm.recv(shards[1], 0, **kw)
-    comm.group_end()
 
 
 def exchange_rank_order(
@@ -927,8 +819,8 @@ def all_reduce_rank_order(
     padding rows (zeros, TileLang's fill) are summed and gathered like the others,
     then dropped.
 
-    ``roce_comm`` takes both steps where it can, also inside a CUDA graph. ``comm``
-    is the PyNCCL fallback; None (the RoCE-only policy) refuses instead."""
+    ``roce_comm`` takes both steps where it can, also inside a CUDA graph. When
+    ``comm`` is None (the SparkNet RoCE-only policy), unsupported shapes fail closed."""
     rows = input_tensor.shape[0]
     flat = input_tensor.reshape(rows, -1)
     padded = -(-rows // world) * world
@@ -970,10 +862,7 @@ def all_reduce_rank_order(
         )
     else:
         gathered = torch.empty_like(buffer)
-        if world == 3 and chain3_relay():
-            all_gather_chain3(comm, gathered, own, rank)
-        else:
-            comm.all_gather(gathered, own)
+        comm.all_gather(gathered, own)
     return gathered[:rows].view(input_tensor.shape)
 
 
@@ -990,7 +879,6 @@ def _recv(comm, tensor: torch.Tensor, peer: int) -> None:
 __all__ = [
     "MAX_RANK_ORDER_WORLD",
     "RankOrderParts",
-    "all_gather_chain3",
     "all_reduce_rank_order",
     "chain3_relay",
     "exchange_into",
@@ -998,4 +886,5 @@ __all__ = [
     "rank_order_sum",
     "rank_order_sum_kernel",
     "reduce_scatter_rank_order",
+    "ring4_relay",
 ]

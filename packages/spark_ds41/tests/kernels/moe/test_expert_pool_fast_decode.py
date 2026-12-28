@@ -172,6 +172,58 @@ def test_fast_host_route_and_victim_select_bit_exact_with_python_path(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_the_first_read_leaves_before_the_slots_are_chosen(tmp_path: Path, monkeypatch):
+    """A layer's order: first read, choice of the slots, the experts in memory, the rest."""
+    hidden, intermediate, topk = 256, 128, 2
+    weights = _make_random_weights(12, hidden, intermediate, seed=6161)
+    plan = dict(swiglu_limit=7.0, out_dtype=torch.bfloat16)
+    ref_plan = MoeExpertsV41Plan(12, topk, hidden, intermediate, **plan)
+    pool_plan = MoeExpertsV41Plan(
+        12, topk, hidden, intermediate, num_slots=8, narrow_codes=False, slot_map=True, **plan
+    )
+    ref_plan.declare_kernels()
+    pool_plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(pool_plan)
+    pack = pack_layer_experts(tmp_path / "layer.bin", meta, *pool_plan.prepare_weights(*weights))
+    pool = GlobalExpertSlotPool(meta, total_slots=8, prefill_protect_rows=8, pair_eviction=True)
+    try:
+        view = pool.register_layer(meta=meta, pack_path=pack)
+        view.preload_experts_from_disk(range(8))
+        order = []
+
+        def note(owner, name):
+            call = getattr(owner, name)
+
+            def noted(*args, **kwargs):
+                order.append(name)
+                return call(*args, **kwargs)
+
+            monkeypatch.setattr(owner, name, noted)
+
+        for name in ("start_first_half", "pool_select_victims", "submit_pool_reads"):
+            note(pool._mod, name)
+        note(pool_plan, "run_routed")
+        read = ["start_first_half", "pool_select_victims", "submit_pool_reads"]
+        x = linear.cast_mxfp8(torch.randn(2, hidden, dtype=torch.bfloat16, device="cuda"))
+        share = torch.full((2, topk), 0.5, device="cuda")
+        for routes, want in (
+            ([[0, 1], [2, 3]], ["run_routed"]),
+            ([[0, 8], [9, 3]], [*read, "run_routed", "run_routed"]),  # some are in memory
+            ([[10, 11], [11, 10]], [*read, "run_routed"]),  # none is
+        ):
+            ids = torch.tensor(routes, dtype=torch.int32, device="cuda")
+            got, ref = (torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda") for _ in "ab")
+            order.clear()
+            view.run(pool_plan, x, ids, share, got)
+            assert order == want
+            ref_plan.run(x, ids, share, ref_plan.prepare_weights(*weights), ref)
+            torch.cuda.synchronize()
+            assert torch.equal(got, ref)
+    finally:
+        pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_priority_io_defers_captured_nowait_behind_demand_misses(tmp_path: Path):
     """Verify priority_io does not dump captured nowait draft misses into io_uring
     ahead of a demand-miss target layer, and drains them cleanly once demand finishes."""
@@ -600,7 +652,6 @@ def test_pre_staged_topk_zero_event_sync_lookahead_and_prefill_workspace(
         out_got0 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
         ws = torch.empty(512 * 1024, dtype=torch.uint8, device="cuda")
 
-        tot_before = float(pool._la_col_tot.sum())
         assert v0.stage_topk_pre_sync_gpu(ids0) is True
         la_rows = pred.enqueue_captured_gpu(x_bf16, max_pred_rows=8)
         assert la_rows == rows
@@ -630,7 +681,8 @@ def test_pre_staged_topk_zero_event_sync_lookahead_and_prefill_workspace(
         v1.run(pool_plan, x_q, ids1, tw, out_got1)
         torch.cuda.synchronize()
         assert torch.equal(out_ref1, out_got1)
-        assert float(pool._la_col_tot.sum()) > tot_before
+        # Layer 1 judged layer 0's guess: every candidate not in memory then, on 3 rows.
+        assert pool._mod.guess_stats(pool.guess_model())[0] > 0
 
         # Check workspace_shapes prefill y_all reservation
         from spark_ds41.tilelang import moe as _tl_moe
@@ -778,11 +830,10 @@ def test_phase_aware_circular_layer_distance_eviction_c_and_python_match(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_runner_up_shadow_heat_and_rejected_draft_rollback(tmp_path: Path):
+def test_runner_up_shadow_heat_and_experts_of_every_row_stay(tmp_path: Path):
     """Verify (1) runner-up shadow heat gives decaying credit without loading
-    cold experts or touching slot_last_call, and (2) rollback_rejected_draft_heat
-    reverts frequency/MRU credit on experts exclusive to rejected draft rows and
-    demotes rejected-only cold misses to probationary."""
+    cold experts or touching slot_last_call, and (2) each row of a step, a draft that
+    turns out wrong too, gives its experts the same score and last use."""
     hidden = 256
     intermediate = 128
     topk = 2
@@ -849,25 +900,14 @@ def test_runner_up_shadow_heat_and_rejected_draft_rollback(tmp_path: Path):
         torch.cuda.synchronize()
 
         decayed_2 = 2.0 * float(pool._decay)
-        assert float(v0.expert_scores[3]) == pytest.approx(decayed_2 + 1.0, abs=1e-4)
-        assert int(pool.slot_last_call[s3]) > 50
+        for expert, slot in ((0, s0), (3, s3)):
+            assert float(v0.expert_scores[expert]) == pytest.approx(decayed_2 + 1.0, abs=1e-4)
+            assert int(pool.slot_last_call[slot]) > 50
         s7 = int(v0.expert_to_slot_np[7])
         assert s7 >= 0
+        assert float(v0.expert_scores[7]) == pytest.approx(1.0, abs=1e-4)
+        assert int(pool.slot_last_call[s7]) == int(pool.slot_last_call[s3])
         assert bool(pool.slot_probationary[s7]) is False
-
-        n_rb = pool.rollback_rejected_draft_heat(num_accepted=1, total_rows=3)
-        assert n_rb == 2
-
-        assert float(v0.expert_scores[0]) == pytest.approx(decayed_2 + 1.0, abs=1e-4)
-        assert int(pool.slot_last_call[s0]) > 50
-
-        assert float(v0.expert_scores[3]) == pytest.approx(decayed_2, abs=1e-4)
-        assert float(pool.slot_score[s3]) == pytest.approx(decayed_2, abs=1e-4)
-        assert int(pool.slot_last_call[s3]) == 50
-
-        assert float(v0.expert_scores[7]) == pytest.approx(0.0, abs=1e-5)
-        assert float(pool.slot_score[s7]) == pytest.approx(0.0, abs=1e-5)
-        assert bool(pool.slot_probationary[s7]) is True
     finally:
         pool.close()
 

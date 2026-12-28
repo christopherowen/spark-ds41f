@@ -103,12 +103,12 @@ class SwitchedTopologyTest(unittest.TestCase):
         self.assertEqual(topology.problems(result, switched_nodes), [])
         self.assertNotIn('benchmark_reference', result)
 
-    def test_nccl_switched_is_capability_rejected_on_locked_image(self):
+    def test_nccl_switched_is_refused_as_retired_transport(self):
         cluster, nodes = fixture()
         cluster['fabric']['transport'] = 'nccl-switched'
         cluster['deployment']['launch_enabled'] = False
-        findings = spark.local_doctor(cluster, nodes, spark.read_json('upstreams.lock.json'))
-        self.assertTrue(any('no runtime support' in str(p) for p in findings), findings)
+        problems = topology.problems(cluster, nodes)
+        self.assertTrue(any("unknown fabric transport 'nccl-switched'" in p for p in problems), problems)
 
     def test_explicit_switched_clique_without_weakening_ring(self):
         cluster, nodes = fixture()
@@ -149,19 +149,6 @@ class SwitchedTopologyTest(unittest.TestCase):
             with self.subTest(bad_count=bad_count):
                 cluster, nodes = fixture(count=bad_count)
                 self.assertTrue(topology.problems(cluster, nodes))
-
-    def test_nccl_switched_needs_plain_nccl_and_no_sparknet_settings(self):
-        cluster, nodes = fixture()
-        cluster['fabric']['transport'] = 'nccl-switched'
-        cluster['environment'] = {k: v for k, v in cluster['environment'].items()
-                                  if not k.startswith('SPARKNET_')}
-        self.assertTrue(topology.problems(cluster, nodes), 'custom all-reduce must be off')
-        cluster['serve_args'].append('--disable-custom-all-reduce')
-        self.assertEqual(topology.problems(cluster, nodes), [])
-        env = spark.expected_environment(cluster, nodes['nodes'][0])
-        self.assertNotIn('SPARKNET_ROCE_HCA', env)
-        cluster['environment']['SPARKNET_ROCE_TIMEOUT_MS'] = '10000'
-        self.assertTrue(topology.problems(cluster, nodes), 'sparknet settings do not apply')
 
     def test_bootstrap_address_may_live_off_the_fabric(self):
         # Management addressing is a site choice: a switched map whose API head
