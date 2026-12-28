@@ -72,11 +72,12 @@ static unsigned long long gpu_sum(const char* p, size_t n, unsigned long long* c
   return got;
 }
 
-static void report(const char* name, char* base, const char* file, uint32_t* sink, unsigned long long* cell) {
-  char* tail = base + HALF;
-  printf("%s, one range %p, border at %p\n", name, (void*)base, (void*)tail); fflush(stdout);
+// base: the GPU's part; tail: the other, behind it or before it.
+static void report(const char* name, char* base, char* tail, const char* file, uint32_t* sink, unsigned long long* cell) {
+  char* border = std::max(base, tail);
+  printf("%s, GPU memory %p, the other part %p\n", name, (void*)base, (void*)tail); fflush(stdout);
   CK(cudaMemset(base, 1, HALF)); CK(cudaMemset(tail, 1, HALF));
-  printf("  GPU sum across the border %s\n", gpu_sum(tail - 64 * MiB, 128 * MiB, cell) == 32ull * MiB * 0x01010101ull ? "right" : "WRONG"); fflush(stdout);
+  printf("  GPU sum across the border %s\n", gpu_sum(border - 64 * MiB, 128 * MiB, cell) == 32ull * MiB * 0x01010101ull ? "right" : "WRONG"); fflush(stdout);
   printf("  GPU reads: GPU part %.0f GB/s once, %.0f four times; other part %.0f once, %.0f four times\n", rate(base, HALF, 1, 1, sink),
          rate(base, PIECE, 4, HALF / PIECE, sink), rate(tail, HALF, 1, 1, sink), rate(tail, PIECE, 4, HALF / PIECE, sink));
   fflush(stdout);
@@ -128,7 +129,17 @@ static CUresult map(CUdeviceptr at, size_t n, CUmemLocationType where, int id) {
   return r == CUDA_SUCCESS ? cuMemSetAccess(at, n, &gpu, 1) : r;
 }
 
+// Whether the process has nothing at an address yet, tried by taking it.
+static bool free_at(CUdeviceptr at) {
+  void* p = mmap((void*)at, HALF, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+  if (p == MAP_FAILED) return false;
+  munmap(p, HALF);
+  return p == (void*)at;
+}
+static bool way_fits(CUdeviceptr base) { return free_at(base + HALF) || (base > HALF && free_at(base - HALF)); }
+
 int main(int argc, char** argv) {
+  setvbuf(stdout, nullptr, _IONBF, 0);
   const char* file = argv[1];
   // Each way in a process of its own: one that faults leaves the others.
   for (int way = 0; way < 2; way++) {
@@ -154,22 +165,37 @@ int main(int argc, char** argv) {
         printf("  access for the CPU as %s: %d\n", c.name, cuMemSetAccess(base + HALF, HALF, &access, 1));
       }
     } else {
-      // Look for a free place, then ask for the GPU's part at its start.
+      // Which addresses does CUDA give when asked? A free place of the process, and some round ones.
       char* found = (char*)mmap(nullptr, 2 * HALF + 4 * MiB, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
       munmap(found, 2 * HALF + 4 * MiB);
-      char* at = (char*)(((uintptr_t)found + 2 * MiB - 1) & ~(2 * MiB - 1));
-      CUresult r = cuMemAddressReserve(&base, HALF, 0, (CUdeviceptr)at, 0);
-      printf("placed: asked for %p, got %p (%d)\n", (void*)at, (void*)base, r);
-      if (r) _exit(0);
-      r = map(base, HALF, CU_MEM_LOCATION_TYPE_DEVICE, 0);
-      void* tail = mmap((char*)base + HALF, HALF, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-      printf("  GPU memory %d, huge pages behind it: %s\n", r, tail == MAP_FAILED ? strerror(errno) : "yes");
-      if (r || tail == MAP_FAILED) _exit(0);
+      std::vector<uintptr_t> places = {((uintptr_t)found + 2 * MiB - 1) & ~(2 * MiB - 1)};
+      for (int bit = 33; bit < 48; bit++) places.push_back((uintptr_t)1 << bit);
+      CUdeviceptr own = 0;
+      CK((cudaError_t)cuMemAddressReserve(&own, HALF, 0, 0, 0));
+      printf("placed: CUDA's own choice %p; asked for and got:", (void*)own);
+      bool done = false;
+      for (uintptr_t at : places) {
+        CUdeviceptr got = 0;
+        CUresult r = cuMemAddressReserve(&got, HALF, 0, (CUdeviceptr)at, 0);
+        printf(" %p %s", (void*)at, r ? "refused" : got == at ? "yes" : "elsewhere");
+        if (!r && !done && way_fits(got)) { base = got; done = true; printf(" (used)"); }
+        else if (!r) cuMemAddressFree(got, HALF);
+      }
+      printf("\n");
+      if (!done && way_fits(own)) { base = own; done = true; printf("  used: CUDA's own choice\n"); }
+      if (!done) { printf("  no range has room for huge pages before or behind it\n"); _exit(0); }
+      bool behind = free_at(base + HALF);
+      char* pages = (char*)(behind ? base + HALF : base - HALF);
+      void* tail = mmap(pages, HALF, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+      CUresult r = map(base, HALF, CU_MEM_LOCATION_TYPE_DEVICE, 0);
+      printf("  huge pages %s the range %p: %s, GPU memory %d\n", behind ? "behind" : "before", (void*)base, tail == pages ? "yes" : strerror(errno), r);
+      if (r || tail != pages) _exit(0);
       madvise(tail, HALF, MADV_HUGEPAGE);
       memset(tail, 1, HALF);
       printf("  registered with CUDA: %s\n", cudaGetErrorString(cudaHostRegister(tail, HALF, cudaHostRegisterMapped)));
+      if (!behind) { report("placed", (char*)base, pages, file, sink, cell); _exit(0); }
     }
-    report(way == 0 ? "mapped" : "placed", (char*)base, file, sink, cell);
+    report(way == 0 ? "mapped" : "placed", (char*)base, (char*)base + HALF, file, sink, cell);
     fflush(stdout);
     _exit(0);
   }
