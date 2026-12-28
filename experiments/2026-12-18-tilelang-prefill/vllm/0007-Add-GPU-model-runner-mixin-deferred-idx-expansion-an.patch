@@ -1537,7 +1537,7 @@ index d66f864e..8ac8f8b3 100644
 +        (min(num_tokens, max_num_reqs), num_tokens) for num_tokens in unique_tokens
 +    )
 diff --git a/vllm/v1/worker/gpu/input_batch.py b/vllm/v1/worker/gpu/input_batch.py
-index 90c6bcee..45fba4b1 100644
+index 90c6bcee..ae09ba53 100644
 --- a/vllm/v1/worker/gpu/input_batch.py
 +++ b/vllm/v1/worker/gpu/input_batch.py
 @@ -1,8 +1,8 @@
@@ -1877,7 +1877,7 @@ index 90c6bcee..45fba4b1 100644
      _combine_sampled_and_draft_tokens_kernel[(num_reqs,)](
          input_ids,
          idx_mapping,
-@@ -564,12 +715,30 @@ def _get_num_sampled_and_rejected_kernel(
+@@ -564,12 +715,31 @@ def _get_num_sampled_and_rejected_kernel(
  
  
  def get_num_sampled_and_rejected(
@@ -1891,7 +1891,8 @@ index 90c6bcee..45fba4b1 100644
  ) -> tuple[torch.Tensor, torch.Tensor]:
 +    one = num_sampled is None
 +    if one:
-+        num_sampled = torch.empty_like(seq_lens)
++        # CUDA graphs can pad seq_lens. Only mapped requests own counts.
++        num_sampled = seq_lens.new_empty(idx_mapping.shape[0])
 +    if seq_lens.is_cuda:
 +        from spark_ds41.sampling.tilelang_token_counts import count_tokens
 +        num_rejected = torch.empty_like(num_sampled)
@@ -1909,7 +1910,7 @@ index 90c6bcee..45fba4b1 100644
      num_reqs = idx_mapping.shape[0]
      num_rejected = torch.empty_like(num_sampled)
      _get_num_sampled_and_rejected_kernel[(num_reqs,)](
-@@ -679,13 +848,37 @@ def post_update(
+@@ -679,13 +849,37 @@ def post_update(
      draft_tokens: torch.Tensor | None = None,
      # [max_num_reqs, num_speculative_steps], contiguous; required with draft_tokens
      draft_tokens_out: torch.Tensor | None = None,
@@ -1947,7 +1948,7 @@ index 90c6bcee..45fba4b1 100644
      _post_update_kernel[(num_reqs,)](
          idx_mapping,
          num_computed_tokens,
-@@ -731,6 +924,16 @@ def post_update_num_computed_tokens(
+@@ -731,6 +925,16 @@ def post_update_num_computed_tokens(
      # [num_reqs + 1]
      query_start_loc: torch.Tensor,
  ) -> None:
@@ -1964,7 +1965,7 @@ index 90c6bcee..45fba4b1 100644
      num_reqs = idx_mapping.shape[0]
      _post_update_num_computed_tokens_kernel[(num_reqs,)](
          idx_mapping,
-@@ -764,12 +967,29 @@ def expand_idx_mapping(
+@@ -764,12 +968,29 @@ def expand_idx_mapping(
      total_num_logits: int,
      cu_num_logits: torch.Tensor,
      max_expand_len: int,
