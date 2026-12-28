@@ -130,7 +130,7 @@ def test_sides_lie_apart_and_the_rest_is_freed(monkeypatch):
     # Copies from the host that cross from one piece to the next, as the reader makes them.
     for edge in (LARGE, 6 * LARGE, 6 * LARGE + MAP_GRANULE, array.body):
         at = edge // 8 - 1000
-        x[at : at + 2000] = torch.arange(2000).pin_memory().to("cuda", non_blocking=True)
+        x[at : at + 2000].copy_(torch.arange(2000).pin_memory(), non_blocking=True)
         assert torch.equal(x[at : at + 2000].cpu(), torch.arange(2000))
         x[at : at + 2000] = torch.arange(at, at + 2000, device="cuda")
     torch.cuda.synchronize()
