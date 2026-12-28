@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from itertools import zip_longest
 from typing import Any
 
+from spark_ds41.model.shared_window import END_SLACK
 from spark_ds41.runner.prompt_rows import MAX_ENDS, PromptRow
 from vllm.logger import init_logger
 from vllm.v1.core.kv_cache_utils import (
@@ -49,10 +50,9 @@ from vllm.v1.request import RequestStatus
 
 logger = init_logger(__name__)
 
-# How far below an end a request may still continue from it. A repeated prompt
+# A request may still continue from END_SLACK rows below an end. A repeated prompt
 # computes its last rows again (MIN_ROWS), and a chat's next turn often differs from
 # the last one only in the token or two that opened the answer.
-END_SLACK = 4
 # Rows a hit leaves to compute. The last one gives the logits. With only one left the
 # scheduler would take the request for a decode and pad it with placeholder drafts.
 MIN_ROWS = 2
