@@ -1,7 +1,9 @@
 # Matrix-multiply kernels compiled for throughput
 
 - **Date:** 2026-12-28
-- **Status:** in progress. Outputs compared, first timing done, short kernels to be timed again (see "The timer's step"). Directive in three kernels, not tested yet.
+- **Status:** in progress. Outputs compared. Projections timed again with the corrected harness; drafter, row thresholds, indexer and the one-Spark engine
+  still to be timed again. The directive is in the code for sparse attention, prefill's candidate scores, the drafter's Markov partials (compiled
+  and checked) and 17 projection tiles (not compiled yet). Kernel tests and boots are still to come.
 - **Base commit:** `3110838d417` (`exp/2026-12-27-candidate-91`, r10).
 - **One variable:** the PTX directive `.pragma "mma_throughput";` in the entry function of a TileLang kernel, chosen kernel by kernel.
 
@@ -36,6 +38,20 @@ The directive is turned on for a kernel configuration only if all of this holds:
 If the winners add up to something a boot can resolve (at least 0.5% of a decode step or of a prompt), one shape gets two boots with and two
 without: decode and prefill apart, and every answer compared.
 
+### Changed after the first results
+
+The rule above asked for 1% over a kernel's shapes. After the first timing the owner decided that every proven gain is kept, however small, to be
+stacked with others in one build. So since the second timing a configuration gets the directive if, with all runs of `tools/verdict.py` together:
+
+- at one row count or more it gains more than the noise in every run, and at none does it lose more than the noise;
+- the mean over all its timings is above zero with its 95% interval;
+- in the other state the mean over the row counts is not below the noise;
+- every byte is the same (unchanged).
+
+The noise is what the harness reads when a build is timed against itself: 0.25% at the 90th percentile of 248 cases, 0.83% at most. The tables
+mark which winners also meet the first rule. The candidates were picked from the first sweep and confirmed by two more, so their mean over three
+sweeps is slightly flattering; the two confirming runs alone give nearly the same numbers.
+
 ## Which kernels
 
 Those that take the most GPU time in decode and prefill, on one Spark and on four, from existing traces and from the launch counts of the run.
@@ -65,6 +81,15 @@ The harness now times warm launches in trains of 500 us, takes four times as man
 and highest eighth instead of the median. `MMA_NULL=1` times a build against itself and shows what the method alone produces. **`runs/shapes.tsv` holds
 the first runs: use it for launches above 100 us, and for shorter ones only as a hint until the second table replaces it.** Their raw files are in
 `runs/first/`. From the second timing on, each timed case also names its arguments' addresses, the calling layer and the callers.
+
+Three more faults of the harness, found in the second runs and corrected before the third:
+
+- The kernel tests took the package of the working directory, so the drafter's kernels already had the directive in both builds (reported as "same
+  machine code", not timed). `tools/tests.sh` now mounts the base commit's package in both places.
+- Kernels with atomic counters were launched one by one, because the counters must start over. Most of those launches read the same tick, and
+  cutting the lowest and highest eighth threw away the few that did not: a small gain read as exactly zero. They now run in trains with the
+  reset inside, whose own time is measured and taken off, and short single launches use a mean that cuts only outliers.
+- Tiles with `evict_first=False` serve calls taller than the tile, but were timed at the tile's own row counts.
 
 ### The cache key
 
