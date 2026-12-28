@@ -25,7 +25,7 @@
 +            if block["state"] != "active_allocated":
 +                continue
 +            frames = [
-+                f"{f['filename'].rsplit('/', 2)[-2]}/{f['filename'].rsplit('/', 1)[-1]}:{f['line']}({f['name']})"
++                f"{'/'.join(f['filename'].split('/')[-2:])}:{f['line']}({f['name']})"
 +                for f in block.get("frames", ())
 +                if "/torch/" not in f["filename"] and f["filename"] != "??"
 +            ]
