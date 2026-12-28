@@ -1,6 +1,6 @@
-"""Both builds of every matrix-multiply TileLang kernel a process launches, on that launch's own arguments.
+"""Both builds of every TileLang kernel a process launches, on that launch's own arguments.
 
-At a launch of a kernel whose source holds a matrix-multiply instruction, the kernel is built twice from the same source: as it is, and with
+At a kernel's first launch it is built twice from the same source: as it is, and with
 `.pragma "mma_throughput";` as the first statement of each entry function. The launch then
 
 - runs both builds on the same input bytes and compares every byte they write (first MMA_COMPARE launches of a case), and
@@ -56,7 +56,7 @@ def with_directive(source):
 
 
 def has_mma(source):
-    return any(re.search(r"mma", line) for line in source.splitlines() if not line.lstrip().startswith("#include"))
+    return any(re.search(r"mma(?!tic)", line) for line in source.splitlines() if not line.lstrip().startswith("#include"))
 
 
 def written(source):
@@ -120,9 +120,9 @@ def pair(kernel):
     if key in builds:
         return builds[key]
     source = kernel.kernel_source
-    entry = {"kernel": kernel, "name": next(entries(source))[0] if ENTRY.search(source) else "?", "config": hashlib.sha256(source.encode()).hexdigest()[:12]}
-    if not has_mma(source):
-        entry["skip"] = "no matrix multiply"
+    entry = {"kernel": kernel, "name": next(entries(source))[0] if ENTRY.search(source) else "?", "config": hashlib.sha256(source.encode()).hexdigest()[:12], "mma": has_mma(source)}
+    if entry["name"] == "?":
+        entry["skip"] = "no entry function found"
     elif "roce" in entry["name"]:
         entry["skip"] = "writes to the network"
     elif KNOWN.get(entry["config"]) is False:
