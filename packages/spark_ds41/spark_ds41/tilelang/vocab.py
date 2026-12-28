@@ -7319,6 +7319,9 @@ def drafter_mxfp4_lm_head_pp256_kernel(
         C: T.Tensor((M, N_out), T.bfloat16),
     ):
         with T.Kernel(num_tiles, T.ceildiv(M, block_M), threads=threads) as (bx, by):
+            # Two blocks fit an SM's shared memory; without a limit the compiler takes
+            # 162 registers and only one runs (experiments/2026-12-28-compiler-pragmas).
+            T.annotate_min_blocks_per_sm(2)
             pdl.chain()
             tx = T.get_thread_binding()
             A_sh = T.alloc_shared((2, sub_M, block_K), T.float8_e4m3fn)

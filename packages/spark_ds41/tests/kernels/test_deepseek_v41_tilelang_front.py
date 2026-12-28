@@ -355,3 +355,20 @@ def test_context_kv_front_3layer_matches_per_layer_bits(rows, slot_dtype):
     )
     for ref, got in zip(caches_ref, caches_fused):
         _assert_bytes_equal(got, ref, "fused 3-layer context kv pages")
+
+
+def test_context_kv_front_3layer_marks_only_what_it_reads():
+    """The page pools, written through a byte and a word view, stay unmarked."""
+    from spark_ds41.tilelang.front import context_kv_front_3layer_call
+
+    function, args, kwargs = context_kv_front_3layer_call(EPS, PAGE_SIZE, torch.int64)
+    source = function(*args, **kwargs).kernel_source
+    start = source.index("(", source.index("attention_front_kernel", source.index("__global__")))
+    marked = {
+        parameter.split()[-1]
+        for parameter in source[start + 1 : source.index("{", start)].split(",")
+        if "__restrict__" in parameter
+    }
+    assert marked == {
+        "kv0", "kv1", "kv2", "w0", "w1", "w2", "positions", "cos_sin", "s0", "s1", "s2",
+    }  # fmt: skip
