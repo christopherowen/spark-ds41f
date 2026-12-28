@@ -16,6 +16,8 @@ GRANULE, CHUNK, BORDER = 2 << 20, 65536, 0x1080000000
 
 class Memory:
     def __init__(self, gib: float, out: Path, device=0):
+        torch.cuda.init()
+        torch.cuda.current_stream().synchronize()
         self.cuda, self.device = ctypes.CDLL("libcuda.so.1"), device
         n = int(gib * 512)
         t = time.perf_counter()
