@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# The second timing, job after job: rest.sh OUTDIR JOB...   (on the node, with its hold). Stops before a job when someone asks for the node.
+# Jobs: branch null sweep vocab attention indexer eager
+set -uo pipefail
+root=$(realpath -m "$1"); shift; cd "$(git rev-parse --show-toplevel)"
+here=experiments/2026-12-28-mma-throughput; mkdir -p "$root"
+attention=tests/kernels/attention/test_deepseek_v41_tilelang.py
+export PACKAGE=$HOME/mma-throughput/base/packages/spark_ds41/spark_ds41
+for job in "$@"; do
+    if [[ -e ~/spark-request.json && -z ${IGNORE_REQUEST:-} ]]; then echo "$(date -u +%T) asked for the node, stopped before $job"; exit 3; fi
+    touch ~/mma-throughput/working; echo "$(date -u +%T) $job"
+    case $job in
+        branch) bash $here/tools/check_branch.sh "$root/branch" ;;
+        null) MMA_NULL=1 bash $here/tools/sweep.sh "$root/null" ;;
+        sweep) bash $here/tools/sweep.sh "$root/sweep" ;;
+        vocab) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/vocab" time /w/$here/tools/test_vocab_widths.py ;;
+        attention) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/attention" time /w/$here/tools/test_attention_widths.py ;;
+        indexer) MMA_COMPARE=2 bash $here/tools/tests.sh "$root/indexer" time $attention::test_candidate_chain_matches_the_release_positions \
+                     $attention::test_indexer_publishes_candidates $attention::test_indexer_scores_ignore_rows_past_the_extent
+                 MMA_FIT=3 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/indexer-three-blocks" time $attention::test_candidate_chain_matches_the_release_positions ;;
+        eager) bash $here/tools/eager.sh "$root/eager" ;;
+        *) echo "unknown job $job" ;;
+    esac
+    echo "$(date -u +%T) $job exit $?"
+done
+echo finished
