@@ -13,7 +13,7 @@ MMA_OUT: directory of the results, one JSON file a process. MMA_GATE: a file; no
 on made-up inputs). MMA_COMPARE: launches compared for each case (default 12). MMA_BLOCKS, MMA_PAIRS: timing blocks and pairs a block (10, 8).
 MMA_SHAPES: timed shapes for each configuration (default 8). MMA_KNOWN: output of code_check.py; kernels it found unchanged are not built again.
 MMA_SERVED: a file of configurations (one a line); only these are timed. MMA_DONE: the same; these are left alone.
-MMA_FLAGS: compiler flags for the build with the directive only (e.g. --maxrregcount=168, to tell a lost block an SM from other changes).
+MMA_FIT: blocks an SM the build with the directive must allow (launch bounds), to tell a lost block from other changes.
 MMA_ALL: a directory. Instead of all that, every kernel this process compiles gets the directive, with a line for each in compiled-PID.txt there.
 Needs a TILELANG_CACHE_DIR of its own: the kernel cache cannot see the difference.
 """
@@ -29,7 +29,7 @@ SHAPES = int(os.environ.get("MMA_SHAPES", "8"))
 KNOWN = {row["config"]: row.get("changed") for row in json.load(open(os.environ["MMA_KNOWN"]))} if os.environ.get("MMA_KNOWN") else {}
 SERVED = set(open(os.environ["MMA_SERVED"]).read().split()) if os.environ.get("MMA_SERVED") else None
 DONE = set(open(os.environ["MMA_DONE"]).read().split()) if os.environ.get("MMA_DONE") else set()
-FLAGS = os.environ.get("MMA_FLAGS", "").split()
+FIT = os.environ.get("MMA_FIT")
 FLUSH, PAGE = 64 << 20, 2 << 20
 
 DIRECTIVE = 'asm volatile(".pragma \\"mma_throughput\\";");'
@@ -348,8 +348,8 @@ def install():
 
     def compile_cuda(code, target, pass_config=None):
         throughput = getattr(state, "throughput", None)
-        if throughput and FLAGS:
-            pass_config = {**(pass_config or {}), "tl.device_compile_flags": FLAGS}
+        if throughput and FIT:
+            code = re.sub(r"__launch_bounds__\((\d+), 1\)", rf"__launch_bounds__(\1, {FIT})", code)
         binary = compile_(with_directive(code) if throughput else code, target, pass_config)
         if throughput is not None:
             state.binary = bytes(binary)
