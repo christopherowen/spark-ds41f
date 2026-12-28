@@ -18,7 +18,9 @@ stop() { say "STOPPED: $*"; exit 1; }
 free_disk() { df --output=avail -BG ~ | tail -1 | tr -dc 0-9; }
 ready() {
     [[ $(jq -r .holder ~/spark-hold.json 2> /dev/null) == *"kv-memory-for-experts"* ]] || stop "the hold of this node does not name this work"
-    [[ -z $(docker ps -q) ]] || stop "a container runs on this node: $(docker ps --format '{{.Names}}' | xargs)"
+    local others; others=$(docker ps --format '{{.Names}}')
+    [[ ${1:-} == tests ]] && others=$(grep -vE '^spark-ds41f-(save|window)-' <<< "$others")  # tests that may run beside these; a boot runs alone
+    [[ -z $others ]] || stop "a container runs on this node: $(xargs <<< "$others")"
     local need=40; [[ -e $work/kv/kv_ring_r0.bin ]] || need=58
     (( $(free_disk) >= need )) || stop "$(free_disk) GiB of free disk, $need needed"
 }
@@ -29,7 +31,7 @@ drive() { sudo -n nvme smart-log /dev/nvme0 2> /dev/null | grep -E "^temperature
 until_free() { until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done; }
 
 setup() {
-    ready
+    ready "$1"
     docker image inspect "$IMAGE" > /dev/null 2>&1 || stop "no image $IMAGE"
     cd $repo || exit 1
     git cat-file -e "$BASE^{commit}" || stop "no commit $BASE"
@@ -123,7 +125,7 @@ boot() {  # boot NAME COMMIT SLOTS PROMPT_SLOTS KV_BYTES GROUPS
 }
 
 [[ ${1:-} == tests || ${1:-} == all ]] || { sed -n 2,11p "$0"; exit 2; }
-setup
+setup "$1"
 change=$(git log -1 --format=%h --abbrev=11 -- packages/spark_ds41/spark_ds41)
 [[ $1 == tests ]] || { slots=${2:?SLOTS of the build} prompts=${3:?PROMPT_SLOTS of the build}; }
 if ! grep -qs "^$change\$" "$out/tests-passed"; then tests && echo "$change" > "$out/tests-passed" || stop "tests failed, see out/tests"; fi
