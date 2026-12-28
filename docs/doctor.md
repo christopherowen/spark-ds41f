@@ -127,7 +127,7 @@ Corrections are collected at the end under `Kernel corrections (not executed)`.
 | `cpupower` for the 64 KiB kernel and the `performance` CPU governor | warn |
 | NVIDIA, ConnectX and fan-control modules built for the 64 KiB kernel; fan-control DKMS installed for it; with Secure Boot, a signed fan module and an enrolled key | warn |
 | A GRUB entry for the 64 KiB kernel, normal boot pinned to the policy's default, and no pending one-shot or recovery override | warn |
-| On 64 KiB: THP `never`, `vm.min_free_kbytes=45166`, `/swap-64k.img` active and `spark-ds41f-kernel-memory.service` active (`spark3-kernel-memory.service` counts as the same policy, with a rename warning) | warn |
+| On 64 KiB: THP `never`, `vm.min_free_kbytes=45166`, `vm.percpu_pagelist_high_fraction=768`, `/swap-64k.img` active and `spark-ds41f-kernel-memory.service` active (`spark3-kernel-memory.service` counts as the same policy, with a rename warning) | warn |
 | Memory-saver DKMS installed for the 64 KiB kernel and selected for UVM; with Secure Boot, signed; on 64 KiB, loaded with leaf-table packing on | warn |
 | **The selected profile's kernel recommendations**: the running kernel and page size equal the profile's `host.kernel`; for a profile with `memory_saver_required`, the memory saver is loaded with packing on and the driver is the policy's for that node | warn |
 | All nodes agree on kernel, page size, driver, loaded NVIDIA module sources, packing, THP, free-memory reserve, Secure Boot state and CPU governors | error |

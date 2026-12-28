@@ -12,6 +12,18 @@ This policy change is recorded as part of the host trial; it is not a claim that
 changing the base page size alone determines every memory or timing difference.
 The 4 KiB THP policy remains unchanged.
 
+On 64 KiB only, the service also sets `vm.percpu_pagelist_high_fraction=768`.
+The driver frees GPU memory in 64 KiB blocks. Those are single pages on this
+kernel, and Linux puts freed single pages on a list of the CPU that freed them.
+By default such a list may grow to an eighth of the memory divided by the number
+of CPUs, 788 MiB on a Spark, and shrinks by about 6 MiB a second. `MemAvailable`
+does not count these pages, so the memory guard and the expert slots see too
+little. With 768 a list holds at most 8.2 MiB, about what an idle one keeps by
+default. The value 128 would let every CPU keep 49 MiB for good, because a fixed
+limit switches the shrinking off. On 4 KiB the driver's blocks
+are 16 pages, which Linux does not put on these lists, so nothing is set there.
+Writing 0 restores the default without a reboot.
+
 Installation and the initial swap formatting are performed by the published
 `scripts/configure-swap`. It does not reboot,
 activate the service, or swap off a live file. The service runs at boot before

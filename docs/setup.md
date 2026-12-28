@@ -390,7 +390,8 @@ kernel=7.0.0-1027-nvidia-64k
    16 GiB `/swap-64k.img` with a 64 KiB header, marks the original
    `/swap.img` `noauto`, and enables `spark-ds41f-kernel-memory.service`, which at
    boot activates the swap file that matches the running page size and, on
-   64 KiB only, sets THP to `never` and `vm.min_free_kbytes=45166`. Sites that
+   64 KiB only, sets THP to `never`, `vm.min_free_kbytes=45166` and
+   `vm.percpu_pagelist_high_fraction=768`. Sites that
    still run `spark3-kernel-memory.service` have the same policy; `doctor --live`
    accepts that unit and warns to run this installer so the name matches.
    ([host/kernel-memory](../host/kernel-memory/README.md)). It does not
