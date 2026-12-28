@@ -18,6 +18,7 @@ import atexit, hashlib, importlib, importlib.abc, importlib.util, json, os, re, 
 OUT, GATE, TIME = os.environ.get("PAIRS_OUT"), os.environ.get("PAIRS_GATE"), os.environ.get("PAIRS_TIME") == "1"
 COMPARE, SHAPES = int(os.environ.get("PAIRS_COMPARE", "6")), int(os.environ.get("PAIRS_SHAPES", "8"))
 BLOCKS, PAIRS, FLUSH = 10, 8, 64 << 20
+COUNTING = {"w2_l2_ticket_band_kernel"}  # hand out work through counters in memory: a second launch finds nothing left to do
 WANTED = json.load(open(os.environ["PAIRS_SETTINGS"])) if "PAIRS_SETTINGS" in os.environ else {}
 ENTRY = re.compile(r"__global__\s+void\s+(?:__launch_bounds__\([^)]*\)\s*)?(\w+)\s*\(")
 state, lock = threading.local(), threading.RLock()
@@ -141,14 +142,18 @@ def arms(kernel):
     return entry
 
 
-def timed(torch, kernel, launches, cold):
-    """Microseconds a launch, over one launch for each argument list in `launches`.
+def timed(torch, kernel, launches, cold, reset=None):
+    """Microseconds a launch, over one launch for each argument list in `launches`. `reset` puts back what a kernel that counts its launches wrote.
 
     The 64 MiB write empties the L2 cache and keeps the GPU busy while the host queues the launches: otherwise a short kernel is timed at the
     host's launch rate. A warm sample brings its data back with one launch before the clock starts."""
+    if reset:
+        reset(launches)
     buffers[0].zero_()
     if not cold:
         kernel.torch_function(*launches[0])
+        if reset:
+            reset(launches)
     begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     begin.record()
     for args in launches:
@@ -158,13 +163,13 @@ def timed(torch, kernel, launches, cold):
     return begin.elapsed_time(end) * 1e3 / len(launches)
 
 
-def cold_copies(torch, kernel, args):
+def cold_copies(torch, kernel, args, reset):
     """Argument lists to launch one after another on a cold cache. A single short launch reads in steps of 1 to 2 us, so it gets up to 16 copies."""
     size = sum(a.numel() * a.element_size() for a in args if isinstance(a, torch.Tensor))
-    count = min(16, int(150 / max(timed(torch, kernel, [args], True), 1)) + 1, max(1, (2 << 30) // max(size, 1)))
+    count = min(16, int(150 / max(timed(torch, kernel, [args], True, reset), 1)) + 1, max(1, (2 << 30) // max(size, 1)))
     try:
         copies = [[a.clone() if isinstance(a, torch.Tensor) else a for a in args] for _ in range(count)] if count > 1 else [args]
-        timed(torch, kernel, copies, True)
+        timed(torch, kernel, copies, True, reset)
         return copies
     except Exception:  # a layout that a copy does not keep
         return [args]
@@ -175,21 +180,22 @@ def middle(values):
     return statistics.mean(sorted(values)[1:-1])
 
 
-def measure(torch, plain, other, args, restore):
+def measure(torch, plain, other, args, restore, reset):
     if not buffers:
         buffers.append(torch.empty(FLUSH, dtype=torch.uint8, device="cuda"))
     until, out = time.time() + 0.05, {}
     while time.time() < until:  # clocks up, both builds loaded
-        timed(torch, plain, [args], False), timed(torch, other, [args], False)
+        timed(torch, plain, [args], False, reset), timed(torch, other, [args], False, reset)
     for cold in (True, False):
-        launches = cold_copies(torch, plain, args) if cold else [args] * max(1, min(8, int(60 / max(timed(torch, plain, [args], False), 1))))
+        launches = (cold_copies(torch, plain, args, reset) if cold else
+                    [args] * (1 if reset else max(1, min(8, int(60 / max(timed(torch, plain, [args], False), 1))))))
         blocks, samples = [], ([], [])
         for _ in range(BLOCKS):
             restore()
             block = ([], [])
             for p in range(PAIRS):
                 for arm in ((0, 1) if p % 2 else (1, 0)):
-                    block[arm].append(timed(torch, (plain, other)[arm], launches, cold))
+                    block[arm].append(timed(torch, (plain, other)[arm], launches, cold, reset))
             blocks.append(100 * (middle(block[0]) / middle(block[1]) - 1))
             samples[0].extend(block[0]), samples[1].extend(block[1])
         out["cold" if cold else "warm"] = {"plain_us": round(middle(samples[0]), 3), "with_us": round(middle(samples[1]), 3), "launches": len(launches),
@@ -219,6 +225,11 @@ def on_launch(kernel, args):
         for t, copy in zip(outputs, saved):
             t.copy_(copy)
 
+    def reset(launches):
+        for launch in launches:
+            for i, copy in zip([i for i in entry["writes"] if i < len(args) and isinstance(args[i], torch.Tensor)], saved):
+                launch[i].copy_(copy)
+
     def once(which):
         restore()
         result = which.torch_function(*args)
@@ -228,14 +239,17 @@ def on_launch(kernel, args):
 
     if case["compared"] < COMPARE:
         first = once(entry["plain"])
-        case["plain_differs"] += not all(map(torch.equal, first, once(entry["plain"])))
+        stable = [torch.equal(a, b) for a, b in zip(first, once(entry["plain"]))]  # outputs that the plain build repeats
+        case["plain_differs"] += not all(stable)
+        if not all(stable):
+            case["not_repeated"] = sorted({*case.get("not_repeated", []), *(i for i, same in enumerate(stable) if not same)})
         for name, other in entry["arms"].items():
-            case["differs"][name] = case["differs"].get(name, 0) + (not all(map(torch.equal, first, once(other))))
+            case["differs"][name] = case["differs"].get(name, 0) + (not all(torch.equal(a, b) for a, b, same in zip(first, once(other), stable) if same))
         case["compared"] += 1
     if want_time:
         configs[entry["config"]]["timed"] += 1
         for name, other in entry["arms"].items():
-            case["time"][name] = measure(torch, entry["plain"], other, args, restore)
+            case["time"][name] = measure(torch, entry["plain"], other, list(args), restore, reset if entry["name"] in COUNTING else None)
     restore()
     torch.cuda.synchronize()
 
