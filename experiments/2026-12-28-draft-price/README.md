@@ -55,14 +55,20 @@ A boot in which the drive's heat counters move is kept, named and repeated. Numb
 About 70 minutes on one node: 10 for the checkout and the tests, four boots of 12 to 15 minutes. It needs the r10 image and the experts prepared for one Spark
 (`cache/ds41_expert_slots`, 392 GB on spark-0013) in the main checkout's cache.
 
+One command does the whole turn, from a copy of this folder on the node, with the node's hold already written and its heartbeat kept by somebody else. COMMIT is the head of
+`exp/2026-12-28-draft-price`. It stops at the first test or boot that fails. It has not run on a node yet.
+
 ```bash
-# The boots run from ~/draft-price/repo; the main checkout is not changed.
-E=experiments/2026-12-28-draft-price
-$E/setup.sh COMMIT                                      # from a copy of this folder; shows the plan of a start
-$E/unit.sh a06dd4cce53 OUTDIR/unit.txt
-$E/arm.sh 1-base base straight,four,mid,long OUTDIR
-$E/arm.sh 2-price price straight,four,mid,long OUTDIR
-$E/arm.sh 3-price price straight,four,mid,long OUTDIR
-$E/arm.sh 4-base base straight,four,mid,long OUTDIR
-experiments/2026-12-28-send-guesses-well/compare.py OUTDIR 1-base 4-base 2-price 3-price
+./node.sh COMMIT            # results in ~/draft-price/out: node.log, compare.txt, and a folder for each boot
 ```
+
+It runs `setup.sh` (a checkout in `~/draft-price/repo`; the main checkout is not changed, only fetched into), `unit.sh`, `arm.sh` for 1-base, 2-price, 3-price and 4-base, then `compare.py` of
+`2026-12-28-send-guesses-well` and `by_prompt.py`, which has the first token and the whole answer of each kind of prompt. Only if the first token is still later, in `~/draft-price/repo`:
+
+```bash
+E=experiments/2026-12-28-draft-price
+STEPLOG=1 $E/arm.sh 5-base-steps base straight,long ~/draft-price/out
+STEPLOG=1 $E/arm.sh 6-price-steps price straight,long ~/draft-price/out
+```
+
+To clean up: save `~/draft-price/out`, then delete `~/draft-price`. Some files in its `cache` belong to root.
