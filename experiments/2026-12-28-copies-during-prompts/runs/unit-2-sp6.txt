@@ -1,0 +1,404 @@
+.....................................................................sss [ 90%]
+..FF....                                                                 [100%]
+=================================== FAILURES ===================================
+___ test_a_planned_prompt_reads_less_and_computes_the_same[device-False-48] ____
+
+self = <spark_ds41.expert_slots.cache._MappedDeviceArray object at 0xe15463b2f070>
+
+    def _reserve(self) -> int:
+        """Addresses for the whole array, with its head in place."""
+        behind = self.size - self.head
+        if self.head == 0:
+            return self._ask(0, behind)
+        error: RuntimeError | None = None
+        for _ in range(64):
+            border = _align_up(_MappedDeviceArray._next_address + self.head, ADDRESS_STEP)
+            _MappedDeviceArray._next_address = _align_up(border + behind, ADDRESS_STEP)
+            try:
+                got = self._ask(border, behind) if behind > 0 else border
+                if got != border:
+>                   raise RuntimeError(f"CUDA gave {got:#x} for {border:#x}")
+E                   RuntimeError: CUDA gave 0xe153d2600000 for 0x40fe0000000
+
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:547: RuntimeError
+
+The above exception was the direct cause of the following exception:
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_a_planned_prompt_reads_le6')
+lend = False, drive = 48
+request = <FixtureRequest for <Function test_a_planned_prompt_reads_less_and_computes_the_same[device-False-48]>>
+
+    @pytest.mark.parametrize("lend, drive", [(False, 0), (True, 0), (False, 48), (True, 48)])
+    @pytest.mark.usefixtures("slot_memory")
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+    def test_a_planned_prompt_reads_less_and_computes_the_same(
+        tmp_path: Path, lend: bool, drive: int, request: pytest.FixtureRequest
+    ):
+        from spark_ds41.tilelang import linear, moe
+    
+        if (lend or drive) and request.getfixturevalue("slot_memory") != "device":
+            pytest.skip("only GPU memory is lent, or has a part that the drive can write")
+        layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
+        if lend:
+            hidden, inter = 1024, 512  # so that the scratch takes a quarter of the slots, not most
+        ref_plan = moe.MoeExpertsV41Plan(
+            EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False
+        )
+        plan = moe.MoeExpertsV41Plan(
+            EXPERTS, topk, hidden, inter, num_slots=slots, narrow_codes=False, slot_map=True
+        )
+        ref_plan.declare_kernels()
+        plan.declare_kernels()
+        meta = ExpertPackMeta.from_plan(plan)
+        refs, packs = [], []
+        for lid in range(layers):
+            raw = _make_random_weights(EXPERTS, hidden, inter, seed=9300 + lid)
+            refs.append(ref_plan.prepare_weights(*raw))
+            packs.append(
+                pack_layer_experts(tmp_path / f"l{lid}.bin", meta, *plan.prepare_weights(*raw))
+            )
+    
+        # Every chunk uses about 40 of a layer's experts, 320 in all: more than fit.
+        rng = np.random.default_rng(11)
+        likely = [rng.permutation(1.0 / np.arange(1, EXPERTS + 1) ** 3.0) for _ in range(layers)]
+    
+        def routes(lid: int, n: int) -> torch.Tensor:
+            gumbel = rng.gumbel(size=(n, EXPERTS)) + np.log(likely[lid])
+            return torch.from_numpy(np.argsort(-gumbel, axis=1)[:, :topk].astype(np.int32)).cuda()
+    
+        before = [routes(lid, rows) for lid in range(layers)]
+        chunks = [[routes(lid, rows) for lid in range(layers)] for _ in range(6)]
+        decode = [routes(lid, 1) for lid in range(layers)]
+        x = linear.cast_mxfp8(torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda"))
+        tw = torch.softmax(torch.randn(rows, topk, device="cuda"), dim=-1)
+        shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+    
+        away = 32 if lend else 0  # slots whose memory the prompt takes
+    
+        def serve(on: bool) -> tuple[int, int]:
+            pool = GlobalExpertSlotPool(
+                meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
+                prefill_next_use=on, prefill_scratch_in_slots=lend,
+                prefill_memory_slots=away, drive_slots=drive,
+            )
+            chosen: list[int] = []  # the slots that read_ahead chose
+            allocate = pool.allocate_slots
+    
+            def allocate_slots(*args, **kwargs):
+                chosen.extend(kwargs.get("victims") or ())
+                return allocate(*args, **kwargs)
+    
+            pool.allocate_slots = allocate_slots
+            try:
+                views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
+    
+                def step(lid: int, ids: torch.Tensor) -> None:
+                    n = ids.shape[0]
+                    got, want = (
+                        torch.empty(n, hidden, dtype=torch.bfloat16, device="cuda") for _ in range(2)
+                    )
+                    part = type(x)(*(t[:n] for t in x)) if isinstance(x, tuple) else x[:n]
+                    views[lid].run(plan, part, ids, tw[:n], got, shared=shared[:n])
+                    ref_plan.run(part, ids, tw[:n], refs[lid], want, shared=shared[:n])
+                    torch.cuda.synchronize()
+                    assert torch.equal(got, want), (on, lid, n)
+    
+                pool.finalize_allocation()
+                for _ in range(4):
+                    pool.prepare_memory(1, prompt_under_way=False)
+                assert pool.mapped_slots == slots
+                for lid in range(layers):
+                    step(lid, before[lid])
+                assert pool._free_slots == []  # the last slots hold experts as well
+                for slot in np.flatnonzero(pool.slot_owner_layer >= 0):  # and used in decode
+                    owner = views[int(pool.slot_owner_layer[slot])]
+                    owner.expert_scores[int(pool.slot_owner_expert[slot])] = 2.0
+                    pool.slot_score[slot] = 2.0
+                    pool.slot_last_call[slot] = 1
+                pool.call_counter = 100
+                reads = -sum(v.misses for v in views)
+    
+                for left, chunk in reversed(list(enumerate(reversed(chunks[:-1])))):
+                    pool.prepare_memory(4096, prompt_under_way=True)
+                    assert pool.mapped_slots == slots - away
+                    pool.plan_prefill("a", planned, 4096 * left + 200, alone=True)
+                    assert (pool.prefill_layers == planned) == on
+                    for lid in range(planned):
+                        step(lid, chunk[lid])
+                reads += sum(v.misses for v in views) + pool.ahead_reads
+                ahead = pool.ahead_reads
+                assert (pool.lent_slots > 0) == lend
+                assert bool(chosen) == (on and drive > 0)
+                assert max(chosen, default=0) <= drive
+                if on:
+                    assert int((pool.slot_owner_layer < planned).sum()) == slots
+                for _ in range(8):  # a decode step between two chunks takes nothing back
+                    pool.prepare_memory(1, prompt_under_way=True)
+                assert pool.mapped_slots == slots - away
+                pool.plan_prefill(None, 0, 0, alone=True)
+                for lid in range(layers):
+                    step(lid, chunks[-1][lid])
+                for _ in range(4):
+                    pool.prepare_memory(1, prompt_under_way=False)
+                assert pool.mapped_slots == slots
+                for lid in range(layers):
+                    step(lid, decode[lid])
+                assert pool._ahead_view == -1 and not pool._w2_pending and pool.lent_slots == 0
+                for lid, view in enumerate(views):
+                    held = np.flatnonzero(view.expert_to_slot_np >= 0)
+                    where = view.expert_to_slot_np[held]
+                    assert (pool.slot_owner_layer[where] == lid).all()
+                    assert (pool.slot_owner_expert[where] == held).all()
+                return reads, ahead
+            finally:
+                pool.close()
+    
+>       without, _ = serve(False)
+                     ^^^^^^^^^^^^
+
+tests/kernels/moe/test_expert_pool_prefill_plan.py:297: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/kernels/moe/test_expert_pool_prefill_plan.py:220: in serve
+    pool = GlobalExpertSlotPool(
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:2766: in __init__
+    self._ensure_allocated()
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:3121: in _ensure_allocated
+    self.w13_tiles = slots(
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:3107: in slots
+    array = _MappedDeviceArray(
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:526: in __init__
+    self._base = self._reserve()
+                 ^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <spark_ds41.expert_slots.cache._MappedDeviceArray object at 0xe15463b2f070>
+
+    def _reserve(self) -> int:
+        """Addresses for the whole array, with its head in place."""
+        behind = self.size - self.head
+        if self.head == 0:
+            return self._ask(0, behind)
+        error: RuntimeError | None = None
+        for _ in range(64):
+            border = _align_up(_MappedDeviceArray._next_address + self.head, ADDRESS_STEP)
+            _MappedDeviceArray._next_address = _align_up(border + behind, ADDRESS_STEP)
+            try:
+                got = self._ask(border, behind) if behind > 0 else border
+                if got != border:
+                    raise RuntimeError(f"CUDA gave {got:#x} for {border:#x}")
+                self._pages = _HugePages(border - self.head, self.head)
+                return border - self.head
+            except RuntimeError as failed:
+                error = failed
+                self._free_addresses()
+>       raise RuntimeError("no address range for slots that the drive can write") from error
+E       RuntimeError: no address range for slots that the drive can write
+
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:553: RuntimeError
+____ test_a_planned_prompt_reads_less_and_computes_the_same[device-True-48] ____
+
+self = <spark_ds41.expert_slots.cache._MappedDeviceArray object at 0xe1548510e7b0>
+
+    def _reserve(self) -> int:
+        """Addresses for the whole array, with its head in place."""
+        behind = self.size - self.head
+        if self.head == 0:
+            return self._ask(0, behind)
+        error: RuntimeError | None = None
+        for _ in range(64):
+            border = _align_up(_MappedDeviceArray._next_address + self.head, ADDRESS_STEP)
+            _MappedDeviceArray._next_address = _align_up(border + behind, ADDRESS_STEP)
+            try:
+                got = self._ask(border, behind) if behind > 0 else border
+                if got != border:
+>                   raise RuntimeError(f"CUDA gave {got:#x} for {border:#x}")
+E                   RuntimeError: CUDA gave 0xe153d2600000 for 0x41fe0000000
+
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:547: RuntimeError
+
+The above exception was the direct cause of the following exception:
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_a_planned_prompt_reads_le7')
+lend = True, drive = 48
+request = <FixtureRequest for <Function test_a_planned_prompt_reads_less_and_computes_the_same[device-True-48]>>
+
+    @pytest.mark.parametrize("lend, drive", [(False, 0), (True, 0), (False, 48), (True, 48)])
+    @pytest.mark.usefixtures("slot_memory")
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+    def test_a_planned_prompt_reads_less_and_computes_the_same(
+        tmp_path: Path, lend: bool, drive: int, request: pytest.FixtureRequest
+    ):
+        from spark_ds41.tilelang import linear, moe
+    
+        if (lend or drive) and request.getfixturevalue("slot_memory") != "device":
+            pytest.skip("only GPU memory is lent, or has a part that the drive can write")
+        layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
+        if lend:
+            hidden, inter = 1024, 512  # so that the scratch takes a quarter of the slots, not most
+        ref_plan = moe.MoeExpertsV41Plan(
+            EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False
+        )
+        plan = moe.MoeExpertsV41Plan(
+            EXPERTS, topk, hidden, inter, num_slots=slots, narrow_codes=False, slot_map=True
+        )
+        ref_plan.declare_kernels()
+        plan.declare_kernels()
+        meta = ExpertPackMeta.from_plan(plan)
+        refs, packs = [], []
+        for lid in range(layers):
+            raw = _make_random_weights(EXPERTS, hidden, inter, seed=9300 + lid)
+            refs.append(ref_plan.prepare_weights(*raw))
+            packs.append(
+                pack_layer_experts(tmp_path / f"l{lid}.bin", meta, *plan.prepare_weights(*raw))
+            )
+    
+        # Every chunk uses about 40 of a layer's experts, 320 in all: more than fit.
+        rng = np.random.default_rng(11)
+        likely = [rng.permutation(1.0 / np.arange(1, EXPERTS + 1) ** 3.0) for _ in range(layers)]
+    
+        def routes(lid: int, n: int) -> torch.Tensor:
+            gumbel = rng.gumbel(size=(n, EXPERTS)) + np.log(likely[lid])
+            return torch.from_numpy(np.argsort(-gumbel, axis=1)[:, :topk].astype(np.int32)).cuda()
+    
+        before = [routes(lid, rows) for lid in range(layers)]
+        chunks = [[routes(lid, rows) for lid in range(layers)] for _ in range(6)]
+        decode = [routes(lid, 1) for lid in range(layers)]
+        x = linear.cast_mxfp8(torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda"))
+        tw = torch.softmax(torch.randn(rows, topk, device="cuda"), dim=-1)
+        shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+    
+        away = 32 if lend else 0  # slots whose memory the prompt takes
+    
+        def serve(on: bool) -> tuple[int, int]:
+            pool = GlobalExpertSlotPool(
+                meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
+                prefill_next_use=on, prefill_scratch_in_slots=lend,
+                prefill_memory_slots=away, drive_slots=drive,
+            )
+            chosen: list[int] = []  # the slots that read_ahead chose
+            allocate = pool.allocate_slots
+    
+            def allocate_slots(*args, **kwargs):
+                chosen.extend(kwargs.get("victims") or ())
+                return allocate(*args, **kwargs)
+    
+            pool.allocate_slots = allocate_slots
+            try:
+                views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
+    
+                def step(lid: int, ids: torch.Tensor) -> None:
+                    n = ids.shape[0]
+                    got, want = (
+                        torch.empty(n, hidden, dtype=torch.bfloat16, device="cuda") for _ in range(2)
+                    )
+                    part = type(x)(*(t[:n] for t in x)) if isinstance(x, tuple) else x[:n]
+                    views[lid].run(plan, part, ids, tw[:n], got, shared=shared[:n])
+                    ref_plan.run(part, ids, tw[:n], refs[lid], want, shared=shared[:n])
+                    torch.cuda.synchronize()
+                    assert torch.equal(got, want), (on, lid, n)
+    
+                pool.finalize_allocation()
+                for _ in range(4):
+                    pool.prepare_memory(1, prompt_under_way=False)
+                assert pool.mapped_slots == slots
+                for lid in range(layers):
+                    step(lid, before[lid])
+                assert pool._free_slots == []  # the last slots hold experts as well
+                for slot in np.flatnonzero(pool.slot_owner_layer >= 0):  # and used in decode
+                    owner = views[int(pool.slot_owner_layer[slot])]
+                    owner.expert_scores[int(pool.slot_owner_expert[slot])] = 2.0
+                    pool.slot_score[slot] = 2.0
+                    pool.slot_last_call[slot] = 1
+                pool.call_counter = 100
+                reads = -sum(v.misses for v in views)
+    
+                for left, chunk in reversed(list(enumerate(reversed(chunks[:-1])))):
+                    pool.prepare_memory(4096, prompt_under_way=True)
+                    assert pool.mapped_slots == slots - away
+                    pool.plan_prefill("a", planned, 4096 * left + 200, alone=True)
+                    assert (pool.prefill_layers == planned) == on
+                    for lid in range(planned):
+                        step(lid, chunk[lid])
+                reads += sum(v.misses for v in views) + pool.ahead_reads
+                ahead = pool.ahead_reads
+                assert (pool.lent_slots > 0) == lend
+                assert bool(chosen) == (on and drive > 0)
+                assert max(chosen, default=0) <= drive
+                if on:
+                    assert int((pool.slot_owner_layer < planned).sum()) == slots
+                for _ in range(8):  # a decode step between two chunks takes nothing back
+                    pool.prepare_memory(1, prompt_under_way=True)
+                assert pool.mapped_slots == slots - away
+                pool.plan_prefill(None, 0, 0, alone=True)
+                for lid in range(layers):
+                    step(lid, chunks[-1][lid])
+                for _ in range(4):
+                    pool.prepare_memory(1, prompt_under_way=False)
+                assert pool.mapped_slots == slots
+                for lid in range(layers):
+                    step(lid, decode[lid])
+                assert pool._ahead_view == -1 and not pool._w2_pending and pool.lent_slots == 0
+                for lid, view in enumerate(views):
+                    held = np.flatnonzero(view.expert_to_slot_np >= 0)
+                    where = view.expert_to_slot_np[held]
+                    assert (pool.slot_owner_layer[where] == lid).all()
+                    assert (pool.slot_owner_expert[where] == held).all()
+                return reads, ahead
+            finally:
+                pool.close()
+    
+>       without, _ = serve(False)
+                     ^^^^^^^^^^^^
+
+tests/kernels/moe/test_expert_pool_prefill_plan.py:297: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/kernels/moe/test_expert_pool_prefill_plan.py:220: in serve
+    pool = GlobalExpertSlotPool(
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:2766: in __init__
+    self._ensure_allocated()
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:3121: in _ensure_allocated
+    self.w13_tiles = slots(
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:3107: in slots
+    array = _MappedDeviceArray(
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:526: in __init__
+    self._base = self._reserve()
+                 ^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <spark_ds41.expert_slots.cache._MappedDeviceArray object at 0xe1548510e7b0>
+
+    def _reserve(self) -> int:
+        """Addresses for the whole array, with its head in place."""
+        behind = self.size - self.head
+        if self.head == 0:
+            return self._ask(0, behind)
+        error: RuntimeError | None = None
+        for _ in range(64):
+            border = _align_up(_MappedDeviceArray._next_address + self.head, ADDRESS_STEP)
+            _MappedDeviceArray._next_address = _align_up(border + behind, ADDRESS_STEP)
+            try:
+                got = self._ask(border, behind) if behind > 0 else border
+                if got != border:
+                    raise RuntimeError(f"CUDA gave {got:#x} for {border:#x}")
+                self._pages = _HugePages(border - self.head, self.head)
+                return border - self.head
+            except RuntimeError as failed:
+                error = failed
+                self._free_addresses()
+>       raise RuntimeError("no address range for slots that the drive can write") from error
+E       RuntimeError: no address range for slots that the drive can write
+
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:553: RuntimeError
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_expert_pool_optimizations.py: 3 warnings
+tests/kernels/moe/test_expert_pool_prefill_plan.py: 3 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/kernels/moe/test_expert_pool_prefill_plan.py::test_a_planned_prompt_reads_less_and_computes_the_same[device-False-48]
+FAILED tests/kernels/moe/test_expert_pool_prefill_plan.py::test_a_planned_prompt_reads_less_and_computes_the_same[device-True-48]
+2 failed, 75 passed, 3 skipped, 20 warnings in 52.24s
+exit 1
