@@ -1,0 +1,107 @@
+diff --git a/tilelang/moe.py b/tilelang/moe.py
+index 92c4a6a9316..2d8c1d2e8c9 100644
+--- a/tilelang/moe.py
++++ b/tilelang/moe.py
+@@ -75,6 +75,10 @@ _CHUNK = 512
+ # under multi-layer cold-L2 (8 rows on TP3 target, 11 on TP4, 16 on TP6 / TP3 drafter).
+ LATE_TRIGGER_WAVES = 28
+ TALL_PREFILL_ROWS = 512
++# With a slot map the 32-row tiles start later, at 16 routes an expert (1,024 rows for
++# V4.1's 384 experts at top-6), and the 64-row ones at 24. The 96-row tiles are level with
++# those at 1,536 rows and faster from here on.
++TALL_SLOT_PREFILL_ROWS = 2048
+ TALL_BLOCK_M = 96
+ # Hidden-column strip count for prefill/tall down-projection + combine.
+ # Streaming down + combine across disjoint hidden-column strips shrinks
+@@ -8015,7 +8019,10 @@ class MoeExpertsV41Plan:
+             )
+         else:
+             max_routes = None
+-        tall_min_routes = TALL_PREFILL_ROWS * topk
++        self.tall_min_rows = (
++            TALL_SLOT_PREFILL_ROWS if self.slot_map else TALL_PREFILL_ROWS
++        )
++        tall_min_routes = self.tall_min_rows * topk
+         has_tall = (
+             self.narrow_codes
+             and self.block_N == 128
+@@ -8218,7 +8225,7 @@ class MoeExpertsV41Plan:
+             return False
+         return not (
+             bool(self.tall_dispatch)
+-            and TALL_PREFILL_ROWS * self.topk <= self.prefill_min_routes
++            and self.tall_min_rows * self.topk <= self.prefill_min_routes
+         )
+ 
+     def _has_swiglu_fusion(self) -> bool:
+@@ -8740,13 +8747,13 @@ class MoeExpertsV41Plan:
+ 
+     def tile_height(self, rows: int) -> int:
+         """The tile height of a call of ``rows`` tokens: 96-row ``tall_`` tiles from
+-        8,192 rows when enabled, ``prefill_block_M`` once ``rows * topk >=
++        ``self.tall_min_rows`` (512, with a slot map 2,048) when enabled, ``prefill_block_M`` once ``rows * topk >=
+         self.prefill_min_routes`` (1,536 tokens for V4.1's 384 experts at top-6),
+         ``block_M`` once ``rows * topk >= self.mid_min_routes`` (86 tokens for V4.1's
+         warp-specialized 32-row W1/W3, else ``decode_block_M * num_experts``), else
+         ``decode_block_M``."""
+         routes = rows * self.topk
+-        if self.tall_dispatch and rows >= TALL_PREFILL_ROWS:
++        if self.tall_dispatch and rows >= self.tall_min_rows:
+             return TALL_BLOCK_M
+         if routes >= self.prefill_min_routes:
+             return self.prefill_block_M
+@@ -8949,7 +8956,7 @@ class MoeExpertsV41Plan:
+         if stripped:
+             bf16_cols = self.strip_cols if fused else max(self.strip_cols, 2 * inter)
+             eff_strip_routes = (
+-                min(self.prefill_min_routes, TALL_PREFILL_ROWS * self.topk)
++                min(self.prefill_min_routes, self.tall_min_rows * self.topk)
+                 if self.tall_dispatch
+                 else self.prefill_min_routes
+             )
+@@ -8959,11 +8966,11 @@ class MoeExpertsV41Plan:
+                 if prev_u_dispatch.route_output:
+                     prev_u_64_dispatch = (
+                         self.dispatch[idx_dtype]
+-                        if TALL_PREFILL_ROWS * self.topk <= self.prefill_min_routes
++                        if self.tall_min_rows * self.topk <= self.prefill_min_routes
+                         else self.prefill_dispatch[idx_dtype]
+                     )
+                     prev_u_64_rows = (
+-                        prev_u_64_dispatch.tiles(TALL_PREFILL_ROWS - 1)
++                        prev_u_64_dispatch.tiles(self.tall_min_rows - 1)
+                         * prev_u_64_dispatch.block_M
+                     )
+                     prev_u_layout = max(
+@@ -8987,11 +8994,11 @@ class MoeExpertsV41Plan:
+             if dispatch.route_output:
+                 prev_dispatch = (
+                     self.dispatch[idx_dtype]
+-                    if TALL_PREFILL_ROWS * self.topk <= self.prefill_min_routes
++                    if self.tall_min_rows * self.topk <= self.prefill_min_routes
+                     else self.prefill_dispatch[idx_dtype]
+                 )
+                 prev_64_rows = (
+-                    prev_dispatch.tiles(TALL_PREFILL_ROWS - 1) * prev_dispatch.block_M
++                    prev_dispatch.tiles(self.tall_min_rows - 1) * prev_dispatch.block_M
+                 )
+                 bf16_rows = max(rows * self.topk, prev_64_rows, prev_unstripped_equiv)
+             else:
+@@ -9002,14 +9009,14 @@ class MoeExpertsV41Plan:
+             if dispatch.route_output:
+                 assert fused
+                 # Size the BF16 output buffer to also accommodate padded calls
+-                # right below TALL_PREFILL_ROWS.
++                # right below the 96-row tiles' start.
+                 prev_dispatch = (
+                     self.dispatch[idx_dtype]
+-                    if TALL_PREFILL_ROWS * self.topk <= self.prefill_min_routes
++                    if self.tall_min_rows * self.topk <= self.prefill_min_routes
+                     else self.prefill_dispatch[idx_dtype]
+                 )
+                 prev_64_rows = (
+-                    prev_dispatch.tiles(TALL_PREFILL_ROWS - 1) * prev_dispatch.block_M
++                    prev_dispatch.tiles(self.tall_min_rows - 1) * prev_dispatch.block_M
+                 )
+                 bf16_rows = max(rows * self.topk, prev_64_rows)
+         specs = [
