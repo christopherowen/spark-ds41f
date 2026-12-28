@@ -830,11 +830,10 @@ def test_phase_aware_circular_layer_distance_eviction_c_and_python_match(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_runner_up_shadow_heat_and_rejected_draft_rollback(tmp_path: Path):
+def test_runner_up_shadow_heat_and_experts_of_every_row_stay(tmp_path: Path):
     """Verify (1) runner-up shadow heat gives decaying credit without loading
-    cold experts or touching slot_last_call, and (2) rollback_rejected_draft_heat
-    reverts frequency/MRU credit on experts exclusive to rejected draft rows and
-    demotes rejected-only cold misses to probationary."""
+    cold experts or touching slot_last_call, and (2) each row of a step, a draft that
+    turns out wrong too, gives its experts the same score and last use."""
     hidden = 256
     intermediate = 128
     topk = 2
@@ -901,25 +900,14 @@ def test_runner_up_shadow_heat_and_rejected_draft_rollback(tmp_path: Path):
         torch.cuda.synchronize()
 
         decayed_2 = 2.0 * float(pool._decay)
-        assert float(v0.expert_scores[3]) == pytest.approx(decayed_2 + 1.0, abs=1e-4)
-        assert int(pool.slot_last_call[s3]) > 50
+        for expert, slot in ((0, s0), (3, s3)):
+            assert float(v0.expert_scores[expert]) == pytest.approx(decayed_2 + 1.0, abs=1e-4)
+            assert int(pool.slot_last_call[slot]) > 50
         s7 = int(v0.expert_to_slot_np[7])
         assert s7 >= 0
+        assert float(v0.expert_scores[7]) == pytest.approx(1.0, abs=1e-4)
+        assert int(pool.slot_last_call[s7]) == int(pool.slot_last_call[s3])
         assert bool(pool.slot_probationary[s7]) is False
-
-        n_rb = pool.rollback_rejected_draft_heat(num_accepted=1, total_rows=3)
-        assert n_rb == 2
-
-        assert float(v0.expert_scores[0]) == pytest.approx(decayed_2 + 1.0, abs=1e-4)
-        assert int(pool.slot_last_call[s0]) > 50
-
-        assert float(v0.expert_scores[3]) == pytest.approx(decayed_2, abs=1e-4)
-        assert float(pool.slot_score[s3]) == pytest.approx(decayed_2, abs=1e-4)
-        assert int(pool.slot_last_call[s3]) == 50
-
-        assert float(v0.expert_scores[7]) == pytest.approx(0.0, abs=1e-5)
-        assert float(pool.slot_score[s7]) == pytest.approx(0.0, abs=1e-5)
-        assert bool(pool.slot_probationary[s7]) is True
     finally:
         pool.close()
 
