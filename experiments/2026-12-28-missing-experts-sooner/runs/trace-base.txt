@@ -1,0 +1,118 @@
+== prose
+missing 1: 226 layers
+missing 2: 158 layers
+missing 3: 56 layers
+missing 4: 20 layers
+missing 5: 6 layers
+microseconds, median (mean)                                        1               2               3               4               5
+router to end of layer                                   1672 (1597)     2104 (2427)     3431 (3685)     5400 (5392)     6342 (6782)
+W13 router to last piece handed to its copy               1159 (889)     1478 (1719)     2384 (2594)     3690 (3718)     4348 (4589)
+W13 that call                                                  3 (3)           2 (3)           2 (2)           2 (2)           2 (2)
+W13 call to copy begins                                    240 (232)        28 (130)          5 (10)           7 (8)           5 (6)
+W13 copy                                                     10 (21)           3 (8)           2 (8)           2 (8)           2 (7)
+W13 last piece handed over to first kernel begins          456 (484)        79 (175)         74 (76)         80 (81)         85 (84)
+W13 copy ended to dispatch begins                           54 (226)         25 (27)         42 (41)         49 (47)         53 (53)
+W13 copy ended to gate_up begins                            67 (231)         42 (37)         59 (58)         66 (65)         70 (71)
+W13 GPU idle before gate_up, dispatch not counted             7 (86)       332 (497)     1200 (1251)     2472 (2283)     3027 (3009)
+W13 last piece handed over to wait queued                      8 (9)           7 (8)           6 (6)           6 (6)           6 (6)
+CPU wait queued to dispatch launch                          51 (103)         50 (50)         49 (50)         54 (55)         56 (56)
+CPU dispatch launch call                                       5 (6)           5 (5)           4 (5)           5 (5)           6 (6)
+CPU dispatch launched to gate_up launch                      14 (15)         14 (15)         14 (14)         14 (14)         15 (15)
+CPU gate_up launch call                                        4 (4)           3 (4)           3 (3)           3 (3)           3 (3)
+CPU wait queued to gate_up launched                         77 (128)         72 (74)         71 (71)         77 (78)         81 (80)
+GPU dispatch launch call ended to it begins                304 (361)        -3 (102)         -3 (-2)         -3 (-3)         -3 (-3)
+GPU dispatch kernel                                            6 (6)           5 (5)           5 (6)           6 (6)           6 (6)
+GPU dispatch ended to gate_up begins                         -4 (-1)           9 (5)         11 (11)         12 (12)         12 (12)
+GPU gate_up launch call ended to it begins                 289 (347)         -3 (93)         -3 (-2)         -3 (-3)         -3 (-3)
+GPU gate_up kernel                                           59 (57)        107 (92)       121 (137)       216 (193)       290 (291)
+GPU down kernel                                              21 (25)         41 (38)         57 (63)         98 (91)       123 (124)
+W2 gate_up ends to last piece handed over                  130 (-15)       267 (333)       784 (787)     1258 (1283)     1515 (1668)
+W2 last piece handed over to copy ended                     38 (144)         16 (58)         15 (16)         14 (13)         14 (14)
+W2 copy ended to down begins                                  5 (55)           4 (5)           5 (6)           3 (5)           5 (5)
+W2 last piece handed over to down begins                    42 (199)         22 (63)         19 (22)         17 (18)         17 (19)
+24 steps, mean 105.1 ms, median 105.8; layers a step 40.0, without a miss 20.6; copied 0.66 GB, 36.9 experts, copies busy 22.4 ms
+experts                                         31.31 ms  29.8%
+idle, in the experts, layer misses              17.39 ms  16.6%
+(of the idle time, a copy runs)                 11.00 ms  10.5%
+idle, host after router, layer misses            7.68 ms   7.3%
+wq_b                                             7.09 ms   6.7%   1.68 GB    237 GB/s
+wo_b                                             6.86 ms   6.5%   1.68 GB    245 GB/s
+drafter                                          6.46 ms   6.1%
+shared                                           5.25 ms   5.0%   1.42 GB    270 GB/s
+wo_a                                             3.87 ms   3.7%   1.34 GB    346 GB/s
+attention itself and index                       3.52 ms   3.4%
+head                                             3.12 ms   3.0%
+idle, host after router, nothing missing         2.71 ms   2.6%
+mhc                                              2.41 ms   2.3%
+router                                           2.19 ms   2.1%
+wqa_wkv                                          1.44 ms   1.4%   0.36 GB    250 GB/s
+engram                                           1.34 ms   1.3%   0.31 GB    231 GB/s
+idle, elsewhere                                  1.04 ms   1.0%
+prefetch alone                                   0.62 ms   0.6%
+norms, casts, other                              0.34 ms   0.3%
+idle, in the experts, nothing missing            0.30 ms   0.3%
+between steps                                    0.10 ms   0.1%
+idle in all 29.13 ms
+router to experts, layers without a miss: 494, mean 0.132 ms, 10/50/90% 0.077/0.087/0.375
+router to experts, layers with a miss: 466, mean 0.396 ms, 10/50/90% 0.307/0.362/0.548
+{'kind': 'prose', 'ttft': 2.311, 'tps': 17.03, 'sha': 'ec5944c58973'}
+
+== code
+missing 1: 194 layers
+missing 2: 124 layers
+missing 3: 80 layers
+missing 4: 38 layers
+missing 5: 35 layers
+microseconds, median (mean)                                        1               2               3               4               5
+router to end of layer                                   1665 (1598)     2154 (2432)     3428 (3731)     4880 (5149)     7183 (7726)
+W13 router to last piece handed to its copy                941 (845)     1440 (1676)     2420 (2651)     3333 (3604)     5039 (5240)
+W13 that call                                                  3 (3)           3 (3)           2 (2)           2 (2)           2 (2)
+W13 call to copy begins                                    257 (262)        94 (196)          8 (31)          7 (11)          6 (13)
+W13 copy                                                     11 (24)           5 (9)           2 (6)           2 (6)           2 (5)
+W13 last piece handed over to first kernel begins          505 (554)       102 (250)         77 (93)         79 (80)         83 (86)
+W13 copy ended to dispatch begins                          115 (265)         28 (36)         42 (39)         48 (45)         54 (50)
+W13 copy ended to gate_up begins                           117 (269)         44 (45)         61 (55)         65 (63)         73 (68)
+W13 GPU idle before gate_up, dispatch not counted             5 (61)       258 (421)     1035 (1133)     1886 (1964)     3168 (3598)
+W13 last piece handed over to wait queued                     9 (10)           7 (8)           6 (6)           6 (7)           6 (6)
+CPU wait queued to dispatch launch                          55 (120)         51 (53)         51 (52)         53 (53)         57 (58)
+CPU dispatch launch call                                       6 (7)           5 (6)           5 (5)           5 (5)           5 (6)
+CPU dispatch launched to gate_up launch                      14 (15)         15 (16)         14 (15)         14 (14)         15 (15)
+CPU gate_up launch call                                        4 (5)           3 (4)           3 (3)           3 (3)           3 (3)
+CPU wait queued to gate_up launched                         82 (147)         75 (78)         73 (75)         76 (76)         80 (82)
+GPU dispatch launch call ended to it begins                384 (414)        38 (173)         -3 (13)         -3 (-3)         -3 (-2)
+GPU dispatch kernel                                            6 (6)           5 (6)           5 (6)           6 (6)           6 (6)
+GPU dispatch ended to gate_up begins                         -4 (-3)          -4 (3)         12 (11)         11 (12)         12 (12)
+GPU gate_up launch call ended to it begins                 366 (398)        13 (163)         -3 (11)         -3 (-3)         -3 (-2)
+GPU gate_up kernel                                           60 (59)       110 (102)       158 (149)       216 (198)       286 (317)
+GPU down kernel                                              27 (26)         49 (42)         75 (70)        101 (94)       130 (141)
+W2 gate_up ends to last piece handed over                   41 (-54)       241 (246)       734 (729)     1171 (1143)     1676 (1910)
+W2 last piece handed over to copy ended                     99 (165)        19 (110)         15 (28)         15 (18)         16 (20)
+W2 copy ended to down begins                                  5 (48)           4 (5)           4 (5)           4 (6)           4 (5)
+W2 last piece handed over to down begins                   105 (213)        26 (115)         18 (33)         18 (23)         20 (25)
+18 steps, mean 132.9 ms, median 115.0; layers a step 40.0, without a miss 13.8; copied 1.08 GB, 60.6 experts, copies busy 36.3 ms
+experts                                         38.88 ms  29.3%
+idle, in the experts, layer misses              33.75 ms  25.4%
+(of the idle time, a copy runs)                 19.00 ms  14.3%
+idle, host after router, layer misses           10.94 ms   8.2%
+wq_b                                             7.20 ms   5.4%   1.68 GB    233 GB/s
+wo_b                                             6.99 ms   5.3%   1.68 GB    240 GB/s
+drafter                                          6.54 ms   4.9%
+shared                                           5.39 ms   4.1%   1.42 GB    264 GB/s
+wo_a                                             3.93 ms   3.0%   1.34 GB    341 GB/s
+attention itself and index                       3.50 ms   2.6%
+head                                             3.08 ms   2.3%
+mhc                                              2.44 ms   1.8%
+router                                           2.23 ms   1.7%
+idle, host after router, nothing missing         2.18 ms   1.6%
+wqa_wkv                                          1.46 ms   1.1%   0.36 GB    246 GB/s
+idle, elsewhere                                  1.44 ms   1.1%
+engram                                           1.35 ms   1.0%   0.31 GB    229 GB/s
+prefetch alone                                   0.87 ms   0.7%
+norms, casts, other                              0.37 ms   0.3%
+idle, in the experts, nothing missing            0.21 ms   0.2%
+between steps                                    0.10 ms   0.1%
+idle in all 48.52 ms
+router to experts, layers without a miss: 249, mean 0.158 ms, 10/50/90% 0.080/0.095/0.401
+router to experts, layers with a miss: 471, mean 0.418 ms, 10/50/90% 0.317/0.415/0.542
+{'kind': 'code', 'ttft': 1.98, 'tps': 18.77, 'sha': 'bf9b2cbe00cb'}
+

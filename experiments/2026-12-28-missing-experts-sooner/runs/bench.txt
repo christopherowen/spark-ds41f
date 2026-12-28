@@ -1,0 +1,505 @@
+Every run of layer_bench.py on one node, 2026-12-28. Versions are named in the README.
+
+== bench-1/base-1.txt
+120 layers, outputs bf014607f8ef
+missing 0:   12 layers, median    1004 us, mean    1014, host     133, waits      0 and      0
+missing 1:   36 layers, median    1616 us, mean    1621, host    1615, waits    769 and    356
+missing 2:   24 layers, median    3103 us, mean    3100, host    3077, waits   1695 and    894
+missing 3:   24 layers, median    4571 us, mean    4572, host    4524, waits   2628 and   1375
+missing 5:   12 layers, median    7401 us, mean    7417, host    7309, waits   4499 and   2325
+missing 8:   12 layers, median   11735 us, mean   11749, host   11568, waits   7272 and   3809
+
+== bench-2/base-1.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1018 us, mean    1039, host     148, waits      0 and      0
+missing 1:   60 layers, median    1634 us, mean    1656, host    1630, waits    794 and    354
+missing 2:   40 layers, median    3119 us, mean    3160, host    3088, waits   1711 and    889
+missing 3:   40 layers, median    4579 us, mean    4578, host    4533, waits   2641 and   1377
+missing 5:   20 layers, median    7454 us, mean    7430, host    7354, waits   4504 and   2316
+missing 8:   20 layers, median   11782 us, mean   11763, host   11621, waits   7267 and   3751
+
+== bench-2/base-2.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1004 us, mean    1021, host     134, waits      0 and      0
+missing 1:   60 layers, median    1624 us, mean    1627, host    1622, waits    797 and    354
+missing 2:   40 layers, median    3116 us, mean    3108, host    3090, waits   1733 and    881
+missing 3:   40 layers, median    4583 us, mean    4574, host    4534, waits   2654 and   1369
+missing 5:   20 layers, median    7428 us, mean    7431, host    7334, waits   4533 and   2319
+missing 8:   20 layers, median   11768 us, mean   11738, host   11604, waits   7300 and   3769
+
+== bench-2/dispatch-1.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1007 us, mean    1021, host     135, waits      0 and      0
+missing 1:   60 layers, median    1633 us, mean    1646, host    1630, waits    740 and    413
+missing 2:   40 layers, median    3096 us, mean    3106, host    3074, waits   1658 and    925
+missing 3:   40 layers, median    4586 us, mean    4575, host    4541, waits   2615 and   1425
+missing 5:   20 layers, median    7441 us, mean    7430, host    7331, waits   4474 and   2370
+missing 8:   20 layers, median   11735 us, mean   11745, host   11569, waits   7218 and   3822
+
+== bench-2/dispatch-2.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1007 us, mean    1018, host     134, waits      0 and      0
+missing 1:   60 layers, median    1625 us, mean    1634, host    1621, waits    753 and    412
+missing 2:   40 layers, median    3094 us, mean    3106, host    3071, waits   1668 and    941
+missing 3:   40 layers, median    4574 us, mean    4568, host    4524, waits   2601 and   1434
+missing 5:   20 layers, median    7442 us, mean    7437, host    7348, waits   4483 and   2364
+missing 8:   20 layers, median   11739 us, mean   11734, host   11583, waits   7243 and   3810
+
+== bench-2/poll-1.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1007 us, mean    1015, host     133, waits      0 and      0
+missing 1:   60 layers, median    1620 us, mean    1627, host    1616, waits    744 and    412
+missing 2:   40 layers, median    3123 us, mean    3106, host    3091, waits   1675 and    937
+missing 3:   40 layers, median    4581 us, mean    4568, host    4532, waits   2607 and   1435
+missing 5:   20 layers, median    7433 us, mean    7444, host    7333, waits   4486 and   2383
+missing 8:   20 layers, median   11732 us, mean   11726, host   11557, waits   7263 and   3831
+
+== bench-2/poll-2.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1008 us, mean    1016, host     133, waits      0 and      0
+missing 1:   60 layers, median    1629 us, mean    1632, host    1628, waits    754 and    414
+missing 2:   40 layers, median    3127 us, mean    3111, host    3101, waits   1683 and    930
+missing 3:   40 layers, median    4567 us, mean    4566, host    4518, waits   2608 and   1432
+missing 5:   20 layers, median    7409 us, mean    7412, host    7320, waits   4430 and   2389
+missing 8:   20 layers, median   11740 us, mean   11734, host   11578, waits   7242 and   3836
+
+== bench-2/w13-1.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1007 us, mean    1015, host     133, waits      0 and      0
+missing 1:   60 layers, median    1627 us, mean    1632, host    1620, waits    717 and    428
+missing 2:   40 layers, median    3111 us, mean    3108, host    3086, waits   1651 and    945
+missing 3:   40 layers, median    4560 us, mean    4560, host    4512, waits   2595 and   1435
+missing 5:   20 layers, median    7412 us, mean    7419, host    7325, waits   4432 and   2403
+missing 8:   20 layers, median   11718 us, mean   11716, host   11566, waits   7205 and   3849
+
+== bench-2/w13-2.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1010 us, mean    1048, host     133, waits      0 and      0
+missing 1:   60 layers, median    1626 us, mean    1630, host    1623, waits    714 and    426
+missing 2:   40 layers, median    3121 us, mean    3116, host    3096, waits   1640 and    959
+missing 3:   40 layers, median    4568 us, mean    4563, host    4523, waits   2598 and   1442
+missing 5:   20 layers, median    7437 us, mean    7430, host    7344, waits   4450 and   2395
+missing 8:   20 layers, median   11732 us, mean   11710, host   11569, waits   7212 and   3824
+
+== bench-2/w2-1.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1007 us, mean    1016, host     136, waits      0 and      0
+missing 1:   60 layers, median    1622 us, mean    1630, host    1607, waits    693 and    426
+missing 2:   40 layers, median    3132 us, mean    3126, host    3089, waits   1624 and    968
+missing 3:   40 layers, median    4567 us, mean    4569, host    4503, waits   2561 and   1435
+missing 5:   20 layers, median    7429 us, mean    7433, host    7322, waits   4418 and   2402
+missing 8:   20 layers, median   11748 us, mean   11753, host   11572, waits   7195 and   3857
+
+== bench-2/w2-2.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1008 us, mean    1017, host     133, waits      0 and      0
+missing 1:   60 layers, median    1631 us, mean    1635, host    1613, waits    700 and    426
+missing 2:   40 layers, median    3114 us, mean    3106, host    3072, waits   1608 and    952
+missing 3:   40 layers, median    4562 us, mean    4560, host    4494, waits   2550 and   1431
+missing 5:   20 layers, median    7438 us, mean    7426, host    7332, waits   4418 and   2390
+missing 8:   20 layers, median   11734 us, mean   11722, host   11552, waits   7188 and   3838
+
+== bench-3/base-1.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1026 us, mean    1038, host     157, waits      0 and      0
+missing 1:   60 layers, median    1637 us, mean    1663, host    1634, waits    834 and    349
+missing 2:   40 layers, median    3128 us, mean    3122, host    3094, waits   1747 and    878
+missing 3:   40 layers, median    4585 us, mean    4600, host    4537, waits   2700 and   1362
+missing 5:   20 layers, median    7451 us, mean    7476, host    7362, waits   4550 and   2320
+missing 8:   20 layers, median   11732 us, mean   11747, host   11575, waits   7330 and   3768
+
+== bench-3/base-2.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1013 us, mean    1027, host     137, waits      0 and      0
+missing 1:   60 layers, median    1630 us, mean    1655, host    1623, waits    855 and    351
+missing 2:   40 layers, median    3127 us, mean    3135, host    3088, waits   1772 and    901
+missing 3:   40 layers, median    4598 us, mean    4596, host    4542, waits   2709 and   1370
+missing 5:   20 layers, median    7455 us, mean    7452, host    7365, waits   4568 and   2328
+missing 8:   20 layers, median   11757 us, mean   11747, host   11592, waits   7343 and   3764
+
+== bench-3/frames-1.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1014 us, mean    1027, host     141, waits      0 and      0
+missing 1:   60 layers, median    1709 us, mean    1708, host    1700, waits    716 and    456
+missing 2:   40 layers, median    3177 us, mean    3171, host    3144, waits   1655 and    944
+missing 3:   40 layers, median    4633 us, mean    4631, host    4580, waits   2579 and   1441
+missing 5:   20 layers, median    7537 us, mean    7530, host    7433, waits   4453 and   2411
+missing 8:   20 layers, median   11841 us, mean   11836, host   11669, waits   7220 and   3883
+
+== bench-3/frames-2.txt
+200 layers, outputs b7eec4eeb927
+missing 0:   20 layers, median    1013 us, mean    1022, host     138, waits      0 and      0
+missing 1:   60 layers, median    1685 us, mean    1689, host    1675, waits    792 and    451
+missing 2:   40 layers, median    3163 us, mean    3160, host    3130, waits   1730 and    964
+missing 3:   40 layers, median    4604 us, mean    4610, host    4546, waits   2649 and   1453
+missing 5:   20 layers, median    7508 us, mean    7491, host    7400, waits   4521 and   2385
+missing 8:   20 layers, median   11797 us, mean   11795, host   11627, waits   7307 and   3857
+
+== bench-4/base-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1003 us, mean    1015, host     131, waits      0 and      0
+missing 1:   48 layers, median    1619 us, mean    1624, host    1616, waits    871 and    352
+missing 2:   32 layers, median    3117 us, mean    3106, host    3088, waits   1800 and    888
+missing 3:   32 layers, median    4557 us, mean    4555, host    4506, waits   2707 and   1363
+missing 5:   16 layers, median    7418 us, mean    7416, host    7324, waits   4577 and   2339
+missing 8:   16 layers, median   11765 us, mean   11762, host   11596, waits   7407 and   3778
+
+== bench-4/base-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1003 us, mean    1010, host     131, waits      0 and      0
+missing 1:   48 layers, median    1625 us, mean    1625, host    1620, waits    869 and    359
+missing 2:   32 layers, median    3120 us, mean    3109, host    3093, waits   1777 and    898
+missing 3:   32 layers, median    4568 us, mean    4568, host    4518, waits   2748 and   1376
+missing 5:   16 layers, median    7426 us, mean    7409, host    7332, waits   4573 and   2313
+missing 8:   16 layers, median   11745 us, mean   11727, host   11574, waits   7357 and   3764
+
+== bench-4/frames-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1017 us, mean    1026, host     142, waits      0 and      0
+missing 1:   48 layers, median    1702 us, mean    1708, host    1690, waits    725 and    440
+missing 2:   32 layers, median    3172 us, mean    3169, host    3138, waits   1636 and    963
+missing 3:   32 layers, median    4643 us, mean    4635, host    4588, waits   2565 and   1452
+missing 5:   16 layers, median    7501 us, mean    7510, host    7404, waits   4438 and   2432
+missing 8:   16 layers, median   11815 us, mean   11822, host   11640, waits   7226 and   3856
+
+== bench-4/frames-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1010 us, mean    1016, host     136, waits      0 and      0
+missing 1:   48 layers, median    1672 us, mean    1672, host    1660, waits    804 and    443
+missing 2:   32 layers, median    3148 us, mean    3152, host    3118, waits   1726 and    964
+missing 3:   32 layers, median    4596 us, mean    4595, host    4542, waits   2667 and   1449
+missing 5:   16 layers, median    7471 us, mean    7487, host    7371, waits   4536 and   2421
+missing 8:   16 layers, median   11787 us, mean   11780, host   11611, waits   7312 and   3859
+
+== bench-4/frames-cpu-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1029 us, mean    1035, host     161, waits      0 and      0
+missing 1:   48 layers, median    1705 us, mean    1716, host    1703, waits    818 and    416
+missing 2:   32 layers, median    3187 us, mean    3182, host    3169, waits   1742 and    933
+missing 3:   32 layers, median    4657 us, mean    4659, host    4617, waits   2680 and   1424
+missing 5:   16 layers, median    7548 us, mean    7529, host    7458, waits   4560 and   2356
+missing 8:   16 layers, median   11868 us, mean   11859, host   11697, waits   7357 and   3829
+
+== bench-4/frames-cpu-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1019 us, mean    1026, host     144, waits      0 and      0
+missing 1:   48 layers, median    1678 us, mean    1690, host    1677, waits    847 and    417
+missing 2:   32 layers, median    3174 us, mean    3166, host    3156, waits   1783 and    942
+missing 3:   32 layers, median    4638 us, mean    4620, host    4593, waits   2718 and   1420
+missing 5:   16 layers, median    7512 us, mean    7506, host    7422, waits   4586 and   2355
+missing 8:   16 layers, median   11829 us, mean   11820, host   11671, waits   7367 and   3811
+
+== bench-4/frames-start-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1018 us, mean    1031, host     142, waits      0 and      0
+missing 1:   48 layers, median    1679 us, mean    1676, host    1667, waits    701 and    444
+missing 2:   32 layers, median    3154 us, mean    3152, host    3118, waits   1574 and    969
+missing 3:   32 layers, median    4618 us, mean    4618, host    4560, waits   2409 and   1455
+missing 5:   16 layers, median    7470 us, mean    7484, host    7366, waits   4028 and   2418
+missing 8:   16 layers, median   11784 us, mean   11786, host   11608, waits   6552 and   3856
+
+== bench-4/frames-start-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1009 us, mean    1016, host     137, waits      0 and      0
+missing 1:   48 layers, median    1702 us, mean    1704, host    1691, waits    707 and    437
+missing 2:   32 layers, median    3174 us, mean    3170, host    3142, waits   1587 and    953
+missing 3:   32 layers, median    4630 us, mean    4619, host    4572, waits   2408 and   1438
+missing 5:   16 layers, median    7496 us, mean    7517, host    7379, waits   4083 and   2409
+missing 8:   16 layers, median   11845 us, mean   11837, host   11671, waits   6590 and   3853
+
+== bench-5/base-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1007 us, mean    1015, host     131, waits      0 and      0
+missing 1:   48 layers, median    1630 us, mean    1632, host    1623, waits    863 and    361
+missing 2:   32 layers, median    3112 us, mean    3113, host    3087, waits   1783 and    893
+missing 3:   32 layers, median    4551 us, mean    4552, host    4502, waits   2718 and   1356
+missing 5:   16 layers, median    7429 us, mean    7434, host    7338, waits   4608 and   2313
+missing 8:   16 layers, median   11724 us, mean   11728, host   11568, waits   7326 and   3770
+
+== bench-5/frames-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1009 us, mean    1019, host     138, waits      0 and      0
+missing 1:   48 layers, median    1613 us, mean    1625, host    1603, waits    716 and    407
+missing 2:   32 layers, median    3127 us, mean    3115, host    3093, waits   1635 and    967
+missing 3:   32 layers, median    4555 us, mean    4564, host    4501, waits   2572 and   1438
+missing 5:   16 layers, median    7426 us, mean    7444, host    7323, waits   4456 and   2374
+missing 8:   16 layers, median   11715 us, mean   11726, host   11540, waits   7183 and   3835
+
+== bench-5/frames-cpu-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1008 us, mean    1014, host     134, waits      0 and      0
+missing 1:   48 layers, median    1625 us, mean    1627, host    1623, waits    838 and    385
+missing 2:   32 layers, median    3101 us, mean    3101, host    3082, waits   1729 and    949
+missing 3:   32 layers, median    4563 us, mean    4552, host    4520, waits   2671 and   1417
+missing 5:   16 layers, median    7406 us, mean    7427, host    7315, waits   4540 and   2366
+missing 8:   16 layers, median   11748 us, mean   11764, host   11589, waits   7325 and   3841
+
+== bench-6/base-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1025 us, mean    1031, host     152, waits      0 and      0
+missing 1:   48 layers, median    1628 us, mean    1665, host    1626, waits    863 and    353
+missing 2:   32 layers, median    3132 us, mean    3135, host    3100, waits   1788 and    884
+missing 3:   32 layers, median    4573 us, mean    4572, host    4528, waits   2723 and   1366
+missing 5:   16 layers, median    7426 us, mean    7472, host    7331, waits   4595 and   2303
+missing 8:   16 layers, median   11738 us, mean   11761, host   11567, waits   7321 and   3763
+
+== bench-6/base-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1004 us, mean    1010, host     128, waits      0 and      0
+missing 1:   48 layers, median    1616 us, mean    1618, host    1614, waits    866 and    361
+missing 2:   32 layers, median    3117 us, mean    3113, host    3089, waits   1812 and    884
+missing 3:   32 layers, median    4556 us, mean    4556, host    4504, waits   2737 and   1360
+missing 5:   16 layers, median    7428 us, mean    7429, host    7334, waits   4588 and   2332
+missing 8:   16 layers, median   11706 us, mean   11714, host   11532, waits   7354 and   3762
+
+== bench-6/copykernel-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1004 us, mean    1012, host     129, waits      0 and      0
+missing 1:   48 layers, median    1609 us, mean    1616, host    1608, waits    865 and    361
+missing 2:   32 layers, median    3077 us, mean    3080, host    3076, waits   1807 and    890
+missing 3:   32 layers, median    4512 us, mean    4504, host    4511, waits   2743 and   1366
+missing 5:   16 layers, median    7382 us, mean    7386, host    7333, waits   4594 and   2335
+missing 8:   16 layers, median   11700 us, mean   11711, host   11583, waits   7376 and   3777
+
+== bench-6/copykernel-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1008 us, mean    1025, host     129, waits      0 and      0
+missing 1:   48 layers, median    1612 us, mean    1626, host    1611, waits    875 and    358
+missing 2:   32 layers, median    3074 us, mean    3083, host    3073, waits   1790 and    897
+missing 3:   32 layers, median    4495 us, mean    4496, host    4492, waits   2737 and   1364
+missing 5:   16 layers, median    7426 us, mean    7419, host    7377, waits   4605 and   2340
+missing 8:   16 layers, median   11714 us, mean   11710, host   11589, waits   7368 and   3779
+
+== bench-7/base-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1007 us, mean    1019, host     134, waits      0 and      0
+missing 1:   48 layers, median    1618 us, mean    1638, host    1616, waits    870 and    354
+missing 2:   32 layers, median    3132 us, mean    3115, host    3093, waits   1795 and    891
+missing 3:   32 layers, median    4564 us, mean    4563, host    4516, waits   2727 and   1370
+missing 5:   16 layers, median    7429 us, mean    7445, host    7334, waits   4596 and   2329
+missing 8:   16 layers, median   11722 us, mean   11722, host   11561, waits   7360 and   3735
+
+== bench-7/base-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1003 us, mean    1017, host     131, waits      0 and      0
+missing 1:   48 layers, median    1619 us, mean    1624, host    1615, waits    867 and    360
+missing 2:   32 layers, median    3117 us, mean    3108, host    3083, waits   1822 and    878
+missing 3:   32 layers, median    4562 us, mean    4556, host    4509, waits   2734 and   1373
+missing 5:   16 layers, median    7413 us, mean    7420, host    7318, waits   4578 and   2326
+missing 8:   16 layers, median   11727 us, mean   11719, host   11558, waits   7352 and   3782
+
+== bench-7/ck-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1002 us, mean    1020, host     129, waits      0 and      0
+missing 1:   48 layers, median    1619 us, mean    1622, host    1618, waits    871 and    361
+missing 2:   32 layers, median    3091 us, mean    3086, host    3090, waits   1792 and    899
+missing 3:   32 layers, median    4512 us, mean    4508, host    4511, waits   2737 and   1370
+missing 5:   16 layers, median    7359 us, mean    7358, host    7314, waits   4591 and   2294
+missing 8:   16 layers, median   11672 us, mean   11667, host   11547, waits   7348 and   3753
+
+== bench-7/ck-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1004 us, mean    1013, host     132, waits      0 and      0
+missing 1:   48 layers, median    1618 us, mean    1622, host    1617, waits    871 and    356
+missing 2:   32 layers, median    3106 us, mean    3091, host    3104, waits   1795 and    905
+missing 3:   32 layers, median    4503 us, mean    4509, host    4502, waits   2728 and   1373
+missing 5:   16 layers, median    7384 us, mean    7380, host    7333, waits   4600 and   2295
+missing 8:   16 layers, median   11673 us, mean   11669, host   11558, waits   7332 and   3738
+
+== bench-7/ckpoll-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1000 us, mean    1008, host     129, waits      0 and      0
+missing 1:   48 layers, median    1609 us, mean    1615, host    1607, waits    826 and    408
+missing 2:   32 layers, median    3074 us, mean    3074, host    3073, waits   1750 and    935
+missing 3:   32 layers, median    4516 us, mean    4508, host    4515, waits   2694 and   1413
+missing 5:   16 layers, median    7345 us, mean    7358, host    7302, waits   4522 and   2377
+missing 8:   16 layers, median   11667 us, mean   11670, host   11545, waits   7307 and   3820
+
+== bench-7/ckpoll-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1007 us, mean    1011, host     127, waits      0 and      0
+missing 1:   48 layers, median    1612 us, mean    1615, host    1611, waits    830 and    409
+missing 2:   32 layers, median    3085 us, mean    3085, host    3084, waits   1759 and    944
+missing 3:   32 layers, median    4506 us, mean    4511, host    4505, waits   2677 and   1425
+missing 5:   16 layers, median    7367 us, mean    7378, host    7326, waits   4538 and   2379
+missing 8:   16 layers, median   11681 us, mean   11680, host   11557, waits   7303 and   3829
+
+== bench-7/ckwait-1.txt
+failed:
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/_reader.c: In function ‘copy_to_slot’:
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/_reader.c:529:1: error: control reaches end of non-void function [-Werror=return-type]
+  529 | }
+      | ^
+cc1: all warnings being treated as errors
+
+
+== bench-7/ckwait-2.txt
+failed:
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/_reader.c: In function ‘copy_to_slot’:
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/_reader.c:529:1: error: control reaches end of non-void function [-Werror=return-type]
+  529 | }
+      | ^
+cc1: all warnings being treated as errors
+
+
+== bench-8/base-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1003 us, mean    1009, host     130, waits      0 and      0
+missing 1:   48 layers, median    1614 us, mean    1622, host    1613, waits    796 and    354
+missing 2:   32 layers, median    3125 us, mean    3124, host    3094, waits   1722 and    896
+missing 3:   32 layers, median    4568 us, mean    4550, host    4511, waits   2644 and   1375
+missing 5:   16 layers, median    7434 us, mean    7432, host    7336, waits   4511 and   2308
+missing 8:   16 layers, median   11689 us, mean   11711, host   11523, waits   7278 and   3786
+
+== bench-8/base-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1011 us, mean    1014, host     132, waits      0 and      0
+missing 1:   48 layers, median    1620 us, mean    1623, host    1618, waits    839 and    353
+missing 2:   32 layers, median    3117 us, mean    3109, host    3089, waits   1757 and    896
+missing 3:   32 layers, median    4576 us, mean    4580, host    4529, waits   2701 and   1363
+missing 5:   16 layers, median    7441 us, mean    7432, host    7340, waits   4559 and   2334
+missing 8:   16 layers, median   11755 us, mean   11745, host   11590, waits   7323 and   3769
+
+== bench-8/count-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median     993 us, mean    1002, host     121, waits      0 and      0
+missing 1:   48 layers, median    1615 us, mean    1616, host    1606, waits    800 and    361
+missing 2:   32 layers, median    3115 us, mean    3107, host    3084, waits   1722 and    902
+missing 3:   32 layers, median    4577 us, mean    4560, host    4531, waits   2660 and   1385
+missing 5:   16 layers, median    7432 us, mean    7426, host    7336, waits   4515 and   2334
+missing 8:   16 layers, median   11740 us, mean   11735, host   11576, waits   7309 and   3783
+
+== bench-8/count-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1005 us, mean    1019, host     126, waits      0 and      0
+missing 1:   48 layers, median    1614 us, mean    1647, host    1613, waits    834 and    351
+missing 2:   32 layers, median    3112 us, mean    3122, host    3091, waits   1775 and    887
+missing 3:   32 layers, median    4548 us, mean    4554, host    4503, waits   2709 and   1351
+missing 5:   16 layers, median    7431 us, mean    7456, host    7337, waits   4547 and   2305
+missing 8:   16 layers, median   11732 us, mean   11732, host   11568, waits   7318 and   3752
+
+== bench-8/first-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1000 us, mean    1007, host     127, waits      0 and      0
+missing 1:   48 layers, median    1575 us, mean    1589, host    1572, waits    777 and    357
+missing 2:   32 layers, median    3056 us, mean    3052, host    3031, waits   1700 and    888
+missing 3:   32 layers, median    4495 us, mean    4492, host    4453, waits   2636 and   1360
+missing 5:   16 layers, median    7353 us, mean    7354, host    7257, waits   4511 and   2289
+missing 8:   16 layers, median   11661 us, mean   11670, host   11498, waits   7256 and   3768
+
+== bench-8/first-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median     998 us, mean    1005, host     124, waits      0 and      0
+missing 1:   48 layers, median    1569 us, mean    1627, host    1567, waits    795 and    350
+missing 2:   32 layers, median    3069 us, mean    3064, host    3040, waits   1706 and    885
+missing 3:   32 layers, median    4490 us, mean    4492, host    4441, waits   2644 and   1369
+missing 5:   16 layers, median    7347 us, mean    7342, host    7244, waits   4496 and   2297
+missing 8:   16 layers, median   11674 us, mean   11664, host   11517, waits   7246 and   3779
+
+== bench-9/base-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1009 us, mean    1016, host     134, waits      0 and      0
+missing 1:   48 layers, median    1618 us, mean    1625, host    1616, waits    837 and    355
+missing 2:   32 layers, median    3107 us, mean    3107, host    3080, waits   1754 and    893
+missing 3:   32 layers, median    4573 us, mean    4616, host    4523, waits   2709 and   1360
+missing 5:   16 layers, median    7412 us, mean    7426, host    7316, waits   4556 and   2317
+missing 8:   16 layers, median   11722 us, mean   11709, host   11558, waits   7301 and   3779
+
+== bench-9/base-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1010 us, mean    1013, host     131, waits      0 and      0
+missing 1:   48 layers, median    1612 us, mean    1624, host    1610, waits    838 and    357
+missing 2:   32 layers, median    3132 us, mean    3121, host    3107, waits   1761 and    898
+missing 3:   32 layers, median    4558 us, mean    4554, host    4505, waits   2695 and   1368
+missing 5:   16 layers, median    7392 us, mean    7418, host    7305, waits   4555 and   2318
+missing 8:   16 layers, median   11740 us, mean   11732, host   11573, waits   7352 and   3772
+
+== bench-9/fhuge-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1018 us, mean    1033, host     142, waits      0 and      0
+missing 1:   48 layers, median    1630 us, mean    1631, host    1620, waits    830 and    385
+missing 2:   32 layers, median    3129 us, mean    3125, host    3083, waits   1709 and    953
+missing 3:   32 layers, median    4583 us, mean    4584, host    4498, waits   2638 and   1443
+missing 5:   16 layers, median    7498 us, mean    7494, host    7350, waits   4482 and   2388
+missing 8:   16 layers, median   11794 us, mean   11820, host   11545, waits   7252 and   3854
+
+== bench-9/fhuge-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1009 us, mean    1015, host     132, waits      0 and      0
+missing 1:   48 layers, median    1606 us, mean    1613, host    1597, waits    818 and    402
+missing 2:   32 layers, median    3108 us, mean    3111, host    3060, waits   1713 and    961
+missing 3:   32 layers, median    4568 us, mean    4567, host    4486, waits   2644 and   1427
+missing 5:   16 layers, median    7476 us, mean    7465, host    7324, waits   4540 and   2393
+missing 8:   16 layers, median   11756 us, mean   11778, host   11503, waits   7246 and   3839
+
+== bench-9/first-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1000 us, mean    1007, host     124, waits      0 and      0
+missing 1:   48 layers, median    1565 us, mean    1576, host    1564, waits    785 and    349
+missing 2:   32 layers, median    3062 us, mean    3056, host    3029, waits   1709 and    888
+missing 3:   32 layers, median    4533 us, mean    4513, host    4487, waits   2629 and   1369
+missing 5:   16 layers, median    7356 us, mean    7358, host    7255, waits   4482 and   2317
+missing 8:   16 layers, median   11666 us, mean   11654, host   11497, waits   7236 and   3787
+
+== bench-9/first-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median     998 us, mean    1017, host     122, waits      0 and      0
+missing 1:   48 layers, median    1562 us, mean    1570, host    1560, waits    774 and    355
+missing 2:   32 layers, median    3067 us, mean    3065, host    3040, waits   1702 and    893
+missing 3:   32 layers, median    4504 us, mean    4499, host    4460, waits   2633 and   1367
+missing 5:   16 layers, median    7396 us, mean    7382, host    7305, waits   4518 and   2344
+missing 8:   16 layers, median   11649 us, mean   11656, host   11490, waits   7277 and   3751
+
+== bench-9/firstringhuge-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median     998 us, mean    1001, host     118, waits      0 and      0
+missing 1:   48 layers, median    1560 us, mean    1570, host    1555, waits    831 and    361
+missing 2:   32 layers, median    3060 us, mean    3058, host    3034, waits   1769 and    909
+missing 3:   32 layers, median    4495 us, mean    4492, host    4445, waits   2694 and   1373
+missing 5:   16 layers, median    7355 us, mean    7356, host    7261, waits   4535 and   2338
+missing 8:   16 layers, median   11678 us, mean   11679, host   11516, waits   7327 and   3790
+
+== bench-9/firstringhuge-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1002 us, mean    1007, host     123, waits      0 and      0
+missing 1:   48 layers, median    1569 us, mean    1575, host    1566, waits    826 and    351
+missing 2:   32 layers, median    3066 us, mean    3057, host    3044, waits   1767 and    885
+missing 3:   32 layers, median    4506 us, mean    4521, host    4456, waits   2692 and   1369
+missing 5:   16 layers, median    7367 us, mean    7375, host    7271, waits   4553 and   2327
+missing 8:   16 layers, median   11649 us, mean   11647, host   11483, waits   7290 and   3781
+
+== bench-9/frames-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1011 us, mean    1019, host     137, waits      0 and      0
+missing 1:   48 layers, median    1618 us, mean    1622, host    1606, waits    748 and    401
+missing 2:   32 layers, median    3120 us, mean    3106, host    3088, waits   1645 and    961
+missing 3:   32 layers, median    4559 us, mean    4559, host    4508, waits   2595 and   1442
+missing 5:   16 layers, median    7416 us, mean    7417, host    7315, waits   4432 and   2391
+missing 8:   16 layers, median   11709 us, mean   11704, host   11539, waits   7170 and   3852
+
+== bench-9/frames-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1034 us, mean    1051, host     160, waits      0 and      0
+missing 1:   48 layers, median    1629 us, mean    1634, host    1619, waits    724 and    401
+missing 2:   32 layers, median    3121 us, mean    3115, host    3089, waits   1618 and    955
+missing 3:   32 layers, median    4547 us, mean    4560, host    4495, waits   2550 and   1441
+missing 5:   16 layers, median    7425 us, mean    7420, host    7324, waits   4403 and   2382
+missing 8:   16 layers, median   11736 us, mean   11723, host   11564, waits   7182 and   3843
+
+== bench-9/fringhuge-1.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1014 us, mean    1024, host     136, waits      0 and      0
+missing 1:   48 layers, median    1611 us, mean    1618, host    1603, waits    823 and    388
+missing 2:   32 layers, median    3131 us, mean    3122, host    3079, waits   1724 and    943
+missing 3:   32 layers, median    4578 us, mean    4578, host    4497, waits   2647 and   1424
+missing 5:   16 layers, median    7479 us, mean    7491, host    7333, waits   4517 and   2410
+missing 8:   16 layers, median   11821 us, mean   11821, host   11570, waits   7285 and   3865
+
+== bench-9/fringhuge-2.txt
+160 layers, outputs c200eb7bfbeb
+missing 0:   16 layers, median    1009 us, mean    1015, host     132, waits      0 and      0
+missing 1:   48 layers, median    1605 us, mean    1612, host    1597, waits    828 and    393
+missing 2:   32 layers, median    3128 us, mean    3124, host    3079, waits   1716 and    965
+missing 3:   32 layers, median    4572 us, mean    4571, host    4488, waits   2642 and   1450
+missing 5:   16 layers, median    7455 us, mean    7469, host    7304, waits   4496 and   2389
+missing 8:   16 layers, median   11808 us, mean   11809, host   11558, waits   7273 and   3841

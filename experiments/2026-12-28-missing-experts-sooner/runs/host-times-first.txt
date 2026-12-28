@@ -1,0 +1,382 @@
+88bf2f79ab7, routes counted later and the first read before the slot
+Last report of the boot. Of each call: us from the router's result to its start, then its length, median (mean), and how many.
+
+0 to read, 0 under way: 3021 layers, period 1604.6, mean 1930.6, of the middle 80% 1636.9, n 3020
+      1.4     2.9 (   14.6)  poll_completed_bg 1  3021
+      7.1     4.5 (    4.6)  _record_step_heat_snapshot 1  3021
+     17.0     0.8 (    0.8)  decode_split_routes 1  3021
+     19.2     0.3 (    0.5)  cancel_stale_bg_for_view 1  3021
+     22.8   128.1 (  133.6)  run 1  3021
+    153.9    17.1 (   18.5)  update_pair_gain 1  3021
+    174.9     4.2 (    4.4)  record_la_outcomes 1  2943
+    180.7    29.3 (  119.2)  _submit_pre_synced_lookahead 1  2942
+    201.2     3.5 (    5.5)  poll_completed_bg 2  2942
+    205.4     0.4 (    0.7)  drain_deferred_nowait_if_idle 1  2333
+    217.5     0.0 (    0.0)  returns 1  3021
+0 to read, 1 under way: 490 layers, period 2089.4, mean 2290.3, of the middle 80% 2129.5, n 490
+      1.6    60.4 (   93.4)  poll_completed_bg 1  490
+     66.0     5.7 (    6.0)  _record_step_heat_snapshot 1  490
+     78.8     0.9 (    1.0)  decode_split_routes 1  490
+     83.4    10.4 (   10.7)  update_pair_gain 1  490
+    138.7     0.7 (    0.8)  submit_pool_reads 1  490
+    140.6     0.3 (    0.8)  cancel_stale_bg_for_view 1  490
+    143.3    79.6 (   79.6)  run_routed 1  490
+    308.4     5.6 (    5.9)  record_la_outcomes 1  490
+    316.8    67.6 (  193.9)  _submit_pre_synced_lookahead 1  483
+    343.2    22.9 (   26.7)  poll_completed_bg 2  490
+    488.9     4.8 (   24.7)  wait_role 1  490
+    495.7    90.1 (  110.4)  run_routed 2  490
+    561.0     4.3 (   32.4)  wait_role 2  490
+    649.5     0.0 (    0.0)  returns 1  490
+    688.3     3.9 (   23.6)  poll_completed_bg 3  483
+0 to read, 2 under way: 84 layers, period 2713.9, mean 2773.3, of the middle 80% 2753.7, n 84
+      1.7   258.2 (  263.9)  poll_completed_bg 1  84
+    265.1     5.5 (    5.9)  _record_step_heat_snapshot 1  84
+    277.2     0.9 (    1.1)  decode_split_routes 1  84
+    282.1    10.9 (   11.4)  update_pair_gain 1  84
+    344.4     0.8 (    0.9)  submit_pool_reads 1  84
+    346.2     0.3 (    0.4)  cancel_stale_bg_for_view 1  84
+    349.5    84.3 (   84.8)  run_routed 1  84
+    561.4     7.2 (    7.5)  record_la_outcomes 1  84
+    572.9   219.3 (  224.4)  _submit_pre_synced_lookahead 1  84
+    605.4   142.1 (  129.8)  poll_completed_bg 2  84
+    716.8    90.1 (   89.6)  allocate_slots 1  48
+    731.3    62.2 (   61.2)  pool_select_victims 1  48
+    805.8   511.5 (  535.7)  wait_role 1  84
+   1322.2   442.7 (  439.4)  run_routed 2  84
+   1398.3   356.9 (  351.6)  wait_role 2  84
+   1790.8     5.4 (   23.3)  poll_completed_bg 3  84
+   1815.4     0.0 (    0.0)  returns 1  84
+1 to read, 0 under way: 1179 layers, period 2450.9, mean 2804.6, of the middle 80% 2530.5, n 1179
+      1.5     3.1 (   25.7)  poll_completed_bg 1  1179
+      7.6     4.7 (    4.8)  _record_step_heat_snapshot 1  1179
+     17.9     0.8 (    0.9)  decode_split_routes 1  1179
+     21.1    38.5 (   39.1)  start_expert_read 1  1179
+     61.5     8.7 (    9.1)  update_pair_gain 1  1179
+    105.5    71.1 (   69.3)  allocate_slots 1  1179
+    116.3    53.8 (   51.6)  pool_select_victims 1  1179
+    181.6   160.2 (  151.3)  submit_pool_reads 1  1179
+    343.5     0.3 (    0.6)  cancel_stale_bg_for_view 1  1179
+    346.4    85.9 (   86.6)  run_routed 1  1179
+    547.8     6.0 (    6.5)  record_la_outcomes 1  1136
+    558.7   187.3 (  226.1)  _submit_pre_synced_lookahead 1  1153
+    588.8   138.7 (  145.2)  poll_completed_bg 2  1179
+    783.1   337.5 (  382.5)  wait_role 1  1179
+   1089.3   449.2 (  452.6)  run_routed 2  1179
+   1164.9   363.8 (  367.0)  wait_role 2  1179
+   1562.9     3.8 (   10.5)  poll_completed_bg 3  1153
+   1578.0     0.0 (    0.0)  returns 1  1179
+1 to read, 1 under way: 287 layers, period 2806.9, mean 3292.3, of the middle 80% 2946.2, n 287
+      1.7    59.8 (  105.6)  poll_completed_bg 1  287
+     66.0     5.6 (    6.0)  _record_step_heat_snapshot 1  287
+     79.0     0.9 (    1.0)  decode_split_routes 1  287
+     82.9    35.4 (   35.0)  start_expert_read 1  287
+    118.9    11.0 (   11.3)  update_pair_gain 1  287
+    175.0    68.3 (   66.9)  allocate_slots 1  287
+    186.6    51.3 (   50.0)  pool_select_victims 1  287
+    246.7   152.7 (   97.8)  submit_pool_reads 1  287
+    402.0     0.3 (    0.9)  cancel_stale_bg_for_view 1  287
+    405.4    86.0 (   86.1)  run_routed 1  287
+    607.0     7.2 (    7.3)  record_la_outcomes 1  287
+    617.8   290.5 (  307.9)  _submit_pre_synced_lookahead 1  278
+    653.5   153.0 (  210.3)  poll_completed_bg 2  287
+    819.1    89.5 (   88.5)  allocate_slots 2  147
+    831.9    60.2 (   59.7)  pool_select_victims 2  147
+    890.5   508.4 (  626.8)  wait_role 1  287
+   1375.2   450.3 (  475.3)  run_routed 2  287
+   1448.0   367.2 (  390.1)  wait_role 2  287
+   1856.3     5.2 (    6.7)  poll_completed_bg 3  278
+   1865.0     0.0 (    0.0)  returns 1  287
+1 to read, 2 under way: 73 layers, period 4153.5, mean 4999.1, of the middle 80% 4200.1, n 73
+      1.7   253.6 (  260.0)  poll_completed_bg 1  73
+    260.2     5.7 (    6.1)  _record_step_heat_snapshot 1  73
+    272.2     1.0 (    1.1)  decode_split_routes 1  73
+    275.5    34.9 (   34.7)  start_expert_read 1  73
+    312.5    11.6 (   12.1)  update_pair_gain 1  73
+    372.1    69.8 (   69.1)  allocate_slots 1  73
+    382.4    54.0 (   52.1)  pool_select_victims 1  73
+    446.0     0.8 (    0.8)  submit_pool_reads 1  73
+    447.6     0.3 (    0.4)  cancel_stale_bg_for_view 1  73
+    451.1    85.1 (   84.9)  run_routed 1  73
+    660.2     7.4 (    8.3)  record_la_outcomes 1  73
+    670.5   501.2 (  490.6)  _submit_pre_synced_lookahead 1  67
+    713.9   391.9 (  348.7)  poll_completed_bg 2  73
+   1111.0    88.6 (   88.7)  allocate_slots 2  47
+   1129.0    60.5 (   58.8)  pool_select_victims 2  47
+   1193.8  1199.0 ( 1249.2)  wait_role 1  73
+   2344.2   953.6 (  901.1)  run_routed 2  73
+   2409.6   873.4 (  820.9)  wait_role 2  73
+   3295.7    39.4 (   34.0)  poll_completed_bg 3  67
+   3344.7     0.0 (    0.0)  returns 1  73
+2 to read, 0 under way: 319 layers, period 3897.2, mean 4272.3, of the middle 80% 4000.6, n 319
+      1.6     3.6 (   41.4)  poll_completed_bg 1  319
+      7.9     4.9 (    5.0)  _record_step_heat_snapshot 1  319
+     18.5     0.9 (    0.9)  decode_split_routes 1  319
+     21.8    37.8 (   37.9)  start_expert_read 1  319
+     62.4     9.7 (   10.1)  update_pair_gain 1  319
+    107.8    75.4 (   74.0)  allocate_slots 1  319
+    118.6    55.2 (   53.8)  pool_select_victims 1  319
+    187.0   159.3 (  141.0)  submit_pool_reads 1  319
+    349.7     0.3 (    0.9)  cancel_stale_bg_for_view 1  319
+    352.4    85.5 (   86.4)  run_routed 1  319
+    564.5     6.9 (    7.3)  record_la_outcomes 1  306
+    576.6   558.2 (  552.8)  _submit_pre_synced_lookahead 1  313
+    605.6   453.1 (  437.7)  poll_completed_bg 2  319
+   1136.0   946.1 ( 1065.4)  wait_role 1  319
+   2055.4   984.3 (  981.9)  run_routed 2  319
+   2125.4   904.9 (  901.4)  wait_role 2  319
+   3056.8    49.1 (   50.5)  poll_completed_bg 3  313
+   3112.9     0.0 (    0.0)  returns 1  319
+2 to read, 1 under way: 137 layers, period 4218.5, mean 4648.7, of the middle 80% 4549.6, n 137
+      1.7    63.8 (  152.2)  poll_completed_bg 1  137
+     69.3     5.7 (    6.0)  _record_step_heat_snapshot 1  137
+     82.3     1.0 (    1.1)  decode_split_routes 1  137
+     85.9    35.3 (   35.2)  start_expert_read 1  137
+    123.6    12.1 (   12.2)  update_pair_gain 1  137
+    182.1    72.1 (   71.8)  allocate_slots 1  137
+    193.2    52.6 (   52.4)  pool_select_victims 1  137
+    259.0   146.5 (   80.1)  submit_pool_reads 1  137
+    416.9     0.3 (    1.2)  cancel_stale_bg_for_view 1  137
+    421.2    85.3 (   85.8)  run_routed 1  137
+    630.1     8.3 (    8.5)  record_la_outcomes 1  137
+    642.5   561.4 (  536.9)  _submit_pre_synced_lookahead 1  136
+    681.5   438.5 (  430.7)  poll_completed_bg 2  137
+   1139.8    88.1 (   87.2)  allocate_slots 2  85
+   1155.0    59.6 (   57.9)  pool_select_victims 2  85
+   1206.7  1459.2 ( 1476.9)  wait_role 1  137
+   2389.8   992.9 ( 1019.4)  run_routed 2  137
+   2452.2   913.2 (  939.1)  wait_role 2  137
+   3400.0    55.8 (   44.6)  poll_completed_bg 3  136
+   3427.0     0.0 (    0.0)  returns 1  137
+3 to read, 0 under way: 100 layers, period 5488.9, mean 6167.6, of the middle 80% 5666.5, n 100
+      1.7     4.0 (   57.4)  poll_completed_bg 1  100
+     36.3     5.0 (    5.1)  _record_step_heat_snapshot 1  100
+     47.5     0.9 (    1.0)  decode_split_routes 1  100
+     50.9    37.3 (   37.3)  start_expert_read 1  100
+     87.2    11.2 (   11.7)  update_pair_gain 1  100
+    133.7    77.8 (   76.2)  allocate_slots 1  100
+    146.4    55.3 (   53.8)  pool_select_victims 1  100
+    214.0   159.3 (  134.9)  submit_pool_reads 1  100
+    373.3     0.4 (    1.2)  cancel_stale_bg_for_view 1  100
+    376.3    85.5 (   85.8)  run_routed 1  100
+    596.5     8.4 (    8.5)  record_la_outcomes 1  92
+    610.1   587.4 (  600.1)  _submit_pre_synced_lookahead 1  95
+    633.2   455.6 (  431.2)  poll_completed_bg 2  100
+   1130.3    85.0 (   84.9)  allocate_slots 2  65
+   1152.0    56.6 (   55.2)  pool_select_victims 2  65
+   1170.0  1860.3 ( 1996.1)  wait_role 1  100
+   3011.6  1469.5 ( 1470.4)  run_routed 2  100
+   3079.9  1388.7 ( 1388.1)  wait_role 2  100
+   4492.2   162.4 (  140.1)  poll_completed_bg 3  95
+   4653.4     0.0 (    0.0)  returns 1  100
+4 to read, 0 under way: 71 layers, period 7092.1, mean 7622.2, of the middle 80% 7331.0, n 71
+      1.7     4.1 (   80.3)  poll_completed_bg 1  71
+     60.4     5.2 (    5.3)  _record_step_heat_snapshot 1  71
+     72.9     1.0 (    1.1)  decode_split_routes 1  71
+     77.5    37.0 (   36.2)  start_expert_read 1  71
+    109.9    12.9 (   13.1)  update_pair_gain 1  71
+    163.2    81.6 (   80.8)  allocate_slots 1  71
+    175.4    57.5 (   56.3)  pool_select_victims 1  71
+    243.9   157.3 (  113.4)  submit_pool_reads 1  71
+    393.7     0.4 (    1.4)  cancel_stale_bg_for_view 1  71
+    397.2    84.5 (   85.9)  run_routed 1  71
+    594.9     9.2 (    9.3)  record_la_outcomes 1  62
+    621.9   822.8 (  859.1)  _submit_pre_synced_lookahead 1  69
+    635.6   657.6 (  628.6)  poll_completed_bg 2  71
+   1384.6    92.2 (   91.5)  allocate_slots 2  50
+   1404.4    61.5 (   60.8)  pool_select_victims 2  50
+   1437.8  2616.4 ( 2792.5)  wait_role 1  71
+   4016.9  1967.4 ( 1960.6)  run_routed 2  71
+   4098.4  1881.6 ( 1875.7)  wait_role 2  71
+   5926.7   251.0 (  247.3)  poll_completed_bg 3  69
+   6255.2     0.0 (    0.0)  returns 1  71
+5 to read, 0 under way: 45 layers, period 9234.6, mean 9238.9, of the middle 80% 9011.0, n 44
+      1.9    51.5 (  100.4)  poll_completed_bg 1  45
+     69.7     5.3 (    5.2)  _record_step_heat_snapshot 1  45
+     81.3     1.0 (    1.2)  decode_split_routes 1  45
+     85.0    36.1 (   37.3)  start_expert_read 1  45
+    127.2    13.7 (   14.1)  update_pair_gain 1  45
+    178.0    81.8 (   81.4)  allocate_slots 1  45
+    190.5    55.6 (   54.7)  pool_select_victims 1  45
+    267.8   159.7 (  109.7)  submit_pool_reads 1  45
+    425.9     1.2 (    2.0)  cancel_stale_bg_for_view 1  45
+    429.7    86.5 (   88.1)  run_routed 1  45
+    622.5    10.9 (   11.4)  record_la_outcomes 1  33
+    641.6  1043.9 ( 1089.1)  _submit_pre_synced_lookahead 1  43
+    665.1   871.7 (  662.3)  poll_completed_bg 2  45
+   1580.6    91.9 (   92.0)  allocate_slots 2  41
+   1596.5    60.2 (   59.2)  pool_select_victims 2  41
+   1684.4  3360.1 ( 3609.0)  wait_role 1  45
+   5077.0  2431.2 ( 2430.5)  run_routed 2  45
+   5152.7  2346.4 ( 2344.1)  wait_role 2  45
+   7376.0   270.8 (  432.5)  poll_completed_bg 3  43
+   7860.7     0.0 (    0.0)  returns 1  45
+6 to read, 0 under way: 94 layers, period 12363.5, mean 12989.2, of the middle 80% 12791.4, n 45
+      1.9     3.8 (   85.0)  poll_completed_bg 1  94
+     66.2     6.3 (    6.4)  _record_step_heat_snapshot 1  94
+     77.1     1.4 (    1.5)  decode_split_routes 1  94
+     80.8    39.4 (   40.8)  start_expert_read 1  94
+    125.4    19.4 (   20.1)  update_pair_gain 1  94
+    177.6    98.0 (  108.3)  allocate_slots 1  94
+    191.9    59.1 (   60.5)  pool_select_victims 1  94
+    281.7   160.4 (  119.6)  submit_pool_reads 1  94
+    445.1     0.4 (    1.6)  cancel_stale_bg_for_view 1  94
+    448.6    85.5 (   87.6)  run_routed 1  94
+    732.6    23.5 (   20.6)  record_la_outcomes 1  70
+    736.1  1223.5 (  957.2)  _submit_pre_synced_lookahead 1  90
+   1009.9     5.5 (  402.2)  poll_completed_bg 2  94
+   1454.6  8044.5 (13381.1)  wait_role 1  94
+   9781.8   337.2 (  905.6)  poll_completed_bg 3  48
+  11029.0  5420.3 ( 7227.3)  run_routed 2  94
+  11112.4  5322.5 ( 7130.4)  wait_role 2  94
+  16798.6     0.0 (    0.0)  returns 1  94
+2 to read, 2 under way: 47 layers, period 5676.7, mean 6302.1, of the middle 80% 5681.2, n 47
+      1.8   260.8 (  264.6)  poll_completed_bg 1  47
+    269.8     5.9 (    6.2)  _record_step_heat_snapshot 1  47
+    284.3     1.0 (    1.1)  decode_split_routes 1  47
+    288.6    34.3 (   34.5)  start_expert_read 1  47
+    325.5    13.4 (   13.3)  update_pair_gain 1  47
+    385.3    73.5 (   73.2)  allocate_slots 1  47
+    395.6    54.1 (   53.8)  pool_select_victims 1  47
+    461.1     0.9 (    1.0)  submit_pool_reads 1  47
+    462.7     0.3 (    0.4)  cancel_stale_bg_for_view 1  47
+    465.0    85.7 (   86.0)  run_routed 1  47
+    676.9     9.4 (    9.6)  record_la_outcomes 1  47
+    693.4   577.2 (  573.4)  _submit_pre_synced_lookahead 1  44
+    735.4   435.9 (  421.2)  poll_completed_bg 2  47
+   1195.7    91.0 (   90.0)  allocate_slots 2  33
+   1211.9    61.0 (   60.0)  pool_select_victims 2  33
+   1251.3  2030.6 ( 2061.7)  wait_role 1  47
+   3249.8  1429.0 ( 1395.7)  run_routed 2  47
+   3316.9  1354.7 ( 1312.9)  wait_role 2  47
+   4701.3   156.0 (  117.9)  poll_completed_bg 3  44
+   4829.4     0.0 (    0.0)  returns 1  47
+3 to read, 1 under way: 61 layers, period 6414.0, mean 6205.6, of the middle 80% 6183.1, n 61
+      1.8   206.9 (  175.4)  poll_completed_bg 1  61
+    214.8     6.0 (    6.2)  _record_step_heat_snapshot 1  61
+    229.7     1.0 (    1.3)  decode_split_routes 1  61
+    236.0    35.0 (   34.8)  start_expert_read 1  61
+    261.1    13.6 (   14.6)  update_pair_gain 1  61
+    322.1    76.9 (   76.8)  allocate_slots 1  61
+    332.7    55.4 (   54.9)  pool_select_victims 1  61
+    406.1     0.9 (   61.1)  submit_pool_reads 1  61
+    430.4     0.4 (    1.9)  cancel_stale_bg_for_view 1  61
+    433.0    84.8 (   87.4)  run_routed 1  61
+    647.1     9.4 (    9.5)  record_la_outcomes 1  61
+    664.6   745.4 (  706.6)  _submit_pre_synced_lookahead 1  61
+    711.4   620.9 (  576.5)  poll_completed_bg 2  61
+   1302.3    88.6 (   89.7)  allocate_slots 2  50
+   1321.0    58.4 (   59.2)  pool_select_victims 2  50
+   1387.1  2537.5 ( 2318.3)  wait_role 1  61
+   4013.6  1500.0 ( 1526.2)  run_routed 2  61
+   4087.0  1415.4 ( 1441.7)  wait_role 2  61
+   5523.3   167.7 (  146.3)  poll_completed_bg 3  61
+   5649.5     0.0 (    0.0)  returns 1  61
+3 to read, 2 under way: 72 layers, period 7193.7, mean 7753.2, of the middle 80% 7205.1, n 72
+      1.8   253.9 (  258.8)  poll_completed_bg 1  72
+    261.7     5.9 (    6.1)  _record_step_heat_snapshot 1  72
+    275.0     1.0 (    1.4)  decode_split_routes 1  72
+    279.6    35.0 (   34.7)  start_expert_read 1  72
+    316.2    13.4 (   13.5)  update_pair_gain 1  72
+    379.7    76.6 (   77.1)  allocate_slots 1  72
+    390.2    55.5 (   55.6)  pool_select_victims 1  72
+    455.2     0.9 (    1.0)  submit_pool_reads 1  72
+    456.8     0.3 (    0.4)  cancel_stale_bg_for_view 1  72
+    459.1    85.2 (   85.9)  run_routed 1  72
+    673.3     9.1 (    9.0)  record_la_outcomes 1  72
+    685.0   781.5 (  786.3)  _submit_pre_synced_lookahead 1  68
+    731.3   642.9 (  618.8)  poll_completed_bg 2  72
+   1366.8    86.9 (   87.1)  allocate_slots 2  60
+   1382.7    58.3 (   58.6)  pool_select_victims 2  60
+   1458.7  2746.6 ( 2772.0)  wait_role 1  72
+   4200.2  1906.1 ( 1876.8)  run_routed 2  72
+   4276.5  1823.5 ( 1791.8)  wait_role 2  72
+   6102.1   245.6 (  213.7)  poll_completed_bg 3  68
+   6333.5     0.0 (    0.0)  returns 1  72
+4 to read, 1 under way: 54 layers, period 8099.8, mean 8162.0, of the middle 80% 7997.4, n 54
+      1.9   252.4 (  210.6)  poll_completed_bg 1  54
+    258.8     6.4 (    6.4)  _record_step_heat_snapshot 1  54
+    275.3     1.1 (    1.2)  decode_split_routes 1  54
+    279.1    35.3 (   34.8)  start_expert_read 1  54
+    314.5    14.8 (   15.3)  update_pair_gain 1  54
+    375.4    78.9 (   79.6)  allocate_slots 1  54
+    387.9    55.5 (   55.8)  pool_select_victims 1  54
+    459.7     0.9 (   37.1)  submit_pool_reads 1  54
+    462.3     2.1 (    2.4)  cancel_stale_bg_for_view 1  54
+    467.5    86.5 (   88.1)  run_routed 1  54
+    682.5    10.6 (   11.0)  record_la_outcomes 1  54
+    693.1   974.5 (  965.9)  _submit_pre_synced_lookahead 1  53
+    744.5   828.6 (  807.8)  poll_completed_bg 2  54
+   1581.0    93.9 (   94.7)  allocate_slots 2  43
+   1598.4    63.1 (   61.9)  pool_select_victims 2  43
+   1658.1  3299.3 ( 3181.4)  wait_role 1  54
+   5045.9  1967.0 ( 2035.8)  run_routed 2  54
+   5110.0  1880.6 ( 1948.5)  wait_role 2  54
+   7058.5   258.0 (  213.8)  poll_completed_bg 3  53
+   7299.9     0.0 (    0.0)  returns 1  54
+4 to read, 2 under way: 46 layers, period 8593.3, mean 8794.6, of the middle 80% 8593.2, n 46
+      1.8   250.7 (  257.1)  poll_completed_bg 1  46
+    256.7     5.9 (    6.3)  _record_step_heat_snapshot 1  46
+    270.4     1.1 (    1.3)  decode_split_routes 1  46
+    275.0    34.8 (   35.0)  start_expert_read 1  46
+    312.7    13.8 (   14.0)  update_pair_gain 1  46
+    376.9    77.6 (   78.1)  allocate_slots 1  46
+    388.3    55.4 (   55.5)  pool_select_victims 1  46
+    458.1     0.9 (    1.1)  submit_pool_reads 1  46
+    460.4     0.3 (    0.3)  cancel_stale_bg_for_view 1  46
+    463.4    82.9 (   83.9)  run_routed 1  46
+    662.7     9.8 (    9.8)  record_la_outcomes 1  46
+    673.5   989.8 (  990.8)  _submit_pre_synced_lookahead 1  45
+    719.7   837.7 (  828.1)  poll_completed_bg 2  46
+   1564.9    89.4 (   89.7)  allocate_slots 2  43
+   1579.8    59.1 (   58.5)  pool_select_victims 2  43
+   1657.5  3417.8 ( 3447.4)  wait_role 1  46
+   5115.9  2406.2 ( 2346.2)  run_routed 2  46
+   5188.8  2322.0 ( 2261.1)  wait_role 2  46
+   7508.0   268.4 (  259.9)  poll_completed_bg 3  45
+   7731.2     0.0 (    0.0)  returns 1  46
+6 to read, 2 under way: 44 layers, period 12801.0, mean 12573.9, of the middle 80% 12573.9, n 8
+      1.6   299.1 (  287.6)  poll_completed_bg 1  44
+    305.3     8.8 (    8.9)  _record_step_heat_snapshot 1  44
+    321.9     2.1 (    2.1)  decode_split_routes 1  44
+    327.5    35.3 (   34.8)  start_expert_read 1  44
+    364.9    29.0 (   27.6)  update_pair_gain 1  44
+    451.0   120.8 (  116.6)  allocate_slots 1  44
+    466.1    63.6 (   62.9)  pool_select_victims 1  44
+    578.8     1.3 (    1.4)  submit_pool_reads 1  44
+    581.1     0.3 (    0.5)  cancel_stale_bg_for_view 1  44
+    586.8    81.5 (   81.9)  run_routed 1  44
+    842.4    15.4 (   17.0)  count_prompt_experts 1  35
+    860.2    35.6 (   31.3)  record_la_outcomes 1  44
+    904.2  1954.8 ( 1974.2)  _submit_pre_synced_lookahead 1  42
+   1031.7  1685.1 ( 1651.0)  poll_completed_bg 2  44
+   2708.9    98.7 (  105.0)  allocate_slots 2  42
+   2727.5    61.4 (   65.3)  pool_select_victims 2  42
+   2822.3 19029.4 (17500.3)  wait_role 1  44
+  21905.9 10028.7 ( 9453.8)  run_routed 2  44
+  21981.2  9934.3 ( 9352.6)  wait_role 2  44
+  32362.8     0.0 (    0.0)  returns 1  44
+  32738.5   287.7 (  296.4)  poll_completed_bg 3  42
+
+Requests, one at a time:
+warm {'ttft': 1.082, 'tps': 15.53, 'gb_idle': 0.0, 'gb_first': 11.78, 'gb_decode': 125.44}
+warm {'ttft': 1.637, 'tps': 20.3, 'gb_idle': 0.15, 'gb_first': 19.2, 'gb_decode': 124.94}
+warm {'ttft': 1.323, 'tps': 16.63, 'gb_idle': 0.49, 'gb_first': 15.36, 'gb_decode': 130.35}
+warm {'ttft': 1.432, 'tps': 23.82, 'gb_idle': 0.14, 'gb_first': 16.52, 'gb_decode': 107.82}
+straight-prose {'ttft': 2.205, 'tps': 18.38, 'gb_idle': 0.16, 'gb_first': 26.49, 'gb_decode': 104.04}
+straight-code {'ttft': 1.728, 'tps': 20.72, 'gb_idle': 0.14, 'gb_first': 20.79, 'gb_decode': 122.65}
+straight-prose {'ttft': 1.949, 'tps': 16.69, 'gb_idle': 0.31, 'gb_first': 23.49, 'gb_decode': 118.28}
+straight-code {'ttft': 1.686, 'tps': 21.01, 'gb_idle': 0.14, 'gb_first': 20.24, 'gb_decode': 109.3}
+straight-prose {'ttft': 1.433, 'tps': 19.49, 'gb_idle': 0.04, 'gb_first': 17.27, 'gb_decode': 102.18}
+straight-code {'ttft': 1.567, 'tps': 22.93, 'gb_idle': 0.06, 'gb_first': 18.58, 'gb_decode': 106.53}
+straight-prose {'ttft': 1.717, 'tps': 15.95, 'gb_idle': 0.09, 'gb_first': 20.6, 'gb_decode': 114.53}
+straight-code {'ttft': 1.539, 'tps': 21.7, 'gb_idle': 0.23, 'gb_first': 18.52, 'gb_decode': 106.58}
+straight-prose {'ttft': 1.942, 'tps': 18.34, 'gb_idle': 0.13, 'gb_first': 23.16, 'gb_decode': 108.97}
+straight-code {'ttft': 1.464, 'tps': 19.59, 'gb_idle': 0.07, 'gb_first': 17.38, 'gb_decode': 121.76}
+straight-prose {'ttft': 1.781, 'tps': 17.16, 'gb_idle': 0.41, 'gb_first': 21.71, 'gb_decode': 97.1}
+straight-code {'ttft': 1.302, 'tps': 21.35, 'gb_idle': 0.05, 'gb_first': 15.35, 'gb_decode': 118.72}
+straight-prose {'ttft': 1.916, 'tps': 17.96, 'gb_idle': 0.0, 'gb_first': 22.9, 'gb_decode': 97.37}
+straight-code {'ttft': 1.52, 'tps': 21.45, 'gb_idle': 0.04, 'gb_first': 18.04, 'gb_decode': 110.42}
+straight-prose {'ttft': 1.713, 'tps': 17.38, 'gb_idle': 0.02, 'gb_first': 20.65, 'gb_decode': 88.67}
+straight-code {'ttft': 1.546, 'tps': 20.72, 'gb_idle': 0.19, 'gb_first': 18.42, 'gb_decode': 115.1}
+ok
