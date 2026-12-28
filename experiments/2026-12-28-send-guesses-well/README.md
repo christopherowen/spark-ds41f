@@ -2,8 +2,8 @@
 
 - **Date:** 2026-12-28
 - **Status:** open
-- **Base commit:** `3110838d417` (candidate-91 r10)
-- **Variable:** `spark_ds41`, in three steps that build on each other (below). Profile, image, model and requests stay the same.
+- **Base commit:** `36ea7f81485` (`exp/2026-12-28-start-kernels-before-reads`, one code commit on candidate-91 r10 `3110838d417`)
+- **Variable:** `spark_ds41`, in three steps that build on each other (below: 2, 3 and 4). Profile, image, model and requests stay the same.
 
 ## Question
 
@@ -20,12 +20,12 @@ While a layer runs, the engine guesses experts of the next layer and reads them 
 
 ## Rule, written before any run
 
-On one node, in this order: base, 1+2, 1+2+3, all four, all four, base. So two boots of the base and of the final state,
-one of each step between. Keep it if
+On one node, in this order: r10, step 1, steps 1+2, 1+2+3, all four, all four, step 1, r10. Step 1 is an experiment of its
+own, so it is the base here, and the two boots of r10 are a reference only. Keep steps 2 to 4 if
 
 - both boots of the final state beat both boots of the base in decode with one request, prose and code together, by at least 3%,
 - decode with four requests and the first token of long prompts are not slower by more than the spread of the two base boots,
-- every answer at temperature 0 is the same in all six boots.
+- every answer at temperature 0 is the same in all eight boots.
 
 The boots between only show where a loss comes from. If the final state fails, a step that passes by itself needs its own
 two boots before it is kept.
@@ -39,11 +39,11 @@ experiments/2026-12-28-send-guesses-well/unit.sh /tmp/unit.txt
 ```
 
 ```bash
-R=experiments/2026-12-28-send-guesses-well; for a in "base-1 base" "12-1 12" "123-1 123" "all-1 all" "all-2 all" "base-2 base"; do $R/arm.sh $a straight,four,mid,long $R/runs; done
+R=experiments/2026-12-28-send-guesses-well; for a in "r10-1 r10" "1-1 1" "12-1 12" "123-1 123" "all-1 all" "all-2 all" "1-2 1" "r10-2 r10"; do $R/arm.sh $a straight,four,mid,long $R/runs; done
 ```
 
 ```bash
-R=experiments/2026-12-28-send-guesses-well; python3 $R/compare.py $R/runs base-1 base-2 12-1 123-1 all-1 all-2
+R=experiments/2026-12-28-send-guesses-well; python3 $R/compare.py $R/runs 1-1 1-2 12-1 123-1 all-1 all-2 r10-1 r10-2
 ```
 
 `steps.txt` names the commit whose `spark_ds41` each step runs. The client is that of `2026-12-28-start-kernels-before-reads`:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One boot on this node: arm.sh NAME base|12|123|all GROUPS OUTDIR
+# One boot on this node: arm.sh NAME r10|1|12|123|all GROUPS OUTDIR
 # Unpacks the step's spark_ds41, starts the engine, runs the client, keeps the log and stops the engine.
 set -uo pipefail
 name=$1 step=$2 groups=$3 out=$4/$1
