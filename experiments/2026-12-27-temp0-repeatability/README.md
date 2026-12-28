@@ -69,6 +69,24 @@ capture, and `26497c19f0a` makes the mask embedding again in `capture()` and add
 Only shapes with expert slots and more than one rank leave the sum half done: `tp2-direct` and `tp2-switched`. `tp3`
 splits the same table but has no expert slots. `tp4` and larger hold the whole table on each node.
 
+## `exp/2026-12-27-stop-drafts-at-end` meets the same fault
+
+That record (`0eddb5d2a14`) reports `check.py` failing on `tp2-switched`: 2 and 9 wrong answers on its base, 10, 10 and 6
+with its change. The base and the changed engine give two answers to the 67-token prompt after serving. They are, token for
+token, the two answers of `tp2-trace-2` here, parting at token 43. So it is this fault.
+
+Its change has no path to make the fault more frequent in those runs, read from the code:
+
+- The nodes part when `copy_apply_kernel` chooses the draft tokens. The change acts later, in
+  `combine_sampled_and_draft_tokens_kernel`, and only on which rows are live.
+- All requests of `check.py` and `near.py` have `ignore_eos` and no stop ids, so their stop columns are all -1 and cut
+  nothing. Steps without a cutoff now take the kernel's dead-row form with a cutoff of minus infinity, which keeps every row.
+- With stop ids, nodes that already hold different draft tokens can also cut at different places. That follows from the
+  fault and does not start it.
+
+The counts agree with that. Only the first base run was on a fresh engine, which rarely fails. After serving, the base
+gave 9 and the change 10, 10 and 6.
+
 ## The cure
 
 `capture_sum.patch`, applied to the package on this branch: `DFlashSpeculator.capture()` first runs one small sum whose
