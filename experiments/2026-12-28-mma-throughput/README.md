@@ -68,13 +68,18 @@ It runs in two places:
 - **The one-Spark engine** (`tools/eager.sh`, `eager.json`), on real prompts, weights and row counts. CUDA graphs are off there, so that single
   launches can be seen, and 4,300 expert slots leave room for the copies.
 
-### The prompt's expert kernels on one and two Sparks
+### What was not timed at first
 
-At the base commit a plan with a slot table never builds the 96-row expert kernels. Its 32-row tiles start at 1,024 rows, and the 96-row ones are only
-built if they would start later than that, but their start is 512 rows. Long prompts therefore run with 64-row tiles there. This is being fixed on
-another branch; from about 2,048 rows up the 96-row kernels will then be served. So the first runs' 64-row prompt kernels of one Spark (level, 0.0 to
--0.8%) say nothing about what will be served, and `tools/test_tall_experts.py` times the 96-row ones with a slot table, at the sizes of one and of two
-Sparks. No expert kernel has the directive so far. Three and four Sparks already use 96 rows.
+`tools/coverage.py` lists the served kernels whose machine code the directive changes and that no run has timed: 213 of 404 after the second runs.
+The first runs took the kernel tests, one-Spark prompts and the projections. The tests use smaller expert sizes than we serve, which are other
+kernels. So none of four Sparks' expert kernels at 32 and 96 rows and none of its 16-head attention kernels had been timed, although they
+take much of a prompt. `tools/test_expert_shapes.py` and `tools/test_attention_widths.py` now build the plans of the served shapes and launch their
+kernels at the row counts they serve. Until that is measured, the lists of winners below cover only the kernels that were timed.
+
+On one and two Sparks the 96-row expert kernels are not built at the base commit. A plan with a slot table starts its 32-row tiles at 1,024 rows, and
+builds the 96-row ones only if they would start later than that, but their start is 512 rows. Long prompts therefore run with 64-row tiles. That
+is being fixed on another branch; from about 2,048 rows up the 96-row kernels will then be served, so the test times those. The 64-row ones
+of the first runs were level: gate and up +0.3 to -0.9% cold, down -0.1 to 0.0%. No expert kernel has the directive so far.
 
 Skipped: kernels that wait for the host or the network (`engram_rows_*`, `*roce*`, `oneshot*`), because a second launch would wait for something that comes once.
 
