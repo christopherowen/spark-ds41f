@@ -5,7 +5,7 @@
 
 RUNS holds, for each of `natural` and `all`, the client.json and the recording MODE.pkl of arm.sh.
 """
-import json, pickle, sys
+import ast, json, pickle, sys
 from multiprocessing import Pool
 from pathlib import Path
 
@@ -14,7 +14,12 @@ import torch
 
 from spark_ds41.expert_slots import cache
 from spark_ds41.expert_slots.hotlist import load_expert_hotlist
-from spark_ds41.spec_decode.adaptive_verification import ONE_STREAM_RATE_ALPHA, OnlineStepCostModel
+
+# The price fit, out of its module: importing that needs a GPU.
+_source = ast.parse(Path(cache.__file__).parents[1].joinpath("spec_decode/adaptive_verification.py").read_text())
+_wanted = [n for n in _source.body if getattr(n, "name", "") == "OnlineStepCostModel" or (
+    isinstance(n, ast.Assign) and n.targets[0].id.startswith(("_ONLINE_COST", "ONE_STREAM_RATE")))]
+exec(compile(ast.Module(_wanted, []), "adaptive_verification.py", "exec"))
 
 E, LAYERS, FIT = 384, 40, 6  # FIT: the first prompts of each kind fit, the others test
 RUNS, OUT = Path(sys.argv[1]), sys.argv[2]
