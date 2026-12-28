@@ -47,6 +47,25 @@ part with "4 kernels" says nothing: those kernels were as short as the others.
 Copies get only what the kernels leave of the memory. `copy_rate.cu` measures how much that is beside different kernels, short and long, for the
 copy engine and for a kernel, and what the copies cost the kernels.
 
+The first run of `copy_rate.cu` did not compile (`copy-queue-3.txt`: its kernel asked for 64 KiB of shared memory, 48 is the limit). The rest of
+that run, with long kernels that are long and with copies of a third stream that wait for the compute stream, shows no late copy either.
+
+## Third idea: no copy
+
+Sized with the marks of steady 32K chunks (`gpu-marks-2`, the two of the 110K prompt): the GPU waits 1.47 and 1.77 s a chunk, all of it in the
+13 layers that miss experts. Those layers read 4.4 GB each and take 0.35 s for it, 12.5 GB/s, the drive's limit. So a missing expert that is usable the moment its
+read ends does not help by itself: while a layer's experts run, the GPU waits for the drive and not for copies. The time is in attention, 0.18 s a layer,
+where the drive could read 100 experts and reads 14. Reads that need no staging do not depend on copies that finish late, whatever their cause:
+
+- 100 experts read during attention instead of 14 are 1.6 GB, 130 ms less waiting a layer, and the wait is 113 to 136 ms. So nearly all of it can go: 1.3 to
+  1.5 s of 9.7 to 9.9 s.
+- The slots for them are free: experts of the layer just computed are the ones needed last, so its slots serve the next layer. About 250 slots that the drive can write, reused layer
+  after layer, hold what a chunk reads, and the experts that stay are in the other slots.
+- The first chunk of a prompt (13.8 s, 107 GB) and the last read more and read almost nothing ahead, so they have more to gain.
+- The cost: the L2 does not keep pinned memory, and a tile of 96 rows reads an expert's weights once, so an expert with 500 rows is read six times. `prompt_weights.py`
+  measures the kernels with each kind of memory, for much used and little used experts.
+- One range of addresses has to hold both kinds of slots, since kernels find an expert by its slot's number. `slot_memory.cu` tries two ways.
+
 ## Steps
 
 1. `run.sh OUTFILE`: `copy_queue.cu` queues 200 ms of kernels with one other operation in the middle, then issues expert copies on a second
@@ -60,7 +79,7 @@ On one Spark, at one pushed commit, with Sonar's checkout (`config/sonar.json`'s
 
 ```bash
 D=experiments/2026-12-28-copies-during-prompts
-$D/run.sh ~/copies-runs/probes.txt                                       # step 1 and the second idea
+$D/run.sh ~/copies-runs/probes.txt                                       # the probes
 SONAR=... $D/trace.sh base 3110838d417 ~/copies-runs                      # step 2
 $D/unit.sh ~/copies-runs/unit.txt                                         # unit tests of the checkout
 SONAR=... $D/arm.sh base-1 3110838d417 prompts,small,c1,c4 ~/copies-runs  # one boot of that commit's spark_ds41

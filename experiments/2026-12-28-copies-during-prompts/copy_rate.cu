@@ -32,17 +32,17 @@ __global__ void read_registers(const uint4* p, size_t bytes, int turns, uint32_t
   if (a == 0x12345678u) *sink = a;
 }
 
-// Reads in bulk into shared memory, eight copies on their way in each block, as the matrix kernels do.
+// Reads in bulk into shared memory, four copies on their way in each block, as the matrix kernels do.
 __global__ void read_bulk(const uint4* p, size_t bytes, int turns, uint32_t* sink) {
-  __shared__ alignas(128) uint8_t buffer[8][STEP];
-  __shared__ uint64_t barrier[8];
+  __shared__ alignas(128) uint8_t buffer[4][STEP];
+  __shared__ uint64_t barrier[4];
   if (threadIdx.x) return;
-  for (int i = 0; i < 8; i++)
+  for (int i = 0; i < 4; i++)
     asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"((uint32_t)__cvta_generic_to_shared(&barrier[i])), "r"(1) : "memory");
   asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
   size_t per = bytes / gridDim.x;
-  uint32_t phase[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-  bool used[8] = {false, false, false, false, false, false, false, false};
+  uint32_t phase[4] = {0, 0, 0, 0};
+  bool used[4] = {false, false, false, false};
   auto wait = [&](int s) {
     uint32_t m = (uint32_t)__cvta_generic_to_shared(&barrier[s]);
     int ok = 0;
@@ -55,7 +55,7 @@ __global__ void read_bulk(const uint4* p, size_t bytes, int turns, uint32_t* sin
   for (int turn = 0; turn < turns; turn++) {
     const uint8_t* q = (const uint8_t*)p + (blockIdx.x + turn * 37) % gridDim.x * per;
     for (size_t o = 0; o + STEP <= per; o += STEP) {
-      int s = n++ & 7;
+      int s = n++ & 3;
       if (used[s]) wait(s);
       used[s] = true;
       uint32_t m = (uint32_t)__cvta_generic_to_shared(&barrier[s]), d = (uint32_t)__cvta_generic_to_shared(buffer[s]);
@@ -64,7 +64,7 @@ __global__ void read_bulk(const uint4* p, size_t bytes, int turns, uint32_t* sin
                    ::"r"(d), "l"(q + o), "r"((int)STEP), "r"(m) : "memory");
     }
   }
-  for (int s = 0; s < 8; s++) if (used[s]) wait(s);
+  for (int s = 0; s < 4; s++) if (used[s]) wait(s);
   if (buffer[0][5] == 251 && buffer[1][7] == 3 && buffer[2][9] == 77 && buffer[3][11] == 91) *sink = 1;
 }
 
