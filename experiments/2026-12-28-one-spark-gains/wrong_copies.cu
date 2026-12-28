@@ -4,7 +4,8 @@
 //
 //   nvcc -O2 -std=c++17 -o wrong_copies wrong_copies.cu && ./wrong_copies KIND EVENT SECONDS BYTES OFFSET [CALL]
 //
-// KIND   private | registered (posix_memalign, cudaHostRegister) | cuda (cudaHostAlloc)      EVENT  none | cold | pageout
+// KIND   private | registered (posix_memalign, cudaHostRegister) | cuda (cudaHostAlloc)      EVENT  none | cold | pageout |
+//        fresh (only with "back": the CPU has never touched the pages that the GPU writes)
 // BYTES  length of one copy                  OFFSET start of each copy within its first 64 KiB page (a multiple of 8)
 // CALL   sync (default, cudaMemcpy) | async (cudaMemcpyAsync and a wait) | back (cudaMemcpyAsync from the GPU; the CPU checks)
 //
@@ -107,7 +108,7 @@ int main(int argc, char **argv) {
     });
     std::thread eventer([&] {
         std::mt19937_64 random(5);
-        while (!stop && event != "none") {
+        while (!stop && event != "none" && event != "fresh") {
             const size_t length = std::min(size, page << (random() % 9)), at = random() % ((size - length) / page + 1) * page;
             madvise(memory + at, length, event == "cold" ? MADV_COLD : MADV_PAGEOUT);
             events++;
@@ -131,6 +132,7 @@ int main(int argc, char **argv) {
                 write_words<<<std::min<size_t>(4096, (bytes / 8 + 255) / 256), 256>>>((word *)device, bytes / 8, from / 8, per_page, stamp);
                 check(cudaDeviceSynchronize(), "the write");
             }
+            if (event == "fresh") madvise(memory + from / page * page, (from % page + bytes + page - 1) / page * page, MADV_DONTNEED);
             const long long t = now();
             copying_since = t;
             if (call == "back") { check(cudaMemcpyAsync(memory + from, device, bytes, cudaMemcpyDeviceToHost, 0), "copy"); check(cudaStreamSynchronize(0), "wait"); } else

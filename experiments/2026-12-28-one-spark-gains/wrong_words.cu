@@ -9,7 +9,8 @@
 //        locked-device-pointer (the same, mlock before cudaHostRegister)
 // EVENT  none | cold | pageout | drop (file: unmap the pages and drop them from the page cache) | move (fragment free memory and
 //        leave its compaction to the kernel) | short (a second thread writes 6 GiB over and over; for a container with less memory than that) |
-//        fork (a child that lives for 5 ms, over and over)
+//        fork (a child that lives for 5 ms, over and over) | files (reads a file of 6 GiB in DIR through the page cache, over and over)
+//        FILL_MIB=N in the environment: "short" writes N MiB instead of 6 GiB; "files" also keeps N MiB in memory and rewrites them
 //
 // Every word names its page, its place in the page and the round in which it was written, so a wrong word tells whether it is zero,
 // old, from another page or from elsewhere. A round: the CPU writes every word (a file: only once), then the GPU reads every word
@@ -136,6 +137,22 @@ int main(int argc, char **argv) {
         std::vector<char *> filler;
         const size_t piece = 1 << 20;
         while (!stop && event != "none") {
+            if (event == "files") {
+                static const size_t length = 6ull << 30, block = 4 << 20, keep = (getenv("FILL_MIB") ? atoll(getenv("FILL_MIB")) : 0ll) << 20;
+                static std::vector<char> buffer(block, 1), kept_memory(keep);
+                static const int big = [&] {
+                    const int f = open(dir.c_str(), O_TMPFILE | O_RDWR, 0600);
+                    for (size_t at = 0; at < length && !stop; at += block) if (pwrite(f, buffer.data(), block, at) < 0) { perror("file"); _exit(1); }
+                    fsync(f);
+                    return f;
+                }();
+                for (size_t at = 0; at < length && !stop; at += block) {
+                    if (pread(big, buffer.data(), block, at) <= 0) { perror("read"); _exit(1); }
+                    if (keep) for (size_t k = 0; k < 64; k++) kept_memory[(at / block * 64 + k) * page % keep]++;
+                }
+                events++;
+                continue;
+            }
             if (event == "fork") {
                 if (const pid_t child = fork()) waitpid(child, nullptr, 0); else { usleep(5000); _exit(0); }
                 events++;
@@ -143,8 +160,9 @@ int main(int argc, char **argv) {
                 continue;
             }
             if (event == "short") {
-                static char *more = (char *)mmap(nullptr, 6ull << 30, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-                for (size_t at = 0; at < 6ull << 30 && !stop; at += page) more[at]++;
+                static const size_t fill = (getenv("FILL_MIB") ? strtoull(getenv("FILL_MIB"), nullptr, 0) : 6144) << 20;
+                static char *more = (char *)mmap(nullptr, fill, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                for (size_t at = 0; at < fill && !stop; at += page) more[at]++;
                 events++;
                 continue;
             }
