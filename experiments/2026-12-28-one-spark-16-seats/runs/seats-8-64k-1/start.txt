@@ -1,0 +1,20 @@
+profile: experiments/2026-12-28-one-spark-16-seats/seats-8.json on dgx3
+live:    no engine container on the head node
+plan:    1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r6
+shape:   new engine
+start plan (fail-closed startup memory guards):
+  every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)
+  dgx3: pre-arm startup memguard, launch rank 0
+  API key: none, any is accepted (set.server.api_key of config/site.json)
+  wait for API/JIT readiness, then switch every node to steady memguard
+  conversations saved on NVMe: kept if this image, model and settings wrote them
+dgx3: startup memguard active for spark-ds41f (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
+dgx3: launched 38990fb7968367f33b91d8a5aa48a7c1a6286cb48d77927b712db74c0d86492f (+2.2s)
+waiting up to 3600s for dgx3 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+still starting after 1m00s; dgx3 (MemAvailable 18.9 GiB): (EngineCore pid=96) INFO 12-28 08:27:08 [utils.py:495] Using BLHNC KV cache layout.
+still starting after 2m00s; dgx3 (MemAvailable 15.9 GiB): 2026-12-28 08:28:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `activation_swiglu_clamp_cast`
+still starting after 3m00s; dgx3 (MemAvailable 15.8 GiB): (EngineCore pid=96) INFO 12-28 08:29:03 [prepare.py:675] TileLang process compile: 74 of 247 kernels left, 6 worker(s)
+API ready; JIT/autotuning startup has completed
+API ready at +225.7s
+dgx3: steady memguard active for spark-ds41f (threshold 2 GiB, interval 2s, no warn line, mode running)
+cluster ready; memory guards are active on all nodes (+225.8s)
