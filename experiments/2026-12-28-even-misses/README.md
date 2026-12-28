@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-28
 - **Status:** written, not run yet
-- **Base commit:** 46ee1b2cb28 of `exp/2026-12-28-one-spark-decode` (candidate-91 r12 with that day's decode changes and the 96-row prompt kernels)
+- **Base commit:** 2c5b6873489 of `exp/2026-12-28-one-spark-gains` (candidate-91 r13 with that day's decode changes, the 96-row prompt kernels and more expert slots from freed memory)
 - **One variable:** which experts give up their slots while a long prompt runs.
 
 ## Question
@@ -34,6 +34,14 @@ The change is in `_next_use_order` (`expert_slots/cache.py`). It acts only with 
 
 The marks show 1.35 to 1.8 s of waiting, more than the model, as the real misses are in fewer layers. The first chunk reads everything and gains only from reading ahead. So a prompt of 110K tokens has two chunks
 that can gain, one of 380K tokens ten.
+
+More slots leave fewer misses to spread, so less to gain. The model for 64 KiB pages (`runs/layers-more-slots.txt`, calculated):
+
+| Slots | of them for experts in a long prompt | Read again a chunk | Waiting today | Waiting with the change |
+|---:|---:|---:|---:|---:|
+| 5,472 (4 KiB pages) | 4,946 | 2,460 to 2,500 | 0.6 to 0.75 s | 0.06 s |
+| 5,640 (64 KiB pages) | 5,114 | 2,290 to 2,335 | 0.45 to 0.6 s | 0.04 s |
+| 5,898 (and freed memory) | 5,335 | 2,070 to 2,115 | 0.3 to 0.35 s | 0 s |
 
 ## Where it could cost something
 
