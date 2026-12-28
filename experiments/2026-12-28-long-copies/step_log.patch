@@ -1,0 +1,95 @@
+diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+--- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-28 14:06:43
++++ b/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-28 17:35:37
+@@ -54,7 +54,7 @@
+ import torch
+ import torch.nn.functional as F
+ 
+-from spark_ds41 import prompt_memory
++from spark_ds41 import prompt_memory, step_log
+ 
+ from . import _native
+ 
+@@ -5756,6 +5756,7 @@
+                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
+             )
+ 
++        step_log.layer(self, "prompt" if is_prefill else "decode", topk_np)
+         if is_prefill:
+             return self._run_prefill(
+                 plan,
+@@ -6583,6 +6584,7 @@
+                 hit_bytes,
+             ) = split_res
+             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
++        step_log.layer(self, "decode", stage_host.numpy()[:n_elem].reshape(rows, topk))
+         if p.pair_gain is not None:
+             p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
+         if p.counts_prompt:
+diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py b/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py
+--- a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-28 14:06:43
++++ b/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-28 17:35:37
+@@ -9,6 +9,8 @@
+ import numpy as np
+ import torch
+ 
++from spark_ds41 import step_log
++
+ from vllm.config.compilation import CUDAGraphMode
+ from vllm.distributed.parallel_state import get_tp_group
+ from vllm.logger import init_logger
+@@ -1025,6 +1027,7 @@
+                 )
+             else:
+                 self._pending_live_rows = None
++            step_log.plan(self, slots, scheduled_drafts, num_non_draft_tokens, draft_budget, pure_decode)
+             online.observe(
+                 now_s=time.perf_counter(),
+                 num_reqs=num_reqs,
+diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/step_log.py b/packages/spark_ds41/spark_ds41/step_log.py
+--- a/packages/spark_ds41/spark_ds41/step_log.py	1970-01-01 01:00:00
++++ b/packages/spark_ds41/spark_ds41/step_log.py	2026-12-28 17:35:37
+@@ -0,0 +1,43 @@
++"""Measurement only: the rows, drafts and price of every step, and every main layer's routes.
++
++/cache/step-log/mode names the recording. Records are pickles, one after the other, in /cache/step-log/<mode>.pkl:
++    ("plan", time, requests' slots, scheduled drafts, other rows, draft budget, cutoff, pure decode, fitted price, the fit's sums)
++    ("layer", time, view, "decode" or "prompt", routes [rows, 6] or for more than ROWS rows the experts used, how many are missing)
++"""
++import pickle
++import time
++
++import numpy as np
++
++DIR = "/cache/step-log"
++ROWS = 256
++try:
++    MODE = open(f"{DIR}/mode").read().strip()
++except OSError:
++    MODE = ""
++_file = None
++
++
++def _write(record) -> None:
++    global _file
++    if _file is None:
++        _file = open(f"{DIR}/{MODE}.pkl", "ab", buffering=1 << 20)
++    pickle.dump(record, _file, protocol=5)
++
++
++def plan(manager, slots, scheduled, others, budget, pure) -> None:
++    if not MODE:
++        return
++    online = manager._online_cost
++    _write(("plan", time.perf_counter(), np.array(slots), np.array(scheduled), np.array(others), int(budget),
++            float(manager._step_cutoff), bool(pure), online.row_cost(len(scheduled)), list(online._stats.get(len(scheduled), ()))))
++    _file.flush()
++
++
++def layer(view, kind, routes) -> None:
++    if not MODE or view.nowait_decode:
++        return
++    used = np.unique(routes[(routes >= 0) & (routes < view.num_experts)])
++    kept = routes if len(routes) <= ROWS else used
++    _write(("layer", time.perf_counter(), view.view_id, kind, np.array(kept, dtype=np.int16),
++            int((view.expert_to_slot_np[used] < 0).sum())))
