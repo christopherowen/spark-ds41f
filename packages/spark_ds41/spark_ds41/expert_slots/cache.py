@@ -89,6 +89,10 @@ PAIR_SEATS = 64
 PAIR_PROMPT_ROWS = 256
 PAIR_ROWS_BACK = 12
 PAIR_TOPK_MAX = 16
+# An expert that at least this share of the recent prompt steps used has no smaller weight than
+# this in an answer: another text's experts go first, but the next prompt still finds most of its own.
+PROMPT_HELD_SHARE = 0.75
+PROMPT_HELD_WEIGHT = 1 / 32
 
 # Bytes of missing experts a decode layer asks the drive for before it launches the experts it
 # has. Starting a read takes the CPU 0.2 ms an expert, and the drive needs 0.6 ms for this
@@ -2681,6 +2685,7 @@ class GlobalExpertSlotPool:
             (self.layer_slot_count.size, meta_template.num_experts), dtype=np.float32
         )
         self._prompt_steps = np.zeros(self.layer_slot_count.size, dtype=np.int64)
+        self._prompt_held: dict[int, np.ndarray] = {}  # by layer: PROMPT_HELD_SHARE
         self._plan_request: str | None = None
         self._plan_decode_steps: int = -1
         self._next_view: int = 0
@@ -2925,12 +2930,15 @@ class GlobalExpertSlotPool:
         used[ids[ids >= 0]] = 1.0
         row += (used - row) / IDLE_PROMPT_STEPS
         self._prompt_steps[view_id] += 1
+        if self.pair_gain is not None:
+            shares = self.prompt_shares(view_id, least=2)
+            self._prompt_held[view_id] = np.flatnonzero(shares >= PROMPT_HELD_SHARE)
 
-    def prompt_shares(self, view_id: int) -> np.ndarray:
+    def prompt_shares(self, view_id: int, least: int = IDLE_PROMPT_STEPS // 2) -> np.ndarray:
         """The share of the recent prompt steps that used each expert of the layer. All zero
-        until there were enough steps to tell."""
+        until there were ``least`` steps."""
         row, steps = self._prompt_use[view_id], int(self._prompt_steps[view_id])
-        if steps < IDLE_PROMPT_STEPS // 2:
+        if steps < least:
             return np.zeros_like(row)
         return row / (1.0 - (1.0 - 1.0 / IDLE_PROMPT_STEPS) ** steps)
 
@@ -4265,6 +4273,8 @@ class GlobalExpertSlotPool:
         if self.pair_gain is None:
             return
         seat_of = self._pair_seat_of
+        if not any(req_id in seat_of for req_id in req_ids):
+            self.pair_gain.fill(1.0)  # the weights of texts that have ended
         seats = np.empty(len(req_ids), dtype=np.int32)
         for i, req_id in enumerate(req_ids):
             seat = seat_of.pop(req_id, None)
@@ -4336,6 +4346,8 @@ class GlobalExpertSlotPool:
                 int(v.pair_steps),
                 weigh,
             )
+            if weigh:
+                self._hold_prompt_experts(view_id)
             return
         # The same arithmetic as update_pair_gain in _reader.c, which explains it.
         f32 = np.float32
@@ -4360,6 +4372,7 @@ class GlobalExpertSlotPool:
             if weighed == 0:
                 return
             gain[:] = total * (f32(1) / f32(weighed))
+            self._hold_prompt_experts(view_id)
         start = 0
         for end, seat in zip(ends, seats):
             for row in ids[start if weigh else max(start, end - PAIR_PROMPT_ROWS) : end]:
@@ -4381,6 +4394,12 @@ class GlobalExpertSlotPool:
                     v.pair_uses //= 2
                     v.pair_counts //= 2
             start = end
+
+    def _hold_prompt_experts(self, view_id: int) -> None:
+        held = self._prompt_held.get(view_id)
+        if held is not None:
+            gain = self.pair_gain[view_id]
+            gain[held] = np.maximum(gain[held], np.float32(PROMPT_HELD_WEIGHT))
 
     def _pair_args(self, is_prefill: bool) -> tuple[int, ...]:
         """The last arguments of ``pool_select_victims``. Taken anew for every call,
