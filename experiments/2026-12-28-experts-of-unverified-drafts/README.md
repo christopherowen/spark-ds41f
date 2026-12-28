@@ -1,6 +1,14 @@
 # Reading the experts of drafts that are not verified
 
-**Status: rule written, nothing run yet.**
+**Status: open. No recording and no boot; a replay on the older recording says what it could give.**
+
+The replay (`replay/ahead2.py` of `2026-12-28-better-draft-choice`, on top of that experiment's two changes, 28 prompts, exact experts): reading those of the next three drafts that are
+not verified gives +10% with one request if a read in the drive's idle time costs nothing, +6% at 0.15 ms of the step for each read and +4% at 0.25 ms. About a quarter of the experts read are
+used in the next step. With names that are partly wrong at random it loses, 1 to 12%. What serving alone can learn (the experts of the last token, of earlier uses of the token and of
+the answer so far) names at most 0.1% of the next step's missing experts at a precision of 20% or better. So it stands or falls with a guesser fitted offline on the drafter's states.
+
+The recording and the fit for that moved to `2026-12-28-better-draft-choice` (`record.sh`, `fit_experts.py`, `study.sh`): one recording for both questions, on 64 prompts. The scripts here are
+their first form. They have not run: Spaceport was given up before it was their turn. It needs one node for about 45 minutes.
 
 Base commit: `3110838d417` (`exp/2026-12-27-candidate-91`, r10). Shape: `tp1`, 4 KiB pages, one request at a time.
 
