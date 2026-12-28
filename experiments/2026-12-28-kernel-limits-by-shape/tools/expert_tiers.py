@@ -1,4 +1,4 @@
-"""Is the tile height that a row count gets the fastest one? The routed experts of one to four Sparks. `expert_tiers.py SPARKS`
+"""Is the tile height that a row count gets the fastest one? The routed experts of one to four Sparks. `expert_tiers.py SPARKS [ROWS...]`
 
 `base` is the engine's own plan. The other arms are plans whose few-row tile is 32 or 64 rows, so that every row count uses it; same weights, same bytes.
 The 96-row tiles with a slot table (one and two Sparks) belong to 2026-12-28-two-chunks-a-layer and are only timed where the engine's plan builds them.
@@ -70,8 +70,13 @@ def main():
     options = dict(swiglu_limit=10.0, idx_dtypes=(torch.int32,), num_slots=EXPERTS, narrow_codes=True, slot_map=slotted, world_size=sparks)
     slots = {"expert_to_slot": torch.arange(EXPERTS, dtype=torch.int32, device=DEVICE)} if slotted else {}
     with set_current_vllm_config(VllmConfig()):
-        plans = {"base": moe.MoeExpertsV41Plan(EXPERTS, TOPK, HIDDEN, inter, **options)}
-        for height in (32, 64):
+        plans, rows_timed = {}, [int(a) for a in sys.argv[2:]] or ROWS
+        starts = {"base": (16, 24)}  # routes an expert at which 32- and 64-row tiles start with a slot map; this pair is the base commit's
+        if slotted and len(sys.argv) > 2:  # with row counts: the engine's own 32- and 64-row kernels at all of them
+            starts |= {"engine32": (1, 24), "engine64": (1, 2)}
+        for name, (moe.SLOT_MID_ROUTES, moe.SLOT_PREFILL_ROUTES) in starts.items():
+            plans[name] = moe.MoeExpertsV41Plan(EXPERTS, TOPK, HIDDEN, inter, **options)
+        for height in (32, 64) if len(sys.argv) < 3 else ():
             plans[f"tile{height}"] = moe.MoeExpertsV41Plan(EXPERTS, TOPK, HIDDEN, inter, decode_block_M=height, block_M=height, prefill_block_M=64, **options)
         for plan in plans.values():
             plan.declare_kernels()
@@ -80,7 +85,7 @@ def main():
         weights = base.prepare_weights(*weights_of(inter, gen))
         torch.cuda.empty_cache()
         popular = torch.randn(EXPERTS, generator=gen, device=DEVICE)
-        for rows in ROWS:
+        for rows in rows_timed:
             for uneven in (0.0, 1.0):
                 tokens = cast_mxfp8((torch.randn((rows, HIDDEN), generator=gen, device=DEVICE) * 0.5).bfloat16())
                 noise = -torch.log(-torch.log(torch.rand((rows, EXPERTS), generator=gen, device=DEVICE).clamp(1e-7, 1 - 1e-7)))
