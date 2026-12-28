@@ -90,7 +90,7 @@ is for `tools/tiers.py` and `tools/expert_tiers.py` to say. Known before and fix
    `DECODE_1BIT_MAX_ROWS` records what the one-bit kernels gained where they ran: 5.7 ms over 40 layers at 512 rows, 28.3 ms on a 568-row prompt. Fix: `run` gives them `defer_out`, and
    the exchange copies its rows from there. Two Sparks keep their experts in slots, where such a step ran on the older 16-row kernels; `expert_slots/cache.py` now passes `defer_out` on, for
    every length, so a long prompt there also no longer allocates a second output beside the runner's. Found on the way: where a Spark holds only its own rows of the shared expert, the column
-   strips read past them (wrong rows and NaN, in code that this branch had not changed), as `run` looked for that case behind them. Nothing in this repository turns that mode on. Fixed as well. Not a gain.
+   strips read past them (wrong rows and NaN on the base commit; right on this branch), as `run` looked for that case behind them. Nothing in this repository turns that mode on. Fixed as well. Not a gain.
    `expert_tiers.py`, arms `split_before` and `split_after`; test `test_a_split_step_gets_the_one_bit_kernels`.
 4. **Experts on one and two Sparks:** 16-row tiles up to 1,023 rows, as the slot table moves the start of the 32-row ones from 86 to 1,024 rows. With 384 experts and 6 routes a row
    that is up to 16 routes an expert, so many experts are read twice.
