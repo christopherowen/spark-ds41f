@@ -12,7 +12,7 @@
 #   even   and a long prompt's missing experts spread over the layers: exp/2026-12-28-even-misses-r13
 #   gaps   and less time between a layer's routes and its kernels: exp/2026-12-28-prompt-gaps-r13
 #   flat   base without the 96-row prompt kernels, only with marks
-#   drive  and slots that the drive writes, with more read ahead: exp/2026-12-28-prompt-stack. Only with BRANCH=exp/2026-12-28-prompt-stack and arms named,
+#   drive  and slots that the drive writes, with more read ahead: exp/2026-12-28-prompt-stack-r13. Only with BRANCH=exp/2026-12-28-prompt-stack-r13 and arms named,
 #          for example gaps-3 drive-1 drive-2 gaps-4
 set -uo pipefail
 work=~/prompt-gaps main=~/projects/spark-ds41f out=~/prompt-gaps/runs here=experiments/2026-12-28-prompt-gaps
@@ -43,7 +43,7 @@ finished unit-even.txt || $here/unit.sh even "${version[even]}" $out/unit-even.t
 # Three of these fail with 64 KiB pages in candidate-91 too, so they decide nothing here: the failures of base and of this change are compared.
 for kind in base gaps; do [[ -s $out/unit-memory-$kind.txt ]] || $here/unit.sh $kind "${version[$kind]}" $out/unit-memory-$kind.txt tests/test_prompt_memory.py; done
 finished host-routes.txt || SCRIPT=/e/host_routes.py $here/unit.sh gaps "${version[gaps]}" $out/host-routes.txt 2048 8192 32768
-[[ $branch != *prompt-stack ]] || finished unit-drive.txt || $here/unit.sh drive "${version[drive]}" $out/unit-drive.txt tests/test_native_reader_failures.py tests/test_expert_guess.py \
+[[ $branch != *prompt-stack* ]] || finished unit-drive.txt || $here/unit.sh drive "${version[drive]}" $out/unit-drive.txt tests/test_native_reader_failures.py tests/test_expert_guess.py \
     tests/kernels/moe/test_expert_pool_fast_decode.py tests/kernels/moe/test_expert_pool_optimizations.py tests/kernels/moe/test_expert_pool_prefill_plan.py tests/v1/core/test_long_chunks.py \
     tests/v1/core/test_prefill_layer_segments.py tests/test_cluster_features.py tests/models/test_deepseek_v4_1_layer_segments.py
 for arm in "${arms[@]}"; do
