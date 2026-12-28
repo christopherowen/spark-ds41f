@@ -367,9 +367,9 @@ if __name__ == "__main__":
     print("confidence fit (shift, slope) by position:", np.round(FITS, 2).tolist())
 
     # The recorded engine against the replay of its rule.
-    nat = np.array([[sum(s["at"] is not None for s in a["steps"]), sum(s["live"] - 1 for s in a["steps"]), sum(s["missing"].sum() for s in a["steps"])] for a in natural], float)
+    nat = np.array([[len(a["steps"]) - 1, sum(s["live"] - 1 for s in a["steps"][:-1]), sum(s["missing"].sum() for s in a["steps"][:-1]),
+                     a["steps"][-1]["at"] - a["steps"][0]["at"], 1e3 * (a["steps"][-1]["t"] - a["steps"][0]["t"])] for a in natural], float)
     real = np.arange(len(names))[[n != "warm" for n in names]]
-    tokens = 255.0 * len(real)
     collect, prices = [], []
     today = walk(ANSWERS, SLOTS, W, FITS, ("today",), collect, prices)
     engine = np.array([(s["plan"]["price"], s["plan"]["cutoff"]) for a in natural if a["name"] != "warm" for s in a["steps"] if s["plan"].get("one_stream")])
@@ -379,8 +379,8 @@ if __name__ == "__main__":
           f"replay: price {np.mean([p for p, _ in prices]):.3f}, cutoff {np.mean([c for _, c in prices]):.3f}; from all natural steps at once: {line[1]:.1f} ms a row over {line[0]:.1f} ms = {line[1] / line[0]:.3f}")
     PRICE = float(np.mean(engine[:, 0]))
     o = today[real].sum(0)
-    print(f"tokens per step: engine {tokens / nat[real, 0].sum():.3f}, replay {o[0] / o[1]:.3f}; drafts per step: {nat[real, 1].sum() / nat[real, 0].sum():.3f}, {o[2] / o[1]:.3f}; "
-          f"missing per step: {nat[real, 2].sum() / nat[real, 0].sum():.1f}, {o[4] / o[1]:.1f}; tok/s: engine {np.mean([natural[i]['tps'] for i in real]):.2f}, replay {1e3 * o[0] / o[5]:.2f}")
+    print(f"tokens per step: engine {nat[real, 3].sum() / nat[real, 0].sum():.3f}, replay {o[0] / o[1]:.3f}; drafts per step: {nat[real, 1].sum() / nat[real, 0].sum():.3f}, {o[2] / o[1]:.3f}; "
+          f"missing per step: {nat[real, 2].sum() / nat[real, 0].sum():.1f}, {o[4] / o[1]:.1f}; tok/s: engine {1e3 * nat[real, 3].sum() / nat[real, 4].sum():.2f}, replay {1e3 * o[0] / o[5]:.2f}")
     report["check"] = dict(engine=(nat[real].sum(0) / nat[real, 0].sum()).tolist(), replay=(o / o[1]).tolist())
 
     # (a) the spread, from the state today's rule leaves
