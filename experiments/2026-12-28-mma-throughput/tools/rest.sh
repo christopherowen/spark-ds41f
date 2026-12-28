@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The second timing, job after job: rest.sh OUTDIR JOB...   (on the node, with its hold). Stops before a job when someone asks for the node.
-# Jobs: branch null sweep vocab attention indexer eager
+# Jobs: branch null sweep fine-N (the configurations of ~/mma-throughput/candidates.txt) vocab attention indexer eager
 set -uo pipefail
 root=$(realpath -m "$1"); shift; cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-28-mma-throughput; mkdir -p "$root"
@@ -13,6 +13,7 @@ for job in "$@"; do
         branch) PACKAGE= bash $here/tools/check_branch.sh "$root/branch" > /dev/null & bash $here/tools/check_branch.sh "$root/branch-base" > /dev/null; wait ;;  # base: a control
         null) MMA_NULL=1 bash $here/tools/sweep.sh "$root/null" ;;
         sweep) bash $here/tools/sweep.sh "$root/sweep" ;;
+        fine-*) SWEEP_ONLY=$(cat ~/mma-throughput/candidates.txt) bash $here/tools/sweep.sh "$root/$job" ;;
         vocab) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/vocab" time /w/$here/tools/test_vocab_widths.py ;;
         attention) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/attention" time /w/$here/tools/test_attention_widths.py ;;
         indexer) MMA_COMPARE=2 bash $here/tools/tests.sh "$root/indexer" time $attention::test_candidate_chain_matches_the_release_positions \

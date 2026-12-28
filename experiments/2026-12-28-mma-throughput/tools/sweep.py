@@ -3,7 +3,7 @@
 SERVED.json holds the configurations of a shape with their compile calls (served.py). Each kernel is made by that call and launched on random
 activations and weights of its shapes: decode tiles with one row more than the next smaller tile serves, in the middle and full; prefill
 tiles with 1,024 and 4,096 rows. Runs under mma_pairs.py, which times and compares both builds: see sweep.sh."""
-import hashlib, inspect, json, sys
+import hashlib, inspect, json, os, sys
 
 import mma_pairs  # noqa: F401
 import tilelang.language as T
@@ -12,6 +12,7 @@ from spark_ds41.tilelang import gemm
 
 BELOW = {16: 0, 32: 16, 48: 32, 64: 48, 96: 64, 128: 96}
 DTYPES = {"dtype": lambda n: getattr(T, {"bfloat": "bfloat16"}.get(n, n))} | {n: getattr(T, n) for n in ("bfloat16", "float32")}
+ONLY = set(os.environ.get("SWEEP_ONLY", "").split())  # these configurations alone, at more row counts
 served = {}
 for path in sys.argv[1:]:
     served |= {r["config"]: r for r in json.load(open(path)) if r["changed"]}
@@ -60,6 +61,8 @@ def original(maker):
     return getattr(made, "orig_func", None) or getattr(made, "func", made)
 
 
+if ONLY:
+    served = {c: r for c, r in served.items() if c in ONLY}
 print(len(served), "changed configurations")
 for config, row in sorted(served.items(), key=lambda x: x[1]["call"]):
     call = row["call"]
@@ -83,7 +86,13 @@ for config, row in sorted(served.items(), key=lambda x: x[1]["call"]):
         tile = signature.arguments["block_M"]
         decode = "decode" in function or "partials" in function or function == "bf16_gemm_two"
         grid = [BELOW[tile] + 1, (BELOW[tile] + tile) // 2, tile] if decode and tile in BELOW else [1024, 4096]
-        for rows in ([1, 6, 16] if grid[0] == 1 else grid):
+        if ONLY and len(grid) == 3:
+            grid = sorted({1, 2, 4, 6, 8, 12, 16} if tile == 16 else {BELOW[tile] + 1, *(tile - step * (tile - BELOW[tile]) // 6 for step in range(6))})
+        elif ONLY:
+            grid = [64, 128, 512, 1024, 2048, 4096]
+        elif grid[0] == 1:
+            grid = [1, 6, 16]
+        for rows in grid:
             kernel(*launch(rows))
         torch.cuda.empty_cache()
         print(config, "ok", grid, call[:140], flush=True)
