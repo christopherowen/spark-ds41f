@@ -8,7 +8,7 @@ here=experiments/2026-12-28-start-kernels-before-reads
 profile=$here/$2.json
 mkdir -p "$out" cache/start-kernels-kv
 sudo -n rm -f cache/start-kernels-kv/kv_slots.bin
-BASE=3110838d417  # candidate-91 r10, without the change
+BASE=${BASE:-3110838d417}  # the arm `base`: candidate-91 r10 unless another commit is given
 rm -rf cache/start-kernels && mkdir -p cache/start-kernels/base
 git archive "$BASE:packages/spark_ds41/spark_ds41" | tar -x -C cache/start-kernels/base || exit 1
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
