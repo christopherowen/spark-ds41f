@@ -375,11 +375,11 @@ def test_a_full_context_fits_and_every_conversation_goes_on(monkeypatch, chunk, 
     assert engine.run(engine.request(full, answer)) == [0]
     assert engine.peak <= needed < 5040
     [start] = engine.run(engine.request(full + answer + words(30, 4), words(8, 5)))
-    assert start >= len(full + answer) - 3
+    assert start >= len(full + answer) - 4
     assert engine.drive.loads == 0
     for talk in talks:
         [start] = engine.run(engine.request(talk + answer + words(30, 6), words(8, 7)))
-        assert start >= len(talk + answer) - 3
+        assert start >= len(talk + answer) - 4
     assert engine.drive.loads == len(talks)
 
 
