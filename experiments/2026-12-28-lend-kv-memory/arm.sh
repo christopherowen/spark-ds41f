@@ -11,7 +11,7 @@ BASE=5392aa579d8  # candidate-91 r7, without the change
 rm -rf cache/lend-kv-memory && mkdir -p cache/lend-kv-memory/{base,watch}
 git archive "$BASE:packages/spark_ds41/spark_ds41" | tar -x -C cache/lend-kv-memory/base || exit 1
 git archive "$BASE:packages/spark_ds41/spark_ds41" | tar -x -C cache/lend-kv-memory/watch || exit 1
-patch -s -d cache/lend-kv-memory/watch -p3 < $here/kv_watch.patch || exit 1
+patch -s -d cache/lend-kv-memory/watch -p4 < $here/kv_watch.patch || exit 1
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
 t0=$(date +%s.%N)
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape 2>&1 |
