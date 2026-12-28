@@ -85,10 +85,12 @@ boot() {  # boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS
         sudo -n python3 $tools/breakdown.py > "$dir/memory-end.txt" 2>&1
     fi
     kill $sampler 2> /dev/null; sampler=
+    docker logs --timestamps $name > "$dir/engine.log" 2>&1
+    # Before the engine's first line the launcher takes nearly all free memory for a moment to join small free pieces.
+    began=$(date -d "$(head -1 "$dir/engine.log" | cut -d' ' -f1)" +%s)
     awk -v b="$began" -v r="$ready_at" '$1 >= b { k = $1 < r ? "starting" : "serving"; if (!(k in m) || $2 < m[k]) m[k] = $2 }
         END { for (k in m) printf "lowest MemAvailable while %s: %.2f GiB\n", k, m[k] / 1048576 }' "$dir/available.txt" >> "$dir/summary.txt"
     drive after >> "$dir/summary.txt"
-    docker logs --timestamps $name > "$dir/engine.log" 2>&1
     grep -E "Graph capturing|init engine|startup complete|memory_breakdown|global_slots|carve-?out" "$dir/engine.log" | cut -c1-600 | tail -16 >> "$dir/summary.txt"
     bin/spark --cluster-config $here/boot.local.json cluster stop --apply > "$dir/stop.txt" 2>&1
     say "$1: $(grep -hE '^start exit|lowest MemAvailable while|ABI' "$dir/summary.txt" | sed 's# /cache.*##' | tr '\n' ';') client $(tail -1 "$dir/client.txt" 2> /dev/null)"

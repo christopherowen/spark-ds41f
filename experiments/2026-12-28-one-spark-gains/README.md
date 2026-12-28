@@ -1,7 +1,7 @@
 # One Spark: the whole set of 2026-12-28 against candidate-91 r13
 
 - **Date:** 2026-12-28
-- **Status:** open; the scripts are ready, nothing has run
+- **Status:** open; the boots are under way
 - **Base commit:** `c08cf507ade` (candidate-91 r13), shape `tp1` with 64 KiB pages, 5,640 expert slots
 - **One variable:** the set `2c5b6873489` (`exp/2026-12-28-one-spark-gains`): its `packages/spark_ds41`, the vLLM patch for the tokenizers and the slots that its freed memory gives
 
@@ -31,6 +31,11 @@ Everything stops at a test that fails only with the set, at a boot that fails, a
 Then boots with parts left out find the cause, the freed memory first (`f952a8872d0` is the set without it).
 A group counts as faster or slower only if both boots with the set are on the same side of both without.
 A start that fails once is tried once more and named: the first start of new kernels compiles them beside the loaded model.
+
+## Tries without a result
+
+- 21:03 UTC: a boot with 5,706 slots, stopped after two minutes. `size_slots.py` had taken the launcher's own use of nearly all free memory, before the engine exists, for the lowest point of the start.
+  It leaves about 4.5 GiB in every boot, however many slots follow. The tool looks at the time from the engine's first line now.
 
 ## Commands
 
