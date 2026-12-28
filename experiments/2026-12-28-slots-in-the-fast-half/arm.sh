@@ -9,6 +9,12 @@ own=spark-ds41f-fast-half  # container.name of the profile: a service's stopped 
 rm -rf cache/fast-half/engine && mkdir -p "$out" cache/fast-half/engine cache/fast-half-kv
 sudo -n rm -f cache/fast-half-kv/kv_slots.bin
 git archive "$version:packages/spark_ds41/spark_ds41" | tar -x -C cache/fast-half/engine || exit 1
+if [[ $name == look-* ]]; then  # look.py: which half everything lies in
+    sudo -n rm -f cache/fast-half-kv/look cache/fast-half-kv/look.json; to=cache/fast-half/engine
+    cp $here/look.py $to/look.py; cp packages/spark_ds41/spark_ds41/expert_slots/halves.py $to/look_halves.py
+    sed -i 's/^\( *\)self.slot_ready_np\[self.mapped_slots :\] = 0  # never a victim$/&\n\1from spark_ds41 import look; look.start(self)/' $to/expert_slots/cache.py
+    grep -q look.start $to/expert_slots/cache.py || exit 1
+fi
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node: nothing started"; exit 1; }
 room=$(df --output=avail -BG . | tail -1 | tr -dc 0-9)  # the engine reserves 16 GiB for conversations, and its first start on a node writes 196 GiB of Engram rows
 (( room > 80 + ($(ls ../spark-ds41f/cache/spark-ds41f/engram-264-v1/*-tp1-rank0-*.packed 2>/dev/null | wc -l) < 2 ? 196 : 0) )) || { echo "only $room GiB free on the disk: nothing started"; exit 1; }
@@ -25,6 +31,9 @@ code=$?
 echo "start exit $code" | tee -a "$out/summary.txt"
 if [[ $code == 0 ]]; then
     python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" "$groups" 2>&1 | tee "$out/client.txt"
+    if [[ $name == look-* ]]; then
+        sleep 5; touch cache/fast-half-kv/look; for i in {1..120}; do [[ -e cache/fast-half-kv/look.json ]] && break; sleep 1; done; cp cache/fast-half-kv/look.json "$out/"
+    fi
     nvidia-smi --query-gpu=clocks.sm,temperature.gpu,clocks_event_reasons.active --format=csv,noheader >> "$out/summary.txt"
 fi
 docker logs --timestamps $own > "$out/engine.log" 2>&1
