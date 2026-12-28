@@ -61,6 +61,7 @@ def main():
                 found = recorded(rows if kind == "text" else rows // 6 * 6, kind, turn, rng)
                 routes[: len(found)] = found
                 ids = torch.from_numpy(routes).to(D).contiguous()
+                live = (ids >= 0).any(1)
                 tokens = cast_mxfp8((torch.randn((rows, HIDDEN), generator=gen, device=D) * 0.5).bfloat16())
                 routed = (torch.rand((rows, TOPK), generator=gen, device=D) + 0.1).contiguous()
                 shared = torch.randn((rows, HIDDEN), generator=gen, device=D).bfloat16()
@@ -92,7 +93,7 @@ def main():
                 def in_order(_):
                     got = last[0]
                     got = got if got.dim() == 3 else got.permute(1, 2, 0, 3).reshape(sparks, local, HIDDEN)
-                    return [got.reshape(-1, HIDDEN)[:rows]]
+                    return [got.reshape(-1, HIDDEN)[:rows][live]]  # `bands+` leaves rows that take no expert as they were
 
                 if sparks == 2:
                     compare({name: run_whole(name) for name in spaces}, "base", lambda i: [whole], count=1, states=("cold",), same=in_order,
