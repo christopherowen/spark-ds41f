@@ -40,10 +40,12 @@ finished doctor.txt || { bin/spark --cluster-config $here/tp1.local.json doctor 
 finished recipe.txt || { python3 -m unittest tests/test_recipe.py > $out/recipe.txt 2>&1; echo "exit $?" >> $out/recipe.txt; tail -3 $out/recipe.txt; }
 finished unit-gaps.txt || $here/unit.sh gaps "${version[gaps]}" $out/unit-gaps.txt
 finished unit-even.txt || $here/unit.sh even "${version[even]}" $out/unit-even.txt tests/kernels/moe/test_expert_pool_prefill_plan.py tests/kernels/moe/test_expert_pool_optimizations.py
+# Three of these fail with 64 KiB pages in candidate-91 too, so they decide nothing here: the failures of base and of this change are compared.
+for kind in base gaps; do [[ -s $out/unit-memory-$kind.txt ]] || $here/unit.sh $kind "${version[$kind]}" $out/unit-memory-$kind.txt tests/test_prompt_memory.py; done
 finished host-routes.txt || SCRIPT=/e/host_routes.py $here/unit.sh gaps "${version[gaps]}" $out/host-routes.txt 2048 8192 32768
 [[ $branch != *prompt-stack ]] || finished unit-drive.txt || $here/unit.sh drive "${version[drive]}" $out/unit-drive.txt tests/test_native_reader_failures.py tests/test_expert_guess.py \
     tests/kernels/moe/test_expert_pool_fast_decode.py tests/kernels/moe/test_expert_pool_optimizations.py tests/kernels/moe/test_expert_pool_prefill_plan.py tests/v1/core/test_long_chunks.py \
-    tests/v1/core/test_prefill_layer_segments.py tests/test_prompt_memory.py tests/test_cluster_features.py tests/models/test_deepseek_v4_1_layer_segments.py
+    tests/v1/core/test_prefill_layer_segments.py tests/test_cluster_features.py tests/models/test_deepseek_v4_1_layer_segments.py
 for arm in "${arms[@]}"; do
     kind=${arm%-*} groups=sizes,several,c1,c4 marks= flat= drive=
     [[ $arm == marks-* ]] && kind=${arm#marks-} groups=nowarm,marks marks=1
