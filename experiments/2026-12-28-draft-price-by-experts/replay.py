@@ -6,7 +6,7 @@
 RUNS holds, for each of `natural` and `all`, the client.json and the recording MODE.pkl of arm.sh.
 """
 import ast, json, pickle, sys
-from multiprocessing import Pool
+from multiprocessing import get_context
 from pathlib import Path
 
 import numpy as np
@@ -368,7 +368,8 @@ if __name__ == "__main__":
 
     # The recorded engine against the replay of its rule.
     nat = np.array([[len(a["steps"]) - 1, sum(s["live"] - 1 for s in a["steps"][:-1]), sum(s["missing"].sum() for s in a["steps"][:-1]),
-                     a["steps"][-1]["at"] - a["steps"][0]["at"], 1e3 * (a["steps"][-1]["t"] - a["steps"][0]["t"])] if a["steps"] else [0] * 5 for a in natural], float)
+                     a["steps"][-1]["at"] - a["steps"][0]["at"], 1e3 * (a["steps"][-1]["t"] - a["steps"][0]["t"]),
+                     a["steps"][-1]["hits"] - a["steps"][0]["hits"]] if a["steps"] else [0] * 6 for a in natural], float)
     # The end of a recording is lost with the recorder's last buffer, so compare the answers that `natural` holds whole.
     real = np.array([i for i, n in enumerate(names) if n != "warm" and nat[i, 3] > 240])
     print(f"answers `natural` holds whole: {len(real)} of 24")
@@ -383,6 +384,15 @@ if __name__ == "__main__":
     o = today[real].sum(0)
     print(f"tokens per step: engine {nat[real, 3].sum() / nat[real, 0].sum():.3f}, replay {o[0] / o[1]:.3f}; drafts per step: {nat[real, 1].sum() / nat[real, 0].sum():.3f}, {o[2] / o[1]:.3f}; "
           f"missing per step: {nat[real, 2].sum() / nat[real, 0].sum():.1f}, {o[4] / o[1]:.1f}; tok/s: engine {1e3 * nat[real, 3].sum() / nat[real, 4].sum():.2f}, replay {1e3 * o[0] / o[5]:.2f}")
+    ahead = nat[real, 5].sum() / nat[real, 0].sum()
+    print(f"experts per step that the engine had guessed and read ahead, which the replay counts as missing: {ahead:.1f}; so {nat[real, 2].sum() / nat[real, 0].sum() + ahead:.1f} against {o[4] / o[1]:.1f}")
+    # A guessed expert costs less, so the replay's missing experts cost less each: as much as makes its answers take the engine's time.
+    W = np.array([W[0], W[1], W[2] * (nat[real, 4].sum() / nat[real, 3].sum() * o[0] - W[0] * o[1] - W[1] * (o[1] + o[2])) / (W[2] * o[4])])
+    print(f"a missing expert in the replay then costs {W[2]:.3f} ms")
+    collect = []
+    today = walk(ANSWERS, SLOTS, W, FITS, ("today",), collect)
+    o = today[real].sum(0)
+    print(f"with that: tokens per step {o[0] / o[1]:.3f}, drafts {o[2] / o[1]:.3f}, missing {o[4] / o[1]:.1f}, tok/s {1e3 * o[0] / o[5]:.2f}")
     report["check"] = dict(engine=(nat[real].sum(0) / nat[real, 0].sum()).tolist(), replay=(o / o[1]).tolist())
 
     # (a) the spread, from the state today's rule leaves
@@ -410,7 +420,7 @@ if __name__ == "__main__":
     grid = [(g, r) for g in (25.0, 32.0, 40.0, 50.0, 62.0, 78.0, 98.0) for r in (0.0, 0.5, 1.0)]
     jobs += [("true", g, r) for g, r in grid]
     jobs += [(kind, g, r, models[kind]) for kind in FEATURES for g, r in grid]
-    with Pool(16) as workers:
+    with get_context("fork").Pool(16) as workers:
         done = workers.map(job, jobs, chunksize=1)
     best = {}
     for args, out in done:
