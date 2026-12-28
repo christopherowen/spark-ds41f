@@ -300,6 +300,55 @@ def test_a_call_starts_the_first_reads_and_the_waits_the_rest(monkeypatch, disk)
     reader.close_reader(pool.capsule)
 
 
+@pytest.mark.parametrize("copies", ["", LATE_COPIES], ids=["host-slots", "late-copies"])
+def test_a_read_starts_before_its_slot_is_chosen(monkeypatch, disk, copies):
+    """The first half of an expert is on its way, or even there, when the caller names its slot."""
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT + copies)
+    monkeypatch.setattr(_Pool, "tiles", (2 << 20) + 8192)  # three pieces
+    stream = KERNEL_STREAM if copies else 0
+    pool, submits = _Pool(reader, disk, 12, 8, 7, 2, stream), _Submits.of(reader)
+    capsule = pool.capsule
+    for turn in range(24):
+        experts, slots = pool.rng.permutation(12)[:3], pool.rng.permutation(8)[:3]
+        before = {name: held.copy() for name, held in pool.held.items()}
+        submits.count = 0
+        assert reader.start_first_half(capsule, pool.layer, int(experts[turn % 3]))
+        assert list(submits.kind[: submits.count]) == [1, 1, 1]
+        assert not reader.start_first_half(capsule, pool.layer, int(experts[0]))  # one at a time
+        if turn % 2:
+            while reader.stats(capsule)["inflight_bytes"]:
+                reader.drain_ready_cqes(capsule, stream)
+        assert all(np.array_equal(pool.held[name], before[name]) for name in before)
+        pool.read(experts, slots, first=1)
+        reader.wait_role(capsule, reader.ROLE_W13, stream)
+        pool.check(experts, slots, ["w13"])
+        reader.wait_role(capsule, reader.ROLE_W2, stream)
+        pool.check(experts, slots)
+        assert submits.count == 3 * 2 * (3 + 1)  # nothing twice
+    reader.sync_copies(capsule)
+    # Closing waits for a first half that no slot was named for.
+    assert reader.start_first_half(capsule, pool.layer, 0)
+    with pytest.raises(ValueError, match="no expert 12"):
+        reader.start_first_half(capsule, pool.layer, 12)
+    reader.close_reader(capsule)
+
+
+@pytest.mark.parametrize("pieces", [0, 2], ids=["into-slots", "short-staging"])
+def test_a_read_without_room_waits_for_its_slot(monkeypatch, disk, pieces):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk)
+    monkeypatch.setattr(_Pool, "tiles", (2 << 20) + 8192)
+    pool = _Pool(reader, disk, 4, 2, pieces, 2, stream=0)
+    assert not reader.start_first_half(pool.capsule, pool.layer, 3)
+    pool.read([3, 1], [0, 1], first=1)
+    reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
+    pool.check([3, 1], [0, 1])
+    reader.close_reader(pool.capsule)
+
+
 @pytest.mark.parametrize(
     ("first", "taken"), [(0, 0), (0, 9), (1, 2), (1, 9)],
     ids=["none", "some", "none-of-the-rest", "some-of-the-rest"],

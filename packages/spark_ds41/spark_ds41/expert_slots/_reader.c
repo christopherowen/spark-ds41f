@@ -47,7 +47,7 @@
 #include <unistd.h>
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 9
+#define ABI_VERSION 10
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -65,6 +65,7 @@
 #define PRED_CAP_BYTES (16ull * 1024ull * 1024ull)
 #define LOW_BG_CAP_BYTES (4ull * 1024ull * 1024ull)
 #define COPY_MARKS 64u
+#define MAX_HALF_PIECES 64u
 
 /* The CUDA runtime, found with dlsym so liburing stays the only link dependency. */
 typedef int (*cuda_memcpy_async_fn)(void *, const void *, size_t, int, void *);
@@ -207,6 +208,17 @@ typedef struct {
     uint32_t *tile_free;
     unsigned tile_free_top;
 
+    /* The W13 tiles that start_first_half reads before their expert has a slot: the staging
+     * pieces in order, each without a tile_dst, and how much of each has arrived. Empty
+     * again when submit_pool_reads names the slot. */
+    struct {
+        unsigned pieces;
+        unsigned file_idx;
+        unsigned expert;
+        unsigned piece[MAX_HALF_PIECES];
+        size_t arrived[MAX_HALF_PIECES];
+    } unplaced;
+
     /* Copies from staging to the slots, all on copy_stream and so in the order they were
      * issued. copy_fifo holds the staging each copy reads until an event recorded after it
      * (a mark) completes. With no copy_stream the slots are host memory and a copy is a
@@ -304,6 +316,7 @@ typedef struct {
     int32_t file_idx;
     int32_t expert;
     int32_t dyn_slot;
+    size_t w13_off; /* its W13 tiles from here on are still to read */
 } pool_slot_req_t;
 
 static int cmp_pool_slot_req(const void *a, const void *b) {
@@ -489,6 +502,13 @@ static int land_read(
     if (what == STAGE_TILE && r->tile_pieces == 0u) return 0; /* The read was into the slot. */
     int ret = 0;
     if (wanted) {
+        if (what == STAGE_TILE && r->tile_dst[index] == NULL) {
+            /* No slot yet: place_first_half copies it. */
+            for (unsigned i = 0; i < r->unplaced.pieces; i++) {
+                if (r->unplaced.piece[i] == index) r->unplaced.arrived[i] = nbytes;
+            }
+            return 0;
+        }
         if (what == STAGE_TILE) {
             ret = copy_to_slot(
                 r, r->tile_dst[index], r->tile_staging + (size_t)index * PIECE_BYTES, nbytes
@@ -501,6 +521,22 @@ static int land_read(
         free_staging(r, what, index);
     }
     return ret;
+}
+
+/* Slot d is where the tiles of start_first_half belong: copy those that have arrived. */
+static int place_first_half(expert_slot_reader_t *r, unsigned d) {
+    unsigned pieces = r->unplaced.pieces;
+    r->unplaced.pieces = 0u;
+    for (unsigned i = 0; i < pieces; i++) {
+        unsigned piece = r->unplaced.piece[i];
+        r->tile_dst[piece] =
+            r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + (size_t)i * r->piece_bytes;
+        if (r->unplaced.arrived[i] > 0u &&
+            land_read(r, STAGE_TILE, piece, d, r->unplaced.arrived[i], true) < 0) {
+            return -1;
+        }
+    }
+    return 0;
 }
 
 /* Whether need pieces of tiles can be read: see staging_ready. */
@@ -2210,6 +2246,64 @@ static int pump_demand_queues(
     return 0;
 }
 
+/* start_first_half(reader, file_idx, expert): start to read an expert's W13 tiles into staging
+ * before its slot is chosen. The caller names the slot with its next submit_pool_reads for
+ * that expert, which reads the rest. Does nothing, and returns False, without staging or when
+ * the reads would have to wait for room. */
+static PyObject *py_start_first_half(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned f = 0;
+    unsigned e = 0;
+    if (!PyArg_ParseTuple(args, "OII", &capsule, &f, &e)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    if (f >= r->pool_file_count || r->pool_fds[f] < 0 || e >= r->pool_num_experts[f]) {
+        PyErr_Format(PyExc_ValueError, "no expert %u in pool file %u", e, f);
+        return NULL;
+    }
+    char err_buf[256] = {0};
+    int err = 0;
+    bool started = false;
+    Py_BEGIN_ALLOW_THREADS
+    unsigned pieces = calc_range_sqes(r->w13_tiles_slot_bytes, 0u, r->piece_bytes, false);
+    if (r->tile_pieces > 0u && r->unplaced.pieces == 0u && pieces <= MAX_HALF_PIECES &&
+        demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u &&
+        r->pending_w13 + r->pending_w2 + r->pending_bg + pieces < RING_DEPTH &&
+        tiles_ready(r, pieces, false) && io_uring_sq_space_left(&r->ring) >= pieces) {
+        for (unsigned i = 0; i < pieces; i++) {
+            r->unplaced.piece[i] = r->tile_free[r->tile_free_top - 1u - i];
+            r->unplaced.arrived[i] = 0u;
+        }
+        unsigned sqes_added = 0u;
+        err = submit_pool_w13_range(r, f, e, 0u, 0u, false, &sqes_added, err_buf, sizeof(err_buf));
+        if (err == 0) {
+            for (unsigned i = 0; i < pieces; i++) r->tile_dst[r->unplaced.piece[i]] = NULL;
+            r->unplaced.pieces = pieces;
+            r->unplaced.file_idx = f;
+            r->unplaced.expert = e;
+            int sret = submit_queued(r);
+            if (sret < 0) {
+                snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret));
+                err = -1;
+            }
+            r->submissions++;
+            started = true;
+        }
+    }
+    sync_expert_demand_flag(r);
+    Py_END_ALLOW_THREADS
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    return PyBool_FromLong(started);
+}
+
 static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -2316,6 +2410,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         reqs[i].file_idx = fidxs[i];
         reqs[i].expert = experts[i];
         reqs[i].dyn_slot = slots[i];
+        reqs[i].w13_off = 0u;
     }
     if (count > 1) {
         qsort(reqs, (size_t)count, sizeof(pool_slot_req_t), cmp_pool_slot_req);
@@ -2351,6 +2446,17 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         /* Demand read + zero-duplicate promotion of any in-flight/queued bg slots. */
         bg_req_t prom_saved[64];
         unsigned prom_saved_cnt = 0;
+
+        for (unsigned i = 0; i < count && r->unplaced.pieces > 0u; i++) {
+            if ((unsigned)reqs[i].file_idx == r->unplaced.file_idx &&
+                (unsigned)reqs[i].expert == r->unplaced.expert) {
+                reqs[i].w13_off = r->w13_tiles_slot_bytes;
+                if (place_first_half(r, (unsigned)reqs[i].dyn_slot) < 0) {
+                    snprintf(err_buf, sizeof(err_buf), "copying an expert to its slot failed");
+                    err = -1;
+                }
+            }
+        }
 
         for (unsigned i = 0; i < prom_count; i++) {
             unsigned d = (unsigned)prom_slots[i];
@@ -2442,7 +2548,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
                         (unsigned)reqs[i].file_idx,
                         (unsigned)reqs[i].expert,
                         d,
-                        0u,
+                        reqs[i].w13_off,
                         true,
                         &sqes_added,
                         err_buf,
@@ -2517,7 +2623,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             for (unsigned i = 0; i < count && err == 0; i++) {
                 if (push_demand_w13(
                         r, (unsigned)reqs[i].file_idx, (unsigned)reqs[i].expert,
-                        (unsigned)reqs[i].dyn_slot, 0u, true, err_buf, sizeof(err_buf)
+                        (unsigned)reqs[i].dyn_slot, reqs[i].w13_off, true, err_buf, sizeof(err_buf)
                     ) < 0) {
                     err = -1;
                 }
@@ -3936,6 +4042,7 @@ static PyObject *py_close_reader(PyObject *self, PyObject *args) {
 static PyMethodDef methods[] = {
     {"open_pool_reader", py_open_pool_reader, METH_VARARGS, "Open a shared multi-file O_DIRECT io_uring expert pool reader."},
     {"register_pool_file", py_register_pool_file, METH_VARARGS, "Register a layer pack file into a shared pool reader."},
+    {"start_first_half", py_start_first_half, METH_VARARGS, "Start to read an expert's w13 tiles before its slot is chosen."},
     {"submit_pool_reads", py_submit_pool_reads, METH_VARARGS, "Submit role-major or background reads into global pool slots."},
     {"enqueue_pool_bg_reads", py_enqueue_pool_bg_reads, METH_VARARGS, "Enqueue priority-ordered background reads striped in 2 MiB pieces."},
     {"cancel_stale_bg", py_cancel_stale_bg, METH_VARARGS, "Cancel unstarted and abort in-flight stale background predictions."},
