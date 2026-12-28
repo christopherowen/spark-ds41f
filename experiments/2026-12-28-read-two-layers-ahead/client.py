@@ -78,7 +78,5 @@ if sys.argv[3:] == ["extra"]:
     for q in EXTRA:
         ask("extra", q)
     for path in TEXTS:
-        ask("text", "Summarise this file.
-
-" + open(path, encoding="utf-8").read()[:24000], 16)
+        ask("text", "Summarise this file.\n\n" + open(path, encoding="utf-8").read()[:24000], 16)
 print("ok")
