@@ -15,6 +15,7 @@ for copy in base marks; do
     git archive "$BASE:packages/spark_ds41/spark_ds41" | tar -x -C "$copies/$copy" || exit 1
 done
 patch -s "$copies/marks/expert_slots/cache.py" "$here/gpu-marks.patch" || exit 1
+patch -s -p1 -d "$copies/marks" < "$here/prompt-memory.patch" || exit 1
 mkdir -p "$copies/start-marks"
 git archive HEAD:packages/spark_ds41/spark_ds41 | tar -x -C "$copies/start-marks" || exit 1
 patch -s -p1 -d "$copies/start-marks" < "$here/start-marks.patch" || exit 1
@@ -26,7 +27,7 @@ if [[ $code == 0 ]]; then
     PYTHONPATH=${SONAR:?} python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" "$groups" 2>&1 | tee "$out/client.txt"
 fi
 docker logs --timestamps spark-ds41f > "$out/engine.log" 2>&1
-grep -E "Loading weights took|Direct loader: weights|expert disk cache stats|stay unread|Prepared expert file|init engine|startup complete|prompt_gpu" "$out/engine.log" | cut -c1-420 >> "$out/summary.txt"
+grep -E "Loading weights took|Direct loader: weights|expert disk cache stats|stay unread|Prepared expert file|init engine|startup complete|prompt_gpu|prompt_memory" "$out/engine.log" | cut -c1-420 >> "$out/summary.txt"
 head -1 "$out/engine.log" | cut -c1-31 >> "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster stop --apply > "$out/stop.txt" 2>&1
 echo "arm $name done, client $(tail -1 "$out/client.txt" 2>/dev/null)"
