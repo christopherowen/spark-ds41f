@@ -29,6 +29,17 @@ def main():
                 run = lambda kernel: lambda i: kernel(*args, *outs)
                 compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [o for o in outs if write or o is not outs[3]], count=1,
                         served=lambda i: [a.copy_(k) for a, k in zip(args, keep)], note=dict(kernel="finalize_prefill", bf16=write, rows=rows))
+        make = lambda module: module.finalize(H, H * mult, 1e-6, 1e-6, 3, 1e-6)
+        kernels = {"base": make(old_mhc), "new": make(new_mhc)}
+        print("finalize", sources(kernels), flush=True)
+        for rows in (1, 6, 12, 24, 48, 96, 192):
+            outs = [empty(torch.float32, rows, mult), empty(torch.float32, rows, mult, mult), empty(torch.float32, rows, mult), empty(torch.bfloat16, rows, H),
+                    empty(torch.float8_e4m3fn, rows, H), empty(torch.uint8, rows, 4 * new_mhc.scale_words(H))]
+            args = [f32(splits, rows, 1, mixes), f32(splits, rows, 1).abs(), bf16(rows, H), f32(splits, rows).abs() * 100, f32(3), f32(mixes), bf16(H)]
+            keep = [a.clone() for a in args[:4]]
+            run = lambda kernel: lambda i: kernel(*args, *outs)
+            compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: outs, count=1,
+                    served=lambda i: [a.copy_(k) for a, k in zip(args, keep)], note=dict(kernel="finalize", rows=rows))
         for world in (1, 2, 4):
             columns = (mult + 1) * H // 8
             extra = {"world": world} if world > 1 else {}
