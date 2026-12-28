@@ -1,7 +1,7 @@
 # One Spark: send guesses for the next layer well
 
 - **Date:** 2026-12-28
-- **Status:** steps 2 and 3 and a changed step 4 are kept (one request 19.22 to 20.04 tok/s). Still open: four requests with step 4 once more, the copy kernel, and the replays
+- **Status:** steps 2 and 3 and a changed step 4 are kept (one request 19.22 to 20.04 tok/s). Still open, on the DGX nodes: four requests with step 4 once more, the copy kernel, and the replays
 - **Base commit:** `36ea7f81485` (`exp/2026-12-28-start-kernels-before-reads`, one code commit on candidate-91 r10 `3110838d417`)
 - **Variable:** `spark_ds41`, in three steps that build on each other (below: 2, 3 and 4). Profile, image, model and requests stay the same.
 
@@ -62,8 +62,9 @@ Two boots of each step on spark-0016, 15:40 to 18:57 UTC, in the order r10-1, 1-
   18:54:42 to 18:54:54 UTC, where it gives 12 under the same load (`runs/disk-all-d-2.txt`). About 67 GB less in each phase is 5.5 s or more at 12 GB/s, so the phases explain the loss.
   - It is not the engine asking for less or for more: the size of the reads stays at 127 KiB, almost nothing is written, and in the ten minutes before, the drive had read no more than in the other boots. No
     other decode group shows such a phase while the drive was sampled (from 17:54 UTC on: all-d-1, 123-2, 12-2 and two screens).
-  - A flat cap at half the speed that ends when the load ends looks like the drive protecting itself from heat, but that is **not shown**: the kernel log has nothing, and the drive's own counters were not read. A few
-    minutes after the boot its sensors read 68 and 73 degrees C.
+  - **Very likely heat.** The drive's own counters on spark-0016, read afterwards, show 14 slow-downs because of heat, 270 s in all; the drives of spark-0013 and spark-0015 show none. The counters have no
+    times, so they do not prove that these two phases are among the 14. But a flat cap at half the speed under load fits, and a few minutes after the boot the drive's sensors read 68 and 73 degrees C.
+    The kernel log has nothing.
   - All requests in the engine's log come from the node itself. Short logins every 12 and every 32 s ran through the whole boot, also through the normal groups; they are not from this experiment, whose own
     logins (18:49:46, 18:53:14 and 18:56:11) fall outside both phases.
   - So the claim that all-d is not slower with four requests rests on one undisturbed boot, and needs one more.
@@ -91,7 +92,7 @@ Step 4 as planned gained nothing. Short screens looked for the reason (one boot 
 | all-d, experts copied to their slots by a kernel | 20.111 | +1.3% |
 
 The last one is a change of its own (`3a775cc76bd` of `exp/2026-12-28-copies-during-prompts`), here on the branch `exp/2026-12-28-send-guesses-copy-kernel`. It is not part
-of the final state: its two full boots, and two of all-d on the same node, are still to come (`second-node.sh`).
+of the final state: its two full boots, and two of all-d on the same node, are still to come (see "Still open").
 
 Two more screens show that the parts of step 4 belong together, against step 1+2+3: a least chance of 0.35 alone gives +0.1%, and 8 MiB with the drive without
 sending while the CPU waits loses 2.4%, because the drive stands still sooner.
@@ -126,7 +127,9 @@ sending while the CPU waits loses 2.4%, because the drive stands still sooner.
 
 ## Still open
 
-- On spark-0014, four boots of all-d without, with, with and without the copy kernel (`second-node.sh`), then the replays of `2026-12-28-read-two-layers-ahead`: what step 3 gains if it also learns
+- `second-node.sh` was meant to do the following on spark-0014. It was stopped at 19:25 UTC while it waited for the node, before any boot, because the Spaceport nodes are going away. The work moves to
+  the DGX nodes, and the script and its profile (`tp1-spark-0014.json`) have to be adapted to them.
+- Four boots of all-d without, with, with and without the copy kernel, then the replays of `2026-12-28-read-two-layers-ahead`: what step 3 gains if it also learns
   from guesses for experts already in memory, what it gains if experts of rejected drafts are kept or dropped, and how many experts could be read for the first layers during the head and the drafter.
 - Step 3 learns only from guesses for experts that are not in memory, row by row, also from those below the least chance.
 - **Guesses two layers ahead** are left for later: the replay gives 0.3 points more, with the time of the second router counted.
