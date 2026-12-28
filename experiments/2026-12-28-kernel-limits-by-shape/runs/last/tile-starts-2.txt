@@ -1,0 +1,23 @@
+2026-12-28 19:55:00  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2 tiers start at routes 6144 9216 96-row tiles False
+real experts: gate/up 167822 of 141557760 scales are exceptions (0.12%), 437 an expert - down 52108 of 70778880 scales are exceptions (0.07%), 136 an expert
+experts=1152 sparks=2 rows=128 uneven=0.0 height=16        control          same  cold 12313.97 > 12314.90 us   -0.0% [-0.3, +0.0]
+experts=1152 sparks=2 rows=128 uneven=0.0 height=16        engine32         same  cold 12311.64 > 12692.59 us   -3.1% [-3.9, -1.8]
+experts=1152 sparks=2 rows=128 uneven=0.0 height=16        engine64         same  cold 12539.56 > 12775.70 us   -1.4% [-3.5, -1.0]
+experts=1152 sparks=2 rows=128 uneven=0.0 height=16        split_before     same  cold 12526.46 > 12597.37 us   -0.0% [-1.7, +0.6]
+experts=1152 sparks=2 rows=128 uneven=0.0 height=16        split_after      same  cold 12330.15 > 12343.36 us   -0.1% [-0.4, +0.5]
+experts=1152 sparks=2 rows=128 uneven=1.0 height=16        control          same  cold  9524.08 >  9526.35 us   -0.0% [-0.1, +0.1]
+experts=1152 sparks=2 rows=128 uneven=1.0 height=16        engine32         same  cold  9657.76 >  9771.78 us   -1.6% [-2.6, +1.4]
+experts=1152 sparks=2 rows=128 uneven=1.0 height=16        engine64         same  cold  9672.37 >  9825.63 us   -2.5% [-3.1, +2.1]
+experts=1152 sparks=2 rows=128 uneven=1.0 height=16        split_before     same  cold  9526.75 >  9493.97 us   +0.4% [+0.1, +0.6]
+experts=1152 sparks=2 rows=128 uneven=1.0 height=16        split_after      same  cold  9526.46 >  9533.53 us   -0.1% [-0.3, +0.1]
+experts=1152 sparks=2 rows=192 uneven=0.0 height=16        control          same  cold 13706.29 > 13700.18 us   +0.0% [-0.3, +0.1]
+experts=1152 sparks=2 rows=192 uneven=0.0 height=16        engine32         same  cold 13710.51 > 13915.92 us   -1.5% [-1.6, -1.4]
+experts=1152 sparks=2 rows=192 uneven=0.0 height=16        engine64         same  cold 13770.61 > 14066.27 us   -2.4% [-3.5, -0.0]
+experts=1152 sparks=2 rows=192 uneven=0.0 height=16        split_before     same  cold 14151.87 > 13949.00 us   +1.1% [+0.4, +2.5]
+experts=1152 sparks=2 rows=192 uneven=0.0 height=16        split_after      same  cold 13713.54 > 13712.24 us   +0.0% [-0.0, +0.0]
+experts=1152 sparks=2 rows=192 uneven=1.0 height=16        control          same  cold 10637.71 > 10633.59 us   +0.0% [-0.2, +0.2]
+experts=1152 sparks=2 rows=192 uneven=1.0 height=16        engine32         same  cold 10628.98 > 10895.41 us   -2.9% [-3.7, -0.9]
+experts=1152 sparks=2 rows=192 uneven=1.0 height=16        engine64         same  cold 10823.25 > 10809.94 us   +0.5% [-2.5, +2.4]
+experts=1152 sparks=2 rows=192 uneven=1.0 height=16        split_before     same  cold 10604.69 > 10594.97 us   +0.1% [+0.0, +0.3]
+experts=1152 sparks=2 rows=192 uneven=1.0 height=16        split_after      same  cold 10605.82 > 10610.14 us   -0.2% [-0.3, +0.1]
