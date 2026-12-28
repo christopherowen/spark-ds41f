@@ -1,12 +1,14 @@
-"""usage: compare.py OUTDIR   Compares base-1, base-2 with slots-1, slots-2: every group's boots side by side,
+"""usage: compare.py OUTDIR [ARMS]   Compares base-1, base-2 with slots-1, slots-2 (or other four, as base-1,base-2,set-1,set-2): every group's boots side by side,
 whether both boots with the change beat both without, and whether all answers are the same."""
 import json, statistics, sys
 from pathlib import Path
 
-ARMS = ("base-1", "base-2", "slots-1", "slots-2")
+ARMS = sys.argv[2].split(",") if len(sys.argv) > 2 else ("base-1", "base-2", "slots-1", "slots-2")
 folder = Path(sys.argv[1])  # as arm.sh writes it, or results/
 files = {arm: folder / f"{arm}.json" if (folder / f"{arm}.json").exists() else folder / arm / "client.json" for arm in ARMS}
 runs = {arm: json.loads(files[arm].read_text())["groups"] for arm in ARMS}
+for groups in runs.values():  # with and without the first request after the start
+    groups += [dict(g, name="warm, not first") for g in [g for g in groups if g["name"] == "warm"][1:]]
 names = list(dict.fromkeys(g["name"] for g in runs[ARMS[0]]))
 
 
@@ -30,7 +32,7 @@ for key, unit, higher in (("tps", "tok/s from the first token", True), ("ttft", 
         print(f"{name:16}" + "".join(f"{v:10.2f}" for v in values) + f"  {change}  {verdict(values, higher)}")
 
 print("\nanswers")
-hashes = {arm: [(g["name"], i, r["sha"], r["out"]) for g in runs[arm] for i, r in enumerate(g["requests"])] for arm in ARMS}
+hashes = {arm: [(g["name"], i, r["sha"], r["out"]) for g in runs[arm] if g["name"] != "warm, not first" for i, r in enumerate(g["requests"])] for arm in ARMS}
 for arm in ARMS[1:]:
     if len(hashes[arm]) != len(hashes["base-1"]):
         print(f"{arm}: {len(hashes[arm])} answers against {len(hashes['base-1'])}")
