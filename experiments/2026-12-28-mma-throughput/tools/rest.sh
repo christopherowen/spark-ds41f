@@ -19,6 +19,7 @@ for job in "$@"; do
         indexer*) MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time $attention::test_candidate_chain_matches_the_release_positions \
                      $attention::test_indexer_publishes_candidates $attention::test_indexer_scores_ignore_rows_past_the_extent
                  MMA_FIT=3 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job-three-blocks" time $attention::test_candidate_chain_matches_the_release_positions ;;
+        tests*) bash $here/tools/branch_tests.sh "$root/$job" ;;
         eager) bash $here/tools/eager.sh "$root/eager" ;;
         *) echo "unknown job $job" ;;
     esac
