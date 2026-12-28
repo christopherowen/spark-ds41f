@@ -2687,11 +2687,6 @@ class GlobalExpertSlotPool:
         self._la_col_tot = np.full((4, 8), 32.0, dtype=np.float64)
         self._la_col_hits = 32.0 * np.broadcast_to(_prior_la, (4, 8)).copy()
         self._guess = None  # how likely a guess is needed: see _guess.h
-        # Per-step pre-mutation heat journal for rejected-draft rollback (rows > 1).
-        self._step_heat_journal: dict[int, tuple[np.ndarray, dict[int, tuple[float, int, int, bool]]]] = {}
-        self._pending_rb_host: torch.Tensor | None = None
-        self._pending_rb_event: torch.cuda.Event | None = None
-        self._pending_rb_spans: list[tuple[int, int]] | None = None
         self._la_turnover_steps: int = max(16, int(S // 64))
         self.call_counter: int = 1
         self._decay_counter: int = 0
@@ -3520,200 +3515,6 @@ class GlobalExpertSlotPool:
             credited += 1
         return credited
 
-    def has_pending_step_heat_journal(self) -> bool:
-        return bool(self._step_heat_journal)
-
-    def schedule_rejected_draft_rollback_gpu(
-        self,
-        num_rejected: torch.Tensor | None,
-        input_batch: Any,
-    ) -> None:
-        """Asynchronously stage per-request ``num_rejected`` from speculative
-        verification without stalling the GPU stream. Applied automatically before
-        the next target step's first eviction or layer-0 journal reset."""
-        if num_rejected is None or not self._step_heat_journal:
-            return
-        num_reqs = int(getattr(input_batch, "num_reqs", 0))
-        if num_reqs <= 0:
-            return
-        q_starts = getattr(input_batch, "query_start_loc_np", None)
-        q_lens = getattr(input_batch, "num_scheduled_tokens", None)
-        spans: list[tuple[int, int]] = []
-        if q_starts is not None and q_lens is not None:
-            for i in range(num_reqs):
-                qs = int(q_starts[i])
-                ql = int(q_lens[i])
-                spans.append((qs, qs + ql))
-        elif q_starts is not None and len(q_starts) > num_reqs:
-            for i in range(num_reqs):
-                spans.append((int(q_starts[i]), int(q_starts[i + 1])))
-        else:
-            return
-        if not num_rejected.is_cuda or not torch.cuda.is_available():
-            nr_np = num_rejected[:num_reqs].detach().cpu().numpy()
-            self._apply_rejected_counts_spans(nr_np, spans)
-            return
-        if self._pending_rb_host is None or self._pending_rb_host.numel() < num_reqs:
-            cap = max(64, num_reqs)
-            self._pending_rb_host = torch.empty((cap,), dtype=torch.int32, pin_memory=True)
-            self._pending_rb_event = torch.cuda.Event()
-        self._pending_rb_host[:num_reqs].copy_(
-            num_rejected[:num_reqs].to(torch.int32), non_blocking=True
-        )
-        assert self._pending_rb_event is not None
-        self._pending_rb_event.record(torch.cuda.current_stream(num_rejected.device))
-        self._pending_rb_spans = spans
-
-    def _apply_rejected_counts_spans(
-        self, nr_np: np.ndarray, spans: list[tuple[int, int]]
-    ) -> int:
-        if not self._step_heat_journal or not spans:
-            self._step_heat_journal.clear()
-            return 0
-        max_end = max(end for _, end in spans)
-        if max_end <= 0:
-            self._step_heat_journal.clear()
-            return 0
-        any_rej = False
-        mask = np.ones((max_end,), dtype=np.bool_)
-        for i, (qs, qe) in enumerate(spans):
-            if i >= nr_np.size:
-                break
-            rej = int(nr_np[i])
-            if rej > 0 and qe > qs:
-                rej_start = max(qs + 1, qe - rej)
-                if rej_start < qe:
-                    mask[rej_start:qe] = False
-                    any_rej = True
-        if not any_rej:
-            self._step_heat_journal.clear()
-            return 0
-        return self.rollback_rejected_draft_heat(accepted_row_mask=mask)
-
-    def apply_pending_rejected_draft_rollback(self) -> int:
-        """Complete any asynchronously scheduled rejected-draft rollback."""
-        spans = self._pending_rb_spans
-        if spans is None:
-            return 0
-        self._pending_rb_spans = None
-        if self._pending_rb_event is not None:
-            self._pending_rb_event.synchronize()
-        if self._pending_rb_host is None or not self._step_heat_journal:
-            return 0
-        nr_np = self._pending_rb_host[: len(spans)].numpy()
-        return self._apply_rejected_counts_spans(nr_np, spans)
-
-    def _record_step_heat_snapshot(
-        self,
-        view_id: int,
-        row_topk: np.ndarray,
-    ) -> None:
-        """Record pre-mutation score/MRU state for experts routed in a multi-row
-        decode step so rejected draft positions can be rolled back after verify."""
-        if self._pending_rb_spans is not None:
-            self.apply_pending_rejected_draft_rollback()
-        if row_topk.ndim != 2 or row_topk.shape[0] <= 1:
-            return
-        if view_id == 0:
-            self._step_heat_journal.clear()
-        v = self.views[view_id]
-        flat = row_topk.reshape(-1)
-        valid = flat[(flat >= 0) & (flat < v.num_experts)]
-        if valid.size == 0:
-            return
-        uniq = np.unique(valid)
-        pre_state: dict[int, tuple[float, int, int, bool]] = {}
-        for e in uniq.tolist():
-            ei = int(e)
-            slot = int(v.expert_to_slot_np[ei])
-            if slot >= 0:
-                pre_state[ei] = (
-                    float(v.expert_scores[ei]),
-                    slot,
-                    int(self.slot_last_call[slot]),
-                    bool(self.slot_probationary[slot]),
-                )
-            else:
-                pre_state[ei] = (float(v.expert_scores[ei]), -1, 0, True)
-        self._step_heat_journal[view_id] = (row_topk.copy(), pre_state)
-
-    def rollback_rejected_draft_heat(
-        self,
-        *,
-        accepted_row_mask: Sequence[bool] | np.ndarray | None = None,
-        num_accepted: int | None = None,
-        total_rows: int | None = None,
-    ) -> int:
-        """Revert frequency and MRU heat credit on experts routed exclusively by
-        rejected draft positions in the most recent multi-row decode step.
-
-        Cold misses loaded solely for rejected draft positions are demoted to
-        probationary so they can be reclaimed immediately on the next miss.
-        Returns the number of ``(layer, expert)`` entries rolled back.
-        """
-        if not self._step_heat_journal:
-            return 0
-        mask_arr: np.ndarray | None = None
-        if accepted_row_mask is not None:
-            mask_arr = np.asarray(accepted_row_mask, dtype=np.bool_).reshape(-1)
-        elif num_accepted is not None:
-            n_acc = max(0, int(num_accepted))
-            if total_rows is not None:
-                n_tot = max(0, int(total_rows))
-            else:
-                n_tot = max(int(rt.shape[0]) for rt, _ in self._step_heat_journal.values())
-            mask_arr = np.zeros((n_tot,), dtype=np.bool_)
-            # Row 0 is the verified input token plus ``num_accepted`` accepted drafts.
-            keep_rows = min(n_tot, 1 + n_acc)
-            if keep_rows > 0:
-                mask_arr[:keep_rows] = True
-        else:
-            self._step_heat_journal.clear()
-            return 0
-
-        rolled_back = 0
-        for vid, (row_topk, pre_state) in self._step_heat_journal.items():
-            if not (0 <= vid < len(self.views)):
-                continue
-            v = self.views[vid]
-            n_r = int(row_topk.shape[0])
-            row_mask = mask_arr[:n_r]
-            if row_mask.size < n_r:
-                padded = np.ones((n_r,), dtype=np.bool_)
-                padded[: row_mask.size] = row_mask
-                row_mask = padded
-            if bool(np.all(row_mask)):
-                continue
-            acc_flat = row_topk[row_mask].reshape(-1)
-            rej_flat = row_topk[~row_mask].reshape(-1)
-            acc_set = {int(e) for e in acc_flat.tolist() if 0 <= int(e) < v.num_experts}
-            rej_only = {
-                int(e) for e in rej_flat.tolist() if 0 <= int(e) < v.num_experts
-            } - acc_set
-            for ei in rej_only:
-                snap = pre_state.get(ei)
-                if snap is None:
-                    continue
-                prev_score, prev_slot, prev_lc, prev_prob = snap
-                v.expert_scores[ei] = max(0.0, float(prev_score))
-                cur_slot = int(v.expert_to_slot_np[ei])
-                if (
-                    cur_slot >= 0
-                    and int(self.slot_owner_layer[cur_slot]) == vid
-                    and int(self.slot_owner_expert[cur_slot]) == ei
-                ):
-                    self.slot_score[cur_slot] = float(v.expert_scores[ei])
-                    if prev_slot < 0:
-                        # Cold-loaded strictly for a rejected draft row: demote immediately.
-                        self.slot_last_call[cur_slot] = 0
-                        self.slot_probationary[cur_slot] = True
-                    else:
-                        self.slot_last_call[cur_slot] = int(prev_lc)
-                        self.slot_probationary[cur_slot] = bool(prev_prob)
-                rolled_back += 1
-        self._step_heat_journal.clear()
-        return rolled_back
-
     def _maybe_log_timing_step(self) -> None:
         cur = self.timing_summary()
         prev = self._last_timing_snap
@@ -4535,8 +4336,6 @@ class GlobalExpertSlotPool:
         if getattr(self, "_first_fill", None) is not None:
             self.pause_first_fill()
 
-        if self._pending_rb_spans is not None and not is_prefill:
-            self.apply_pending_rejected_draft_rollback()
         exps_sorted = sorted(int(e) for e in experts)
         chosen: list[int] = []
         picked_victims: list[int] = []
@@ -5879,8 +5678,6 @@ class PooledLayerSlotView:
                 allow_banded=allow_banded,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
-        if rows > 1 and not self.nowait_decode:
-            p._record_step_heat_snapshot(self.view_id, topk_np)
         p.update_pair_gain(self.view_id, uniq)
         return self._run_resident_first_decode(
             plan,
@@ -6637,10 +6434,6 @@ class PooledLayerSlotView:
         # What has arrived counts as resident. Nothing is sent before the layer has asked for
         # its own experts: a queued guess may be one of them, or outdated by these routes.
         p.poll_completed_bg(send=False)
-        if rows > 1:
-            p._record_step_heat_snapshot(
-                self.view_id, stage_host.numpy()[:n_elem].reshape(rows, topk)
-            )
 
         split_res = p._mod.decode_split_routes(
             int(stage_host.data_ptr()),
