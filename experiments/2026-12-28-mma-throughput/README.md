@@ -1,0 +1,42 @@
+# Matrix-multiply kernels compiled for throughput
+
+- **Date:** 2026-12-28
+- **Status:** rule written, nothing timed yet.
+- **Base commit:** `3110838d417` (`exp/2026-12-27-candidate-91`, r10).
+- **One variable:** the PTX directive `.pragma "mma_throughput";` in the entry function of a TileLang kernel, chosen kernel by kernel.
+
+## Why
+
+The directive asks the PTX assembler for loop optimizations meant for matrix-multiply instructions (PTX ISA manual, section 12.5: entry-function
+scope only, from PTX 9.3, all GPUs). Our toolchain emits PTX 9.5 and no kernel of ours uses it.
+
+A compile check on 2026-12-28 took one source for each matrix-multiply kernel family from a node's TileLang cache (image
+`spark-ds41f:exp-candidate-91-r7`, target `sm_121a`). The machine code changes in 39 of 48 families. Two of them gain register spills:
+`indexer_score_blockmax_kernel` and `vocab_packed_markov_refine_partials_kernel`. Nothing was timed.
+
+It can make a kernel slower as well as faster, so it is decided for each kernel from its own timing.
+
+## Rule, written before any timing
+
+A **case** is one kernel, one configuration (tile sizes, stages, threads) and one launched shape. Both builds of a case run in one process, on the
+same arguments, in alternating order. They come from the same source and compiler; only the directive differs.
+
+- **Cold:** 64 MiB of other memory is written before every timed launch, so weights come from DRAM, as in prefill.
+- **Warm:** launches follow each other, so weights are in the L2 cache, where the prefetch puts them in decode.
+- A case is timed in at least 10 blocks of 8 pairs. A block's value is the ratio of its two medians. The **spread** is the lowest and highest block.
+
+The directive is turned on for a kernel configuration only if all of this holds:
+
+1. At the shapes we serve, its GPU time is at least 1% shorter, taking each shape by its share of the time, in the state it is served in (decode
+   warm, prefill cold).
+2. In those cases the whole spread is above zero. A shape that is level does not block it; a shape that is slower does.
+3. In the other state its median is not slower.
+4. Every byte it writes is the same as without the directive, on the served inputs and on those of the kernel tests, which hold the edge cases.
+
+If the winners add up to something a boot can resolve (at least 0.5% of a decode step or of a prompt), one shape gets two boots with and two
+without: decode and prefill apart, and every answer compared.
+
+## Which kernels
+
+Those that take the most GPU time in decode and prefill, on one Spark and on four, from existing traces and from the launch counts of the run.
+Kernels without a matrix-multiply instruction are left out.
