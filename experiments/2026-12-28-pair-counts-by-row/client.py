@@ -1,7 +1,7 @@
 """usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of straight, four, mid, long, copy)
 
 The 44 requests of 2026-12-28-start-kernels-before-reads/client.py, unchanged, and then `copy`: a file of the node's Python
-library repeated word by word, one request at a time and four at once, and eight of the first prompts again.
+library repeated word by word, twice by one request and once by four at a time, and the first eight prompts again in fours.
 Prose and code at temperature 0: one request at a time (straight), four at once with a pause before
 (four), prompts of 400 to 3,500 tokens after a pause (mid) and one of about 30,000 (long). Each group
 records its first-token time, token rate and the drive's reads before the first token, after it
@@ -148,12 +148,9 @@ if "copy" in GROUPS:
         text = random.Random(seed).choice(files).read_text(encoding="utf-8", errors="replace")[: size * 4]
         return f"Repeat the following text exactly, from its first character to its last, and write nothing else.\n\n{text}"
 
-    for seed in (11, 12, 13):
+    for seed in (11, 12):
         group("copy-one", [repeat(seed, 1500)], 0, tokens=1400, ignore_eos=False)
     group("copy-four", [repeat(seed, 1000) for seed in (21, 22, 23, 24)], 0, tokens=900, ignore_eos=False)
     group("after-four-prose", PROSE[:4], 4)
     group("after-four-code", CODE[:4], 4)
-    for prose, code in zip(PROSE[:2], CODE[:2]):
-        group("after-prose", [prose], 0)
-        group("after-code", [code], 0)
 print("ok")
