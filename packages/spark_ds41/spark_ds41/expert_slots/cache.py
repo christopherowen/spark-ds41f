@@ -43,6 +43,7 @@ import os
 from pathlib import Path
 import queue
 import random
+import re
 import shutil
 import struct
 import threading
@@ -442,6 +443,26 @@ def _mem_available_bytes() -> int:
         return next(
             int(line.split()[1]) * 1024 for line in meminfo if line.startswith("MemAvailable:")
         )
+
+
+_CPU_LIST = re.compile(r"cpu: (\d+)\s+count:\s+(\d+)")
+
+
+def _cpu_list_bytes(cpu: int | None = None) -> int:
+    """Free pages on the kernel's per-CPU lists, or on the list of ``cpu``.
+
+    What the driver frees in blocks of one page, as it does with 64 KiB pages, goes to a list of
+    the CPU that frees it, up to an eighth of the memory divided by the number of CPUs (0.8 GiB).
+    The next allocation on that CPU takes it from there; otherwise it comes back at a few MiB a
+    second. ``MemFree`` and ``MemAvailable`` leave it out.
+    """
+    try:
+        with open("/proc/zoneinfo") as zoneinfo:
+            found = _CPU_LIST.findall(zoneinfo.read())
+    except OSError:
+        return 0
+    pages = sum(int(count) for on, count in found if cpu is None or int(on) == cpu)
+    return pages * os.sysconf("SC_PAGE_SIZE")
 
 
 class _CUmemProp(ctypes.Structure):
