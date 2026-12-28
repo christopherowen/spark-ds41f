@@ -285,3 +285,64 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
     with_plan, ahead = serve(True)
     assert ahead > 0
     assert with_plan < 0.9 * without, (with_plan, without)
+
+
+@pytest.mark.parametrize("kept", [EXPERTS, EXPERTS - 16, 8])
+@pytest.mark.usefixtures("slot_memory")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_the_ranks_need_not_hold_the_same_experts(tmp_path: Path, kept: int):
+    """A prompt's layer on one of two ranks, as ``run_ab_ffn_sp`` runs it: with all its experts
+    in memory, in one wave with reads, or in several waves, the exchange gets the same bits.
+
+    The second half of the shared expert's rows is not there before somebody waits for it.
+    """
+    from spark_ds41.model import kernels
+    from spark_ds41.tilelang import linear, moe
+
+    topk, hidden, inter, rows = 6, 5120, 1152, 2048
+    raw = _make_random_weights(EXPERTS, hidden, inter, seed=9400)
+    settings = dict(swiglu_limit=10.0, out_dtype=torch.float32, world_size=2)
+    ref_plan = moe.MoeExpertsV41Plan(EXPERTS, topk, hidden, inter, slot_map=False, **settings)
+    plan = moe.MoeExpertsV41Plan(
+        EXPERTS, topk, hidden, inter, num_slots=EXPERTS, slot_map=True, **settings
+    )
+    ref_plan.declare_kernels()
+    plan.declare_kernels()
+    assert plan._uses_column_strips(rows)
+    meta = ExpertPackMeta.from_plan(plan)
+    pack = pack_layer_experts(tmp_path / "layer.bin", meta, *plan.prepare_weights(*raw))
+
+    gen = torch.Generator(device="cuda").manual_seed(9401)
+    x = linear.cast_mxfp8((torch.randn(rows, hidden, generator=gen, device="cuda") * 0.5).bfloat16())
+    ids = torch.rand((rows, EXPERTS), generator=gen, device="cuda").argsort(dim=1)[:, :topk]
+    ids = ids.to(torch.int32).contiguous()
+    weights = torch.softmax(torch.randn(rows, topk, generator=gen, device="cuda"), dim=-1)
+    shared = torch.randn(rows, hidden, generator=gen, device="cuda").bfloat16()
+    want = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+    ref_plan.run(x, ids, weights, ref_plan.prepare_weights(*raw), want, shared=shared)
+
+    late, waits = shared.clone(), []
+    late[rows // 2 :] = float("nan")
+
+    def wait() -> None:
+        if not waits:
+            late[rows // 2 :].copy_(shared[rows // 2 :])
+        waits.append(1)
+
+    pool = GlobalExpertSlotPool(meta, total_slots=EXPERTS, prefill_protect_rows=8)
+    state = kernels._AB_FFN_STATE.set((rows // 4, wait))
+    try:
+        view = pool.register_layer(meta=meta, pack_path=pack)
+        view.preload_experts_from_disk(list(range(kept)))
+        combine = view.run(plan, x, ids, weights, None, shared=late)
+        assert view.misses == EXPERTS - kept
+        assert not hasattr(combine, "_sp_banded_run")  # it would change the exchange
+        kernels.wait_shared_rows()  # the exchange, before it adds a rank's rows
+        got = torch.full_like(want, float("nan"))
+        for start in range(0, rows, rows // 4):
+            combine(start, start + rows // 4, got[start : start + rows // 4])
+        torch.cuda.synchronize()
+        assert torch.equal(got.view(torch.int16), want.view(torch.int16))
+    finally:
+        kernels._AB_FFN_STATE.reset(state)
+        pool.close()
