@@ -107,31 +107,31 @@ their halves (`expert_slots/halves.py`), keeps W1/W3's tiles and codes from the 
 first to go. The last 526 slots get memory again after a long prompt; it is sorted the same way, against pieces of the pool that are known. Pools under 8 GiB and
 memory without two halves are left as they were.
 
-Not run yet: the unit tests (`packages/spark_ds41/tests/test_memory_halves.py` and those beside it) and the four boots.
+If the first pieces for the last slots do not hold enough of each half, it takes 256 MiB more at a time until they do, as long as the node keeps 3 GiB.
+
+### Unit tests
+
+On `dgx2` in the r12 image (`runs/dgx2/unit-*.txt`). The 13 tests of `test_memory_halves.py` pass (`unit-3.txt`). The first run (`unit-1.txt`) failed two of them, and both were
+faults of the tests: they read free memory, and this driver keeps a few hundred MiB of what is unmapped. They now count handles. The second run (`unit-2.txt`) found a fault of
+the code: the last slots came back with a part in the wrong half, because their few pieces happened to lie in one half. That led to the step above.
+
+Three tests of `test_prompt_memory.py` fail on `dgx2`, and fail the same way with r12's own code. They read free memory too. The first run took all
+of `unit.sh`'s tests: 86 passed, 5 failed, 1 was skipped.
 
 ## Nodes with 64 KiB pages
 
-The boots run on one of `dgx1` to `dgx4`. Nothing of this experiment has run there. What is known comes from `exp/2026-12-27-page-kind-sort`
-(`runs/64k-used-then-today-or-halves-dgx*.txt`, 2026-12-27, free memory shuffled on purpose, then cleaned up as `cluster start` does):
-
-- **The border is the same**, `0x1080000000`, and reads from one half are as much faster: 238 to 256 GB/s against 229 to 235 mixed.
-- **Free memory:** 53.3 to 54.3 GiB in the lower half, 59.0 to 62.0 in the upper.
-- **Blocks:** nearly all of 2 MiB (26,600 to 58,900 a node), 0 to 126 of 512 MiB. A block is always in one half.
-- **Order:** a stretch of 512 MiB lay in one half for 71 to 90% after today's cleanup and 93 to 95% after the sort that `cluster start` now ends with. The rest is
-  small pieces.
-
-**So the slots can be sorted there too, by the figures.** GiB for 5,640 slots, tiles only (codes add about 0.7):
+The boots run on `dgx2` (driver 580.196.07, kernel 7.0.0-1027-nvidia-64k). Free memory there after the clean-up of `cluster start`: 53.5 GiB in the lower half, 61.1 in the upper,
+all in blocks of 2 MiB. The border is the same, `0x1080000000`. GiB for 5,640 slots, tiles only (codes add about 0.7):
 
 | | always mapped, 5,114 slots | last 526 slots |
 | --- | ---: | ---: |
 | W1/W3, upper half | 56.2 | 5.8 |
 | W2, lower half | 28.1 | 2.9 |
 
-The first column fits. With the last slots W1/W3 needs 62 of the upper half's 59 to 62 GiB, less what the system uses, so some of the last 526 slots will have W1/W3
-in the wrong half. The lower half has room for W2, the dense weights (11.4) and the KV cache (2.6).
+The first column fits. With the last slots W1/W3 needs 62 of the upper half's 61 GiB, less what the system uses, so some of them can have W1/W3 in the wrong half.
 
-Three things are open until a node is free: whether the timing tells the halves as well with these pages, what handles of 64 MiB cost under the memory saver, and how pure
-their stretches are. `turn.sh` checks the first against physical addresses before anything else and stops below 99%.
+Checked against physical addresses before anything else (`runs/dgx2-halves.txt`): the timing is right for 99.96% of 49,142 pieces after eight passes, 99.3% after four. Stretches of 64 MiB
+lie in one half for 99.3% of the memory. 1,536 handles of 64 MiB take 2.6 s to make and cost 0.9% more memory than they hold.
 
 ## Keeping the node up
 
@@ -146,6 +146,10 @@ GPU memory took `spark-0011` down under a container limit of 114 GiB, so a limit
 - **`turn.sh` and `arm.sh`** start nothing while a container runs, never replace an engine, and `turn.sh` runs only under the exact holder it was given.
 
 What they cannot stop: one single large allocation, once it has begun.
+
+**The disk needs a guard too.** The first boot on `dgx2` (`runs/dgx2/base-1-disk-full`) filled its disk for about two minutes. An engine reserves 128 GiB for saved conversations on one Spark
+(`kv_offload.capacity_gb`), and its first start on a node writes 196 GiB of packed Engram rows; 180 GiB were free. That boot has no usable timing. The engine was stopped and the
+file deleted. `engine.json` now reserves 16 GiB in every boot, and `arm.sh` starts nothing with 80 GiB or less free, or 276 if the Engram rows are still to be written.
 
 ## Commands
 
