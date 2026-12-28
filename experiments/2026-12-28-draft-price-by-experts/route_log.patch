@@ -1,0 +1,188 @@
+diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+--- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-28 13:01:22
++++ b/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-28 13:47:13
+@@ -54,6 +54,7 @@
+ import torch
+ import torch.nn.functional as F
+ 
++from spark_ds41 import route_log
+ from spark_ds41 import prompt_memory
+ 
+ from . import _native
+@@ -5596,6 +5597,7 @@
+             )
+ 
+         if is_prefill:
++            route_log.prefill(self, rows, uniq)
+             return self._run_prefill(
+                 plan,
+                 x,
+@@ -5612,6 +5614,7 @@
+             )
+         if rows > 1 and not self.nowait_decode:
+             p._record_step_heat_snapshot(self.view_id, topk_np)
++        route_log.layer(p, self, topk_np, uniq[self.expert_to_slot_np[uniq] < 0])
+         p.update_pair_gain(self.view_id, uniq)
+         return self._run_resident_first_decode(
+             plan,
+@@ -6422,6 +6425,9 @@
+                 hit_bytes,
+             ) = split_res
+             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
++        route_log.layer(
++            p, self, stage_host.numpy()[:n_elem].reshape(rows, topk), np.frombuffer(miss_bytes, dtype=np.int32)
++        )
+         if p.pair_gain is not None:
+             p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
+         self.hits += int(n_hits)
+diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py b/packages/spark_ds41/spark_ds41/route_log.py
+--- a/packages/spark_ds41/spark_ds41/route_log.py	1970-01-01 01:00:00
++++ b/packages/spark_ds41/spark_ds41/route_log.py	2026-12-28 13:47:13
+@@ -0,0 +1,98 @@
++"""Measurement only: one record per decode step with its drafts, confidences and expert routes.
++
++/cache/route-log/mode names the recording and how it drafts: "natural" leaves the engine as it is, "all" keeps
++every draft alive and one token of each step, so each position of the text shows its drafts and their routes.
++Records are pickles, one after the other, in /cache/route-log/<mode>.pkl:
++    ("prefill", time, view, rows, unique experts)
++    ("step", time, header) with, for each main layer, its routes [row, topk] (-1: a dead row) and missing experts.
++"""
++import os
++import pickle
++import time
++
++import numpy as np
++import torch
++
++DIR = "/cache/route-log"
++WIDTH = 32  # rows and drafts a step's header has room for
++try:
++    MODE = open(f"{DIR}/mode").read().strip()
++except OSError:
++    MODE = ""
++ALL = MODE == "all"
++plan: dict = {}  # what the budget decided for the step that comes next
++_ids = _conf = _misc = _file = _step = None
++_staged = False
++spent_ns = 0
++
++
++def stage(input_ids, seq_lens, idx_mapping, query_start_loc, dead_rows) -> None:
++    """After the drafts are in the input ids: copy them, their confidences and the row count for ``layer``."""
++    global _ids, _conf, _misc, _staged
++    if not MODE or dead_rows is None or idx_mapping.shape[0] != 1 or not input_ids.is_cuda:
++        return
++    if torch.cuda.is_current_stream_capturing():
++        return
++    t0 = time.perf_counter_ns()
++    if _ids is None:
++        _ids = torch.zeros(WIDTH, dtype=input_ids.dtype, pin_memory=True)
++        _conf = torch.zeros(WIDTH, dtype=torch.float32, pin_memory=True)
++        _misc = torch.zeros(3, dtype=torch.int32, pin_memory=True)
++    n = min(WIDTH, input_ids.shape[0])
++    _ids[:n].copy_(input_ids[:n], non_blocking=True)
++    _misc[0:1].copy_(seq_lens[:1], non_blocking=True)
++    _misc[1:2].copy_(query_start_loc[1:2], non_blocking=True)
++    _misc[2:3].copy_(dead_rows.cut[:1], non_blocking=True)
++    row = dead_rows.confidence.index_select(0, idx_mapping.long())[0]
++    n = min(WIDTH, row.shape[0])
++    _conf[:n].copy_(row[:n], non_blocking=True)
++    if ALL:
++        dead_rows.cut.zero_()  # the sampler keeps cut + 1 tokens
++    _staged = True
++    _add(t0)
++
++
++def _add(t0) -> None:
++    global spent_ns
++    spent_ns += time.perf_counter_ns() - t0
++
++
++def _write(record) -> None:
++    global _file
++    if _file is None:
++        _file = open(f"{DIR}/{MODE}.pkl", "ab", buffering=1 << 20)
++    pickle.dump(record, _file, protocol=5)
++
++
++def layer(pool, view, routes, missing) -> None:
++    """A main layer of a decode step, once its routes are on the CPU and before it takes slots."""
++    global _step, _staged
++    if not MODE:
++        return
++    t0 = time.perf_counter_ns()
++    main = [v.view_id for v in pool.views if not v.nowait_decode] if _step is None else _step["main"]
++    if view.view_id == main[0]:
++        _step = dict(
++            main=main, t=time.perf_counter(), rows=len(routes), staged=_staged, plan=dict(plan), routes=[], missing=[],
++            inflight=len(pool.bg_inflight_map), held=sum(int((v.expert_to_slot_np >= 0).sum()) for v in pool.views if not v.nowait_decode),
++            guesses=sum(int(v.lookahead_submitted) for v in pool.views if not v.nowait_decode),
++            guess_hits=sum(int(v.lookahead_hits) for v in pool.views if not v.nowait_decode),
++            bytes=int(pool._mod.stats(pool._reader)["total_bytes_read"]), spent_ns=spent_ns,
++        )
++        if _staged:
++            _step.update(ids=_ids.numpy().copy(), conf=_conf.numpy().copy(), misc=_misc.numpy().copy())
++        _staged = False
++        plan.clear()
++    if _step is not None:
++        _step["routes"].append(np.array(routes, dtype=np.int16))
++        _step["missing"].append(np.array(missing, dtype=np.int16))
++        if view.view_id == main[-1]:
++            _write(("step", _step["t"], _step))
++            _step = None
++    _add(t0)
++
++
++def prefill(view, rows, experts) -> None:
++    if MODE and not view.nowait_decode:
++        _write(("prefill", time.perf_counter(), view.view_id, int(rows), np.array(experts, dtype=np.int16)))
++        _file.flush()
+diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py b/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py
+--- a/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py	2026-12-28 13:01:22
++++ b/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py	2026-12-28 13:47:13
+@@ -2528,6 +2528,9 @@
+             0 if stops is None else 1,
+         ]
+     _kernel(combine_sampled_and_draft_tokens_kernel, *key)(*args)
++    from spark_ds41 import route_log
++
++    route_log.stage(input_ids, seq_lens, idx_mapping, query_start_loc, dead_rows)
+ 
+ 
+ def expand_idx_mapping(
+diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py b/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py
+--- a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-28 13:01:22
++++ b/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-28 13:47:13
+@@ -16,6 +16,7 @@
+ from vllm.utils.torch_utils import async_tensor_h2d
+ from vllm.v1.attention.backend import AttentionCGSupport
+ from vllm.v1.utils import CpuGpuBuffer
++from spark_ds41 import route_log
+ from spark_ds41.sampling import tilelang_inputs
+ from vllm.v1.worker.gpu.async_utils import stream
+ from vllm.v1.worker.gpu.attn_utils import (
+@@ -922,6 +923,15 @@
+                 # The device has one cutoff a step: lite's own needs a lite-only step.
+                 cutoff = max(cutoff, lite_tau)
+         self._step_cutoff = cutoff
++        if route_log.MODE:
++            route_log.plan.update(
++                reqs=num_reqs, drafts=int(scheduled_drafts.sum()), budget=draft_budget, cutoff=cutoff,
++                one_stream=one_stream, rate=self._one_stream_rate, best=best,
++                price=self._calibrated_row_cost(num_reqs=max(1, cost_reqs)),
++                stale=stale_confidences.copy(), shift=float(self._calibration.shift[slots][0]) if num_reqs else 0.0,
++            )
++            if route_log.ALL and one_stream:
++                self._step_cutoff = cutoff = 0.0
+         # The confidences come from an estimator that learns only from admitted
+         # live drafts, so a long run of empty budgets -- or of device DeadRows
+         # pruning every DSpark draft to 0 -- would leave it without the evidence
+@@ -964,6 +974,8 @@
+                     float(scores[draft_budget - 1]) if draft_budget < len(scores) else 0.0,
+                 )
+             )
++        if route_log.ALL and calibration is not None:
++            calibration.floor[slots] = np.inf  # one token a step says nothing about the drafts
+         logger.debug(
+             "DSpark adaptive verification selected %d/%d draft rows for %d "
+             "requests at row cost %.3g",
