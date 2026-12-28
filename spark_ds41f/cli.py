@@ -203,7 +203,7 @@ def parser() -> argparse.ArgumentParser:
     )
     cluster_reboot.set_defaults(func=command_cluster_reboot)
     cache = commands.add_parser(
-        "cache", help="inspect or clear the JIT caches the profile names on every node"
+        "cache", help="inspect, clear, or prune caches under the profile's cache mount on every node"
     )
     cache_commands = cache.add_subparsers(dest="cache_command", required=True)
     cache_status = cache_commands.add_parser(
@@ -221,6 +221,15 @@ def parser() -> argparse.ArgumentParser:
         "--apply", action="store_true", help="perform the planned clear"
     )
     cache_clear.set_defaults(func=command_cache_clear)
+    cache_prune = cache_commands.add_parser(
+        "prune",
+        help="remove retired model expert-slot directories, obsolete Engram packed tables, and "
+             "test KV rings under /cache while keeping active caches intact; the engine must be stopped",
+    )
+    cache_prune.add_argument(
+        "--apply", action="store_true", help="perform the planned prune"
+    )
+    cache_prune.set_defaults(func=command_cache_prune)
     render = commands.add_parser("render", help="render, but do not execute, one rank launch")
     render.add_argument("node", help="node name from the selected profile's node map")
     render.set_defaults(func=command_render)
