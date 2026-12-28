@@ -61,7 +61,7 @@ roles = {}
 class Placed:
     """In place of the pool's own allocation: tiles by region, codes and bases in the upper half."""
 
-    def __init__(self, nbytes, body, device_id):
+    def __init__(self, nbytes, body, device_id, pieces=()):
         slot = nbytes // SLOTS
         role = {meta.w13_tiles_slot_bytes: 0, meta.w2_tiles_slot_bytes: 1}.get(slot)
         if role is None:
