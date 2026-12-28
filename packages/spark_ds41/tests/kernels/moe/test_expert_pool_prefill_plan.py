@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import torch
 
+from spark_ds41.expert_slots import cache
 from spark_ds41.expert_slots.cache import (
     READ_AHEAD_MAX,
     ExpertPackMeta,
@@ -87,10 +88,29 @@ def test_victims_are_the_slots_the_prompt_misses_least():
 
 def test_use_is_an_average_over_chunks():
     pool = _bare_pool()
-    pool.count_prefill_use(1, np.array([3, 3, 3, 3, 5]))
-    pool.count_prefill_use(1, np.array([5]))
+    pool.count_prefill_use(1, np.bincount([3, 3, 3, 3, 5], minlength=EXPERTS))
+    pool.count_prefill_use(1, np.bincount([5], minlength=EXPERTS))
     assert pool.prefill_use[1, 3] == 1.0 and pool.prefill_use[1, 5] == 0.75
     assert pool.prefill_use[0].sum() == 0.0
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+def test_one_count_tells_all_about_a_chunk_s_routes(dtype):
+    rng = np.random.default_rng(3)
+    ids = np.argsort(rng.random((3000, EXPERTS)), axis=1)[:, :6].astype(dtype)
+    ids[ids == 7] = 8  # an expert that nobody uses, and rows that name one twice
+    twice = (np.diff(np.sort(ids, axis=1), axis=1) == 0).any(axis=1)
+    assert twice.any() and not cache._topk_valid_distinct(ids)
+    distinct = ids[~twice]
+    assert cache._topk_valid_distinct(distinct)
+    ids[5:9, 2:] = -1
+    counts = cache._count_routes(ids, EXPERTS)
+    assert counts.size == EXPERTS + 1 and counts[0] == 16
+    assert (np.flatnonzero(counts[1:]) == np.unique(ids[ids >= 0])).all()
+    assert (counts[1:] == np.bincount(ids[ids >= 0], minlength=EXPERTS)).all()
+    distinct[-1, -1] = -1
+    assert not cache._topk_valid_distinct(distinct)
+    assert not cache._topk_valid_distinct(None)
 
 
 def test_lent_slots_hold_no_experts_until_they_come_back():
@@ -245,17 +265,22 @@ def test_some_options_need_slots_in_gpu_memory(option: dict):
         )
 
 
+@pytest.mark.parametrize("split", [False, True], ids=["at-once", "split"])
 @pytest.mark.parametrize("lend, drive", [(False, 0), (True, 0), (False, 48), (True, 48)])
 @pytest.mark.usefixtures("slot_memory")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_a_planned_prompt_reads_less_and_computes_the_same(
-    tmp_path: Path, lend: bool, drive: int, request: pytest.FixtureRequest
+    tmp_path: Path, lend: bool, drive: int, split: bool, request: pytest.FixtureRequest,
+    monkeypatch,
 ):
     from spark_ds41.tilelang import linear, moe
 
     if (lend or drive) and request.getfixturevalue("slot_memory") != "device":
         pytest.skip("only GPU memory is lent, or has a part that the drive can write")
     layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
+    if split:  # a layer that misses any expert starts with those it has
+        monkeypatch.setattr(cache, "SPLIT_MIN_ROWS", rows)
+        monkeypatch.setattr(cache, "WAIT_FOR_EXPERTS", 0)
     if lend:
         hidden, inter = 1024, 512  # so that the scratch takes a quarter of the slots, not most
     ref_plan = moe.MoeExpertsV41Plan(
@@ -347,6 +372,8 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             assert (pool.lent_slots > 0) == lend
             assert bool(chosen) == (on and drive > 0)
             assert max(chosen, default=0) <= drive
+            if on and split:
+                assert sum(v.prefill_windows for v in views[:planned]) >= 2 * planned
             if on:
                 assert int((pool.slot_owner_layer < planned).sum()) == slots
             for _ in range(8):  # a decode step between two chunks takes nothing back
@@ -388,7 +415,7 @@ def _reading_pool(rows: int = 1000):
         for v in range(4)
     ]
     pool.views[1].expert_to_slot_np[0] = 0
-    pool.count_prefill_use(1, np.repeat(np.arange(0, EXPERTS, 2), 8), rows)
+    pool.count_prefill_use(1, 8 * (np.arange(EXPERTS) % 2 == 0), rows)
     pool._prefill_rows[1] = rows
     pool.meta.expert_stride = 100
     read, done = [], [0]
