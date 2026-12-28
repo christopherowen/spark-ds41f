@@ -82,6 +82,10 @@ IDLE_PROMPT_ROWS = 4096  # a longer prompt step uses nearly every expert, which 
 IDLE_PROMPT_STEPS = 8  # a prompt step's weight in the shares is one in this many
 IDLE_READ_SHARE = 0.5  # read an expert that at least this share of the prompt steps used
 IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used
+# Bytes of missing experts a decode layer asks the drive for before it launches the experts it
+# has. Starting a read takes the CPU 0.2 ms an expert, and the drive needs 0.6 ms for this
+# much: the wait for the rest, after the launch, starts them in time.
+READS_BEFORE_LAUNCH_BYTES = 8 * 1024 * 1024
 DEFAULT_PIN_ALIGN = 65536
 # Tile staging of the reader, in pieces of 1 MiB (PIECE_BYTES in _reader.c). The reader's
 # queue limits keep at most about 135 MiB of reads in flight; the rest covers copies.
@@ -6631,25 +6635,15 @@ class PooledLayerSlotView:
             hit_prot = set(np.frombuffer(hit_bytes, dtype=np.int32).tolist())
             la_sub = 0
             la_ticket = None
-            if next_lookahead is not None and p.lookahead_cap > 0:
-                if pre_staged_la_rows > 0:
-                    la_sub = self._submit_pre_synced_lookahead(
-                        next_lookahead,
-                        live_rows=max_live_row,
-                        pre_staged_la_rows=pre_staged_la_rows,
-                        tick=tick,
-                        behind_demand=False,
-                        protected_slots=hit_prot,
-                        live_row_mask=int(live_row_mask),
-                    )
-                else:
-                    la_ticket = self._enqueue_coordinated_lookahead_gpu(
-                        None,
-                        next_lookahead,
-                        lookahead_hidden,
-                        live_rows_hint=max_live_row,
-                        live_row_mask=int(live_row_mask),
-                    )
+            looks_ahead = next_lookahead is not None and p.lookahead_cap > 0
+            if looks_ahead and pre_staged_la_rows <= 0:
+                la_ticket = self._enqueue_coordinated_lookahead_gpu(
+                    None,
+                    next_lookahead,
+                    lookahead_hidden,
+                    live_rows_hint=max_live_row,
+                    live_row_mask=int(live_row_mask),
+                )
             res = plan.run(
                 x,
                 topk_ids,
@@ -6662,6 +6656,18 @@ class PooledLayerSlotView:
                 wait_w2=None,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
+            if looks_ahead and pre_staged_la_rows > 0:
+                # After the launch, because starting reads takes time. The kernels under way
+                # read only slots that are protected here.
+                la_sub = self._submit_pre_synced_lookahead(
+                    next_lookahead,
+                    live_rows=max_live_row,
+                    pre_staged_la_rows=pre_staged_la_rows,
+                    tick=tick,
+                    behind_demand=False,
+                    protected_slots=hit_prot,
+                    live_row_mask=int(live_row_mask),
+                )
             if la_ticket is not None:
                 _la_cap, _la_inf = p.scaled_lookahead_budget(
                     max_live_row, behind_demand=False
@@ -6744,12 +6750,13 @@ class PooledLayerSlotView:
                     s_arr0.tobytes(),
                     False,
                     prom_bytes_0,
+                    READS_BEFORE_LAUNCH_BYTES,
                 )
                 p._w2_pending = True
             elif prom_bytes_0:
                 self._ensure_file_registered()
                 p._mod.submit_pool_reads(
-                    p._reader, b"", b"", b"", False, prom_bytes_0
+                    p._reader, b"", b"", b"", False, prom_bytes_0, READS_BEFORE_LAUNCH_BYTES
                 )
                 p._w2_pending = True
 
@@ -6805,7 +6812,6 @@ class PooledLayerSlotView:
                     if p._w2_pending:
                         p.wait_role(p._mod.ROLE_W2)
                         p._w2_pending = False
-                        p.poll_completed_bg()
 
                 wait_w2_0 = _wait_w2_only
 
@@ -6824,6 +6830,7 @@ class PooledLayerSlotView:
                 wait_w2=wait_w2_0,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
+            p.poll_completed_bg()  # starts the background reads that are still queued
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,
@@ -6908,12 +6915,13 @@ class PooledLayerSlotView:
                 s_arr.tobytes(),
                 False,
                 prom_bytes,
+                READS_BEFORE_LAUNCH_BYTES,
             )
             p._w2_pending = True
         elif prom_bytes:
             self._ensure_file_registered()
             p._mod.submit_pool_reads(
-                p._reader, b"", b"", b"", False, prom_bytes
+                p._reader, b"", b"", b"", False, prom_bytes, READS_BEFORE_LAUNCH_BYTES
             )
             p._w2_pending = True
 
@@ -6999,7 +7007,6 @@ class PooledLayerSlotView:
                 if p._w2_pending:
                     p.wait_role(p._mod.ROLE_W2)
                     p._w2_pending = False
-                    p.poll_completed_bg()
 
             wait_w2 = _wait_w2
 
@@ -7042,6 +7049,7 @@ class PooledLayerSlotView:
                 shared=shared,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
+            p.poll_completed_bg()  # starts the background reads that are still queued
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,

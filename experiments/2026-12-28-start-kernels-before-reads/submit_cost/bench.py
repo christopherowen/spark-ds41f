@@ -2,9 +2,10 @@
 
 usage (in the engine image, GPU idle): bench.py PACK_DIR OUT.json ROUNDS BUSY_US [WAY...]
 
+"spread" is the mounted spark_ds41's own reader: the call starts only the first 8 MiB, the waits the rest.
 BUSY_US: how long the thread stays busy after each call, as it does when it launches kernels.
 
-Builds _reader.c with variants.patch once per way to submit, and reads random experts of the real
+Builds BASE_READER (the base commit's _reader.c) with variants.patch once per way to submit, and reads random experts of the real
 expert files into GPU slots through each, in turn. Per case: the call that asks for the experts, the
 part of it inside io_uring_submit, the time until the W13 halves and then the W2 halves are there, all
 from the start of the call. "guess" adds two reads for the next layer while the first are under way,
@@ -37,18 +38,20 @@ for cpus, mask in (("near", "0x38000u"), ("other", "0x783ffu")):  # other: all b
     for needed, guessed in ((0, 0), (2, 0), (4, 0), (4, 2), (8, 0), (10, 0)):
         WAYS[f"own-{needed}-{guessed}-{cpus}"] = (f"-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS={mask} "
                                                  f"-DOWN_NEEDED={needed}u -DOWN_GUESSED={guessed}u")
+WAYS["spread"] = ""
 WAYS = {way: flags for way, flags in WAYS.items() if way in (sys.argv[5:] or WAYS)}
 SLOTS, PIECES, METAS = 96, 512, 64
 CASES = [(1, 0), (2, 0), (3, 0), (5, 0), (1, 2), (2, 2), (0, 1), (0, 2)]
 
 build = Path(tempfile.mkdtemp())
-shutil.copy(_native._SOURCE, build / "_reader.c")
+changed = _native._SOURCE
+shutil.copy(os.environ["BASE_READER"], build / "_reader.c")
 subprocess.run(["patch", "-s", str(build / "_reader.c"), str(Path(__file__).with_name("variants.patch"))], check=True)
-_native._SOURCE = build / "_reader.c"
 os.environ["XDG_CACHE_HOME"] = str(build / "cache")
 
 
 def load(flags):
+    _native._SOURCE = build / "_reader.c" if flags else changed
     os.environ["CC"] = "cc " + flags
     spec = importlib.util.spec_from_file_location(_native._NAME, _native._build(ignore_prebuilt=True))
     module = importlib.util.module_from_spec(spec)
@@ -120,14 +123,16 @@ random.seed(1)
 def once(way, n, guesses):
     module, capsule, layers, ready = readers[way]
     slots = random.sample(range(SLOTS), n + guesses)
-    module.submit_clock()
+    first = (b"", 8 << 20) if way == "spread" else ()
+    clock = getattr(module, "submit_clock", lambda: (0, 0))
+    clock()
     row = {}
     t0 = now()
     if n:
         experts = random.sample(range(head["num_experts"]), n)
-        module.submit_pool_reads(capsule, i32([random.choice(layers)] * n), i32(experts), i32(slots[:n]), False)
+        module.submit_pool_reads(capsule, i32([random.choice(layers)] * n), i32(experts), i32(slots[:n]), False, *first)
         row["call"] = now() - t0
-        row["submit"] = module.submit_clock()[0]
+        row["submit"] = clock()[0]
         busy()
     if guesses:
         t1 = now()
@@ -138,8 +143,9 @@ def once(way, n, guesses):
         busy()
     if n:
         module.wait_role(capsule, module.ROLE_W13, consumer); row["w13"] = now() - t0
-        row["w13 submit"] = module.submit_clock()[0]
+        row["w13 submit"] = clock()[0]
         module.wait_role(capsule, module.ROLE_W2, consumer); row["w2"] = now() - t0
+        module.drain_ready_cqes(capsule, consumer)
     for s in slots[n:]:
         module.wait_slot_ready(capsule, s, consumer)
     if guesses:

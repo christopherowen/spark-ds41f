@@ -1250,12 +1250,15 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
                     err = -1;
                 }
             }
-            if (err == 0 && pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
-                err = -1;
-            }
         }
+        /* Background reads stay queued: starting them takes 0.2 ms an expert, and the
+         * caller has kernels to launch now. The wait for W2 starts them. */
     } else if (role == ROLE_W2) {
-        while (r->pending_w2 > 0 || demand_w2_queued(r) > 0) {
+        if ((r->pending_w2 > 0 || demand_w2_queued(r) > 0) &&
+            pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
+            err = -1;
+        }
+        while (err == 0 && (r->pending_w2 > 0 || demand_w2_queued(r) > 0)) {
             bool want_w13 =
                 (demand_w13_head_ready(r) &&
                  (r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES || r->pending_w13 == 0u));
@@ -1279,10 +1282,7 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
         r->w2_wait_ns += monotonic_ns() - t0;
         if (err == 0 && r->pending_w13 == 0 && r->pending_w2 == 0 &&
             demand_w13_queued(r) == 0 && demand_w2_queued(r) == 0) {
-            finalize_promoted_slots(r);
-            if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
-                err = -1;
-            }
+            finalize_promoted_slots(r); /* and kernels to launch again: see above */
         }
     } else {
         while (r->pending_w13 > 0 || r->pending_w2 > 0 ||
@@ -2405,7 +2405,8 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         unsigned total_sqes = total_w13_sqes + total_w2_sqes;
         size_t est_bytes = (size_t)(count + prom_saved_cnt) * r->expert_stride;
         bool fast_single_submit =
-            (demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u &&
+            ((cap_bytes == 0ull || est_bytes <= cap_bytes) &&
+             demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u &&
              r->inflight_bytes + est_bytes <= DEMAND_FAST_SUBMIT_BYTES &&
              r->pending_w13 + r->pending_w2 + r->pending_bg + total_sqes < RING_DEPTH &&
              staging_ready(r, &r->w13_meta_free_top, need_w13_meta, false) &&
