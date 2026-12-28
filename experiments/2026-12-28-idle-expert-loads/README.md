@@ -60,5 +60,5 @@ chat after a pause.
 
 The first start of each arm took 129 to 131 s because the node had no kernels for this build yet; the second took 79 to 80 s.
 
-Unit tests on the same node, in the r6 image: 684 passed, 6 skipped. Six tests of the first fill failed at first, because
+Unit tests on the same node, in the r6 image: 882 passed, 6 skipped. Six tests of the first fill failed at first, because
 the batch size had become a default argument that the tests could not change; callers name it now.
