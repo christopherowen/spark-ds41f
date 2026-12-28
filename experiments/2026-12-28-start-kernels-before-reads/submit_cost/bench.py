@@ -8,6 +8,7 @@ part of it inside io_uring_submit, the time until the W13 halves and then the W2
 from the start of the call. "guess" adds two reads for the next layer while the first are under way,
 as a decode step does; they are submitted at the end of the wait for W13. "ahead" submits guesses alone."""
 import importlib.util, json, os, random, shutil, statistics as st, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -70,19 +71,27 @@ def role(name):
 
 
 built = {way: load(flags) for way, flags in WAYS.items()}
-os.sched_setaffinity(0, {19})
+# A ring takes reads only from the thread that opened it, and its workers belong to that thread.
+threads = {way: ThreadPoolExecutor(1) for way in WAYS}
+
+
+def open_reader(way):
+    os.sched_setaffinity(0, {19})
+    torch.cuda.set_device(0)
+    module = built[way]
+    ready = np.ones(SLOTS, dtype=np.uint8)
+    capsule = module.open_pool_reader(SLOTS, *role("w13"), *role("w2"), meta_stage.data_ptr(), ready.ctypes.data, METAS,
+                                      tile_stage.data_ptr(), PIECES, int(stream.cuda_stream))
+    layers = [module.register_pool_file(capsule, str(p), head["num_experts"]) for p in files]
+    return module, capsule, layers, ready
+
+
 readers = {}
 for way in WAYS:
-    module = built[way]
     try:
-        ready = np.ones(SLOTS, dtype=np.uint8)
-        capsule = module.open_pool_reader(SLOTS, *role("w13"), *role("w2"), meta_stage.data_ptr(), ready.ctypes.data, METAS,
-                                          tile_stage.data_ptr(), PIECES, int(stream.cuda_stream))
+        readers[way] = threads[way].submit(open_reader, way).result()
     except Exception as error:
         print(way, "not available:", error, flush=True)
-        continue
-    layers = [module.register_pool_file(capsule, str(p), head["num_experts"]) for p in files]
-    readers[way] = (module, capsule, layers, ready)
 
 i32 = lambda v: np.asarray(v, dtype=np.int32).tobytes()
 now = time.perf_counter_ns
@@ -125,7 +134,7 @@ for turn in range(ROUNDS + 2):
         ways = list(readers); random.shuffle(ways)
         for way in ways:
             time.sleep(0.001)  # the drive and a layer's other work in between
-            row = once(way, n, guesses)
+            row = threads[way].submit(once, way, n, guesses).result()
             if turn >= 2:
                 rows.append(dict(way=way, n=n, guesses=guesses, **row))
 json.dump(dict(file_bytes=head["expert_stride"], pagesize=os.sysconf("SC_PAGESIZE"), rows=rows), open(OUT, "w"))
@@ -137,7 +146,7 @@ for n, guesses in CASES:
         got = [r for r in rows if (r["way"], r["n"], r["guesses"]) == (way, n, guesses)]
         print(f"{n}+{guesses} {way:18s}" + "".join(
             f"{st.median(r[k] for r in got) / 1e3:12.0f}" if k in got[0] else f"{'':12s}" for k in keys))
-threads = [Path(f"/proc/self/task/{t}/comm").read_text().strip() for t in os.listdir("/proc/self/task")]
-print("kernel threads:", sorted(t for t in threads if t.startswith("iou")))
-for module, capsule, *_ in readers.values():
-    module.close_reader(capsule)
+names = [Path(f"/proc/self/task/{t}/comm").read_text().strip() for t in os.listdir("/proc/self/task")]
+print("kernel threads:", sorted(t for t in names if t.startswith("iou")))
+for way, (module, capsule, *_) in readers.items():
+    threads[way].submit(module.close_reader, capsule).result()
