@@ -1,7 +1,8 @@
 # Which weights the L2 keeps in decode, and what old lines cost
 
 - **Date:** 2026-12-28
-- **Status:** open. The cause of the slow launches is found; the first probe also shows that the decode prefetch loses about half of its lines. No engine run yet.
+- **Status:** open. The cause of the slow launches is found. The decode prefetch loses about half of its lines on every shape since 19 December; a fill that loses none is
+  built and tested (`exp/2026-12-28-prefetch-fill-rate`, one commit). The engine has not been timed yet.
 - **Base commit:** `3110838d417` (`exp/2026-12-27-candidate-91`, r10).
 - **One variable a run.** Only which weights are in the L2, and when a kernel starts, change. No arithmetic changes.
 
@@ -46,6 +47,47 @@ The L2 holds 44 to 53% of a prefetched window of 8 to 22 MB, with every eviction
   data had landed slowed the kernels beside it more than it saved (`2026-12-23-prefetch-probe-gating`). So a fill must lose nothing and leave the kernels beside it alone.
   `tools/prefetch_pace.py` measures both, for the package's kernel with one, two and four blocks, for evenly spread requests at 160 to 400 GB/s, and for fills that cannot be dropped.
 - The first launch in a process kept 98%, for a reason not known yet.
+
+#### The fill that loses nothing (`tools/prefetch_pace.py`, `spark-0014`, driver 580.196.07, no engine)
+
+Two runs (`runs/pace-1/`, `runs/pace-2/`), one more under the tracer (`runs/pace-traced/`: the same picture, and `%globaltimer` steps in 32 ns with and without it).
+A window: the fill on the side stream, beside it a stand-in for latency-bound kernels (16 chains of loads that each wait for the one before), then the read of the weights.
+12 windows, the budgets and weight sizes of one to four Sparks; `runs/pace-table.txt` has every cell. Requests of 64 KiB, `evict_last`, 15 MB:
+
+| fill | lines that arrive | stand-in, us (100 loads; 59 without a fill) | read of the window, us (67 without) |
+| --- | --- | --- | --- |
+| four blocks, 200 ns each (as served since 19 December) | 0.49 | 99 | 38 |
+| two blocks, 200 ns each | 0.93 | 120 | 14 |
+| one block, 200 ns (until 19 December) | 1.00 | 109 | 12 |
+| one schedule for all blocks, 180, 200, 220 GB/s | 1.00 | 90, 90, 91 | 14, 13, 12 |
+| the same, 240 GB/s | 1.00 | 94 | 12 |
+| the same, 260 GB/s | 1.00 | 119 | 12 |
+
+The change of a whole window (stand-in and read), us, median of the 12 windows, run 1 and run 2:
+
+| the stand-in alone takes | 9 us | 25 us | 50 us | 75 us |
+| --- | --- | --- | --- | --- |
+| 220 GB/s against the fill as served | -9.6, -9.3 | -25.4, -25.5 | -34.0, -34.5 | -33.8, -34.3 |
+
+Against no prefetch at all (both runs together) the fill as served is **11 us slower** a window, whatever its length. One block as until 19 December is 4 to 5 us faster.
+220 GB/s is 2 us slower in the shortest window and 15 to 23 us faster in the others.
+
+- **By shape** (220 GB/s, mean over the four lengths, run 1 and 2, us a window): one Spark WO -27, -27, FFN -23, -23, NEXT -23, -5; two Sparks -29, -30, -26, -26, -26, -26;
+  three -26, -32, -25, -26, -26, -26; four -26, -25, -22, -23, -23, -23.
+- **One disturbed stretch:** in run 2 three cells in a row (one Spark, NEXT, 75 us) lost lines, one of them was 43 us slower than the old fill. That is the -5. Not repeated in
+  run 1 or under the tracer; cause unknown.
+- **Why 220:** 220 and 240 are equal within the spread. At 260 the memory's queue fills, and every kernel beside the fill waits 25 to 35 us longer. 220 keeps a distance to that.
+- **Requests in smaller pieces, more blocks, or fills that wait for their data** (bulk copies into shared memory) are not better than the schedule. `landed, 4 blocks, 4 of 16 KiB`
+  reads 5 us better in `both us`, but it is started by a plain C call and the package's kernel is not, which is worth about 7 us here.
+- **Written lines take room.** They go back to memory as the window comes in (`tools/written_lines.py`, `runs/written/`). Arriving share, fill as served and 220 GB/s: L2 full of written lines
+  0.23 and 0.61; 8 MB of them 0.43 and 0.96; 2 MB 0.49 and 1.00; full of written lines and then 48 MB of expert reads 0.47 and 0.91 (160 GB/s: 0.97). If the engine turns out to have many of them
+  before a window, a slower schedule is worth a try.
+- **Test:** `test_a_decode_window_arrives_in_the_l2` counts the lines of a 15 MB window. With the old kernel in its place it fails (0.45 to 0.55 arrive, `runs/tests/l2-old-fill.txt`), with
+  the new one it passes. Its first version emptied the L2 with writes and failed with both; a first check with the old kernel was void because pytest imported the package from another place.
+  Other unit tests on the same node: 49 (`rest.txt`) and 549 passed, 2 skipped (`models.txt`), at `1f22f52b4`, with the two expert-slot changes of this branch in place.
+
+**This is a bench, not the engine.** Its stand-in only waits for memory; real kernels also compute. 40 layers with three windows of 23 to 27 us would be 3 ms of a step of 113 on one Spark;
+expect less.
 
 ### 3. For others
 
@@ -109,6 +151,19 @@ the host waits for the event only. The kernels, their inputs and so the answers 
 - It also reads its prefetched weights right after the FFN window instead of behind 17 to 100 MB of experts.
 - It is a commit of its own, only in `expert_slots/cache.py`, and is timed by itself. `start-kernels-before-reads` records the same event in its second step; there
   the change is the two lines that call `shared()` before the wait.
+
+## The boots, written before the first one
+
+One Spark, `tools/arm.sh`, straight, four and long prompts by the client of `2026-12-28-start-kernels-before-reads`. Each arm is the package of one commit:
+
+| arm | commit | against |
+| --- | --- | --- |
+| `before` | `3110838d417` | |
+| `fill` | `exp/2026-12-28-prefetch-fill-rate`: only the fill's rate | `before` |
+| `shared` | `exp/2026-12-28-shared-expert-before-routes`: that and the shared expert before the host's wait | `fill` |
+
+Order: before, fill, shared, shared, fill, before. Expected: `fill` 1 to 3 ms a step faster in decode (113 ms), `shared` up to 2 ms more, no change of the time to first token,
+the same answers.
 
 ## Questions, in order
 
