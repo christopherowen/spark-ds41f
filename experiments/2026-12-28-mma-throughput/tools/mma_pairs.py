@@ -1,0 +1,328 @@
+"""Both builds of every matrix-multiply TileLang kernel a process launches, on that launch's own arguments.
+
+At a launch of a kernel whose source holds a matrix-multiply instruction, the kernel is built twice from the same source: as it is, and with
+`.pragma "mma_throughput";` as the first statement of each entry function. The launch then
+
+- runs both builds on the same input bytes and compares every byte they write (first MMA_COMPARE launches of a case), and
+- with MMA_TIME=1 times them in turn (once a case), then goes on with the plain build.
+
+A case is a kernel configuration with the shapes and integers of one launch. Kernels whose machine code does not change are only counted.
+Use as a pytest plugin (`-p mma_pairs`) or in every process through a .pth line (`import mma_pairs`).
+
+MMA_OUT: directory of the results, one JSON file a process. MMA_GATE: a file; nothing happens until it exists (engine start-up launches kernels
+on made-up inputs). MMA_COMPARE: launches compared for each case (default 12). MMA_BLOCKS, MMA_PAIRS: timing blocks and pairs a block (10, 8).
+MMA_SHAPES: timed shapes for each configuration (default 8).
+"""
+import atexit, hashlib, importlib.abc, importlib.util, json, os, re, statistics, struct, sys, threading, time
+
+OUT = os.environ.get("MMA_OUT")
+GATE = os.environ.get("MMA_GATE")
+TIME = os.environ.get("MMA_TIME") == "1"
+COMPARE = int(os.environ.get("MMA_COMPARE", "12"))
+BLOCKS, PAIRS = int(os.environ.get("MMA_BLOCKS", "10")), int(os.environ.get("MMA_PAIRS", "8"))
+SHAPES = int(os.environ.get("MMA_SHAPES", "8"))
+FLUSH = 64 << 20
+
+DIRECTIVE = 'asm volatile(".pragma \\"mma_throughput\\";");'
+ENTRY = re.compile(r"__global__\s+void\s+(?:__launch_bounds__\([^)]*\)\s+)?(\w+)\s*\(")
+state = threading.local()
+lock = threading.RLock()
+builds, cases, calls, configs = {}, {}, {}, {}
+flush_buffer = None
+
+
+def closing(text, start, left, right):
+    depth = 1
+    while depth:
+        depth += {left: 1, right: -1}.get(text[start], 0)
+        start += 1
+    return start
+
+
+def entries(source):
+    """(name, parameter text, index of the body's first character) of every entry function."""
+    for match in ENTRY.finditer(source):
+        end = closing(source, match.end(), "(", ")")
+        yield match.group(1), source[match.end(): end - 1], source.index("{", end) + 1
+
+
+def with_directive(source):
+    for _, _, body in reversed(list(entries(source))):
+        source = source[:body] + "\n  " + DIRECTIVE + source[body:]
+    return source
+
+
+def has_mma(source):
+    return any(re.search(r"mma", line) for line in source.splitlines() if not line.lstrip().startswith("#include"))
+
+
+def written(source):
+    """Names of the pointer parameters that are not const, over all entry functions."""
+    names = set()
+    for _, params, _ in entries(source):
+        for param in params.split(","):
+            if "*" in param and "const" not in param.split("*")[0]:
+                names.add(re.findall(r"\w+", param)[-1])
+    return names
+
+
+def text_sections(cubin):
+    """The machine code of a cubin: its .text sections by name."""
+    cubin = bytes(cubin)
+    offset, = struct.unpack_from("<Q", cubin, 0x28)
+    size, count, names = struct.unpack_from("<HHH", cubin, 0x3A)
+    header = lambda i: struct.unpack_from("<IIQQQQ", cubin, offset + i * size)
+    strings = header(names)[4]
+    out = {}
+    for i in range(count):
+        name_at, _, _, _, at, length = header(i)
+        name = cubin[strings + name_at: cubin.index(b"\0", strings + name_at)].decode()
+        if name.startswith(".text"):
+            out[name] = cubin[at: at + length]
+    return out
+
+
+def build(kernel, throughput):
+    """A fresh build of `kernel`, and the machine code it got."""
+    from tilelang.jit.kernel import JITKernel
+    state.throughput, state.binary = throughput, None
+    try:
+        fresh = JITKernel(func=kernel.prim_func, out_idx=getattr(kernel, "_mma_out_idx", None), execution_backend=kernel.execution_backend,
+                          target=kernel.target, target_host=kernel.target_host, pass_configs=kernel.pass_configs,
+                          compile_flags=kernel.compile_flags)
+        return fresh, state.binary
+    finally:
+        state.throughput = None
+
+
+def pair(kernel):
+    """Both builds of `kernel`, or why there is none."""
+    key = id(kernel)
+    if key in builds:
+        return builds[key]
+    source = kernel.kernel_source
+    entry = {"kernel": kernel, "name": next(entries(source))[0] if ENTRY.search(source) else "?", "config": hashlib.sha256(source.encode()).hexdigest()[:12]}
+    if not has_mma(source):
+        entry["skip"] = "no matrix multiply"
+    elif "roce" in entry["name"]:
+        entry["skip"] = "writes to the network"
+    else:
+        try:
+            t0 = time.time()
+            plain, code = build(kernel, False)
+            fast, fast_code = build(kernel, True)
+            entry["compile_s"] = round(time.time() - t0, 1)
+            if code is None or fast_code is None:
+                entry["skip"] = "no binary seen"
+            else:
+                a, b = text_sections(code), text_sections(fast_code)
+                entry["text_bytes"] = [sum(map(len, a.values())), sum(map(len, b.values()))]
+                entry["skip" if a == b else "changed"] = "same machine code" if a == b else True
+            names = [str(p.name) for p in kernel.prim_func.params]
+            entry.update(plain=plain, fast=fast, writes=[i for i, n in enumerate(names) if n in written(source)], params=names)
+            missing = written(source) - set(names)
+            if missing and "skip" not in entry:
+                entry["skip"] = f"written parameters not found: {sorted(missing)}"
+        except Exception as error:  # recorded; the launch goes on with the original
+            entry["skip"] = f"build failed: {type(error).__name__}: {str(error)[:300]}"
+    made = calls.get(key)
+    configs[entry["config"]] = {k: v for k, v in entry.items() if k not in ("kernel", "plain", "fast")} | {"call": made}
+    builds[key] = entry
+    return entry
+
+
+def launch_key(entry, args):
+    import torch
+    return json.dumps([entry["name"], entry["config"], [list(a.shape) if isinstance(a, torch.Tensor) else a if isinstance(a, (int, bool)) else str(type(a).__name__) for a in args]])
+
+
+def same_bytes(a, b):
+    import torch
+    return a.shape == b.shape and torch.equal(a.reshape(-1).contiguous().view(torch.uint8), b.reshape(-1).contiguous().view(torch.uint8))
+
+
+def tensors(result):
+    import torch
+    return [t for t in (result if isinstance(result, (list, tuple)) else [result]) if isinstance(t, torch.Tensor)]
+
+
+def once(torch, build_, args, kwargs, saved, outputs):
+    """One launch from the saved state; copies of everything it wrote."""
+    for t, copy in zip(outputs, saved):
+        t.copy_(copy)
+    result = tensors(build_.torch_function(*args, **kwargs))
+    torch.cuda.synchronize()
+    return [t.clone() for t in outputs] + result
+
+
+def timed(torch, build_, args, kwargs, cold, repeats):
+    if cold:
+        flush_buffer.zero_()
+    begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    begin.record()
+    for _ in range(repeats):
+        build_.torch_function(*args, **kwargs)
+    end.record()
+    end.synchronize()
+    return begin.elapsed_time(end) * 1e3 / repeats
+
+
+def measure(torch, entry, args, kwargs, saved, outputs):
+    global flush_buffer
+    if flush_buffer is None:
+        flush_buffer = torch.empty(FLUSH, dtype=torch.uint8, device="cuda")
+    arms = (entry["plain"], entry["fast"])
+    until = time.time() + 0.05  # clocks up, both builds loaded
+    while time.time() < until:
+        for arm in arms:
+            timed(torch, arm, args, kwargs, False, 1)
+    out = {}
+    for cold in (False, True):
+        one = timed(torch, arms[0], args, kwargs, False, 1)
+        repeats = 1 if cold else max(1, min(8, int(60 / max(one, 1))))
+        samples, blocks = ([], []), []
+        for _ in range(BLOCKS):
+            for t, copy in zip(outputs, saved):
+                t.copy_(copy)
+            block = ([], [])
+            for p in range(PAIRS):
+                for arm in ((0, 1) if p % 2 else (1, 0)):
+                    block[arm].append(timed(torch, arms[arm], args, kwargs, cold, repeats))
+            blocks.append(statistics.median(block[0]) / statistics.median(block[1]) - 1)
+            for arm in (0, 1):
+                samples[arm].extend(block[arm])
+        out["cold" if cold else "warm"] = {
+            "without_us": round(statistics.median(samples[0]), 3), "with_us": round(statistics.median(samples[1]), 3),
+            "faster_pct": round(100 * statistics.median(blocks), 2),
+            "spread_pct": [round(100 * min(blocks), 2), round(100 * max(blocks), 2)], "repeats": repeats}
+    return out
+
+
+def on_launch(kernel, args, kwargs):
+    """Compare and time this launch. The caller then launches the original build."""
+    import torch
+    entry = pair(kernel)
+    key = launch_key(entry, args)
+    case = cases.setdefault(key, {"launches": 0, "compared": 0, "differs": 0, "plain_differs": 0})
+    case["launches"] += 1
+    if kwargs:
+        case["note"] = "called with keyword arguments, not compared"
+        return
+    if "skip" in entry or (case["compared"] >= COMPARE and ("time" in case or not TIME)):
+        return
+    outputs = [args[i] for i in entry["writes"] if i < len(args) and isinstance(args[i], torch.Tensor)]
+    size = sum(t.numel() * t.element_size() for t in outputs)
+    free = torch.cuda.mem_get_info()[0]
+    if size * 4 > free:
+        case["note"] = f"not compared: writes {size >> 20} MiB with {free >> 20} MiB free"
+        return
+    torch.cuda.synchronize()
+    saved = [t.clone() for t in outputs]
+    if case["compared"] < COMPARE:
+        first = once(torch, entry["plain"], args, kwargs, saved, outputs)
+        fast = once(torch, entry["fast"], args, kwargs, saved, outputs)
+        same = all(same_bytes(a, b) for a, b in zip(first, fast))
+        if not same:  # is the plain build itself repeatable on these bytes?
+            again = once(torch, entry["plain"], args, kwargs, saved, outputs)
+            case["plain_differs"] += not all(same_bytes(a, b) for a, b in zip(first, again))
+            case["differs"] += 1
+        case["compared"] += 1
+        del first, fast
+    if TIME and "time" not in case:
+        shapes = configs[entry["config"]].setdefault("timed", 0)
+        if shapes < SHAPES:
+            configs[entry["config"]]["timed"] += 1
+            case["time"] = measure(torch, entry, args, kwargs, saved, outputs)
+        else:
+            case["time"] = None
+    for t, copy in zip(outputs, saved):
+        t.copy_(copy)
+    torch.cuda.synchronize()
+
+
+def save():
+    if OUT and cases:
+        os.makedirs(OUT, exist_ok=True)
+        path = f"{OUT}/pairs-{os.getpid()}.json"
+        with lock:
+            text = json.dumps({"configs": configs, "cases": [dict(json_key=json.loads(k), **v) for k, v in list(cases.items())]}, default=str)
+        with open(path + ".new", "w") as f:
+            f.write(text)
+        os.replace(path + ".new", path)
+
+
+def install():
+    kernel_module = importlib.import_module("tilelang.jit.kernel")
+    jit_module = importlib.import_module("tilelang.jit")
+    backend = importlib.import_module("tilelang.cuda.backend")
+    import tvm_ffi
+    compile_ = backend.tilelang_callback_cuda_compile
+
+    def compile_cuda(code, target, pass_config=None):
+        throughput = getattr(state, "throughput", None)
+        binary = compile_(with_directive(code) if throughput else code, target, pass_config)
+        if throughput is not None:
+            state.binary = bytes(binary)
+        return binary
+
+    tvm_ffi.register_global_func("tilelang_callback_cuda_compile", f=compile_cuda, override=True)
+
+    init, launch, make = kernel_module.JITKernel.__init__, kernel_module.JITKernel.__call__, jit_module.JITImpl.__call__
+
+    def remember(self, func=None, out_idx=None, *args, **kwargs):
+        self._mma_out_idx = out_idx
+        return init(self, func, out_idx, *args, **kwargs)
+
+    def made(self, *args, **kwargs):
+        kernel = make(self, *args, **kwargs)
+        if isinstance(kernel, kernel_module.JITKernel) and id(kernel) not in calls:
+            name = getattr(getattr(self.func, "orig_func", self.func), "__name__", "?")
+            calls[id(kernel)] = f"{name}({', '.join([*map(repr, args), *(f'{k}={v!r}' for k, v in kwargs.items())])})"
+        return kernel
+
+    last = [time.time()]
+
+    def launched(self, *args, **kwargs):
+        if not getattr(state, "inside", False) and (GATE is None or os.path.exists(GATE)):
+            import torch
+            if not torch.cuda.is_current_stream_capturing():
+                state.inside = True
+                try:
+                    with lock:
+                        on_launch(self, args, kwargs)
+                finally:
+                    state.inside = False
+                if time.time() - last[0] > 5:
+                    last[0] = time.time()
+                    save()
+        return launch(self, *args, **kwargs)
+
+    kernel_module.JITKernel.__init__ = remember
+    kernel_module.JITKernel.__call__ = launched
+    jit_module.JITImpl.__call__ = made
+    atexit.register(save)
+
+
+class AfterImport(importlib.abc.MetaPathFinder):
+    """Installs once a process imports tilelang itself, so other processes of the engine are left alone."""
+
+    def find_spec(self, name, path, target=None):
+        if name != "tilelang":
+            return None
+        sys.meta_path.remove(self)
+        spec = importlib.util.find_spec(name)
+        run = spec.loader.exec_module
+
+        def exec_module(module):
+            run(module)
+            install()
+
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+if OUT:
+    if "tilelang" in sys.modules:
+        install()
+    else:
+        sys.meta_path.insert(0, AfterImport())

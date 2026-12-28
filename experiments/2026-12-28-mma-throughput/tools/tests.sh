@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Kernel tests with both builds of every matrix-multiply kernel: tests.sh OUTDIR compare|time FILE...
+# compare: several test processes at once, no timing (also fills the compile cache). time: one process, timing each case.
+set -uo pipefail
+out=$(realpath -m "$1") mode=$2; shift 2
+cd "$(git rev-parse --show-toplevel)"
+image=${IMAGE:-spark-ds41f:exp-candidate-91-r7}
+cache=$HOME/mma-throughput/tilelang; mkdir -p "$out" "$cache"
+run() {  # NAME FILE...
+    local name=$1; shift
+    docker run --rm --name "mma-$name" --gpus all --ipc host --network none --ulimit memlock=-1:-1 --security-opt seccomp=unconfined \
+        --memory 100g -w /w/packages/spark_ds41 -v "$PWD:/w:ro" -v "$PWD/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" \
+        -v "$PWD/experiments/2026-12-28-mma-throughput/tools:/b:ro" -v "$cache:/c/tilelang" -v "$out:/out" \
+        -e PYTHONPATH=/b:/opt/spark-ds41f/candidate/vllm -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -e TILELANG_CACHE_DIR=/c/tilelang \
+        -e MMA_OUT="/out/$name" -e MMA_TIME="$([[ $mode == time ]] && echo 1 || echo 0)" \
+        --entrypoint python3 "$image" -m pytest -q -x --maxfail=20 -p mma_pairs -p no:cacheprovider "$@" > "$out/$name.log" 2>&1
+    echo "$name exit $? $(tail -1 "$out/$name.log" | cut -c1-200)"
+}
+if [[ $mode == compare ]]; then
+    for f in "$@"; do
+        while (( $(jobs -rp | wc -l) >= ${JOBS:-4} )); do wait -n; done
+        run "$(basename "$f" .py)" "$f" &
+    done
+    wait
+else
+    for f in "$@"; do run "$(basename "$f" .py)" "$f"; done
+fi
