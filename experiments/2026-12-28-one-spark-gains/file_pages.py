@@ -8,6 +8,11 @@ Every wait over 5 ms is printed with the number of page faults of the whole node
   tokens-alone      the same without the thread
   tokens-short      token table; a thread takes and gives back memory up to the container's limit, so the
                     kernel drops pages of the file while the GPU reads random rows
+  tokens-cold       token table, all pages in memory; a thread marks random pieces as not used lately (MADV_COLD), as the
+                    kernel does by itself when memory is short, while the GPU reads random rows
+  tokens-populate   its pages are dropped and brought back by MADV_POPULATE_READ, which leaves them unmarked; again and again
+  anon-cold, anon-resident    the same rows in ordinary memory without a file
+  positions-cold    a position table's rows past the locked ones
   positions-drop, positions-short    the same for a position table, rows past the locked ones
   positions-locked  its locked rows, with memory short; where rows are locked on demand, all of them
 """
@@ -25,7 +30,7 @@ import torch
 
 from spark_ds41.tilelang import embedding
 
-MADV_PAGEOUT = 21
+MADV_COLD, MADV_PAGEOUT, MADV_POPULATE_READ = 20, 21, 22
 arm, seconds, root = sys.argv[1], float(sys.argv[2]), sys.argv[3]
 kind, how = arm.split("-")
 libc = ctypes.CDLL(None, use_errno=True)
@@ -43,7 +48,7 @@ def faults():
 
 
 torch.zeros(1, device="cuda")
-if kind == "tokens":
+if kind in ("tokens", "anon"):
     from spark_ds41.direct_io.mapped_table import _PIECE_ROWS, MappedTable, row_runs
     from spark_ds41.direct_io.weight_transfer import safetensors_file_sources
 
@@ -76,6 +81,12 @@ else:
             if hasattr(table, "read"):
                 table.read(first, first + position_table.AHEAD_ROWS)
 base = np.frombuffer(table._map, dtype=np.uint8).ctypes.data
+if kind == "anon":
+    copy = mmap.mmap(-1, length)
+    copy[:] = table._map[:]
+    base = np.frombuffer(copy, dtype=np.uint8).ctypes.data
+    storage = torch._C._construct_storage_from_data_pointer(base + table._first, tensor.device, table.rows * table.row_bytes)
+    tensor = torch.empty(0, dtype=tensor.dtype, device=tensor.device).set_(storage, 0, tensor.shape, (tensor.shape[1], 1))
 rows = table.locked_rows if how == "locked" else table.rows
 width = tensor.shape[1]
 say(arm, f"{rows - first_row} rows of {table.row_bytes} bytes, page {mmap.PAGESIZE}")
@@ -99,6 +110,19 @@ def drop():
     else:
         libc.madvise(ctypes.c_void_p(base), ctypes.c_size_t(length), mmap.MADV_DONTNEED)
         os.posix_fadvise(fd, start, length, os.POSIX_FADV_DONTNEED)
+
+
+def cool(end):
+    low = 0 if kind != "positions" else -(-table.locked_rows * table.row_bytes // mmap.PAGESIZE) * mmap.PAGESIZE
+    marked = 0
+    while time.perf_counter() < end:
+        size = rng.choice((1, 4, 32, 128)) * mmap.PAGESIZE
+        at = rng.randrange(low, length - size) // mmap.PAGESIZE * mmap.PAGESIZE
+        if libc.madvise(ctypes.c_void_p(base + at), ctypes.c_size_t(size), MADV_COLD) != 0:
+            raise OSError(ctypes.get_errno(), "MADV_COLD")
+        marked += size
+        time.sleep(0.0002)
+    say(f"marked {marked / length:.0f} times the table as not used lately")
 
 
 now = {"since": None, "ids": None}
@@ -150,15 +174,19 @@ waits, slow, wrong, rounds, counted = [], [], 0, 0, faults()
 end = time.perf_counter() + seconds
 if how in ("short", "locked"):
     threading.Thread(target=churn, args=(end,), daemon=True).start()
+if how == "cold":
+    threading.Thread(target=cool, args=(end,), daemon=True).start()
 low = 1.0
 while time.perf_counter() < end:
     rounds += 1
     reader = None
-    if how in ("drop", "alone"):
+    if how in ("drop", "alone", "populate"):
         torch.cuda.synchronize()
         drop()
         if rounds == 1:
             say(f"after a drop {cached().mean():.1%} of the pages are left")
+    if how == "populate" and libc.madvise(ctypes.c_void_p(base), ctypes.c_size_t(length), MADV_POPULATE_READ) != 0:
+        raise OSError(ctypes.get_errno(), "MADV_POPULATE_READ")
     if how == "drop":
         reader = threading.Thread(target=read_all)
         reader.start()
@@ -171,7 +199,7 @@ while time.perf_counter() < end:
         before = faults()
         now["ids"], t = ids, time.perf_counter()
         now["since"] = t
-        if kind == "tokens":
+        if kind in ("tokens", "anon"):
             embedding.vocab_embedding(gpu_ids, tensor, out, 0, table.rows, 0, table.rows, table.rows)
         else:
             torch.index_select(tensor, 0, gpu_ids, out=out)
