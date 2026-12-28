@@ -117,16 +117,20 @@ for n in (1, 5, 80, 4096):
         times.append(us)
     print(f"  {n} rows:", spread(times), "bits equal:", right(out, ids), flush=True)
 
-print("fetched ahead with MADV_WILLNEED, one call a row:", flush=True)
-for n in (80, 4096):
-    drop()
-    ids = [rng.randrange(rows) for _ in range(n)]
-    t = time.perf_counter()
-    for i in ids:
-        a = (source.offset - start + i * row_bytes) // 4096 * 4096
-        view.madvise(mmap.MADV_WILLNEED, a, 16384 if a + 16384 <= length else length - a)
-    asked = (time.perf_counter() - t) * 1e6
-    out, us = lookup(ids, table)
-    print(f"  {n} rows: asking {asked:.0f} us, lookup {us:.0f} us, bits equal:", right(out, ids), flush=True)
-drop()
-print("cached at the end", round(cached_mib()), "MiB")
+libc.madvise.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int)
+print("fetched ahead: MADV_WILLNEED for every row, then MADV_POPULATE_READ for every row:", flush=True)
+for n in (80, 4096, 0):
+    for state in ("not in the page cache", "in it"):
+        if state != "in it":
+            drop()
+            ids = [rng.randrange(rows) for _ in range(n or 4096)]
+        spans = [(base + i * row_bytes) // 4096 * 4096 for i in ids]
+        spans = [(a, 16384) for a in spans] if n else [(buffer.data_ptr(), length)]
+        t = [time.perf_counter()]
+        for advice in (3, 22):
+            for a, size in spans:
+                assert libc.madvise(a, min(size, buffer.data_ptr() + length - a), advice) == 0
+            t.append(time.perf_counter())
+        out, us = lookup(ids, table)
+        print(f"  {n or 'all'} rows, {state}: {(t[1] - t[0]) * 1e3:.1f} + {(t[2] - t[1]) * 1e3:.1f} ms, lookup of"
+              f" {len(ids)} rows after it {us:.0f} us, bits equal:", right(out, ids), "cached", round(cached_mib()), "MiB", flush=True)
