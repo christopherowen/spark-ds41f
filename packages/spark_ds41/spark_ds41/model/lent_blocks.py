@@ -18,6 +18,7 @@ from typing import Any
 
 from vllm.logger import init_logger
 from vllm.utils.math_utils import cdiv
+from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
 
 logger = init_logger(__name__)
 
@@ -91,8 +92,10 @@ def _need(managers: Any, scheduler: Any, tokens: int) -> int:
                 manager.manager_config, manager.block_size, min(2 * chunk, tokens),
                 min(chunk, tokens), tokens,
             )
-        else:
+        elif isinstance(manager, FullAttentionManager):
             count += cdiv(tokens, manager.block_size)
+        else:
+            count += 1  # a ring
     return count
 
 
@@ -110,9 +113,7 @@ def install_lent_blocks(scheduler: Any, kept_bytes: int) -> LentBlocks | None:
         return None
     lent = pool._lent_blocks = LentBlocks(pool, kept)
     lend(lent)
-    managers = [
-        m for m in coordinator.single_type_managers if hasattr(m, "manager_config")
-    ]
+    managers = coordinator.single_type_managers
     allocate = manager.allocate_slots
 
     def allocate_slots(request, num_new_tokens, *args, **kwargs):

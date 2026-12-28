@@ -117,7 +117,7 @@ def test_the_cache_can_be_reset_with_and_without_them():
 @pytest.mark.parametrize("seed", range(6))
 def test_conversations_of_every_length(seed):
     source = random.Random(seed)
-    engine = LentEngine(num_blocks=1200, kept=260, seed=seed)
+    engine = LentEngine(num_blocks=1800, kept=260, seed=seed)
     talks = [words(source.choice([200, 900, 3000, 30_000, 60_000]), 50 + i) for i in range(5)]
     for turn in range(25):
         some = source.sample(range(5), source.choice([1, 1, 2]))
