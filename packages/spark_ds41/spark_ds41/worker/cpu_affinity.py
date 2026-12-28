@@ -26,12 +26,9 @@ and L3 cache domain with zero overlap on critical serving cores:
 - `api_server_cpus`: dedicated Cluster-0 Cortex-X925 cores (CPUs 6..9 on Rank 0;
   parked in C-state on headless worker nodes) for `APIServer` and renderer workers,
   completely outside Cluster 1's 16 MiB L3.
-- `nccl_proxy_cpus`: Cluster-0 Cortex-A725 efficiency cores (CPUs 0..4 from
-  `NCCL_PROXY_CPUSET`) preserved exclusively on efficiency cores for `NCCL Service`
-  and `NCCL Progress` threads.
 - `worker_aux_cpus`: Cluster-0 Cortex-A725 efficiency cores (CPUs 0..4, or dedicated
   Cluster-0 X925 CPU 6 when no efficiency cores are in `--cpuset-cpus`) for quiet
-  control/poller threads (`gloo_tcp_loop`, `pt_nccl_watchdg`, `cuda-EvtHandlr`,
+  control/poller threads (`gloo_tcp_loop`, `pt_tcpstore_uv`, `cuda-EvtHandlr`,
   `roce-lease-watcher`, and the PID-1 process supervisor).
 - `compile_cpus`: all fast Cortex-X925 cores excluding active RDMA proxy and
   `EngineCore` cores, used during startup model loading and TileLang compilation
@@ -57,7 +54,6 @@ ENV_SPARKNET_MESH_WORKER_CPU = "SPARKNET_ROCE_MESH_WORKER_CPU"
 ENV_SPARKNET_MESH_RELAY_CPU = "SPARKNET_ROCE_MESH_RELAY_CPU"
 ENV_ENGRAM_CPU_AFFINITY = "SPARK_DS41F_ENGRAM_CPU_AFFINITY"
 _SYMBOLIC_PROXY_VALUES = {"", "big", "fast", "auto", "dedicated"}
-_NCCL_THREAD_PREFIXES = ("NCCL Progress", "NCCL Service")
 # Linux truncates `/proc/<pid>/task/<tid>/comm` to TASK_COMM_LEN - 1 (15 bytes),
 # so `"WorkerAsyncOutputCopy"` appears as `"WorkerAsyncOutp"` and
 # `"ds41-expert-disk-writer"` appears as `"ds41-expert-dis"`.
@@ -78,7 +74,6 @@ class CpuAffinityPlan:
     api_server_cpus: tuple[int, ...]
     aux_efficiency_cpus: tuple[int, ...] = ()
     cluster0_fast_cpus: tuple[int, ...] = ()
-    nccl_proxy_cpus: tuple[int, ...] = ()
     engram_cpus: tuple[int, ...] = ()
     compile_cpus: tuple[int, ...] = ()
     ipc_cpus: tuple[int, ...] = ()
@@ -364,12 +359,15 @@ def partition_cpu_affinity(
         proxy_spec_explicit = True
         proxy_spec = proxy_cpu_spec.strip()
 
-    # Single-node local mode (`tp1`: `NCCL_IB_DISABLE=1` and `SPARKNET_ROCE_PROXY_CPU`
-    # stripped, or explicit `SPARKNET_ROCE_PROXY_CPU=none`): no RoCE proxy exists,
-    # so do not waste prime CPU 19 on an empty `proxy_cpus` slot.
-    ib_disabled = os.environ.get("NCCL_IB_DISABLE", "").strip() == "1"
+    # Single-node local mode (`tp1`: no `SPARKNET_ROCE_PROXY_CPU`, no multi-node
+    # `SPARKNET_ROCE_TOPOLOGY`, and single-rank `WORLD_SIZE <= 1`, or explicit
+    # `SPARKNET_ROCE_PROXY_CPU=none`): no RoCE proxy exists, so do not waste
+    # prime CPU 19 on an empty `proxy_cpus` slot.
+    has_roce_topology = bool(os.environ.get("SPARKNET_ROCE_TOPOLOGY", "").strip())
+    raw_world = os.environ.get("WORLD_SIZE", "1").strip()
+    world_size = int(raw_world) if raw_world.isdigit() else 1
     no_tp_proxy = proxy_spec.lower() == "none" or (
-        not proxy_spec_explicit and ib_disabled
+        not proxy_spec_explicit and not has_roce_topology and world_size <= 1
     )
 
     if no_tp_proxy:
@@ -404,27 +402,9 @@ def partition_cpu_affinity(
     for c in hot_l3_anchors:
         hot_l3_siblings.update(l3_groups.get(c, ()))
 
-    nccl_proxy_set: set[int] = set()
-    nccl_proxy_spec = os.environ.get("NCCL_PROXY_CPUSET", "").strip()
-    if nccl_proxy_spec:
-        with contextlib.suppress(ValueError):
-            nccl_proxy_set.update(parse_cpu_list(nccl_proxy_spec))
-    nccl_proxy_cpus = tuple(
-        sorted(nccl_proxy_set & set(ordered_allowed))
-        if ordered_allowed
-        else sorted(nccl_proxy_set)
-    )
-
-    non_nccl_eff = tuple(c for c in efficiency_cpus if c not in nccl_proxy_set)
-    isolated_non_nccl = tuple(c for c in non_nccl_eff if c not in hot_l3_siblings)
-    isolated_all_eff = tuple(c for c in efficiency_cpus if c not in hot_l3_siblings)
-    bg_eff_cpus = isolated_non_nccl if isolated_non_nccl else non_nccl_eff
-    aux_eff_cpus = (
-        isolated_non_nccl
-        or isolated_all_eff
-        or non_nccl_eff
-        or efficiency_cpus
-    )
+    isolated_eff = tuple(c for c in efficiency_cpus if c not in hot_l3_siblings)
+    bg_eff_cpus = isolated_eff if isolated_eff else efficiency_cpus
+    aux_eff_cpus = isolated_eff or efficiency_cpus
 
     cluster0_fast_cpus: tuple[int, ...] = ()
     mesh_worker_cpus: tuple[int, ...] = ()
@@ -571,7 +551,6 @@ def partition_cpu_affinity(
         api_server_cpus=api_server_cpus,
         aux_efficiency_cpus=tuple(aux_eff_cpus),
         cluster0_fast_cpus=tuple(cluster0_fast_cpus),
-        nccl_proxy_cpus=nccl_proxy_cpus,
         engram_cpus=engram_cpus,
         compile_cpus=compile_cpus,
         ipc_cpus=ipc_cpus,
@@ -615,8 +594,8 @@ def configure_worker_cpu_affinity(
         os.environ[ENV_ENGRAM_CPU_AFFINITY] = format_cpu_list(engram_target)
 
     # Set the worker process mask while distributed groups (`gloo_tcp_loop`,
-    # `pt_nccl_watchdg`, `pt_tcpstore_uv`, `cuda-EvtHandlr`) spawn so they inherit
-    # `worker_aux_cpus` (efficiency cores 0..4 on GB10) instead of waking P-cores.
+    # `pt_tcpstore_uv`, `cuda-EvtHandlr`) spawn so they inherit `worker_aux_cpus`
+    # (efficiency cores 0..4 on GB10) instead of waking P-cores.
     # `promote_worker_main_for_startup` immediately widens `main_tid` back onto
     # `compile_cpus` before model construction, weight loading, and kernel compilation.
     if plan.worker_aux_cpus:
@@ -705,7 +684,7 @@ def apply_worker_thread_affinity(
     main_tid: int | None = None,
     startup_phase: bool = False,
 ) -> dict[str, tuple[int, ...]]:
-    """Pin the worker main thread, sparknet proxy, NCCL proxy threads,
+    """Pin the worker main thread, sparknet proxy/mesh/relay threads,
     `engram-reader`, and auxiliary worker threads to their disjoint core partitions.
 
     When `startup_phase=True` (right after `load_model` and before `_prepare_kernels`),
@@ -731,7 +710,6 @@ def apply_worker_thread_affinity(
     engram_target = plan.engram_cpus or plan.cluster0_fast_cpus or plan.worker_aux_cpus
     aux_target = plan.worker_aux_cpus
     ipc_target = plan.ipc_cpus or aux_target
-    nccl_target = plan.nccl_proxy_cpus or aux_target
     mesh_worker_target = plan.mesh_worker_cpus or plan.cluster0_fast_cpus[-1:] or aux_target
     mesh_relay_target = plan.mesh_relay_cpus or mesh_worker_target
     expert_writer_target = (
@@ -769,9 +747,6 @@ def apply_worker_thread_affinity(
             elif comm == "engram-reader":
                 target = engram_target
                 key = f"engram-reader:{tid}"
-            elif comm.startswith(_NCCL_THREAD_PREFIXES):
-                target = nccl_target
-                key = f"{comm}:{tid}"
             elif comm.startswith(_IPC_THREAD_PREFIXES):
                 target = ipc_target
                 key = f"{comm}:{tid}"

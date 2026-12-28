@@ -600,7 +600,6 @@ def test_pre_staged_topk_zero_event_sync_lookahead_and_prefill_workspace(
         out_got0 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
         ws = torch.empty(512 * 1024, dtype=torch.uint8, device="cuda")
 
-        tot_before = float(pool._la_col_tot.sum())
         assert v0.stage_topk_pre_sync_gpu(ids0) is True
         la_rows = pred.enqueue_captured_gpu(x_bf16, max_pred_rows=8)
         assert la_rows == rows
@@ -630,7 +629,8 @@ def test_pre_staged_topk_zero_event_sync_lookahead_and_prefill_workspace(
         v1.run(pool_plan, x_q, ids1, tw, out_got1)
         torch.cuda.synchronize()
         assert torch.equal(out_ref1, out_got1)
-        assert float(pool._la_col_tot.sum()) > tot_before
+        # Layer 1 judged layer 0's guess: every candidate not in memory then, on 3 rows.
+        assert pool._mod.guess_stats(pool.guess_model())[0] > 0
 
         # Check workspace_shapes prefill y_all reservation
         from spark_ds41.tilelang import moe as _tl_moe

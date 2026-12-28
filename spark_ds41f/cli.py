@@ -260,7 +260,7 @@ def parser() -> argparse.ArgumentParser:
     )
     build_image.add_argument(
         "--max-compile-jobs", type=positive_compile_jobs, metavar="N",
-        help="cap vLLM, TileLang and NCCL compile jobs without relaxing host memory or CPU sizing",
+        help="cap vLLM and TileLang compile jobs without relaxing host memory or CPU sizing",
     )
     build_image.add_argument(
         "--apply", action="store_true", help="build under the memory guard, then run the GPU smoke"

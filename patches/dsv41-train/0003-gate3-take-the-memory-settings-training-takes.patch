@@ -1,7 +1,7 @@
-From 513348061ed3de6b3627ae71731439e3e30235f1 Mon Sep 17 00:00:00 2001
+From 628df1df81d9a37b4e06e98ec2ac020d8a71c512 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 21:32:53 +0100
-Subject: [PATCH 4/4] gate3: take the memory settings training takes
+Subject: [PATCH 3/4] gate3: take the memory settings training takes
 
 Upstream-base: aa2cbb507367bfeaf562d6ccd365de5d3d789206
 
@@ -84,3 +84,6 @@ index ea75e8e..ce50cde 100644
 +    assert small["verdict"] == "pass", small
 +    assert small["mean_nll"] == pytest.approx(g3["mean_nll"], abs=1e-5)
 +    assert small["grad_norm"] == pytest.approx(g3["grad_norm"], rel=1e-3)
+-- 
+2.43.0
+
