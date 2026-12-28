@@ -570,8 +570,11 @@ def sparse_mla_fwd_v41(
         and not pad_heads
     )
     throughput = use_smla4_qk or (
-        (heads, swa_width, idx_width, schedule, block_H, threads, compact_smem)
+        (heads, swa_width, idx_width, idx_page_size, schedule)
+        + (block_H, threads, compact_smem)
         in THROUGHPUT_SPARSE_MLA
+        and swa_page_size == 128
+        and emit_mxfp8
         and not apply_q_rope
     )
     split_sums = use_fast_extend and not use_smla4_qk
