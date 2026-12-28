@@ -33,7 +33,7 @@ def limits():
 
 def moves(cycles, changes_cpu):
     c, rows = Child(), []
-    cpus = CPUS[-6:]  # the workers of `busy` run on the first ones
+    cpus = CPUS if changes_cpu else CPUS[-1:]  # the workers of `busy` run on the first ones
     c.do("cpu", {cpus[0]})
     for i, n in enumerate(SLOT_TAILS):
         c.do("take", f"slots{i}", n, "map")
