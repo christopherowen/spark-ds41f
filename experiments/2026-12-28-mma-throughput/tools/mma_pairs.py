@@ -292,7 +292,12 @@ def measure(torch, entry, args, kwargs, saved, outputs):
         repeats = 1 if cold else max(1, min(64, math.ceil(TRAIN_US / max(one, 1))))
         # A kernel with atomics adds to what it finds, so its counters start over before every launch. In a train that is part of the time:
         # the same for both builds, and measured alone and taken off.
-        reset = list(zip(outputs, saved)) if entry.get("atomics") and repeats > 1 else ()
+        # Only what a launch changes: a weight array of 1 GB among the arguments would otherwise cost 500 times the kernel.
+        reset = ()
+        if entry.get("atomics") and repeats > 1:
+            after = once(torch, arms[0], args, kwargs, saved, outputs)
+            reset = [(t, copy) for t, copy, new in zip(outputs, saved, after) if not same(copy, new)]
+            del after
         extra = middle([timed(torch, None, args, kwargs, False, repeats, reset) for _ in range(32)]) if reset else 0
         single = repeats == 1 and one < 100
         pairs = PAIRS if one * repeats > TRAIN_US / 2 else 4 * PAIRS  # single short launches: only their mean resolves less than a tick
