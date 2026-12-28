@@ -50,6 +50,12 @@ FIRST_CONFIGS = {
     64: dict(block_N=32, threads=256, step_groups=1, num_stages=4),
     128: dict(block_N=32, threads=256, step_groups=1, num_stages=2),
 }
+BOTH_CONFIGS = {
+    16: dict(block_N=32, threads=128, step_groups=2, num_stages=3, act_stages=1),
+    32: dict(block_N=32, threads=128, step_groups=2, num_stages=3, act_stages=1),
+    64: dict(block_N=32, threads=256, step_groups=1, num_stages=3, act_stages=1),
+    128: dict(block_N=32, threads=256, step_groups=1, num_stages=2),
+}
 SECOND_CONFIGS = {
     16: dict(block_N=8, threads=32, step_groups=2, grid_x=384),
     32: dict(block_N=16, threads=64, step_groups=2, grid_x=192),
@@ -225,9 +231,17 @@ class HeadHalves:
     scale_lo: torch.Tensor
     row_bound: torch.Tensor  # [N, GROUPS]: norms of the rest after hi
     row_drop: torch.Tensor  # [N, GROUPS]: how much less each is after lo
+    row_bound_both: torch.Tensor  # [N, GROUPS]: norms of the rest after both
+    ones: torch.Tensor  # [N]
     row_mma_tol: torch.Tensor  # [N]: rounding of a full-precision score, as with the 8-bit copy
     directions: torch.Tensor  # [DIRECTIONS, K] BF16
     eps: float  # how far products with the stored directions may be off, of the input's norm
+
+
+def in_one_pass(rows: int, top_k: int) -> bool:
+    """Whether a step reads both halves of every row at once, as fast as the 8-bit copy, instead of ``lo`` for the rows that
+    can still win. The more rows a step holds and the more winners each row asks for, the more vocabulary rows are left."""
+    return rows > 16 or (top_k > 1 and rows > 8)
 
 
 def reads_halves(layer: nn.Module) -> bool:
@@ -291,7 +305,7 @@ def build(packed: "V.PackedBf16Weight", *, out: torch.Tensor | None = None, rows
     lo = out.view(-1)[bytes_hi : bytes_hi + n * k // 2].view(n, k // 2)
     assert rows_at_once % TILE_ROWS == 0
     scale_hi, scale_lo, tol = (torch.empty(n, dtype=torch.float32, device=device) for _ in range(3))
-    bound, drop = (torch.empty((n, GROUPS), dtype=torch.float32, device=device) for _ in range(2))
+    bound, drop, both = (torch.empty((n, GROUPS), dtype=torch.float32, device=device) for _ in range(3))
     exact = _orthonormal(k, device)
     basis = exact.float()
     offsets = packed.row_offsets.tolist()
@@ -325,11 +339,12 @@ def build(packed: "V.PackedBf16Weight", *, out: torch.Tensor | None = None, rows
         two = _group_norms(rest - values, basis, slack)
         # A row with an infinity or a NaN is always read in full.
         bound[a:z] = torch.where(finite[:, None], one, float("inf"))
+        both[a:z] = torch.where(finite[:, None], two, float("inf"))
         drop[a:z] = torch.where(finite[:, None], one - two - 2e-7 * (one + two), 0.0)
         tol[a:z] = norm * 5e-4 + 1e-6
     directions = basis.T.bfloat16().contiguous()
     off = torch.linalg.matrix_norm(directions.double() - exact.T, ord=2).item()
-    return HeadHalves(hi, lo, scale_hi, scale_lo, bound, drop, tol, directions, off * 1.001 + 8e-4)
+    return HeadHalves(hi, lo, scale_hi, scale_lo, bound, drop, both, torch.ones_like(tol), tol, directions, off * 1.001 + 8e-4)
 
 
 def rows_of_hi(halves: HeadHalves) -> torch.Tensor:
@@ -502,6 +517,114 @@ def first_half_partials(
 
 
 @_JIT
+def both_halves_partials(
+    N: int, K: int, block_M: int = 16, block_N: int = 32, num_stages: int = 3, threads: int = 128, step_groups: int = 2,
+    act_stages: int | None = None, coupled: bool = False,
+):
+    """``first_half_partials`` that adds ``lo`` of every row in the same pass: today's bytes, and few full rows after it."""
+    assert block_N == TILE_ROWS
+    STEP, HSTEP = GROUP * step_groups, HALF * step_groups
+    steps = K // STEP
+    slices = HALF // VEC
+    items = block_N * step_groups * slices
+    num_tiles = (N + block_N - 1) // block_N
+    warps_n = (threads // 32) // (1 if block_M == 16 else 2)
+    M = T.dynamic("M")
+    source = (V._coupled_full_header() if coupled else V._GREEDY_HEADER) + _HEADER
+    if block_M == 16 and N * K > V._SINGLE_TILE_EVICT_MIN_ELEMS:
+        source += V._EVICT_FIRST_16B_HEADER
+
+    @T.macro
+    def decode(q_shared, B_shared, codes, out_a, out_b, tx, tiled):
+        for step in T.serial(T.ceildiv(items, threads)):
+            item = step * threads + tx
+            if items % threads == 0 or item < items:
+                j = item // (step_groups * slices)
+                g = item // slices % step_groups
+                c = item % slices * VEC
+                for v in T.vectorized(VEC):
+                    codes[v] = q_shared[g, j, c + v] if tiled else q_shared[j, g * HALF + c + v]
+                T.call_extern("handle", "vllm_vocab_decode_q4_vec32", T.address_of(codes[0]),
+                              T.address_of(out_a[0]), T.address_of(out_b[0]))
+                for v in T.vectorized(VEC):
+                    B_shared[j, g * GROUP + c + v] = out_a[v]
+                for v in T.vectorized(VEC):
+                    B_shared[j, g * GROUP + HALF + c + v] = out_b[v]
+
+    @T.prim_func
+    def vocab_both_halves_partials(
+        A: T.Tensor((M, K), T.bfloat16),
+        W_hi: T.Tensor((num_tiles, K // GROUP, TILE_ROWS, HALF), T.uint8),
+        W_lo: T.Tensor((N, K // 2), T.uint8),
+        scale_hi: T.Tensor((N,), T.float32),
+        scale_lo: T.Tensor((N,), T.float32),
+        ones: T.Tensor((N,), T.float32),
+        row_bound: T.Tensor((N, GROUPS), T.float32),
+        x_norms: T.Tensor((M, GROUPS), T.float32),
+        row_temp: T.Tensor((M,), T.float32),
+        row_word_seed: T.Tensor((M,), T.uint32),
+        cut_cols: T.Tensor((M,), T.int32),
+        partial_vals: T.Tensor((M, num_tiles), T.float32),
+        partial_idxs: T.Tensor((M, num_tiles), T.int32),
+        tile_max_u: T.Tensor((M, num_tiles), T.float32),
+        u_buf: T.Tensor((M, N), T.float32),
+        vocab: T.int32,
+        vocab_start: T.int32,
+    ):
+        with T.Kernel(num_tiles, T.ceildiv(M, block_M), threads=threads) as (bx, by):
+            pdl.chain()
+            T.import_source(source)
+            A_shared = T.alloc_shared((block_M, STEP), T.bfloat16)
+            hi_shared = T.alloc_shared((step_groups, block_N, HALF), T.uint8)
+            lo_shared = T.alloc_shared((block_N, HSTEP), T.uint8)
+            B_hi = T.alloc_shared((block_N, STEP), T.bfloat16)
+            B_lo = T.alloc_shared((block_N, STEP), T.bfloat16)
+            smem_v = T.alloc_shared((block_M * warps_n,), T.float32)
+            smem_i = T.alloc_shared((block_M * warps_n,), T.int32)
+            smem_u = T.alloc_shared((block_M * warps_n,), T.float32)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            C_lo = T.alloc_fragment((block_M, block_N), T.float32)
+            codes = T.alloc_local((VEC,), T.uint8)
+            out_a = T.alloc_local((VEC,), T.bfloat16)
+            out_b = T.alloc_local((VEC,), T.bfloat16)
+            tx = T.get_thread_binding()
+            T.clear(C_local)
+            T.clear(C_lo)
+            last = num_stages - 1
+            act_stage = 0 if act_stages is None else last - act_stages + 1
+            for s in (
+                T.serial(steps) if num_stages <= 1
+                else T.Pipelined(steps, order=[0, 1, 2, 3, 4, 5, 6], stage=[act_stage, 0, 0, last, last, last, last])
+            ):
+                T.copy(A[by * block_M, s * STEP], A_shared)
+                T.copy(W_hi[bx, s * step_groups : (s + 1) * step_groups, :, :], hi_shared)
+                T.copy(W_lo[bx * block_N, s * HSTEP], lo_shared)
+                decode(hi_shared, B_hi, codes, out_a, out_b, tx, True)
+                T.gemm(A_shared, B_hi, C_local, transpose_B=True)
+                decode(lo_shared, B_lo, codes, out_a, out_b, tx, False)
+                T.gemm(A_shared, B_lo, C_lo, transpose_B=True)
+            for i, j in T.Parallel(block_M, block_N):
+                col = T.min(bx * block_N + j, N - 1)
+                C_local[i, j] = C_local[i, j] * scale_hi[col] + C_lo[i, j] * scale_lo[col]
+            if coupled:
+                T.call_extern(
+                    "handle", "vllm_head_first_half_coupled_epilogue", block_M, block_N, threads,
+                    T.address_of(ones[0]), T.address_of(row_bound[0, 0]), T.address_of(x_norms[0, 0]), T.address_of(row_temp[0]),
+                    T.address_of(row_word_seed[0]), T.address_of(cut_cols[0]), T.address_of(u_buf[0, 0]), T.address_of(smem_v[0]),
+                    T.address_of(smem_i[0]), T.address_of(smem_u[0]), T.address_of(partial_vals[0, 0]),
+                    T.address_of(partial_idxs[0, 0]), T.address_of(tile_max_u[0, 0]), by, bx, M, N, vocab, vocab_start, num_tiles, tx)
+            else:
+                T.call_extern(
+                    "handle", "vllm_head_first_half_epilogue", block_M, block_N, threads,
+                    T.address_of(ones[0]), T.address_of(row_bound[0, 0]), T.address_of(x_norms[0, 0]), T.address_of(cut_cols[0]),
+                    T.address_of(u_buf[0, 0]), T.address_of(smem_v[0]), T.address_of(smem_i[0]), T.address_of(smem_u[0]),
+                    T.address_of(partial_vals[0, 0]), T.address_of(partial_idxs[0, 0]), T.address_of(tile_max_u[0, 0]),
+                    by, bx, M, N, vocab, num_tiles, tx)
+
+    return vocab_both_halves_partials
+
+
+@_JIT
 def first_half_scores(N: int, K: int, block_M: int = 16, block_N: int = 32, num_stages: int = 4, threads: int = 128,
                       step_groups: int = 2, act_stages: int | None = None):
     """Approximate BF16 logits from ``hi`` alone: the drafter's base scores, whose best 16 are scored again in full."""
@@ -659,6 +782,11 @@ def other_calls(n: int, k: int, row_tiles: tuple[int, ...]) -> dict:
         "products": prepare.call(direction_products, k),
         "norms": prepare.call(input_norms, k),
         **{tile: prepare.call(second_half_columns, n, k, block_M=tile, **SECOND_CONFIGS[tile]) for tile in row_tiles},
+        **{
+            ("both", tile, coupled): prepare.call(
+                both_halves_partials, n, k, block_M=tile, coupled=coupled, **V.screen_tile_config(tile, k, BOTH_CONFIGS))
+            for tile in row_tiles for coupled in (False, True) if tile <= 64 or not coupled
+        },
     }
 
 
@@ -708,14 +836,20 @@ def _buffers(layer: nn.Module, x: torch.Tensor) -> Pass:
 
 
 def first_pass(layer, kernel, x, x_norm, cut_cols, partial_vals, partial_idxs, tile_max_u, u_buf, vocab, vocab_start,
-               row_temp=None, row_word_seed=None) -> None:
-    """In place of the 8-bit screen: every row's score from ``hi`` with its bound."""
+               row_temp=None, row_word_seed=None, both=None) -> None:
+    """In place of the 8-bit screen: every row's score from ``hi`` with its bound, or from ``hi`` and ``lo`` with
+    the kernel of token tile ``both``."""
     halves, step, kernels = ensure(layer), _buffers(layer, x), layer._tilelang_vocab_halves_kernels
     kernels["products"](x, halves.directions, step.products)
     kernels["norms"](step.products, x_norm, step.x_norms, halves.eps)
-    kernel(x, halves.hi, halves.scale_hi, halves.row_bound, step.x_norms,
-           step.zero_temp if row_temp is None else row_temp, step.zero_seed if row_word_seed is None else row_word_seed,
-           cut_cols, partial_vals, partial_idxs, tile_max_u, u_buf, step.next_count, vocab, vocab_start)
+    sampling = (step.zero_temp, step.zero_seed) if row_temp is None else (row_temp, row_word_seed)
+    if both is not None:
+        kernels["both", both, row_temp is not None](
+            x, halves.hi, halves.lo, halves.scale_hi, halves.scale_lo, halves.ones, halves.row_bound_both, step.x_norms,
+            *sampling, cut_cols, partial_vals, partial_idxs, tile_max_u, u_buf, vocab, vocab_start)
+    else:
+        kernel(x, halves.hi, halves.scale_hi, halves.row_bound, step.x_norms, *sampling, cut_cols, partial_vals, partial_idxs,
+               tile_max_u, u_buf, step.next_count, vocab, vocab_start)
 
 
 def second_pass(layer, tile, x, row_thresh, u_buf, active_cols, active_count, row_temp=None) -> tuple[torch.Tensor, torch.Tensor]:

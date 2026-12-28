@@ -1,8 +1,9 @@
 """The whole head on captured steps: today's 8-bit pass against the two halves, in alternating pairs with a cold L2 cache.
 
-    bench.py OUT.json [--first TILE:JSON] [--second TILE:JSON] [--refine-grid N] [--rows LO-HI] [--parts] [--check]
+    bench.py OUT.json [--one-pass served|never|always] [--join N] [--first TILE:JSON] [--second TILE:JSON] [--refine-grid N] [--rows LO-HI] [--parts] [--check]
 
---first, --second and --refine-grid try other kernel settings; --parts also times each kernel alone; --check compares every
+--one-pass picks which steps read both halves at once (served: as the package decides); --join N puts captured steps of the same
+request group together until they hold N rows, for widths that were not captured. --first, --second and --refine-grid try other kernel settings; --parts also times each kernel alone; --check compares every
 captured step instead of the timed ones only. Exit 0 if every compared step has the same bits in both."""
 import argparse, json, os, statistics, sys
 from collections import defaultdict
@@ -20,7 +21,10 @@ ask = argparse.ArgumentParser()
 ask.add_argument("out"); ask.add_argument("--first", action="append", default=[]); ask.add_argument("--second", action="append", default=[])
 ask.add_argument("--refine-grid", type=int); ask.add_argument("--rows", default="1-127"); ask.add_argument("--timed", type=int, default=30)
 ask.add_argument("--repeats", type=int, default=5); ask.add_argument("--parts", action="store_true"); ask.add_argument("--check", action="store_true")
+ask.add_argument("--one-pass", choices=("served", "never", "always"), default="served"); ask.add_argument("--join", type=int, default=0)
 opt = ask.parse_args()
+if opt.one_pass != "served":
+    H.in_one_pass = lambda rows, top_k: opt.one_pass == "always"
 for table, given in ((H.FIRST_CONFIGS, opt.first), (H.SECOND_CONFIGS, opt.second)):
     for text in given:
         tile, _, config = text.partition(":")
@@ -57,13 +61,29 @@ def head(layer, step, top_k=1):
     if step["kind"] == "greedy":
         found = V.project_head_greedy_pairs(layer, x, top_k=top_k)
         return found[1] if top_k > 1 else found[:, :2]
-    return V.project_head_coupled_pairs(layer, x, **{k: step[k] for k in ("expanded_idx_mapping", "temperature", "seeds", "pos")})[:, :2]
+    found = V.project_head_coupled_pairs(layer, x, top_k=top_k, **{k: step[k] for k in ("expanded_idx_mapping", "temperature", "seeds", "pos")})
+    return found[1] if top_k > 1 else found[:, :2]
 
 
-def left(layer):
+def left(layer, step, top_k):
     """Columns after the first pass and columns read in full, of the layer's last call."""
     count = int(layer._tilelang_vocab_greedy_scratch[8].item())
-    return (count, int(layer._tilelang_vocab_halves_scratch.next_count.item())) if layer.tilelang_head_halves else (count, count)
+    two = layer.tilelang_head_halves and not H.in_one_pass(len(step["x"]), top_k)
+    return (count, int(layer._tilelang_vocab_halves_scratch.next_count.item())) if two else (count, count)
+
+
+def joined(steps, rows):
+    """Neighbouring steps of one label put together until they hold ``rows`` rows (sampled ones only with equal requests)."""
+    out, open_ = [], {}
+    for s in steps:
+        key = s["kind"], s["label"]
+        if s["kind"] == "sampled":
+            key += (tuple(s["temperature"].tolist()), tuple(s["seeds"].tolist()))
+        held = open_.get(key)
+        open_[key] = held = {k: torch.cat((held[k], v)) if held and k in ("x", "expanded_idx_mapping", "pos") else v for k, v in s.items()}
+        if len(held["x"]) >= rows:
+            out.append(open_.pop(key))
+    return [dict(s, **{k: s[k][:rows] for k in ("x", "expanded_idx_mapping", "pos") if k in s}) for s in out]
 
 
 flush = []
@@ -100,7 +120,7 @@ def main():
     torch.cuda.set_per_process_memory_fraction(0.5)
     lo, hi = map(int, opt.rows.split("-"))
     steps = [s for p in sorted(Path("/head-inputs").glob("steps-*.pt")) for s in torch.load(p, weights_only=True)]
-    steps = [s for s in steps if lo <= len(s["x"]) <= hi]
+    steps = joined(steps, opt.join) if opt.join else [s for s in steps if lo <= len(s["x"]) <= hi]
     for s in steps:
         for key in ("expanded_idx_mapping", "pos"):
             if key in s:
@@ -113,18 +133,18 @@ def main():
             names = ("norm", "first", "cut", "compact", "full", "finish")
             new.tilelang_vocab_greedy[tile] = tuple(clock.wrap(n, k) for n, k in zip(names, kernels)) + kernels[6:]
         new._tilelang_vocab_halves_kernels = {
-            name: clock.wrap("second" if isinstance(name, int) else name, k) for name, k in new._tilelang_vocab_halves_kernels.items()}
+            name: clock.wrap("second" if isinstance(name, int) else name if isinstance(name, str) else "both", k) for name, k in new._tilelang_vocab_halves_kernels.items()}
     groups = defaultdict(list)
     for s in steps:
         groups[s["kind"], next(b for b in BANDS if len(s["x"]) <= b[1])].append(s)
     differ, out = 0, dict(options=vars(opt), cases=[])
     for (kind, band), got in sorted(groups.items()):
-        for top_k in (1, 4) if kind == "greedy" else (1,):
+        for top_k in (1, 4):
             chosen = got[:: max(1, len(got) // opt.timed)][: opt.timed]
             counts, times = [], {"old": [], "new": []}
             for s in got if opt.check else chosen:
-                a = head(old, s, top_k).clone(); full = left(old)[1]
-                b = head(new, s, top_k).clone(); counts.append((full, *left(new)))
+                a = head(old, s, top_k).clone(); full = left(old, s, top_k)[1]
+                b = head(new, s, top_k).clone(); counts.append((full, *left(new, s, top_k)))
                 differ += not torch.equal(a.contiguous().view(torch.int32), b.contiguous().view(torch.int32))
             for s in chosen:
                 mine = {"old": [], "new": []}

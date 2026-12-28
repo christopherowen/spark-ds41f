@@ -5631,9 +5631,10 @@ def project_head_greedy_pairs(
             vocab,
         )
     else:
+        both = rt if vocab_halves.in_one_pass(rows, top_k) else None
         vocab_halves.first_pass(
             layer, screen_kernel, x, x_norm, cut_tensor, partial_vals, partial_idxs,
-            tile_max_u, u_buf, vocab, vocab_start,
+            tile_max_u, u_buf, vocab, vocab_start, both=both,
         )
     thresh_kernel(
         x,
@@ -5658,7 +5659,7 @@ def project_head_greedy_pairs(
         active_count,
         vocab,
     )
-    if in_halves:
+    if in_halves and both is None:
         active_cols, active_count = vocab_halves.second_pass(
             layer, rt, x, row_thresh, u_buf, active_cols, active_count
         )
@@ -9681,9 +9682,10 @@ def project_head_coupled_pairs(
             vocab_start,
         )
     else:
+        both = rt if vocab_halves.in_one_pass(rows, top_k) else None
         vocab_halves.first_pass(
             layer, screen_kernel, x, x_norm, cut_tensor, partial_vals, partial_idxs,
-            tile_max_u, u_buf, vocab, vocab_start, row_temp, row_word_seed,
+            tile_max_u, u_buf, vocab, vocab_start, row_temp, row_word_seed, both,
         )
     thresh_kernel(
         x,
@@ -9719,7 +9721,7 @@ def project_head_coupled_pairs(
         active_count,
         vocab,
     )
-    if in_halves:
+    if in_halves and both is None:
         active_cols, active_count = vocab_halves.second_pass(
             layer, rt, x, row_thresh, u_buf, active_cols, active_count, row_temp
         )
