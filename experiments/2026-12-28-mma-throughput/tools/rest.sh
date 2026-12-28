@@ -7,7 +7,7 @@ here=experiments/2026-12-28-mma-throughput; mkdir -p "$root"
 attention=tests/kernels/attention/test_deepseek_v41_tilelang.py
 export PACKAGE=$HOME/mma-throughput/base/packages/spark_ds41/spark_ds41
 for job in "$@"; do
-    if [[ -e ~/spark-request.json && -z ${IGNORE_REQUEST:-} ]]; then echo "$(date -u +%T) asked for the node, stopped before $job"; exit 3; fi
+    if [[ -e ~/spark-request.json && -z ${IGNORE_REQUEST:-} ]] && ! jq -r .requester ~/spark-request.json | grep -q "^mma-throughput"; then echo "$(date -u +%T) asked for the node, stopped before $job"; exit 3; fi
     touch ~/mma-throughput/working; echo "$(date -u +%T) $job"
     case $job in
         branch) PACKAGE= bash $here/tools/check_branch.sh "$root/branch" > /dev/null & bash $here/tools/check_branch.sh "$root/branch-base" > /dev/null; wait ;;  # base: a control
