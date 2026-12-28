@@ -497,6 +497,9 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
     pool.views[0].expert_to_slot_np[S:] = -1
     pool.views[1].expert_to_slot_np[:] = -1
     pool._pair_seat_of = {}
+    pool._prompt_use = np.zeros((2, E), dtype=np.float32)
+    pool._prompt_steps = np.zeros(2, dtype=np.int64)
+    pool._prompt_held = {}
     return pool
 
 
@@ -662,6 +665,38 @@ def test_pair_gain_is_the_mean_over_the_requests():
     np.testing.assert_allclose(
         gain(np.concatenate([a, b]), [2, 3]), (gain(a, [2]) + gain(b, [3])) / 2, rtol=1e-6
     )
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+def test_what_most_prompts_use_keeps_some_weight(in_c: bool):
+    """Experts 8..11 run in every prompt, 12..15 in the first only, and none of them in the long
+    answer. From the second prompt on, 8..11 keep PROMPT_HELD_WEIGHT; one prompt tells nothing."""
+    least = slot_cache.PROMPT_HELD_WEIGHT
+    rng = np.random.default_rng(3)
+    weights = []
+    for prompts in ([[8, 9, 10, 11, 12, 13, 14, 15]], [[8, 9, 10, 11, 12, 13, 14, 15], [8, 9, 10, 11]]):
+        pool = _pair_pool(_load_native() if in_c else None)
+        for prompt in prompts:
+            pool.count_prompt_experts(0, np.array(prompt))
+        pool.set_step_requests(["other"], np.array([400]))
+        pool.update_pair_gain(0, 8 + _routes(rng, 400) % 8)
+        pool.set_step_requests(["answer"], np.array([4]))
+        for _ in range(200):
+            pool.update_pair_gain(0, _routes(rng, 4) % 8)
+        weights.append(pool.pair_gain[0].copy())
+    assert weights[0][8:16].max() < least
+    np.testing.assert_array_equal(weights[1][8:12], np.float32(least))
+    assert weights[1][12:16].max() < least < weights[1][:8].min()
+
+
+def test_a_step_of_new_requests_forgets_the_weights_of_ended_texts():
+    """A new request beside one that goes on leaves them: that one's layers still need them."""
+    pool = _pair_pool()
+    pool.set_step_requests(["a"], np.array([3]))
+    for names, kept in ((["a", "b"], True), (["b"], True), (["c", "d"], False)):
+        pool.pair_gain[:] = 5.0
+        pool.set_step_requests(names, np.ones(len(names), dtype=np.int64))
+        assert (pool.pair_gain == (5.0 if kept else 1.0)).all()
 
 
 def test_a_request_that_takes_a_seat_starts_without_rows_before_it():

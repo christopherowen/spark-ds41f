@@ -605,6 +605,7 @@ class DeepseekV41ModelState(DefaultModelState):
             pool.copied.begin_step(batch.req_ids[:n] if served else (), run, starts, in_prompt)
         pool.counts_prompt = bool(
             n > 0
+            and served
             and rows.sum() <= IDLE_PROMPT_ROWS
             and in_prompt.all()
         )
