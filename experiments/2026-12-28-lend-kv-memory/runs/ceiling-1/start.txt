@@ -1,0 +1,20 @@
+1798460017.127 profile: experiments/2026-12-28-lend-kv-memory/ceiling.json on spark-0013
+1798460017.130 live:    stopped: 1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r6, started from experiments/2026-12-28-lend-kv-memory/base.json
+1798460017.131 plan:    1 nodes, TP1, context 131,072, KV 1.0 GiB, image spark-ds41f:exp-candidate-91-r6
+1798460017.133 shape:   CHANGES context, kv
+1798460017.136 start plan (fail-closed startup memory guards):
+1798460017.138   every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)
+1798460017.139   spark-0013: pre-arm startup memguard, launch rank 0
+1798460017.141   API key: none, any is accepted (set.server.api_key of config/site.json)
+1798460017.143   wait for API/JIT readiness, then switch every node to steady memguard
+1798460017.146   conversations saved on NVMe: kept if this image, model and settings wrote them
+1798460034.585 spark-0013: MemAvailable 117.9 GiB after the old engine stopped
+1798460037.363 spark-0013: startup memguard active for spark-ds41f (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
+1798460037.853 spark-0013: launched aeab6fc54c291a854194a81269f209ddfeb1ba0e4a19640c22dcac7cbb762094 (+8.4s)
+1798460037.855 waiting up to 3600s for spark-0013 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+1798460098.089 still starting after 1m00s; spark-0013 (MemAvailable 14.0 GiB): (EngineCore pid=83) INFO 12-28 12:14:47 [cache.py:2727] Read 5042 of the first 5042 experts in 7.6 s beside other work
+1798460158.266 still starting after 2m00s; spark-0013 (MemAvailable 15.1 GiB): (EngineCore pid=83) INFO 12-28 12:15:56 [prepare.py:675] TileLang process compile: 247 of 247 kernels left, 5 worker(s)
+1798460190.575 API ready; JIT/autotuning startup has completed
+1798460190.577 API ready at +161.1s
+1798460190.769 spark-0013: steady memguard active for spark-ds41f (threshold 2 GiB, interval 2s, no warn line, mode running)
+1798460191.150 cluster ready; memory guards are active on all nodes (+161.7s)

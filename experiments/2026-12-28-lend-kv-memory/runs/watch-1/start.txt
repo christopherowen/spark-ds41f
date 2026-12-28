@@ -1,0 +1,19 @@
+1798458818.170 profile: experiments/2026-12-28-lend-kv-memory/watch.json on spark-0013
+1798458818.172 live:    stopped: 1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r6, started from experiments/2026-12-28-idle-expert-loads/idle.json
+1798458818.174 plan:    1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r6
+1798458818.175 shape:   unchanged
+1798458818.177 start plan (fail-closed startup memory guards):
+1798458818.178   every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)
+1798458818.180   spark-0013: pre-arm startup memguard, launch rank 0
+1798458818.182   API key: none, any is accepted (set.server.api_key of config/site.json)
+1798458818.184   wait for API/JIT readiness, then switch every node to steady memguard
+1798458818.186   conversations saved on NVMe: kept if this image, model and settings wrote them
+1798458835.341 spark-0013: MemAvailable 118.1 GiB after the old engine stopped
+1798458838.076 spark-0013: startup memguard active for spark-ds41f (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
+1798458838.539 spark-0013: launched b9993ee148f794976f2075efde904eef8b4657811ecbbc533e8a6e6b1c3638cd (+8.3s)
+1798458838.541 waiting up to 3600s for spark-0013 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+1798458898.730 still starting after 1m00s; spark-0013 (MemAvailable 14.5 GiB): 2026-12-28 11:54:52  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, 
+1798458946.602 API ready; JIT/autotuning startup has completed
+1798458946.604 API ready at +116.3s
+1798458946.787 spark-0013: steady memguard active for spark-ds41f (threshold 2 GiB, interval 2s, no warn line, mode running)
+1798458947.110 cluster ready; memory guards are active on all nodes (+116.9s)
