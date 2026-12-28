@@ -1,11 +1,11 @@
 {
-  "notes": "One prompt chunk of 65,536 tokens instead of 32,768, so that twice the tokens share one read of each layer's missing experts. The KV cache must hold the longer chunk (1.6 GiB more: 4.14 GiB is the least that fits 1M tokens) and the engine's fixed buffers for the largest chunk take about 4.6 GiB more, so it holds 446 slots fewer, and 900 of them instead of 400 lend their memory to a prompt. With 5,206 and 5,146 slots the start went below the 3 GiB that must stay available. For measuring the prompt only: decode pays for the missing slots.",
+  "notes": "One prompt chunk of 61,440 tokens instead of 32,768, so that nearly twice the tokens share one read of each layer's missing experts. 65,536 does not run: some kernels (swiglu_clamp_cast_kernel is the first) launch one block a row in the grid's second dimension, which ends at 65,535. The KV cache must hold the longer chunk and the engine's fixed buffers grow with it, so it holds 446 slots fewer, and 900 of them instead of 400 lend their memory to a prompt. With 5,206 and 5,146 slots the start went below the 3 GiB that must stay available. For measuring the prompt only: decode pays for the missing slots.",
   "extends": {
     "config": "experiments/2026-12-27-one-spark-limits/base.json"
   },
   "set": {
     "sizing": {
-      "max_num_batched_tokens": 65584,
+      "max_num_batched_tokens": 61488,
       "kv_cache_memory_bytes": 4466933760
     },
     "expert_offload": {
