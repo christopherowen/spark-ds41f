@@ -65,6 +65,7 @@
 #define PRED_CAP_BYTES (16ull * 1024ull * 1024ull)
 #define LOW_BG_CAP_BYTES (4ull * 1024ull * 1024ull)
 #define COPY_MARKS 64u
+#define POLL_NS 2000000ull
 
 /* The CUDA runtime, found with dlsym so liburing stays the only link dependency. */
 typedef int (*cuda_memcpy_async_fn)(void *, const void *, size_t, int, void *);
@@ -766,6 +767,22 @@ static inline unsigned calc_range_sqes(
     return n;
 }
 
+/* Wait for a completion, for the first POLL_NS without sleeping: the GPU waits for the read too, and
+ * a core that went idle takes tens of microseconds to come back. */
+static int next_cqe(struct io_uring *ring, struct io_uring_cqe **cqe) {
+    uint64_t end = monotonic_ns() + POLL_NS;
+    int ret;
+    do {
+        ret = io_uring_get_events(ring); /* the kernel posts completions only when entered */
+        if (ret >= 0 || ret == -EINTR) ret = io_uring_peek_cqe(ring, cqe);
+        if (ret != -EAGAIN) return ret;
+    } while (monotonic_ns() < end);
+    do {
+        ret = io_uring_wait_cqe(ring, cqe);
+    } while (ret == -EINTR);
+    return ret;
+}
+
 static int reap_one_cqe(expert_slot_reader_t *r, char *err_buf, size_t err_cap) {
     struct io_uring_cqe *cqe = NULL;
     if (r->kernel_inflight == 0u) {
@@ -778,12 +795,9 @@ static int reap_one_cqe(expert_slot_reader_t *r, char *err_buf, size_t err_cap) 
             return -1;
         }
     }
-    int ret = io_uring_wait_cqe(&r->ring, &cqe);
-    while (ret == -EINTR) {
-        ret = io_uring_wait_cqe(&r->ring, &cqe);
-    }
+    int ret = next_cqe(&r->ring, &cqe);
     if (ret < 0) {
-        snprintf(err_buf, err_cap, "io_uring_wait_cqe failed: %s", strerror(-ret));
+        snprintf(err_buf, err_cap, "waiting for io_uring failed: %s", strerror(-ret));
         return -1;
     }
     return consume_cqe(r, cqe, err_buf, err_cap);
