@@ -103,7 +103,7 @@ $here/compare.py OUTDIR 1-r10 6-r10 2-keep 5-keep 3-price 4-price
 ## Recording
 
 `record.sh` with `route_log.patch` (measurement only, not applied on this branch) keeps one token of each step, so every position of a text shows the drafts the
-engine would make there. New against the older recording: ten drafts at every position, the drafter's states for the first seven, and the model's last state of
+engine would make there. New against the older recording: seven drafts at every position, the drafter's states for the first seven, and the model's last state of
 the row that gave the token before them. A draft is run down to a survival of 0.01. 52 prompts of 96 tokens fit, 12 of 256 test (`prompts.json`).
 
 ```bash

@@ -1,4 +1,4 @@
-"""usage: unpack.py RECORDING.pkl CLIENT.json MODEL_DIR OUT.npz    The new recording as arrays for the replay: ten drafts at
+"""usage: unpack.py RECORDING.pkl CLIENT.json MODEL_DIR OUT.npz    The new recording as arrays for the replay: seven drafts at
 every position, their confidences and experts, and numbers from the drafter's states and the model's last state:
     own[step, draft, k]     k = log of the drafter's highest chance, its gap to the second, its entropy, the draft's rank, log of its chance
     sure[step, k]           the same of the model for the token before the drafts
@@ -9,7 +9,7 @@ import torch
 from safetensors import safe_open
 
 rec, client, model, out = sys.argv[1:5]
-ROWS = 11
+ROWS = 8
 asked = json.load(open(client))["requests"]; starts = np.array([a["started"] for a in asked])
 S = {k: [] for k in ("ask", "t", "at", "n", "ids", "conf", "routes", "missing", "state", "target")}; P, prompt = [], {}
 with open(rec, "rb") as f:
