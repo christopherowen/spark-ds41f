@@ -7,7 +7,7 @@ cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-28-idle-expert-loads
 profile=$here/$2.json
 mkdir -p "$out" cache/idle-expert-loads-kv
-BASE=497b0ec05d5  # the commit before the change
+BASE=5392aa579d8  # candidate-91 r7, without the change
 rm -rf cache/idle-expert-loads && mkdir -p cache/idle-expert-loads/base
 git archive "$BASE:packages/spark_ds41/spark_ds41" | tar -x -C cache/idle-expert-loads/base || exit 1
 t0=$(date +%s.%N)

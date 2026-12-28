@@ -2,8 +2,8 @@
 
 - **Date:** 2026-12-28
 - **Status:** written, not run yet. No tests and no boots so far.
-- **Base commit:** `497b0ec05d5` (`exp/2026-12-28-faster-start`: candidate-91 r6 with the first experts read in the
-  background). This branch starts there because it uses the same background reads.
+- **Base commit:** `5392aa579d8` (candidate-91 r7, which reads the first experts in the background; this uses the same
+  background reads).
 - **One variable:** `spark_ds41` with and without the reads (`idle.json`, `base.json`).
 
 ## Why

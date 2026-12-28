@@ -476,5 +476,31 @@ class TopologyTest(unittest.TestCase):
         self.assertTrue(any("VLLM_DISABLE_PYNCCL=1" in p
                             for p in topology.problems(bad_pynccl, chain_example)))
 
+    def test_candidate_91_tp1_64k_and_tp1_4k_profiles_resolve_distinct_shapes_and_slots(self):
+        tp1_64k = spark.read_cluster("experiments/2026-12-27-candidate-91/tp1.json")
+        tp1_4k = spark.read_cluster("experiments/2026-12-27-candidate-91/tp1-4k.json")
+        tp1_4k_dev = spark.read_cluster("experiments/2026-12-27-candidate-91/tp1-4k-dev.json")
+        ac_64k = json.loads(topology.argument(tp1_64k, "--additional-config"))
+        ac_4k = json.loads(topology.argument(tp1_4k, "--additional-config"))
+
+        self.assertEqual(spark.doctor._cluster_shape(tp1_64k), "tp1")
+        self.assertEqual(tp1_64k["host"]["kernel"]["page_size"], 65536)
+        self.assertTrue(tp1_64k["host"]["kernel"]["memory_saver_required"])
+        self.assertTrue(tp1_64k["host"]["display_carveout_weights"])
+        self.assertTrue(ac_64k["display_carveout_weights"])
+        self.assertEqual(ac_64k["expert_offload"]["global_slots"], 5640)
+
+        self.assertEqual(spark.doctor._cluster_shape(tp1_4k), "tp1-4k")
+        self.assertEqual(tp1_4k["host"]["kernel"]["release"], "7.0.0-1027-nvidia")
+        self.assertEqual(tp1_4k["host"]["kernel"]["page_size"], 4096)
+        self.assertFalse(tp1_4k["host"]["kernel"]["memory_saver_required"])
+        self.assertFalse(tp1_4k["host"]["display_carveout_weights"])
+        self.assertFalse(ac_4k["display_carveout_weights"])
+        self.assertEqual(ac_4k["expert_offload"]["global_slots"], 5472)
+
+        self.assertEqual(spark.doctor._cluster_shape(tp1_4k_dev), "tp1-4k")
+        self.assertEqual(tp1_4k_dev["environment"].get("VLLM_SERVER_DEV_MODE"), "1")
+        self.assertEqual(json.loads(topology.argument(tp1_4k_dev, "--additional-config"))["expert_offload"]["global_slots"], 5472)
+
 if __name__ == "__main__":
     unittest.main()

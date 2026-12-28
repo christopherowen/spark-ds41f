@@ -1,10 +1,11 @@
 {
-  "notes": "candidate-91's one-Spark profile with the checked-out spark_ds41, which reads experts while nothing runs.",
+  "notes": "candidate-91 r7's one-Spark profile for 4 KiB pages with the checked-out spark_ds41, which reads experts while nothing runs. The image is r6's, which differs from r7's only in spark_ds41.",
   "extends": {
-    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+    "config": "experiments/2026-12-27-candidate-91/tp1-4k.json"
   },
   "set": {
     "container": {
+      "image": "spark-ds41f:exp-candidate-91-r6",
       "mounts": [
         [
           "{checkout}/cache",

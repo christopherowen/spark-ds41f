@@ -425,8 +425,8 @@ def _benchmark_shape(stem: str, ident: dict[str, Any]) -> str | None:
         return "-".join(pp.groups())
     if transport == "oneshot-pp2-ring4":
         return "pp2-tp2-ring"
-    if transport == "local" or nodes == 1 or stem.endswith("-tp1"):
-        return "tp1"
+    if transport == "local" or nodes == 1 or stem.endswith(("-tp1", "-tp14k")):
+        return "tp1-4k" if ("4k" in stem or "4k" in cfg) else "tp1"
     if nodes == 2 or stem.endswith(("-direct2", "-switched2")):
         return "tp2-switched" if (transport == "oneshot-switched" or "switched" in stem) else "tp2-direct"
     if nodes == 3 or stem.endswith(("-tp3", "-tp34k", "-switched3", "-chain3")):

@@ -2529,6 +2529,12 @@ class GlobalExpertSlotPool:
         )
         self.prefill_protect_rows = int(prefill_protect_rows)
         self.device = torch.device("cuda" if device is None else device)
+        if (
+            self.device.type == "cuda"
+            and self.device.index is None
+            and torch.cuda.is_available()
+        ):
+            self.device = torch.device("cuda", torch.cuda.current_device())
         self.disk_cache = disk_cache
         self.cache_dir = cache_dir
         self.model_tag = model_tag
@@ -2718,7 +2724,9 @@ class GlobalExpertSlotPool:
         reads, start = self._first_fill_reads, time.perf_counter()
         try:
             if self.device.type == "cuda":
-                torch.cuda.set_device(self.device)  # of this thread
+                torch.cuda.set_device(
+                    0 if self.device.index is None else self.device.index
+                )  # of this thread
             reader = self._open_reader()
             try:
                 files = {
@@ -2754,14 +2762,16 @@ class GlobalExpertSlotPool:
         Called by everything that uses the slots or the staging. A step then reads the
         experts it needs, which may be others, into the free slots.
         """
-        if self._first_fill is not None:
+        first_fill = getattr(self, "_first_fill", None)
+        if first_fill is not None:
             self._first_fill_stop.set()
-            self._first_fill.join()
+            first_fill.join()
             self._first_fill = None
             for vid, expert, slot in self._first_fill_reads[self._first_fill_done :]:
                 self._clear_owner(slot)
                 self.slot_score[slot] = 0.0
-                self._free_slots.append(slot)
+                if slot < self.mapped_slots:
+                    self._free_slots.append(slot)
                 if not self._idle_filling:
                     self._first_fill_rest.append((vid, expert))
             self._first_fill_reads = []
@@ -2776,15 +2786,17 @@ class GlobalExpertSlotPool:
                     )
                     self._first_fill_error = None
                     self._idle_stop.set()
-        if self._first_fill_error is not None:
-            raise RuntimeError("reading the first experts failed") from self._first_fill_error
+        first_fill_error = getattr(self, "_first_fill_error", None)
+        if first_fill_error is not None:
+            raise RuntimeError("reading the first experts failed") from first_fill_error
 
     def resume_first_fill(self) -> None:
         """Go on with a fill that the start's own steps paused, now that the start is over.
 
         The first request ends it for good: its experts are the better guess from then on.
         """
-        if self._first_fill is not None and self._first_fill.is_alive():
+        first_fill = getattr(self, "_first_fill", None)
+        if first_fill is not None and first_fill.is_alive():
             return  # nothing paused it
         self.pause_first_fill()
         rest = [
@@ -2855,7 +2867,7 @@ class GlobalExpertSlotPool:
 
     def _watch_idle(self) -> None:
         if self.device.type == "cuda":
-            torch.cuda.set_device(self.device)  # of this thread
+            torch.cuda.set_device(0 if self.device.index is None else self.device.index)
         filled_after = 0.0  # the last step before the idle time that has had its reads
         while not self._idle_stop.wait(IDLE_SECONDS / 4):
             with self._fill_lock:
@@ -3942,6 +3954,7 @@ class GlobalExpertSlotPool:
         Those slots hold no experts until ``return_scratch``. Call either one only when the
         GPU has finished the steps before: kernels may still read an expert, or the scratch.
         """
+        self.pause_first_fill()
         slot_bytes = self.meta.w13_tiles_slot_bytes
         need = -(-int(nbytes) // slot_bytes)
         if need > self.lent_slots:
@@ -4015,6 +4028,7 @@ class GlobalExpertSlotPool:
         """
         if self.memory_slots == 0 or not self._allocated:
             return
+        self.pause_first_fill()
         if rows >= prompt_memory.BODY_ROWS:
             self._small_steps = 0
             if self.mapped_slots == self.total_slots:
@@ -4422,7 +4436,7 @@ class GlobalExpertSlotPool:
         k = len(experts)
         if k == 0:
             return [], []
-        if self._first_fill is not None:
+        if getattr(self, "_first_fill", None) is not None:
             self.pause_first_fill()
 
         if self._pending_rb_spans is not None and not is_prefill:
@@ -5588,7 +5602,10 @@ class PooledLayerSlotView:
     ):
         if not self.pool._allocated:
             self.pool.finalize_allocation()
-        if self.pool._first_fill is not None or self.pool._first_fill_error is not None:
+        if (
+            getattr(self.pool, "_first_fill", None) is not None
+            or getattr(self.pool, "_first_fill_error", None) is not None
+        ):
             self.pool.pause_first_fill()
         if torch.cuda.is_current_stream_capturing():
             if not self.nowait_decode:
