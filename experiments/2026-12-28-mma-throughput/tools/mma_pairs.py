@@ -17,7 +17,7 @@ MMA_FIT: blocks an SM the build with the directive must allow (launch bounds), t
 MMA_ALL: a directory. Instead of all that, every kernel this process compiles gets the directive, with a line for each in compiled-PID.txt there.
 Needs a TILELANG_CACHE_DIR of its own: the kernel cache cannot see the difference.
 """
-import atexit, hashlib, importlib.abc, importlib.util, json, os, re, statistics, struct, sys, threading, time
+import atexit, ctypes, hashlib, importlib.abc, importlib.util, json, os, re, statistics, struct, sys, threading, time
 
 OUT = os.environ.get("MMA_OUT")
 GATE = os.environ.get("MMA_GATE")
@@ -184,24 +184,32 @@ def raw(t):
     return t.reshape(-1).view(__import__("torch").uint8) if t.is_contiguous() else None
 
 
-def snapshot(t):
-    """A copy of `t`: whole, or the 2 MiB pieces that have memory behind them (the engine maps some buffers only in part)."""
-    import torch
-    try:
-        return t.clone(memory_format=torch.contiguous_format)
-    except torch.AcceleratorError:
-        data = raw(t)
-        if data is None:
-            raise
-    pieces, at, end = [], 0, data.numel()
+def mapped(start, end):
+    """The parts of [start, end) with memory behind them, one per mapping: the engine maps some buffers in part and in many pieces, and
+    a copy across that fails or crashes the driver."""
+    cuda_driver = ctypes.CDLL("libcuda.so.1")
+    base, size, at = ctypes.c_uint64(), ctypes.c_size_t(), start
     while at < end:
-        to = min(end, at + PAGE - (data.data_ptr() + at) % PAGE)
-        try:
-            pieces.append((at, to, data[at:to].clone()))
-        except torch.AcceleratorError:
-            pass
+        if cuda_driver.cuMemGetAddressRange_v2(ctypes.byref(base), ctypes.byref(size), ctypes.c_uint64(at)) == 0:
+            to = min(end, base.value + size.value)
+            yield at, to
+        else:
+            to = min(end, at + PAGE - at % PAGE)
         at = to
-    return pieces
+
+
+def snapshot(t):
+    """A copy of `t`: whole when one mapping holds it, else each mapped piece."""
+    import torch
+    start = t.data_ptr()
+    span = sum((n - 1) * s for n, s in zip(t.shape, t.stride())) * t.element_size() + t.element_size() if t.numel() else 0
+    parts = list(mapped(start, start + span))
+    if parts == [(start, start + span)] or not span:
+        return t.clone(memory_format=torch.contiguous_format)
+    data = raw(t)
+    if data is None:
+        raise RuntimeError(f"a strided output over {len(parts)} mappings")
+    return [(a - start, b - start, data[a - start:b - start].clone()) for a, b in parts]
 
 
 def restore(t, copy):
