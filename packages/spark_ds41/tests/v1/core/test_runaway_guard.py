@@ -821,11 +821,14 @@ def test_the_cycle_search_agrees_with_trying_every_block_length():
 def test_the_history_survives_a_preemption():
     guard = RunawayGuard()
     pattern = list(range(100, 116))
-    before = [DEEPSEEK_V41_DSML_ATOM_TOKEN_ID] + pattern * (
-        RUNAWAY_TOOL_NGRAM_MAX_REPEATS - 1
-    )
+    before = [
+        DEEPSEEK_V41_DSML_ATOM_TOKEN_ID,
+        *range(1000, 1000 + RUNAWAY_TOOL_LOOP_TOKENS),
+        *pattern * (RUNAWAY_TOOL_NGRAM_MAX_REPEATS - 1),
+    ]
     request = SimpleNamespace(output_token_ids=list(before))
     assert guard.observe_output_tokens("r", before, request=request) is None
+    assert "r" in guard._states
     guard.forget("r")
     request.output_token_ids.extend(pattern)
     assert (
