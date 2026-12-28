@@ -2687,6 +2687,9 @@ class GlobalExpertSlotPool:
         self._la_col_tot = np.full((4, 8), 32.0, dtype=np.float64)
         self._la_col_hits = 32.0 * np.broadcast_to(_prior_la, (4, 8)).copy()
         self._guess = None  # how likely a guess is needed: see _guess.h
+        # Experts read for decode rows that have left memory again, and those of them that no
+        # later row had used: recent ones, starting from what one Spark shows.
+        self._reads_gone, self._reads_lost = 1000.0, 400.0
         self._la_turnover_steps: int = max(16, int(S // 64))
         self.call_counter: int = 1
         self._decay_counter: int = 0
@@ -3361,6 +3364,24 @@ class GlobalExpertSlotPool:
                 ):
                     self._maybe_log_timing_step()
         return self.call_counter
+
+    def decode_reads(self) -> tuple[int, float]:
+        """The experts read for decode rows since the start, and the share of recent ones
+        that left memory before another row used them."""
+        reads = sum(int(v.misses) for v in self.views if not v.nowait_decode)
+        return reads, self._reads_lost / self._reads_gone
+
+    def _count_lost_reads(self, slots: list[int]) -> None:
+        """``slots`` give up their experts for others: count the reads this loses. An expert
+        whose last use is the read that brought it was used once."""
+        for slot in slots:
+            read_at = self.slot_alloc_tick[slot]
+            if read_at > 0 and self.slot_owner_layer[slot] >= 0:
+                self._reads_gone += 1.0
+                self._reads_lost += float(self.slot_last_call[slot] == read_at)
+        if self._reads_gone >= 8000.0:
+            self._reads_gone *= 0.5
+            self._reads_lost *= 0.5
 
     def timing_summary(self) -> dict[str, int | float]:
         rstats = (
@@ -4533,6 +4554,8 @@ class GlobalExpertSlotPool:
                     picked = cand_idx
                 picked_victims.extend(picked.tolist())
 
+        if picked_victims and not is_prefill and not probationary:
+            self._count_lost_reads(picked_victims)
         if probationary and candidate_probs is not None and picked_victims:
             # Expected-use admission check (Item 25.3): pair highest-prob
             # candidates against weakest victims and reject evictions where
