@@ -3,8 +3,8 @@
 **Status: rule and scripts written, not run yet.** Nothing in `packages/` or `spark_ds41f/` changes.
 
 Base commit: `3110838d417` (`exp/2026-12-27-candidate-91`, r10). Shape: `tp1` with 4 KiB pages
-(`experiments/2026-12-27-candidate-91/tp1-4k.json`, 5,472 expert slots in GPU memory). Image: r7's, with `spark_ds41` of this
-checkout mounted over it, which is all that r8 to r10 changed in it.
+(`experiments/2026-12-27-candidate-91/tp1-4k.json`, 5,472 expert slots in GPU memory). Node: `spark-0013`. Image: r6's, with
+`spark_ds41` of this checkout mounted over it, which is all that r7 to r10 changed in it.
 
 ## Question
 
