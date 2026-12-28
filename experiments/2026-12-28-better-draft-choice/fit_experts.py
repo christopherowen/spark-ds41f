@@ -55,7 +55,7 @@ is_test = np.array([asked[q]["name"] != "fit" for q in ask]); stop = ~is_test & 
 say(len(ids), "steps:", learn.sum(), "to learn from,", stop.sum(), "to stop by,", is_test.sum(), "to test on")
 
 index = json.load(open(f"{MODEL}/model.safetensors.index.json"))["weight_map"]
-name = next(k for k in index if k.endswith(("embed.weight", "embed_tokens.weight", "embedding.weight")) and "layers" not in k)
+name = "embed.weight"
 with safe_open(f"{MODEL}/{index[name]}", "pt") as f:
     table = f.get_tensor(name).float()
 tokens = torch.from_numpy(ids[:, 1:]).long()

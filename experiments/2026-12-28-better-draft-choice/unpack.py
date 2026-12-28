@@ -1,6 +1,6 @@
 """usage: unpack.py RECORDING.pkl CLIENT.json MODEL_DIR OUT.npz    The new recording as arrays for the replay: ten drafts at
 every position, their confidences and experts, and numbers from the drafter's states and the model's last state:
-    own[step, draft, k]     k = log of the drafter's highest chance, its gap to the second, its entropy, the draft's rank
+    own[step, draft, k]     k = log of the drafter's highest chance, its gap to the second, its entropy, the draft's rank, log of its chance
     sure[step, k]           the same of the model for the token before the drafts
 Runs on the node, in the image, with the engine stopped (needs the head and the Markov tensors of the checkpoint)."""
 import json, pickle, sys
@@ -29,17 +29,20 @@ S = {k: np.array(v) for k, v in S.items()}; print(len(S["ask"]), "steps", {k: v.
 index = json.load(open(f"{model}/model.safetensors.index.json"))["weight_map"]
 def tensor(name):
     with safe_open(f"{model}/{index[name]}", "pt") as f: return f.get_tensor(name)
-print("tensors that may matter:", [k for k in index if "markov" in k or "lm_head" in k or k.endswith("head.weight")][:20], flush=True)
-head = tensor(next(k for k in index if k.endswith(("lm_head.weight", "head.weight")) and "layers" not in k and "mtp" not in k)).float().cuda()
-def numbers(state, token):
-    """[n, width] bf16 bits -> log of the highest chance, gap to the second, entropy, rank of ``token``."""
+head = tensor("head.weight").float().cuda(); before, after = (tensor(f"mtp.2.markov_head.{k}.weight").float().cuda() for k in ("embed", "head"))
+def numbers(state, token, previous=None):
+    """[n, width] bf16 bits -> log of the highest chance, gap to the second, entropy, rank of ``token`` and the log of its chance.
+    The drafter's chances also depend on the token before the draft, ``previous``."""
     got = []
-    for a, b in zip(torch.from_numpy(state).split(512), torch.from_numpy(token).split(512)):
-        x = a.view(torch.bfloat16).cuda().float() @ head.T; p = x.log_softmax(-1); top = p.topk(2).values; own = p.gather(1, b.cuda()[:, None].clamp_min(0))
+    previous = token if previous is None else previous; markov = previous is not token
+    for a, b, c in zip(*(torch.from_numpy(v).split(512) for v in (state, token, previous))):
+        x = a.view(torch.bfloat16).cuda().float() @ head.T
+        if markov: x += before[c.cuda().clamp_min(0)] @ after.T
+        p = x.log_softmax(-1); top = p.topk(2).values; own = p.gather(1, b.cuda()[:, None].clamp_min(0))
         got.append(torch.stack([top[:, 0], top[:, 0] - top[:, 1], -(p.exp() * p).sum(-1), (p > own).sum(-1).float(), own[:, 0]], 1).cpu())
     return torch.cat(got).numpy()
 steps, drafts, width = S["state"].shape
-S["own"] = numbers(S["state"].reshape(-1, width), S["ids"][:, 1:1 + drafts].reshape(-1)).reshape(steps, drafts, -1)  # without the Markov term
+S["own"] = numbers(S["state"].reshape(-1, width), S["ids"][:, 1:1 + drafts].reshape(-1), S["ids"][:, :drafts].reshape(-1)).reshape(steps, drafts, -1)
 S["sure"] = numbers(S.pop("target"), S["ids"][:, 0]); S.pop("state")
 print("the model's own token is its first choice in", (S["sure"][:, 3] == 0).mean().round(4), "of the steps; the draft is the drafter's in", (S["own"][:, :, 3] == 0).mean(0).round(3), flush=True)
 pre = {f"pre_{j}": np.concatenate([[i, layer], ids]).astype(np.int32) for j, (i, layer, ids) in enumerate(P)} | {f"prompt_{i}": r for i, r in prompt.items()}
