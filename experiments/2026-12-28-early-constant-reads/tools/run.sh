@@ -5,6 +5,7 @@
 # run.sh scorers OUTDIR                  the same for the index scorer
 # run.sh pairs OUTDIR TEST...            the same on the launches of kernel tests
 # run.sh test OUTDIR TEST...             kernel tests with the launch-order check, own cache
+# run.sh launches OUTDIR TEST...         which buffers written just before are read ahead of the wait: launches of kernel tests, machine code of their cache
 # On a node held for it, whose own CUDA has the disassembler that the image lacks (CUDA_TOOLS). The image is candidate-91 r7 (r6 with IMAGE=) with this checkout's package mounted. pairs.py and scorers.py come from exp/2026-12-28-compiler-pragmas.
 set -uo pipefail
 mode=$1 out=$(realpath -m "$2"); shift 2
@@ -24,4 +25,5 @@ heads) "${box[@]}" "${timing[@]}" --entrypoint python3 "$image" -m heads;;
 scorers) "${box[@]}" "${timing[@]}" --entrypoint python3 "$image" -c 'import plain, scorers';;
 pairs) "${box[@]}" "${timing[@]}" --entrypoint python3 "$image" -m pytest -q --maxfail=20 -p plain -p no:cacheprovider "$@";;
 test) "${box[@]}" -v "$work/tilelang:/c" -e TILELANG_CACHE_DIR=/c --entrypoint python3 "$image" -m pytest -q -p tests.kernels.deepseek_v41_pdl_sources -p no:cacheprovider "$@";;
+launches) "${box[@]}" "${timing[@]}" --entrypoint bash "$image" -c 'python3 -m early_writers launches /out/launches.json "$@"; python3 /h/tools/early_reads.py /c /out/early.json 14 > /out/early.txt; python3 -m early_writers join /out/launches.json /out/early.json /c' _ "$@";;
 esac 2>&1 | tee "$out/$mode.log" | tail -"${LINES_SHOWN:-60}"
