@@ -2519,6 +2519,9 @@ class GlobalExpertSlotPool:
         self._copy_stream: torch.cuda.Stream | None = None
         self._reader = None
         self._mod = None
+        # Reads the first experts beside the rest of the start. See ``_start_first_fill``.
+        self._first_fill: threading.Thread | None = None
+        self._first_fill_error: BaseException | None = None
         self.views: list[PooledLayerSlotView] = []
         self.slot_owner_layer = np.full(S, -1, dtype=np.int32)
         self.slot_owner_expert = np.full(S, -1, dtype=np.int32)
@@ -2607,8 +2610,8 @@ class GlobalExpertSlotPool:
 
     def finalize_allocation(self) -> None:
         """Allocate the deferred slots and staging, bind waiting layer
-        parameters, register pack files with ``io_uring``, and preload each
-        registered view's initial hotlist experts."""
+        parameters, register pack files with ``io_uring``, and start reading each
+        registered view's initial hotlist experts (``wait_first_fill``)."""
         self.defer_allocation = False
         if not self._allocated:
             if self.device.type == "cuda" and torch.cuda.is_available():
@@ -2625,6 +2628,7 @@ class GlobalExpertSlotPool:
             self._on_allocated_callbacks.clear()
             for cb in cbs:
                 cb()
+        waiting: list[tuple[PooledLayerSlotView, set[int]]] = []
         for v in self.views:
             if v._deferred_open_file and v.pack_path.exists():
                 v._deferred_open_file = False
@@ -2632,7 +2636,82 @@ class GlobalExpertSlotPool:
             if v._deferred_preload_experts:
                 init_exps = v._deferred_preload_experts
                 v._deferred_preload_experts = None
-                v.preload_experts_from_disk(init_exps)
+                v._ensure_file_registered()
+                waiting.append((v, v.resident_experts()))
+                v.reserve_initial_slots(init_exps)
+        # Go by the slots as they are once every layer has its own: a later layer may have
+        # taken one from an earlier layer.
+        self._start_first_fill([(v, v.expert_slot_pairs(before)) for v, before in waiting])
+
+    def _start_first_fill(
+        self, fills: list[tuple[PooledLayerSlotView, list[tuple[int, int]]]]
+    ) -> None:
+        """Read experts into the slots they own already, in a thread of its own.
+
+        Nothing uses the slots until the first step, and the start has some 20 s of other
+        work before it. The thread opens a reader of its own, because a ring takes reads
+        only from the thread that made it. Both readers use the same staging, so whatever
+        reads experts or the staging calls ``wait_first_fill`` first.
+        """
+        fills = [(v, pairs) for v, pairs in fills if pairs]
+        if not fills:
+            return
+        self._first_fill = threading.Thread(
+            target=self._run_first_fill, args=(fills,), name="expert-first-fill", daemon=True
+        )
+        self._first_fill.start()
+
+    def _run_first_fill(
+        self, fills: list[tuple[PooledLayerSlotView, list[tuple[int, int]]]]
+    ) -> None:
+        start = time.perf_counter()
+        try:
+            if self.device.type == "cuda":
+                torch.cuda.set_device(self.device)  # of this thread
+            reader = self._open_reader()
+            try:
+                for v, pairs in fills:
+                    file_idx = int(
+                        self._mod.register_pool_file(reader, str(v.pack_path), v.num_experts)
+                    )
+                    self._read_pairs(reader, file_idx, pairs)
+                    v.slots_filled_from_disk += len(pairs)
+                self._mod.sync_copies(reader)
+            finally:
+                self._mod.close_reader(reader)
+        except BaseException as error:  # noqa: BLE001 - raised by wait_first_fill
+            self._first_fill_error = error
+            return
+        logger.info(
+            "Read the first %d experts in %.1f s beside the rest of the start",
+            sum(len(pairs) for _, pairs in fills),
+            time.perf_counter() - start,
+        )
+
+    def _read_pairs(self, reader: Any, file_idx: int, pairs: list[tuple[int, int]]) -> None:
+        """Read ``(expert, slot)`` pairs of one file and wait for them."""
+        for start in range(0, len(pairs), 128):
+            sub = np.asarray(pairs[start : start + 128], dtype=np.int32)
+            self._mod.submit_pool_reads(
+                reader,
+                np.full(len(sub), file_idx, dtype=np.int32).tobytes(),
+                sub[:, 0].tobytes(),
+                sub[:, 1].tobytes(),
+                False,
+            )
+            self._mod.wait_role(reader, self._mod.ROLE_ALL, self._consumer_stream())
+
+    def wait_first_fill(self) -> None:
+        """Wait until the experts that ``finalize_allocation`` started to read are there."""
+        if self._first_fill is not None:
+            start = time.perf_counter()
+            self._first_fill.join()
+            self._first_fill = None
+            waited = time.perf_counter() - start
+            if waited > 0.1:
+                logger.info("Waited %.1f s for the first experts", waited)
+        if self._first_fill_error is not None:
+            raise RuntimeError("reading the first experts failed") from self._first_fill_error
 
     def estimated_allocation_bytes(self) -> int:
         """Return the slot and staging bytes ``_ensure_allocated`` will claim."""
@@ -2790,8 +2869,14 @@ class GlobalExpertSlotPool:
                 )
 
         self._mod = _native.load()
-        self._reader = self._mod.open_pool_reader(
-            S,
+        self._reader = self._open_reader()
+        self._allocated = True
+
+    def _open_reader(self) -> Any:
+        """A reader into the slots, for the calling thread."""
+        m = self.meta
+        return self._mod.open_pool_reader(
+            self.total_slots,
             self.w13_tiles.data_ptr(),
             m.w13_tiles_slot_bytes,
             self.w13_codes.data_ptr(),
@@ -2814,10 +2899,9 @@ class GlobalExpertSlotPool:
             self._slot_ready_t.data_ptr(),
             self._meta_staging_slots,
             self._tile_staging_host.data_ptr() if self._tile_staging_host is not None else 0,
-            tile_pieces,
+            self._staging_pieces(),
             int(self._copy_stream.cuda_stream) if self._copy_stream is not None else 0,
         )
-        self._allocated = True
 
     @property
     def weights(self) -> tuple[tuple[torch.Tensor | None, ...], tuple[torch.Tensor | None, ...]]:
@@ -3968,6 +4052,7 @@ class GlobalExpertSlotPool:
     def wait_all_pending(self) -> None:
         if self._reader is None:
             return
+        self.wait_first_fill()
         if self._w2_pending:
             self.wait_role(self._mod.ROLE_ALL)
             self._w2_pending = False
@@ -4101,6 +4186,8 @@ class GlobalExpertSlotPool:
         k = len(experts)
         if k == 0:
             return [], []
+        if self._first_fill is not None:
+            self.wait_first_fill()
 
         if self._pending_rb_spans is not None and not is_prefill:
             self.apply_pending_rejected_draft_rollback()
@@ -4388,6 +4475,9 @@ class GlobalExpertSlotPool:
         return exps_final, chosen
 
     def close(self) -> None:
+        if getattr(self, "_first_fill", None) is not None:
+            self._first_fill.join()  # it writes the slots and uses the staging
+            self._first_fill = None
         if getattr(self, "_reader", None) is not None:
             self._mod.close_reader(self._reader)
             self._reader = None
@@ -4699,32 +4789,25 @@ class PooledLayerSlotView:
         self.slots_populated_in_ram += populated
         return populated
 
+    def resident_experts(self) -> set[int]:
+        return set(np.flatnonzero(self.expert_to_slot_np >= 0).tolist())
+
+    def expert_slot_pairs(self, without: set[int]) -> list[tuple[int, int]]:
+        """``(expert, slot)`` of the layer's experts that have a slot, but ``without``."""
+        return [
+            (expert, int(self.expert_to_slot_np[expert]))
+            for expert in sorted(self.resident_experts() - without)
+        ]
+
     def preload_experts_from_disk(self, initial_experts: Sequence[int]) -> int:
-        prev_resident = {
-            exp
-            for exp in range(self.num_experts)
-            if int(self.expert_to_slot_np[exp]) >= 0
-        }
+        before = self.resident_experts()
         self.reserve_initial_slots(initial_experts)
-        fidx = self._ensure_file_registered()
-        pairs = sorted(
-            (exp, int(self.expert_to_slot_np[exp]))
-            for exp in range(self.num_experts)
-            if int(self.expert_to_slot_np[exp]) >= 0 and exp not in prev_resident
-        )
-        if not pairs:
-            return 0
-        p = self.pool
-        for start in range(0, len(pairs), 128):
-            sub = pairs[start : start + 128]
-            f_arr = np.full(len(sub), fidx, dtype=np.int32)
-            e_arr = np.asarray([x[0] for x in sub], dtype=np.int32)
-            s_arr = np.asarray([x[1] for x in sub], dtype=np.int32)
-            p._mod.submit_pool_reads(
-                p._reader, f_arr.tobytes(), e_arr.tobytes(), s_arr.tobytes(), False
-            )
-            p.wait_role(p._mod.ROLE_ALL)
-        self.slots_filled_from_disk += len(pairs)
+        file_idx = self._ensure_file_registered()
+        pairs = self.expert_slot_pairs(before)
+        if pairs:
+            self.pool.wait_first_fill()
+            self.pool._read_pairs(self.pool._reader, file_idx, pairs)
+            self.slots_filled_from_disk += len(pairs)
         return len(pairs)
 
     def reader_stats(self) -> dict:
@@ -5264,6 +5347,8 @@ class PooledLayerSlotView:
     ):
         if not self.pool._allocated:
             self.pool.finalize_allocation()
+        if self.pool._first_fill is not None or self.pool._first_fill_error is not None:
+            self.pool.wait_first_fill()
         if torch.cuda.is_current_stream_capturing():
             if not self.nowait_decode:
                 raise RuntimeError(
