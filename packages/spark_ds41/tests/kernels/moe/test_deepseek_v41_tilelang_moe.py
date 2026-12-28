@@ -576,9 +576,9 @@ def test_tile_height_follows_routes_per_expert():
     assert slot_plan.tile_height(2048) == 64
     assert not slot_plan.tall_dispatch
 
-    # One and two Sparks: 32-row tiles from 96 and 512 rows, 64-row ones from 192 and 1,024,
-    # 96-row ones from 1,280 and 2,048, and the one-bit kernels only below them all.
-    for inter, mid, prefill, tall in ((2304, 96, 192, 1280), (1152, 512, 1024, 2048)):
+    # One and two Sparks: 32-row tiles from 96 and 205 rows, 64-row ones from 192 and 768,
+    # 96-row ones from 1,280, and the one-bit kernels only below them all.
+    for inter, mid, prefill, tall in ((2304, 96, 192, 1280), (1152, 205, 768, 1280)):
         served = MoeExpertsV41Plan(384, 6, 5120, inter, swiglu_limit=LIMIT, num_slots=384, narrow_codes=True, slot_map=True)
         assert served.tile_height(6) == served.tile_height(mid - 1) == 16
         assert served.tile_height(mid) == served.tile_height(prefill - 1) == 32
