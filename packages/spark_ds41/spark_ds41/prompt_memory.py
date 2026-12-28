@@ -10,11 +10,14 @@ The buffer's address stays the same, so captured graphs that use its first rows 
 
 from __future__ import annotations
 
+import logging
 import math
 import weakref
 from typing import Any
 
 import torch
+
+logger = logging.getLogger("vllm." + __name__)
 
 # Steps of fewer rows than this never touch the rest of a buffer.
 BODY_ROWS = 1024
@@ -53,6 +56,7 @@ class _ChunkBuffer:
     def keep(self, nbytes: int) -> None:
         """A small step uses the first ``nbytes``: keep their memory between long prompts."""
         if nbytes > self.body:
+            logger.info("[prompt_memory] small steps use %.1f MiB of a workspace", nbytes / 2**20)
             self.body = nbytes
             array = self.array()
             if array is not None and not array.tail_mapped:
@@ -103,8 +107,9 @@ def back_workspaces(manager: Any) -> None:
     """Back vLLM's scratch workspaces the same way, once they have their final size and before
     any graph uses them.
 
-    What a small step takes of a workspace does not go by its rows. So each keeps what the
-    captured graphs and the small steps have asked for.
+    What a small step takes of a workspace does not go by its rows: from 25 rows on, the
+    experts' scratch allows for a padded tile per expert. So each keeps what the captured
+    graphs and the small steps have asked for.
     """
     if not enabled() or getattr(manager, "_prompt_memory", None) is not None:
         return

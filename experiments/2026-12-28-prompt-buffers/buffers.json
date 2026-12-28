@@ -1,5 +1,5 @@
 {
-  "notes": "base with this branch's spark_ds41: the buffers with a row per token of the largest chunk have memory only during long prompts. The 2.2 GiB they free hold 128 more experts, which give their memory back during long prompts.",
+  "notes": "base with this branch's spark_ds41: the buffers with a row per token of the largest chunk have memory only during long prompts. The 1.55 GiB they free hold 92 more experts, which give their memory back during long prompts.",
   "extends": {
     "config": "experiments/2026-12-28-prompt-buffers/base.json"
   },
@@ -24,8 +24,8 @@
       ]
     },
     "expert_offload": {
-      "global_slots": 5474,
-      "prefill_memory_slots": 528
+      "global_slots": 5438,
+      "prefill_memory_slots": 492
     }
   }
 }
