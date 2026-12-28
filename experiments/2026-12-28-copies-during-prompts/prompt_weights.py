@@ -39,21 +39,6 @@ meta = ExpertPackMeta.from_plan(plan)
 print(f"an expert: {meta.expert_stride / 1e6:.1f} MB; a tile: {plan.tile_height(ROWS)} rows", flush=True)
 
 
-class HostNode(cache._MappedDeviceArray):
-    """Memory of the host's node, mapped as GPU memory is."""
-
-    def _map(self, start, nbytes):
-        if nbytes <= 0 or start in self._handles:
-            return
-        prop, handle = cache._CUmemProp(type=1, location_type=3, location_id=0), ctypes.c_uint64()
-        size, address = ctypes.c_size_t(nbytes), ctypes.c_uint64(self._base.value + start)
-        self._call("cuMemCreate", ctypes.byref(handle), size, ctypes.byref(prop), ctypes.c_uint64(0))
-        self._call("cuMemMap", address, size, ctypes.c_size_t(0), handle, ctypes.c_uint64(0))
-        self._handles[start] = (handle, nbytes)
-        access = cache._CUmemAccess(1, self.device_id, 3)
-        self._call("cuMemSetAccess", address, size, ctypes.byref(access), ctypes.c_size_t(1))
-
-
 class HugePages:
     """Huge pages of the process, registered with CUDA."""
 
@@ -78,14 +63,17 @@ def held_by(make):
     return alloc
 
 
-makers = {"device": None, "pinned": None, "host node": held_by(lambda n: HostNode(n, n, 0)), "huge pages": held_by(HugePages)}
+makers = {"device": None, "pinned": None, "host node": held_by(lambda n: cache._MappedDeviceArray(n, n, 0, n)), "huge pages": held_by(HugePages)}
+# Scale codes outside an expert's two values, a table for each layer in GPU memory: none here.
+no_exceptions = [(torch.zeros(E * n * k + 1, dtype=torch.int32, device=device), torch.zeros(1, dtype=torch.uint32, device=device))
+                 for n, k in ((meta.n_blocks_13, meta.k_blocks_13), (meta.n_blocks_2, meta.k_blocks_2))]
 usual, weights, first = cache.alloc_device_aligned, {}, None
 for kind, make in makers.items():
     cache.alloc_device_aligned = make or usual
     try:
         pool = GlobalExpertSlotPool(meta, total_slots=E, slot_memory="pinned" if kind == "pinned" else "device", device=device)
         pool._ensure_allocated()
-        weights[kind] = pool.weights
+        weights[kind] = tuple(w[:3] + no_exceptions[i] + w[5:] for i, w in enumerate(pool.weights))
     except Exception as error:
         print(f"{kind}: {error}", flush=True)
         continue
