@@ -87,6 +87,16 @@ Each is a commit, or a few, that merges alone. "For good" is memory that is free
 | rotary position tables in files | one Spark | 0.44 GiB | 512 MiB less the 64 locked |
 | the row readers' host memory lent | one Spark | 0.62 GiB between long prompts | sizes, not yet in a boot |
 
+How they merge: every part but these applies to the base by itself. The token rows need the
+ends of the tables; the shared early buffers need the cache rows in them; the lent host memory
+needs both of those. The position tables only touch the same lines as the token rows. All parts
+in the order above give the branch.
+
+Some of this memory is the kernel's page cache afterwards, not free: the token table (1,262 MiB
+in its file, all read after the first prompt), the position tables and the program copies.
+`MemAvailable` counts most of that as available. If the kernel took pages of the token table
+back, the GPU would wait 0.3 to 1 ms for a row; the timed boots show whether it happens.
+
 ## Runs
 
 All on spark-0014, in the image `spark-ds41f:exp-candidate-91-r6`.
