@@ -12,7 +12,7 @@ Use as a pytest plugin (`-p mma_pairs`) or in every process through a .pth line 
 MMA_OUT: directory of the results, one JSON file a process. MMA_GATE: a file; nothing happens until it exists (engine start-up launches kernels
 on made-up inputs). MMA_COMPARE: launches compared for each case (default 12). MMA_BLOCKS, MMA_PAIRS: timing blocks and pairs a block (10, 8).
 MMA_SHAPES: timed shapes for each configuration (default 8). MMA_KNOWN: output of code_check.py; kernels it found unchanged are not built again.
-MMA_SERVED: a file of configurations (one a line); only these are timed.
+MMA_SERVED: a file of configurations (one a line); only these are timed. MMA_DONE: the same; these are left alone.
 MMA_FLAGS: compiler flags for the build with the directive only (e.g. --maxrregcount=168, to tell a lost block an SM from other changes).
 MMA_ALL: a directory. Instead of all that, every kernel this process compiles gets the directive, with a line for each in compiled-PID.txt there.
 Needs a TILELANG_CACHE_DIR of its own: the kernel cache cannot see the difference.
@@ -28,8 +28,9 @@ BLOCKS, PAIRS = int(os.environ.get("MMA_BLOCKS", "10")), int(os.environ.get("MMA
 SHAPES = int(os.environ.get("MMA_SHAPES", "8"))
 KNOWN = {row["config"]: row.get("changed") for row in json.load(open(os.environ["MMA_KNOWN"]))} if os.environ.get("MMA_KNOWN") else {}
 SERVED = set(open(os.environ["MMA_SERVED"]).read().split()) if os.environ.get("MMA_SERVED") else None
+DONE = set(open(os.environ["MMA_DONE"]).read().split()) if os.environ.get("MMA_DONE") else set()
 FLAGS = os.environ.get("MMA_FLAGS", "").split()
-FLUSH = 64 << 20
+FLUSH, PAGE = 64 << 20, 2 << 20
 
 DIRECTIVE = 'asm volatile(".pragma \\"mma_throughput\\";");'
 ENTRY = re.compile(r"__global__\s+void\s+(?:__launch_bounds__\([^)]*\)\s+)?(\w+)\s*\(")
@@ -140,6 +141,8 @@ def pair(kernel):
         entry["skip"] = "waits for the host or the network"
     elif KNOWN.get(entry["config"]) is False:
         entry["skip"] = "same machine code"
+    elif entry["config"] in DONE:
+        entry["skip"] = "same machine code" if KNOWN.get(entry["config"]) is False else "timed before"
     else:
         try:
             t0 = time.time()
@@ -173,8 +176,46 @@ def launch_key(entry, args):
 
 def same_bytes(a, b):
     import torch
-    raw = lambda x: x.reshape(-1).clone(memory_format=torch.contiguous_format).view(torch.uint8)
-    return a.shape == b.shape and torch.equal(raw(a), raw(b))
+    flat = lambda x: x.reshape(-1).clone(memory_format=torch.contiguous_format).view(torch.uint8)
+    return a.shape == b.shape and torch.equal(flat(a), flat(b))
+
+
+def raw(t):
+    return t.reshape(-1).view(__import__("torch").uint8) if t.is_contiguous() else None
+
+
+def snapshot(t):
+    """A copy of `t`: whole, or the 2 MiB pieces that have memory behind them (the engine maps some buffers only in part)."""
+    import torch
+    try:
+        return t.clone(memory_format=torch.contiguous_format)
+    except torch.AcceleratorError:
+        data = raw(t)
+        if data is None:
+            raise
+    pieces, at, end = [], 0, data.numel()
+    while at < end:
+        to = min(end, at + PAGE - (data.data_ptr() + at) % PAGE)
+        try:
+            pieces.append((at, to, data[at:to].clone()))
+        except torch.AcceleratorError:
+            pass
+        at = to
+    return pieces
+
+
+def restore(t, copy):
+    if isinstance(copy, list):
+        for at, to, piece in copy:
+            raw(t)[at:to].copy_(piece)
+    else:
+        t.copy_(copy)
+
+
+def same(a, b):
+    if isinstance(a, list) or isinstance(b, list):
+        return isinstance(a, list) and isinstance(b, list) and len(a) == len(b) and all(x[:2] == y[:2] and same_bytes(x[2], y[2]) for x, y in zip(a, b))
+    return same_bytes(a, b)
 
 
 def tensors(result):
@@ -185,10 +226,10 @@ def tensors(result):
 def once(torch, build_, args, kwargs, saved, outputs):
     """One launch from the saved state; copies of everything it wrote."""
     for t, copy in zip(outputs, saved):
-        t.copy_(copy)
+        restore(t, copy)
     result = tensors(build_.torch_function(*args, **kwargs))
     torch.cuda.synchronize()
-    return [t.clone() for t in outputs] + result
+    return [snapshot(t) for t in outputs] + result
 
 
 def timed(torch, build_, args, kwargs, cold, repeats):
@@ -219,7 +260,7 @@ def measure(torch, entry, args, kwargs, saved, outputs):
         samples, blocks = ([], []), []
         for _ in range(BLOCKS):
             for t, copy in zip(outputs, saved):
-                t.copy_(copy)
+                restore(t, copy)
             block = ([], [])
             for p in range(PAIRS):
                 for arm in ((0, 1) if p % 2 else (1, 0)):
@@ -254,14 +295,14 @@ def on_launch(kernel, args, kwargs):
         case["note"] = f"not compared: writes {size >> 20} MiB with {free >> 20} MiB free"
         return
     torch.cuda.synchronize()
-    saved = [t.clone() for t in outputs]
+    saved = [snapshot(t) for t in outputs]
     if case["compared"] < COMPARE:
         first = once(torch, entry["plain"], args, kwargs, saved, outputs)
         fast = once(torch, entry["fast"], args, kwargs, saved, outputs)
-        same = all(same_bytes(a, b) for a, b in zip(first, fast))
-        if not same:  # is the plain build itself repeatable on these bytes?
+        equal = all(same(a, b) for a, b in zip(first, fast))
+        if not equal:  # is the plain build itself repeatable on these bytes?
             again = once(torch, entry["plain"], args, kwargs, saved, outputs)
-            case["plain_differs"] += not all(same_bytes(a, b) for a, b in zip(first, again))
+            case["plain_differs"] += not all(same(a, b) for a, b in zip(first, again))
             case["differs"] += 1
         case["compared"] += 1
         del first, fast
@@ -273,7 +314,7 @@ def on_launch(kernel, args, kwargs):
         else:
             case["time"] = None
     for t, copy in zip(outputs, saved):
-        t.copy_(copy)
+        restore(t, copy)
     torch.cuda.synchronize()
 
 
