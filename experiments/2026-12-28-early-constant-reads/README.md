@@ -76,7 +76,7 @@ Read as constant memory but **not written by a kernel that can still run**, so t
 
 How this was checked: the launch order from the source, and then by recording the launches of the kernel tests (`tests/kernels/deepseek_v41_pdl_launches.py`): for each launch, which buffers it shares with the launch before, and from the compiled PTX which of them the earlier kernel stores to and the later one reads through `ld.global.nc`. Both agree.
 
-**Ordinary reads before the wait** exist by design in ten kernels (attention front, compress, rope, index quantizer, sparse attention, mHC finalize, the SwiGLU cast, the grouped expert kernel, the second expert kernel, the combine). The machine code reads only weights, positions, slots and the tile lists of the dispatch there, and the expert kernels that directly follow the dispatch read nothing before their wait.
+**Ordinary reads before the wait** exist by design in some kernels (attention front, compress, rope, index quantizer, sparse attention, mHC finalize, and the cast, down and combine kernels of the experts). `tools/run.sh launches` recorded the launches of 101 kernel tests and looked up the machine code of exactly those builds: 211 buffers were written by the kernel launched just before, and none of them is read before the wait, except by the toy kernel that does so on purpose. The remaining lines in `runs/launches-and-early-reads.txt` are TMA loads whose address the tool cannot trace; the only tensor map those kernels take is `B_desc`, the weights.
 
 ### Constant reads after the wait
 
@@ -123,12 +123,24 @@ The parameters in the first table lose `__restrict__`, or `__ldg(p)` becomes `*(
 
 `tests/kernels/test_deepseek_v41_tilelang_constant_reads.py` runs the greedy, sampled, Markov, drafter, index and expert chains, records the launches, and fails if a waiting kernel reads through `ld.global.nc` what the kernel launched before it stores to. The last kernel of a joined stream counts as launched before.
 
-- Old kernels: all six chains fail, 40 findings (`runs/guard-before.txt`). Changed kernels: none, over 72 buffers written just before (`runs/guard-after.txt`).
+- Old kernels: all six chains fail, with 40 findings (`runs/guard-before.txt`). Changed kernels: none, over 72 buffers written just before (`runs/guard-after.txt`).
 - A toy kernel with such a read must be found, also across a joined stream, and must not be found one launch later.
 - Each chain also names the readers it must have seen, so a chain that no longer runs them does not pass for nothing.
 - `tests/kernels/deepseek_v41_pdl_sources.py`, the check over a whole test session, now reports the same findings for every kernel the session launches. `Shared` is no longer allowed ahead of the wait in `moe_combine`: patch `0799` moved it behind.
 
-SUITES
+Memory that was freed since the kernel before was launched does not count as its buffer. Without that rule the attention tests gave two false findings: the allocator had handed the freed output of one kernel to the next test's `Lengths`.
+
+Suites on the changed kernels (`runs/suites.txt`):
+
+| Tests | Result | Findings of the session check |
+|---|---|---|
+| vocabulary, attention, PDL | 244 passed, 1 skipped | the two false ones; with the rule above none (run again, same result) |
+| experts | 434 passed, 1 skipped | none on constant reads; one older one, below |
+| drafter, greedy verification, sampling, sink, grammar | 889 passed | none |
+
+`test_reader_waits_for_its_producer[True-eager]` failed once, in the recording run beside two other suites on the same GPU: its deliberately early reader never ran beside its writer. Alone it passes, and it passed in the suite.
+
+Left as it is: `moe_combine_banded` reads `RoutePos` before its wait and is missing from the list of allowed early reads in `deepseek_v41_pdl_sources.py`, so a session that launches it ends with one finding. This change did not cause it. The routes are written by the dispatch, several launches earlier.
 
 ## Does this explain changing answers?
 
