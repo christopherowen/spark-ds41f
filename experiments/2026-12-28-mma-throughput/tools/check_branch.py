@@ -29,15 +29,16 @@ def check(job):
     function, rest = call.split("(", 1)
     row = {"config": config, "name": name, "call": call}
     try:
-        args, kw = eval("(" + rest, {n: getattr(T, n) for n in ("bfloat16", "float32", "float16", "int32", "uint8", "float8_e4m3fn")})
-        sources = []
+        makers = []
         for module in MODULES:
             loaded = importlib.import_module(f"spark_ds41.tilelang.{module}")
             for maker in vars(loaded).values():
                 if type(maker).__name__ == "JITImpl" and original(maker).__qualname__ == function and original(maker).__module__ == loaded.__name__:
-                    sources.append(maker(*args, **dict(kw)).kernel_source)
-        if not sources:
+                    makers.append(maker)
+        if not makers:
             return row | {"state": "other module"}
+        args, kw = eval("(" + rest, {"dtype": lambda n: getattr(T, {"bfloat": "bfloat16"}.get(n, n))} | {n: getattr(T, n) for n in ("bfloat16", "float32")})
+        sources = [maker(*args, **dict(kw)).kernel_source for maker in makers]
         if any(hashlib.sha256(s.encode()).hexdigest()[:12] == config for s in sources):
             return row | {"state": "unchanged"}
         old = open(f"{old_kernels}/{old_key}/device_kernel.cu").read()

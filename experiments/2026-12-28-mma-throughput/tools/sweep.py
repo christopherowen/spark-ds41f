@@ -11,7 +11,7 @@ import torch
 from spark_ds41.tilelang import gemm
 
 BELOW = {16: 0, 32: 16, 48: 32, 64: 48, 96: 64, 128: 96}
-DTYPES = {n: getattr(T, n) for n in ("bfloat16", "float32", "float8_e4m3fn")}
+DTYPES = {"dtype": lambda n: getattr(T, {"bfloat": "bfloat16"}.get(n, n))} | {n: getattr(T, n) for n in ("bfloat16", "float32")}
 served = {}
 for path in sys.argv[1:]:
     served |= {r["config"]: r for r in json.load(open(path)) if r["changed"]}

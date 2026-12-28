@@ -10,7 +10,7 @@ for job in "$@"; do
     if [[ -e ~/spark-request.json && -z ${IGNORE_REQUEST:-} ]]; then echo "$(date -u +%T) asked for the node, stopped before $job"; exit 3; fi
     touch ~/mma-throughput/working; echo "$(date -u +%T) $job"
     case $job in
-        branch) bash $here/tools/check_branch.sh "$root/branch" ;;
+        branch) PACKAGE= bash $here/tools/check_branch.sh "$root/branch" > /dev/null & bash $here/tools/check_branch.sh "$root/branch-base" > /dev/null; wait ;;  # base: a control
         null) MMA_NULL=1 bash $here/tools/sweep.sh "$root/null" ;;
         sweep) bash $here/tools/sweep.sh "$root/sweep" ;;
         vocab) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/vocab" time /w/$here/tools/test_vocab_widths.py ;;

@@ -48,7 +48,7 @@ import torch
 
 from . import pdl, prepare
 from .gemm import SF_BLOCK, _E2M1_HEADER
-from .throughput import mma_throughput
+from .throughput import MMA_THROUGHPUT_HEADER, mma_throughput
 
 INDEX_HEADS = 32
 INDEX_DIM = 128
@@ -1825,6 +1825,10 @@ def indexer_score_v41(
                         -T.infinity(T.bfloat16),
                     )
 
+        # Decode's candidate scores gain nothing from the directive.
+        throughput = max_ctas == _PREFILL_CAND_MAX_CTAS
+        header = _BF16X2_EPILOGUE_HEADER + (MMA_THROUGHPUT_HEADER if throughput else "")
+
         @T.prim_func
         def indexer_score(
             Q: T.Tensor([rows, heads, D], fp4),
@@ -1844,10 +1848,10 @@ def indexer_score_v41(
             Scores: T.Tensor([rows, width], T.bfloat16),
         ):
             with T.Kernel(rows, cand_ctas, threads=32) as (row, cta):
-                T.import_source(_BF16X2_EPILOGUE_HEADER)
+                T.import_source(header)
                 T.annotate_min_blocks_per_sm(15)
                 pdl.chain()
-                if max_ctas == _PREFILL_CAND_MAX_CTAS:  # decode's scores gain nothing
+                if throughput:
                     mma_throughput()
                 lane = T.get_thread_binding()
                 t_in_q = lane & 3

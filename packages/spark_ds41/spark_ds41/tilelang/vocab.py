@@ -37,7 +37,7 @@ from vllm.v1.worker.workspace import (
 
 from . import pdl, prepare
 from .gemm import bf16_gemm, bf16_gemm_decode
-from .throughput import mma_throughput
+from .throughput import MMA_THROUGHPUT_HEADER, mma_throughput
 
 
 # At 64 rows the greedy 8-bit first pass takes 0.81 ms. Reading the full head takes about 1 ms
@@ -7532,7 +7532,12 @@ def drafter_mxfp8_markov_partials_kernel(
             mma_throughput()
             gx = T.if_then_else(reverse != 0, grid_x - 1 - gx_raw, gx_raw)
             T.import_source(
-                gumbel_header + "\n" + _GREEDY_HEADER + "\n" + _DRAFTER_IN_CTA_CAST_HEADER
+                gumbel_header
+                + "\n"
+                + _GREEDY_HEADER
+                + "\n"
+                + _DRAFTER_IN_CTA_CAST_HEADER
+                + MMA_THROUGHPUT_HEADER
             )
             A_lin = T.alloc_shared((block_M, K), T.float8_e4m3fn)
             SFA_all = T.alloc_shared((block_M, sf_words), T.uint32)

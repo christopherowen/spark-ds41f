@@ -78,7 +78,7 @@ import torch
 
 from . import pdl, prepare
 from .gemm import _AMAX_FLOOR, _FP8_MAX_INV, _reference_roundtrip
-from .throughput import mma_throughput
+from .throughput import MMA_THROUGHPUT_HEADER, mma_throughput
 
 # Two conversions in TileLang's CUDA templates, and what replaces them.
 _FP4_TO_BF16 = (
@@ -1220,7 +1220,7 @@ def sparse_mla_fwd_v41(
             )
             slots = T.alloc_shared([slot_count], T.int32)
             if use_smla4_qk:
-                T.import_source(_SMLA_4W_QK_HEADER)
+                T.import_source(_SMLA_4W_QK_HEADER + MMA_THROUGHPUT_HEADER)
                 red_max_sh = T.alloc_shared([block_H, 20], accum_dtype)
                 red_sum_sh = T.alloc_shared([3, block_H], accum_dtype)
             elif use_fast_extend:
