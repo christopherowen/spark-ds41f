@@ -17,7 +17,7 @@ def check(path):
         plain, fast = (nvcc.compile_cuda(code, "cubin", ["-gencode", "arch=compute_121a,code=sm_121a"], options=options, verbose=False)
                        for code in (source, pairs.with_directive(source)))
         a, b = pairs.text_sections(plain), pairs.text_sections(fast)
-        row |= {"changed": a != b, "bytes": [sum(map(len, a.values())), sum(map(len, b.values()))], "registers": [pairs.registers(plain), pairs.registers(fast)]}
+        row |= {"changed": a != b, "bytes": [sum(map(len, a.values())), sum(map(len, b.values()))], "registers_stack": [pairs.usage(plain), pairs.usage(fast)]}
     except Exception as error:
         row["error"] = str(error)[-300:]
     return row

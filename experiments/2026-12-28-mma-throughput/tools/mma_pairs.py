@@ -66,29 +66,36 @@ def written(source):
     return names
 
 
-def registers(cubin):
-    """The most registers an entry function of the cubin uses (from its .text section headers)."""
-    cubin = bytes(cubin)
-    offset, = struct.unpack_from("<Q", cubin, 0x28)
-    size, count, _ = struct.unpack_from("<HHH", cubin, 0x3A)
-    flags = [struct.unpack_from("<IIQQQQII", cubin, offset + i * size) for i in range(count)]
-    return max((h[7] >> 24 for h in flags if h[1] == 1 and h[2] & 4), default=0)
-
-
-def text_sections(cubin):
-    """The machine code of a cubin: its .text sections by name."""
+def sections(cubin):
+    """(name, bytes) of every section of a cubin."""
     cubin = bytes(cubin)
     offset, = struct.unpack_from("<Q", cubin, 0x28)
     size, count, names = struct.unpack_from("<HHH", cubin, 0x3A)
     header = lambda i: struct.unpack_from("<IIQQQQ", cubin, offset + i * size)
     strings = header(names)[4]
-    out = {}
     for i in range(count):
-        name_at, _, _, _, at, length = header(i)
-        name = cubin[strings + name_at: cubin.index(b"\0", strings + name_at)].decode()
-        if name.startswith(".text"):
-            out[name] = cubin[at: at + length]
-    return out
+        name_at, kind, _, _, at, length = header(i)
+        yield cubin[strings + name_at: cubin.index(b"\0", strings + name_at)].decode(), b"" if kind == 8 else cubin[at: at + length]
+
+
+def usage(cubin):
+    """[registers, stack bytes a thread] of the largest function (attributes 0x2f and 0x11 of .nv.info). A stack means spills."""
+    most = {0x2F: 0, 0x11: 0}
+    for name, data in sections(cubin):
+        at = 0
+        while name == ".nv.info" and at + 4 <= len(data):
+            form, attribute, length = struct.unpack_from("<BBH", data, at)
+            at += 4
+            if form == 4:
+                if attribute in most and length >= 8:
+                    most[attribute] = max(most[attribute], struct.unpack_from("<I", data, at + 4)[0])
+                at += length
+    return [most[0x2F], most[0x11]]
+
+
+def text_sections(cubin):
+    """The machine code of a cubin: its .text sections by name."""
+    return {name: data for name, data in sections(cubin) if name.startswith(".text")}
 
 
 def build(kernel, throughput):
@@ -126,6 +133,7 @@ def pair(kernel):
             else:
                 a, b = text_sections(code), text_sections(fast_code)
                 entry["text_bytes"] = [sum(map(len, a.values())), sum(map(len, b.values()))]
+                entry["registers_stack"] = [usage(code), usage(fast_code)]
                 entry["skip" if a == b else "changed"] = "same machine code" if a == b else True
             names = [str(p.name).removesuffix("_handle") for p in kernel.prim_func.params]
             entry.update(plain=plain, fast=fast, writes=[i for i, n in enumerate(names) if n in written(source)], params=names)
