@@ -1,7 +1,7 @@
 # One Spark: do not hold up the GPU while reads are handed to the drive
 
 - **Date:** 2026-12-28
-- **Status:** the first step meets its rule; the second is open
+- **Status:** the first step meets its rule and can be merged by itself (`3b74032670b`; its code is `36ea7f81485`). The second step is open.
 - **Base commit:** `3110838d417` (candidate-91 r10)
 - **One variable:** `spark_ds41` with and without the change (`change.json`, `base.json`).
 
@@ -195,7 +195,20 @@ the first layer of a step takes back the counts of rejected drafts.
 - A guess that lands before the routes are there goes to a slot that was chosen in an earlier layer, after that layer's experts were protected. The end of a layer already
   landed guesses while kernels ran.
 
-HOSTPATH
+### On the recording
+
+All 2,689 steps, 58,833 layers with reads, 130,171 experts read and 116,173 guessed (`runs/host-path.txt`). Both versions choose the same experts and slots for every
+read and every guess, and all tables of the pool are equal after every step, bit for bit.
+
+| missing in the layer | routes to the first read, median, first step | second step |
+| --- | --- | --- |
+| 1 | 94.5 us | 13.4 us |
+| 2 | 102.3 | 13.5 |
+| 3 | 107.5 | 13.6 |
+| 4 and more | 115.7 | 13.7 |
+| only guesses that are still on their way | 44.2 | 27.1 |
+
+(Unit tests ran beside the full replay. On the quiet node 200 steps gave 81 and 12 us with one missing expert.) What is left is mostly the copy of the state before the step, 11 us.
 
 ## Commands
 
