@@ -55,10 +55,14 @@ What follows from it in serving:
 
 - The drafts still agree, because the drafter's logits are gathered over the nodes. The confidences do not: from the
   second position on they differ by a nearly fixed amount.
-- Candidate 90 began to choose copied draft tokens from each node's own confidences. Where the two sides of the
-  threshold fall on different nodes, the nodes verify different draft tokens. The summed logits are then wrong, the
-  nodes accept different numbers of tokens, and the request's state is damaged from there on.
-- Both halves of the fault are older (`36c413a2ce3` and `26497c19f0a`, 2026-12-18). They did no visible harm before that.
+- `copy_apply_kernel` (`sampling/tilelang_copy.py`) puts copied tokens in place of the drafter's from the first position whose
+  confidence is low, and each node decides from its own confidences. Where the two sides of the threshold fall on
+  different nodes, the nodes verify different draft tokens. The summed logits are then wrong, the nodes accept different
+  numbers of tokens, and the request's state is damaged from there on.
+
+Two commits of 2026-12-18 brought it in: `36c413a2ce3` lets the expert slots send their part themselves, also during
+capture, and `26497c19f0a` makes the mask embedding again in `capture()` and adds the choice by confidence. So release
+1221, candidates 87 to 91 and `main` contain all three parts, and release 1214 none (read from the tags).
 
 Only shapes with expert slots and more than one rank leave the sum half done: `tp2-direct` and `tp2-switched`. `tp3`
 splits the same table but has no expert slots. `tp4` and larger hold the whole table on each node.

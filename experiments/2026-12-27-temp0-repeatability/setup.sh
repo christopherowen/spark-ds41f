@@ -22,3 +22,9 @@ docker run --rm --entrypoint cat spark-ds41f:exp-candidate-90-r10k /usr/local/li
 patch -sp1 -d ../pkg/c90fix < $X/pr1506.patch
 mv ../pkg/c90fix/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py ../pkg/c90fix/ && rm -r ../pkg/c90fix/packages
 echo "c90fix $(sha256sum < ../pkg/c90fix/tilelang_inputs.py | cut -c1-12)"
+# Release 1221 with a line that prints the drafter's mask embedding.
+F=packages/spark_ds41/spark_ds41/model/dspark.py
+rm -rf ../pkg/r1221mask; mkdir -p ../pkg/r1221mask/$(dirname $F)
+docker run --rm --entrypoint cat spark-ds41f:exp-tilelang-prefill-r13z12 /usr/local/lib/python3.14/dist-packages/spark_ds41/model/dspark.py > ../pkg/r1221mask/$F
+patch -sp1 -d ../pkg/r1221mask < $X/mask_probe.patch
+mv ../pkg/r1221mask/$F ../pkg/r1221mask/ && rm -r ../pkg/r1221mask/packages
