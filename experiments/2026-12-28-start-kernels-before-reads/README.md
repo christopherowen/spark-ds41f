@@ -239,6 +239,8 @@ same in all six boots. If layers with missing experts lose time, the trace has t
 
 ## Commands
 
+The boots of the second and third step run from a checkout of their own, `~/start-kernels/repo`, with a node map for one Spark (`config/nodes-tp1.local.json`).
+
 ```bash
 # What a submission costs, on an idle node, in the image. OLD holds _reader.c of the base commit, PACKS the expert packs.
 docker run --rm --gpus all --security-opt seccomp=unconfined --ulimit memlock=-1 --cpuset-cpus 0-9,15-19 \
