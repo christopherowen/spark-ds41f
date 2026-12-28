@@ -164,7 +164,9 @@ GiB in the engine's boots.
 
 ## With 64 KiB pages (the `tp1` profile, not measured yet)
 
-Read from the code; `base-64k.json` and `change-64k.json` are for the measurement. That profile
+Read from the code. `node.sh COMMIT` makes the measurement on one node, in about 95 minutes: unit
+tests, the two timings that depend on the page size, a boot without the change, a short one that
+sizes the slots, and the other three. It uses candidate-91 r10, as here. That profile
 serves 5,640 slots and keeps weights in the display memory (1,968 MiB of it).
 
 - **Ends of the tables, drafter's token table:** nothing to gain. The tables lie in the display
@@ -187,8 +189,7 @@ serves 5,640 slots and keeps weights in the display memory (1,968 MiB of it).
 - **Network ports:** the 310 MiB of receive pages a port were read with 4 KiB pages. The driver
   sizes its buffers by the page, so the number there is not known, and two ports carry the ring.
 
-So about 3.7 of the 4.5 GiB should be there too. The slots follow from one boot of `base-64k` and
-one of `change-64k`.
+So about 3.7 of the 4.5 GiB should be there too, some 210 slots. `size_slots.py` sets the number.
 
 ## The timed boots
 

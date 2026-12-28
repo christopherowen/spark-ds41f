@@ -1,13 +1,20 @@
 {
-  "notes": "candidate-91's one-Spark profile for 64 KiB pages, as it is (r12 where this runs), with a prompt cache of its own.",
+  "notes": "candidate-91 r10's one-Spark profile for 64 KiB pages, from a checkout of its own, with 16 GB of the drive for saved conversations instead of 128.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1.json"
   },
   "set": {
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {
+      "path": "{home}/memory-for-experts/repo"
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    },
     "container": {
       "mounts": [
         [
-          "{checkout}/cache",
+          "{home}/projects/spark-ds41f/cache",
           "/cache",
           "rw"
         ],

@@ -1,13 +1,20 @@
 {
-  "notes": "base-64k with the change and the same 5,640 slots: its lowest MemAvailable against base-64k's gives the slots for slots-64k.",
+  "notes": "base-64k with the change and the same 5,640 slots. size_slots.py makes slots-64k.local.json from its free memory and base-64k's.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1.json"
   },
   "set": {
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {
+      "path": "{home}/memory-for-experts/repo"
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    },
     "container": {
       "mounts": [
         [
-          "{checkout}/cache",
+          "{home}/projects/spark-ds41f/cache",
           "/cache",
           "rw"
         ],
