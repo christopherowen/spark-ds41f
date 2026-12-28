@@ -39,8 +39,12 @@ The L2 holds 44 to 53% of a prefetched window of 8 to 22 MB, with every eviction
 
 - **Why, as far as measured:** the requests are paced 200 ns apart in each of four blocks. They are all sent within 24 us, 500 GB/s, and the memory
   gives about 250. A prefetch is a hint, and what the queue cannot take is dropped without a sign. With 800 ns 83% arrives, with 1,600 ns everything.
-- **What does not fit yet:** in the engine's traces the same fill takes 55 to 60 us, and `wo_a` is as fast as if its whole window arrived. Either the pace differs
-  under the tracer, which would hide the loss from every trace, or it differs in the engine. `tools/prefetch_pace.py` asks that, and which pace or form of fill loses nothing.
+- **Since when:** the 55 to 60 us fills in the older traces are from one block at the same pace, 207 GB/s, about what the memory gives. `a4760f547b7` (19 December) made
+  the kernel use the four blocks that its setting names, so requests go out four times as fast. No record says that lines are dropped: `2026-12-23-prefetch-probe-gating`
+  timed one and four blocks, saw that four "probably ask too fast", and took the surplus to wait in a queue.
+- **What is known of the pace in the engine:** on four Sparks two blocks beat one, three, four and six by 1 to 1.5% (`2026-10-06-prefetch-fill-rate`), and a fill that held its blocks until the
+  data had landed slowed the kernels beside it more than it saved (`2026-12-23-prefetch-probe-gating`). So a fill must lose nothing and leave the kernels beside it alone.
+  `tools/prefetch_pace.py` measures both, for the package's kernel with one, two and four blocks, for evenly spread requests at 160 to 400 GB/s, and for fills that cannot be dropped.
 - The first launch in a process kept 98%, for a reason not known yet.
 
 ### 3. For others

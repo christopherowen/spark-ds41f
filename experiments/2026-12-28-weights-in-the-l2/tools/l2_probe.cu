@@ -30,6 +30,10 @@ __device__ __forceinline__ uint32_t load(u64 at, u64 p) {
     return a ^ b ^ c ^ d;
 }
 
+__device__ __forceinline__ uint32_t mix(uint32_t x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; return x ^ (x >> 16);
+}
+
 template <int CLASS>
 __global__ void read_range(u64 base, u64 bytes, uint32_t* sink) {
     const u64 step = (u64)gridDim.x * blockDim.x * 16;
@@ -132,6 +136,15 @@ __global__ void fill_range(u64 base, u64 bytes, int chunk, int depth) {
 // Holds a stream for a time, as latency-bound kernels do that leave the memory idle.
 __global__ void spin(int cycles) { const u64 from = clock64(); while (clock64() - from < (u64)cycles) {} }
 
+// A stand-in for latency-bound kernels: loads that each depend on the one before, all over a range, one chain a block.
+__global__ void walk_range(u64 base, u64 bytes, int loads, uint32_t seed, uint32_t* sink) {
+    if (threadIdx.x != 0) return;
+    const u64 lines = bytes / 128;
+    uint32_t x = seed * 2654435761u + blockIdx.x;
+    for (int i = 0; i < loads; ++i) x = mix(x + i) ^ (load<1>(base + mix(x) % lines * 128, policy<1>()) & 1);
+    if (x == 0x9E3779B9u) sink[0] = x;
+}
+
 // The moments at which %globaltimer changes: (globaltimer ns, clock64) pairs.
 __global__ void timer_steps(u64* out, int n) {
     if (threadIdx.x != 0) return;
@@ -143,9 +156,6 @@ __global__ void timer_steps(u64* out, int n) {
     }
 }
 
-__device__ __forceinline__ uint32_t mix(uint32_t x) {
-    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; return x ^ (x >> 16);
-}
 
 // Cycles of one 16-byte load from each of `samples` lines spread over the range, one load at a time on an SM. The load asks for evict_unchanged. A line
 // 2 KiB away is loaded first, so that the page's translation is there. With `cycles` null, counts[0] += loads and counts[1] += loads under `limit`.
@@ -201,6 +211,10 @@ int l2_fill(u64 base, u64 bytes, int kind, int blocks, int chunk, int depth, cud
     return (int)cudaGetLastError();
 }
 int l2_spin(int cycles, cudaStream_t stream) { spin<<<1, 32, 0, stream>>>(cycles); return (int)cudaGetLastError(); }
+int l2_walk(u64 base, u64 bytes, int blocks, int loads, uint32_t seed, cudaStream_t stream) {
+    walk_range<<<blocks, 32, 0, stream>>>(base, bytes, loads, seed, sink());
+    return (int)cudaGetLastError();
+}
 int l2_timer(u64* out, int n, cudaStream_t stream) { timer_steps<<<1, 32, 0, stream>>>(out, n); return (int)cudaGetLastError(); }
 int l2_sample(u64 base, u64 bytes, int samples, uint32_t seed, uint32_t* cycles, uint32_t limit, uint32_t* counts, cudaStream_t stream) {
     sample_range<<<samples < 48 ? samples : 48, 32, 0, stream>>>(base, bytes, samples, seed, cycles, limit, counts);

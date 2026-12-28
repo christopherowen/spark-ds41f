@@ -13,6 +13,7 @@ library.l2_read.argtypes = library.l2_copy.argtypes = library.l2_write.argtypes 
 library.l2_prefetch.argtypes = [u64, u64, integer, integer, pointer]
 library.l2_prefetch_even.argtypes = library.l2_fill.argtypes = [u64, u64, integer, integer, integer, integer, pointer]
 library.l2_spin.argtypes, library.l2_timer.argtypes = [integer, pointer], [pointer, integer, pointer]
+library.l2_walk.argtypes = [u64, u64, integer, integer, u32, pointer]
 library.l2_sample.argtypes = [u64, u64, integer, u32, pointer, u32, pointer, pointer]
 LIMIT = [0]  # cycles below which a load came from the L2; set by calibrate()
 
@@ -47,6 +48,7 @@ def fill(t, kind=LAST, bytes=None, start=0, blocks=4, chunk=16384, depth=4):
 
 
 def spin(cycles): ok(library.l2_spin(cycles, stream()))
+def walk(t, blocks=16, loads=100): ok(library.l2_walk(*span(t), blocks, loads, next(seeds), stream()))
 
 
 seeds = iter(range(1, 1 << 31))
