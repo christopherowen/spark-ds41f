@@ -175,6 +175,15 @@ over every routed expert in every layer before its reads go out.
 
 Weaker weights would save the prompts 1 to 2% and cost the steps much more.
 
+## Which parts other branches already have
+
+- E is also in `exp/2026-12-28-one-spark-decode` (`9e6aa4fc667`), found there independently.
+- B repairs a fit that `exp/2026-12-28-draft-price` replaces. The new fit takes rows and reads apart, so steps with and
+  without copies lie on one plane, and B is not needed on top of it. One thing is left to carry over: a step above 1.5 s
+  is taken for a pause, and four copies of 15 drafts take 2 s a step.
+- A and A2 are only here. `exp/2026-12-28-pair-counts-by-row` has just these two and the fix, on top of
+  `exp/2026-12-28-draft-price` (candidate-91 r12 and the combined one-Spark changes).
+
 ## Runs
 
 `client.py` has the requests, `arm.sh` one boot. Every boot asks for the same groups in the same order:
