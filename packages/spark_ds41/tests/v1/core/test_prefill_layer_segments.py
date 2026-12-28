@@ -27,6 +27,7 @@ class _FakeSegConfig:
     min_tokens: int = 512
     boundaries: tuple[int, ...] = (2, 8, 14, 20)
     max_interleave_steps: int = 2
+    max_tokens: int = 0
 
 
 _OPT_CONFIG = {
@@ -62,6 +63,9 @@ def _make_scheduler(
     block_size: int = 16,
     enable_prefix_caching: bool = True,
     ced_model: bool = False,
+    budget: int = BUDGET,
+    threshold: int = THRESHOLD,
+    max_model_len: int = 8192,
 ):
     utils = pytest.importorskip("tests.v1.core.utils")
     monkeypatch.setattr(
@@ -75,13 +79,14 @@ def _make_scheduler(
             async_scheduling=async_scheduling,
         ),
     )
-    (tmp_path / "config.json").write_text(json.dumps(_OPT_CONFIG))
+    config = _OPT_CONFIG | {"max_position_embeddings": max_model_len}
+    (tmp_path / "config.json").write_text(json.dumps(config))
     scheduler = utils.create_scheduler(
         model=str(tmp_path),
         max_num_seqs=SEQS,
-        max_num_batched_tokens=BUDGET,
-        long_prefill_token_threshold=THRESHOLD,
-        max_model_len=8192,
+        max_num_batched_tokens=budget,
+        long_prefill_token_threshold=threshold,
+        max_model_len=max_model_len,
         num_blocks=num_blocks,
         block_size=block_size,
         enable_prefix_caching=enable_prefix_caching,

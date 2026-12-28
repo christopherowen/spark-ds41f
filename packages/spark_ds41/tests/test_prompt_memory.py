@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from spark_ds41 import prompt_memory
+from spark_ds41 import cluster_features, prompt_memory
 from spark_ds41.prompt_memory import BODY_ROWS
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
@@ -38,6 +38,49 @@ def test_rows_past_the_body_come_and_go():
     assert (x[:BODY_ROWS] == 4).all()
     # The first map granule after the body's last row may keep its old values.
     assert not x[BODY_ROWS + 256 :].any()
+
+
+def test_rows_past_a_usual_chunk_have_memory_only_for_a_long_one(monkeypatch):
+    sizes = cluster_features.ChunkSizes(32768, 61440, 32816, 61488)
+    monkeypatch.setattr(cluster_features, "get_chunk_sizes", lambda: sizes)
+    x = prompt_memory.chunk_buffer(61488, 5120, dtype=torch.bfloat16, device="cuda", fill=7)
+    address, (buffer,) = x.data_ptr(), prompt_memory._buffers
+    everything = buffer.array().end
+    prompt_memory.unmap_tails(32816)
+    usual = buffer.array().end
+    assert 32816 * 10240 <= usual < everything - (250 << 20)
+    x[:32816].fill_(3)
+    prompt_memory.map_tails(61440)
+    assert buffer.array().end == everything and x.data_ptr() == address
+    assert (x[:32816] == 3).all() and (x[32816 + 256 :] == 7).all()
+    prompt_memory.unmap_tails()
+    assert (x[:BODY_ROWS] == 3).all() and prompt_memory.mapped_tail_bytes() == 0
+    prompt_memory.map_tails(5000)  # any chunk of up to the usual size
+    assert buffer.array().end == usual
+    prompt_memory.map_tails(100)  # never less
+    assert buffer.array().end == usual
+
+
+def test_a_workspace_gives_a_chunk_what_it_asks_for(monkeypatch):
+    """Its need may not go by the rows, so the share of a usual chunk is only where it starts."""
+    from vllm.v1.worker import workspace
+
+    sizes = cluster_features.ChunkSizes(32768, 61440, 32816, 61488)
+    monkeypatch.setattr(cluster_features, "get_chunk_sizes", lambda: sizes)
+    manager = workspace.WorkspaceManager(torch.device("cuda:0"))
+    monkeypatch.setattr(workspace, "_manager", manager)
+    (big,) = manager.get_simultaneous(((300 << 20,), torch.uint8))
+    del big
+    prompt_memory.back_workspaces()
+    (buffer,) = prompt_memory._buffers
+    prompt_memory.unmap_tails(32816)
+    assert buffer.array().end < 170 << 20
+    manager.lock()
+    (a,) = manager.get_simultaneous(((280 << 20,), torch.uint8))
+    a.fill_(5)
+    assert (a == 5).all()
+    prompt_memory.unmap_tails()
+    assert prompt_memory.mapped_tail_bytes() == 0
 
 
 def test_a_captured_graph_keeps_working_on_the_first_rows():

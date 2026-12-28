@@ -1,7 +1,7 @@
 # Two prompt chunks read a layer's experts once
 
 - **Date:** 2026-12-28
-- **Status:** rule and design written; nothing run yet.
+- **Status:** rule and design written, code and tests written; nothing run yet.
 - **Base commit:** `3110838d417` (candidate-91 r10). Shape: `tp1`.
 - **One variable:** how many tokens of a long prompt pass through a layer before the next layer starts, while no
   other request is there: 61,440 instead of 32,768.
@@ -56,8 +56,16 @@ memory that it held when no such chunk ran. That can be avoided:
 3. **No more memory for the KV cache.** Today's cache holds the window records of two 32K chunks, because the next chunk is
    scheduled while the last one runs. One long chunk fits into the same blocks if the next one waits for its end.
 4. **A request that arrives waits no longer than today.** A long chunk stops between layers, every third layer, and looks.
-   If somebody came, only its first rows go on; the others are done again in a later chunk. Chunks of 32K
-   do not stop today.
+   If somebody came, their steps run in these pauses, as they do beside chunks of up to 8,192 tokens today; the chunk keeps
+   its rows and goes on afterwards. Chunks of 32K do not stop today: a request that arrives waits for the end of one,
+   about 5 s on average. A prompt of up to 32K tokens passes in a pause too, where it may pass the long prompt at all.
+
+(The first version of point 4 cut the chunk when somebody came and did the other rows again later. Pausing needs no change
+in the model and does no work twice. Changed before any run.)
+
+What to look at when it runs: a prompt's last chunk may now be a long one, and then the first tokens after it find fewer
+experts in memory; the wait between two long chunks, since the second is scheduled only when the first is back; and the
+time to move about 11 GiB more between the slots and the chunk's buffers.
 
 ## Rule, written before any run
 

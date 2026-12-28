@@ -1402,6 +1402,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         """Return whether an unfolded paused-prefill carry is currently held."""
         return getattr(self, "_paused_prefill_carry", None) is not None
 
+    def paused_prefill_rows(self) -> int:
+        """How many rows the paused prefill's carry holds in GPU memory."""
+        carry = getattr(self, "_paused_prefill_carry", None)
+        return 0 if carry is None else carry.full_num_tokens
+
     def active_segment_engram_layer_indices(self) -> tuple[int, ...] | None:
         """Return ``layer_hash_index`` values of Engram layers inside the active
         prefill layer segment, or ``None`` when no segment is active."""
@@ -3043,7 +3048,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 yield layer_idx, layer, routed, qm
 
     def _configure_expert_slot_cache(self, vllm_config: VllmConfig):
-        from spark_ds41.cluster_features import configure_expert_offload
+        from spark_ds41.cluster_features import configure_expert_offload, get_chunk_sizes
 
         eo = configure_expert_offload(vllm_config)
         slot_target = eo.slots
@@ -3132,6 +3137,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         )
 
         pool_total_slots = eo.global_slots if eo.global_slots > 0 else total_slot_budget
+        chunk_sizes = get_chunk_sizes(vllm_config)
         dspark_reserve = (
             min(pool_total_slots // 6, 3 * eo.dspark_slots) if eo.offload_dspark else 0
         )
@@ -3139,7 +3145,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             layer_biases,
             max(
                 len(moe_entries),
-                pool_total_slots - dspark_reserve - eo.prefill_memory_slots,
+                pool_total_slots
+                - dspark_reserve
+                - max(eo.prefill_memory_slots, eo.long_chunk_memory_slots),
             ),
             min_slots_per_layer=min(32, num_experts),
             max_slots_per_layer=num_experts,
@@ -3163,6 +3171,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             prefill_next_use=eo.prefill_next_use,
             prefill_scratch_in_slots=eo.prefill_scratch_in_slots,
             prefill_memory_slots=eo.prefill_memory_slots,
+            long_chunk_memory_slots=eo.long_chunk_memory_slots,
+            usual_chunk_rows=chunk_sizes.usual_rows if chunk_sizes.long else 0,
         )
         GlobalExpertSlotPool.set_active_pool(pool)
 
@@ -3488,6 +3498,9 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
 
     def has_paused_prefill(self) -> bool:
         return self.model.has_paused_prefill()
+
+    def paused_prefill_rows(self) -> int:
+        return self.model.paused_prefill_rows()
 
     def forward(
         self,
