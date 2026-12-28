@@ -10,6 +10,10 @@ sudo -n rm -f cache/sooner-kv/kv_slots.bin
 rm -rf cache/sooner-engine && mkdir -p cache/sooner-engine/spark_ds41
 [[ $version == here ]] && version=HEAD
 git archive "$version:packages/spark_ds41/spark_ds41" | tar -x -C cache/sooner-engine/spark_ds41 || exit 1
+if [[ ${HOST_TIMES:-} ]]; then  # not for timing: notes what the CPU does in every expert layer
+    cp $here/host_times.py cache/sooner-engine/spark_ds41/expert_slots/
+    printf '\nimport sys\nfrom . import host_times\nhost_times.install(sys.modules[__name__])\n' >> cache/sooner-engine/spark_ds41/expert_slots/cache.py
+fi
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
 { date -u +%FT%TZ; echo "$name: spark_ds41 of $(git rev-parse --short=11 "$version")"; } > "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
