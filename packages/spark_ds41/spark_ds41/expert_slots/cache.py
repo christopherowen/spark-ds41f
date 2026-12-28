@@ -88,6 +88,8 @@ IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used
 PAIR_SEATS = 64
 PAIR_PROMPT_ROWS = 256
 PAIR_ROWS_BACK = 12
+PAIR_HALVE_ROWS = 8192
+PAIR_HALVE_USES = 4096
 PAIR_TOPK_MAX = 16
 # An expert that at least this share of the recent prompt steps used has no smaller weight than
 # this in an answer: another text's experts go first, but the next prompt still finds most of its own.
@@ -4394,7 +4396,7 @@ class GlobalExpertSlotPool:
                 past[-1] = -1
                 past[-1, : cur.size] = cur
                 v.pair_steps += 1
-                if v.pair_steps >= 4096:
+                if v.pair_steps >= PAIR_HALVE_ROWS or v.pair_uses[cur].max() >= PAIR_HALVE_USES:
                     v.pair_steps //= 2
                     v.pair_uses //= 2
                     v.pair_counts //= 2
