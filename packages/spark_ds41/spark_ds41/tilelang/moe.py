@@ -9794,8 +9794,13 @@ class MoeExpertsV41Plan:
                 y,
                 n_block_offset,
             )
-            if strip_idx == 0 and callable(shared):
-                shared = shared()
+            if strip_idx == 0:
+                if callable(shared):
+                    shared = shared()
+                if shared is not None:
+                    from spark_ds41.model.kernels import wait_shared_rows
+
+                    wait_shared_rows()  # this combine is not deferred to the exchange
             if skip_shared:
                 dispatch.combine(
                     y,
