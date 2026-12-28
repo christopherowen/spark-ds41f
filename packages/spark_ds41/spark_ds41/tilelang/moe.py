@@ -8095,6 +8095,7 @@ class MoeExpertsV41Plan:
             and (self.intermediate % FP4_TMA_K) in (0, 64)
             and self._has_swiglu_fusion()
         )
+        self.mega_max_rows = 2
         self.has_mega_decode_1bit = (
             self.has_decode_1bit
             and (self.hidden // FP4_TMA_K) >= 2
@@ -9300,7 +9301,7 @@ class MoeExpertsV41Plan:
             exc_data2 = dummy_exc
 
         if (
-            rows == 2
+            2 <= rows <= self.mega_max_rows
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
