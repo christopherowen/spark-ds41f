@@ -1,0 +1,31 @@
+{
+  "notes": "The same with the checked-out spark_ds41, whose drive reads no longer hold up the thread that asks for them. The image is r6's, which differs from r10 only in spark_ds41.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1-4k.json"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:exp-candidate-91-r6",
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/start-kernels-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ],
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "1448b684b8bec5075fe9d41a172701527b96e4905acd22e06b1b69946c1a6965"
+      }
+    }
+  }
+}

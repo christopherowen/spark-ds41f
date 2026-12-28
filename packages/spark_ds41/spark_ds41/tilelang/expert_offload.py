@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Pure-TileLang helper kernels for zero-copy MoE expert slot offloading:
-128-bit vectorized route scatter and fused router lookahead top-k."""
+128-bit vectorized route scatter, fused router lookahead top-k and the correction of
+that lookahead."""
 
 # No `from __future__ import annotations`: TileLang inspects prim_func type
 # annotations eagerly.
@@ -9,7 +10,7 @@ from typing import Any
 
 import torch
 
-from spark_ds41.tilelang import prepare
+from spark_ds41.tilelang import pdl, prepare
 from vllm.tilelang_utils import T, tilelang
 
 _PASS = {
@@ -67,17 +68,22 @@ def copy_valid_routes_kernel(dtype: str = "bfloat16"):
 
 @tilelang.jit(pass_configs=_PASS)
 def router_lookahead_topk_kernel(logits_dtype: str, top_k: int):
-    """Fused ``sqrt(softplus(z)) + bias`` top-k expert selection for cross-layer
-    router lookahead (up to 1024 experts per row)."""
+    """The best ``top_k`` experts of each row for the next layer, by
+    ``sqrt(softplus(z + shift)) + bias`` (up to 1024 experts per row), with their
+    scores. ``z`` is the next layer's router on this layer's state and ``shift`` its
+    correction (``router_guess_shift_kernel``, which reads ``z`` again from ``raw``)."""
     rows, num_experts, stride_lr = T.dynamic("rows, num_experts, stride_lr")
     bias_len = T.dynamic("bias_len")
-    out_rows = T.dynamic("out_rows")
+    out_rows, raw_rows = T.dynamic("out_rows, raw_rows")
 
     @T.prim_func
     def router_lookahead_topk(
         logits: T.StridedTensor((rows, num_experts), (stride_lr, 1), logits_dtype),
         bias: T.Tensor((bias_len,), T.float32),
+        shift: T.Tensor((num_experts,), T.float32),
+        raw: T.Tensor((raw_rows, num_experts), T.float32),
         out_topk: T.Tensor((out_rows, top_k), T.int32),
+        out_score: T.Tensor((out_rows, top_k), T.float32),
         has_bias: T.int32,
     ):
         with T.Kernel(rows, threads=256) as r:
@@ -89,7 +95,9 @@ def router_lookahead_topk_kernel(logits_dtype: str, top_k: int):
             for i in T.unroll(4):
                 col = tx + i * 256
                 if col < num_experts:
-                    z = T.cast(logits[r, col], T.float32)
+                    z0 = T.cast(logits[r, col], T.float32)
+                    raw[r, col] = z0
+                    z = z0 + shift[col]
                     sp = T.if_then_else(
                         z > T.float32(20.0),
                         z,
@@ -131,12 +139,50 @@ def router_lookahead_topk_kernel(logits_dtype: str, top_k: int):
                 chosen = s_idx[0]
                 if tx == 0:
                     out_topk[r, k_idx] = chosen
+                    out_score[r, k_idx] = s_val[0]
                 for i in T.unroll(4):
                     if (tx + i * 256) == chosen:
                         sc_loc[i] = T.float32(-1e30)
                 T.sync_threads()
 
     return router_lookahead_topk
+
+
+@tilelang.jit(pass_configs=_PASS)
+def router_guess_shift_kernel():
+    """Move the correction of a layer's guessed router logits by what the last guess got
+    wrong: ``shift += rate * (mean(real - guessed) - shift)`` for every expert, the mean
+    over the routed ones of the first ``count`` rows. ``partials`` are the real logits' split-K partials, of which
+    ``route_partials`` has just routed the rows; a row it did not route has expert -1."""
+    shards, rows, num_experts = T.dynamic("shards, rows, num_experts")
+    raw_rows, top_k = T.dynamic("raw_rows, top_k")
+    threads = 128
+
+    @T.prim_func
+    def router_guess_shift(
+        partials: T.Tensor((shards, rows, num_experts), T.float32),
+        raw: T.Tensor((raw_rows, num_experts), T.float32),
+        routes: T.Tensor((rows, top_k), T.int64),
+        shift: T.Tensor((num_experts,), T.float32),
+        count: T.int32,
+        rate: T.float32,
+    ):
+        with T.Kernel(T.ceildiv(num_experts, threads), threads=threads) as b:
+            pdl.chain()
+            e = b * threads + T.get_thread_binding()
+            if e < num_experts:
+                total = T.alloc_var(T.float32, init=0.0)
+                live = T.alloc_var(T.int32, init=0)
+                for r in T.serial(count):
+                    if routes[r, 0] >= 0:
+                        for s in T.serial(shards):
+                            total += partials[s, r, e]
+                        total -= raw[r, e]
+                        live += 1
+                if (live > 0) & T.isfinite(total):
+                    shift[e] += rate * (total / T.cast(live, T.float32) - shift[e])
+
+    return router_guess_shift
 
 
 def copy_valid_routes(
@@ -178,18 +224,36 @@ def copy_valid_routes(
 def router_lookahead_topk(
     logits: torch.Tensor,
     bias_f32_1d: torch.Tensor | None,
+    shift: torch.Tensor,
+    raw: torch.Tensor,
     out_topk: torch.Tensor,
+    out_score: torch.Tensor,
     top_k: int,
 ) -> None:
     rows = int(logits.shape[0])
     if rows <= 0:
         return
-    dummy_bias = out_topk.view(-1).view(torch.float32)
     _kernel(router_lookahead_topk_kernel, _DTYPES[logits.dtype], int(top_k))(
         logits,
-        bias_f32_1d if bias_f32_1d is not None else dummy_bias,
+        bias_f32_1d if bias_f32_1d is not None else shift,  # not read without a bias
+        shift,
+        raw,
         out_topk,
+        out_score,
         1 if bias_f32_1d is not None else 0,
+    )
+
+
+def router_guess_shift(
+    partials: torch.Tensor,
+    raw: torch.Tensor,
+    routes: torch.Tensor,
+    shift: torch.Tensor,
+    count: int,
+    rate: float,
+) -> None:
+    _kernel(router_guess_shift_kernel)(
+        partials, raw, routes, shift, int(count), float(rate)
     )
 
 
@@ -198,6 +262,7 @@ def expert_offload_calls(
 ) -> list[prepare.TileLangCall]:
     calls: list[prepare.TileLangCall] = [
         prepare.call(copy_valid_routes_kernel, "bfloat16"),
+        prepare.call(router_guess_shift_kernel),
     ]
     for dt in ("bfloat16", "float32"):
         for k in dict.fromkeys(top_ks):
