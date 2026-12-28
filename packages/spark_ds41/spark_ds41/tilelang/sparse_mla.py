@@ -1611,6 +1611,9 @@ def sparse_mla_fwd_v41(
     ):
         with T.Kernel(segments, head_blocks, rows, threads=threads) as (seg, hb, row):
             pdl.chain()
+            if throughput:
+                T.import_source(MMA_THROUGHPUT_HEADER)
+                mma_throughput()
             h0 = hb * block_H
             if use_compact_decode:
                 # 50,176 B SMEM (Q 16 KiB + KV 32 KiB + P 1 KiB) -> 2 CTAs/SM on GB10.
@@ -2163,6 +2166,8 @@ def sparse_mla_fwd_v41(
 
         # Fold the segment partials in order from the sink; store WO-A's input.
         with T.Kernel(heads, rows, threads=128) as (hc, rc):
+            if throughput:
+                mma_throughput()
             o = T.alloc_fragment([D], accum_dtype)
             O_shared = T.alloc_shared([1, D], dtype)
             cs_shared = T.alloc_shared([ROPE_DIM], accum_dtype)

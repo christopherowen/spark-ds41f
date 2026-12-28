@@ -39,6 +39,6 @@ for job in "$@"; do
         eager) bash $here/tools/eager.sh "$root/eager" ;;
         *) echo "unknown job $job" ;;
     esac
-    echo "$(date -u +%T) $job exit $?"
+    code=$?; echo "$(date -u +%T) $job exit $code"
 done
 echo finished

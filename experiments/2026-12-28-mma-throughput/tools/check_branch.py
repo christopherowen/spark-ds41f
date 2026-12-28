@@ -2,7 +2,8 @@
 
 Makes every served kernel of the modules that use the directive again, by the calls of served.py, in a fresh cache. For a kernel whose source
 changed: is its machine code the one that was timed (the old source with the directive in front), and does it have another key in TileLang's
-cache? Exits 1 if a kernel changed without the directive, has other machine code than the timed build or kept its key."""
+cache? A winners.json among the lists names the kernels that must have the directive. Exits 1 if one of them lacks it, if another kernel has it or
+changed without it, or if a kernel has other machine code than the timed build or kept its key."""
 import collections, concurrent.futures, glob, hashlib, json, os, pathlib, re, sys, tempfile
 
 MODULES = ("sparse_mla", "vocab", "indexer", "gemm", "moe")
@@ -18,11 +19,15 @@ def without_directive(source):
     from spark_ds41.tilelang.throughput import MMA_THROUGHPUT_HEADER
     assert source.count(MMA_THROUGHPUT_HEADER) == 1
     source, calls = re.subn(r"\n[ \t]*__tl_mma_throughput\(\);", "", source.replace(MMA_THROUGHPUT_HEADER, ""))
-    assert calls == 1 and "mma_throughput" not in source
+    assert calls and "mma_throughput" not in source  # with_directive puts it in every entry function, and so must the package
     return source
 
 
 SPECS = {}  # classes that calls name
+
+
+def made(call):
+    return re.sub(r"\s", "", call)
 
 
 def start():
@@ -78,9 +83,12 @@ def check(job):
 
 if __name__ == "__main__":
     known = {r["config"]: r for r in json.load(open(sys.argv[1]))}
-    served = {}
+    served, winners = {}, set()  # winners by their call: a kernel's text, and so its config, can differ from build to build
     for path in sys.argv[3:]:
-        served |= {r["config"]: r for r in json.load(open(path))}
+        found = {r["config"]: r for r in json.load(open(path))}
+        served |= found
+        if path.endswith("winners.json"):
+            winners |= {(r["name"], made(r["call"])) for r in found.values()}
     only = os.environ.get("ONLY", "").split()  # these configurations alone
     jobs = [(c, known.get(c, {"key": "none"})["key"], r["name"], r["call"]) for c, r in served.items() if not only or c in only]
     with concurrent.futures.ProcessPoolExecutor(int(os.environ.get("JOBS", "12")), initializer=start) as pool:
@@ -92,4 +100,11 @@ if __name__ == "__main__":
             print(r["config"], "->", r["new_config"], r["name"], "directive", r["directive"], "timed code", r["timed_code"], "plain code", r["plain_code"], "bytes", r["code_bytes"], "key differs", r["key_differs"],
                   *(["old source made from the new one, config", r["old_config"]] if r.get("old_from_new") else []))
     print(collections.Counter(r.get("error") for r in rows if r["state"] == "error").most_common(5))
-    sys.exit(any(r["state"] == "error" or "DIRECTIVE" in r["state"] or r["state"] == "changed" and not (r["directive"] and (r["timed_code"] or r["plain_code"]) and r["key_differs"]) for r in rows))
+    wrong = {r["config"]: "error" for r in rows if r["state"] == "error"}
+    for r in rows:
+        if winners and bool(r.get("directive")) != ((r["name"], made(r["call"])) in winners):
+            wrong[r["config"]] = "has the directive, not a winner" if r.get("directive") else "a winner without the directive"
+        elif r["state"] == "changed" and r["directive"] and not (r["timed_code"] and r["key_differs"]):
+            wrong[r["config"]] = "other machine code than timed, or the old key"
+    print(len(winners), "winners;", sum(bool(r.get("directive")) for r in rows), "kernels with the directive;", len(wrong), "wrong", wrong)
+    sys.exit(bool(wrong))

@@ -12,7 +12,7 @@ for name in "$@"; do
     code=$?; echo "$(date -u +%T) $i $name start exit $code"
     if [[ $code == 0 ]]; then
         python3 $here/tools/client.py http://127.0.0.1:8000 "$out/client.json" c1,c4,long > "$out/client.txt" 2>&1
-        echo "$(date -u +%T) $i $name client exit $?"
+        code=$?; echo "$(date -u +%T) $i $name client exit $code"
     fi
     docker logs --timestamps spark-ds41f > "$out/engine.log" 2>&1
     bin/spark --cluster-config "$profile" cluster stop --apply > "$out/stop.txt" 2>&1

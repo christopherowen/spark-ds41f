@@ -74,12 +74,12 @@ It runs in two places:
 The first runs took the kernel tests, one-Spark prompts and the projections. The tests use smaller expert sizes than we serve, which are other
 kernels. So none of four Sparks' expert kernels at 32 and 96 rows and none of its 16-head attention kernels had been timed, although they
 take much of a prompt. `tools/test_expert_shapes.py` and `tools/test_attention_widths.py` now build the plans of the served shapes and launch their
-kernels at the row counts they serve. Until that is measured, the lists of winners below cover only the kernels that were timed.
+kernels at the row counts they serve. The third runs, on dgx1, timed them.
 
 On one and two Sparks the 96-row expert kernels are not built at the base commit. A plan with a slot table starts its 32-row tiles at 1,024 rows, and
 builds the 96-row ones only if they would start later than that, but their start is 512 rows. Long prompts therefore run with 64-row tiles. That
 is being fixed on another branch; from about 2,048 rows up the 96-row kernels will then be served, so the test times those. The 64-row ones
-of the first runs were level: gate and up +0.3 to -0.9% cold, down -0.1 to 0.0%. No expert kernel has the directive so far.
+of the first runs were level: gate and up +0.3 to -0.9% cold, down -0.1 to 0.0%.
 
 Skipped: kernels that wait for the host or the network (`engram_rows_*`, `*roce*`, `oneshot*`), because a second launch would wait for something that comes once.
 
@@ -173,13 +173,45 @@ mean over its row counts and runs, the brackets the lowest and highest block of 
 Timed on dgx1 (64 KiB pages, driver 580.196.07, image r12) with 384 experts at the sizes of one and four Sparks, from one row to 16,384, both builds on that
 node (`runs/third/experts-*.json.gz`, table by `tools/experts_table.py`). Steps are read warm, prompts cold.
 
-@@EXPERTS@@
+| Kernel | Four Sparks, % (launches) | One Spark, % (launches) |
+| --- | --- | --- |
+| Down and combine, 1-bit scales, block of 16, steps | -0.8 to +0.2, mean -0.04 (18) | -0.2 to -0.1, mean -0.14 (9) |
+| Gate and up, 1-bit scales, block of 16, steps | -0.3 to +0.1, mean -0.05 (18) | -0.2 to +0.1, mean -0.04 (9) |
+| Down and combine, 1-bit scales, block of 16, prompts | +0.1 to +0.2, mean +0.09 (6) | -0.3 to -0.2, mean -0.24 (3) |
+| Down by ticket, prompts | -0.7 to +0.0, mean -0.19 (12) | -0.7 to +0.1, mean -0.20 (3) |
+| Down, block of 32, prompts | not timed | -0.0 to -0.0, mean -0.02 (1) |
+| Down, block of 64, strips, prompts | not timed | -0.0 to +0.0, mean +0.01 (4) |
+| Down, block of 96, bands, prompts | -0.1 to +0.3, mean +0.09 (12) | not timed |
+| Down, block of 96, strips, prompts | -0.2 to +0.5, mean +0.06 (40) | -0.2 to +1.2, mean +0.20 (12) |
+| Gate and up, 1-bit scales, block of 16, prompts | -0.1 to +0.0, mean -0.02 (6) | -0.0 to -0.0, mean -0.02 (3) |
+| Gate and up, block of 32, prompts | -0.4 to -0.3, mean -0.33 (4) | -0.4 to -0.4, mean -0.37 (1) |
+| Gate and up, block of 64, prompts | not timed | -0.4 to -0.4, mean -0.37 (1) |
+| Gate and up, block of 96, prompts | -0.0 to +0.6, mean +0.07 (12) | -0.1 to +0.1, mean +0.02 (6) |
 
 They are the largest group of kernels, 39% of the GPU time in the one-Spark trace. At this precision only one of them moves: the down projection of long
 prompts in strips of 96-row tiles. The first two runs left it open (+0.1 to +0.5% at 16,384 rows on four Sparks), so it was timed again with 48
 pairs a block instead of 8, and beside it the same build against itself (`runs/third/long-*.json.gz`, `longnull-1`), prompts' state (cold):
 
-@@LONG@@
+| Sparks | Run | Rows | Launches | Without, us | Faster, %: mean (lowest to highest launch) | Lowest block, % |
+| --- | --- | --- | --- | --- | --- | --- |
+| four | long-1 | 8,192 | 4 | 1,410 | +0.12 (+0.12 to +0.13) | +0.05 |
+| four | long-1 | 16,384 | 4 | 2,245 | +0.30 (+0.28 to +0.33) | +0.14 |
+| four | long-1 | 32,768 | 4 | 4,035 | +0.38 (+0.35 to +0.40) | +0.19 |
+| four | long-2 | 8,192 | 4 | 1,402 | +0.17 (+0.14 to +0.21) | -0.04 |
+| four | long-2 | 16,384 | 4 | 2,234 | +0.33 (+0.30 to +0.36) | +0.13 |
+| four | long-2 | 32,768 | 4 | 3,979 | +0.69 (+0.68 to +0.71) | +0.12 |
+| four | longnull-1, against itself | 8,192 | 4 | 1,410 | +0.00 (-0.03 to +0.03) | -0.22 |
+| four | longnull-1, against itself | 16,384 | 4 | 2,229 | -0.00 (-0.02 to +0.01) | -0.22 |
+| four | longnull-1, against itself | 32,768 | 4 | 3,971 | -0.01 (-0.05 to +0.04) | -1.14 |
+| three | long-1 | 8,192 | 4 | 1,643 | +0.06 (+0.05 to +0.07) | -0.09 |
+| three | long-1 | 16,384 | 4 | 2,621 | +0.06 (+0.03 to +0.08) | -0.03 |
+| three | long-1 | 32,768 | 4 | 4,699 | +0.11 (+0.06 to +0.22) | -0.90 |
+| three | long-2 | 8,192 | 4 | 1,623 | +0.01 (-0.00 to +0.03) | -0.26 |
+| three | long-2 | 16,384 | 4 | 2,608 | +0.02 (+0.01 to +0.04) | -0.07 |
+| three | long-2 | 32,768 | 4 | 4,608 | +0.14 (+0.10 to +0.17) | -0.13 |
+| one | long-1 | 8,192 | 2 | 6,863 | -0.01 (-0.04 to +0.01) | -0.66 |
+| one | long-1 | 16,384 | 2 | 10,644 | -0.01 (-0.02 to -0.01) | -0.48 |
+| one | long-1 | 32,768 | 2 | 19,569 | +0.03 (+0.01 to +0.06) | -0.28 |
 
 With that many pairs a build against itself reads within 0.05% on these launches, so gains of 0.1% count. The rule's noise of 0.25% is that of short
 kernels. The gate and up projection of long prompts is level in the same runs (-0.12 to +0.06%), and its +0.25 and +0.55% at 16,384 rows in the first
@@ -203,9 +235,15 @@ traces, `runs/node-logs.tar.gz` all logs. The traces themselves (28 MB) and the 
     MMA_COMPARE=0 MMA_SERVED=small.txt tools/rest.sh OUT vocab-2 vocab-3 head-2 head-3
     RUN=1 tools/rest.sh OUT long-4-6-counts0 longnull-4-6-counts0; RUN=2 tools/rest.sh OUT long-4-6-counts0; RUN=1 tools/rest.sh OUT long-1-6-counts0
     MMA_COMPARE=0 MMA_SERVED=thresholds.txt tools/rest.sh OUT vocab-4 vocab-5
-    tools/check_branch.sh OUT/branch; tools/rest.sh OUT tests
+    RUN=1 tools/rest.sh OUT long-3-6-counts0 long-2-6-counts0; RUN=2 tools/rest.sh OUT long-3-6-counts0 long-2-6-counts0
+    MMA_COMPARE=0 MMA_SERVED=thresholds.txt tools/rest.sh OUT head-4 head-5
+    tools/check_branch.sh OUT/branch-2; tools/branch_tests.sh OUT/tests
 
-Not timed: the expert kernels of two and three Sparks, the experts of the drafter (3 a token), and the kernels that post to the network.
+A second run of one Spark's strips was started and stopped after two seconds, because the first was level. The comparison in `long-*` is one launch a size.
+
+**Not timed:** 195 of the 404 served kernels whose machine code the directive changes (`tools/coverage.py`). They post to the network or wait for
+it, sample, serve LoRA or pictures, or belong to the vocabulary's packed and coupled variants; 12 of them were compared but not timed. Also the expert kernels
+of two and three Sparks but for long prompts' strips, and the experts of the drafter (3 a token). All of these stay as they were.
 
 ## Boots
 
@@ -219,7 +257,33 @@ because not every node has room for 128 GB.
 Every served kernel at the row counts it serves, three runs on dgx1 (`runs/third/attention-*.json.gz`; the table is
 `tools/verdict_cases.py --table sparse_mla` over them). Up to 64 rows the verdict is read warm, from 128 rows cold.
 
-@@ATTENTION@@
+| Kernel | Config | Rows | Without, us | Faster, % (lowest to highest row count) | Mean, % | Other state, % | Runs | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 64 heads, window 192, index 0, page 256, `decode` 32 x 256 | 658c2a4c6c62 | 1 to 16 | 12 to 15 | +3.0 +5.1 +1.9 +1.3 | +2.80 | +0.58 | 3 | yes |
+| 64 heads, window 128, index 512, page 128, `extend` 32 x 256, RoPE inside | 7e664b0b625f | 1536 to 4192 | 2490 to 6650 | +2.2 +2.2 +1.9 | +2.07 | +2.21 | 3 | yes |
+| 64 heads, window 128, index 512, page 256, `extend` 32 x 256 | 59dc04af150a | 1 to 128 | 23 to 195 | +1.9 +2.0 +2.0 +2.1 +1.7 +1.9 +1.6 | +1.88 | +2.04 | 2 | yes |
+| 64 heads, window 128, index 512, page 128, `extend` 32 x 256 | 0f9a18dfa580 | 1 to 4192 | 29 to 6624 | +1.7 +1.6 +1.9 +2.1 +2.0 +1.6 +1.7 +1.9 +2.0 +1.7 | +1.84 | +1.93 | 3 | yes |
+| 64 heads, window 128, index 0, page 256, `decode` 16 x 128, compact | 868fa5110736 | 1 to 16 | 10 to 21 | +2.7 +0.1 +1.7 +1.8 | +1.59 | +0.09 | 3 | yes |
+| 16 heads, window 128, index 0, page 256, `extend` 16 x 128 | 56b9580f2508 | 1 to 128 | 9 to 58 | +1.9 +1.6 +1.6 +1.6 +2.2 +0.8 +0.6 | +1.47 | +0.79 | 3 | yes |
+| 64 heads, window 128, index 0, page 256, `decode` 32 x 256 | d25d8e15c155 | 1 to 16 | 12 to 16 | +1.6 +1.4 +1.4 +1.3 | +1.43 | +0.94 | 3 | yes |
+| 16 heads, window 128, index 0, page 256, `decode` 16 x 128, compact | e4e5afefa941 | 1 to 16 | 9 to 10 | +2.1 +1.5 +0.8 +1.0 | +1.32 | +2.98 | 3 | yes |
+| 64 heads, window 192, index 0, page 256, `extend` 32 x 256 | 8b33279e12a6 | 1 to 128 | 16 to 145 | +0.9 +0.8 +0.8 +0.9 +1.2 +1.0 +3.2 | +1.26 | +0.82 | 3 | yes |
+| 64 heads, window 192, index 0, page 256, `decode` 16 x 128, compact | 55e436f01885 | 1 to 16 | 10 to 21 | +0.9 +0.8 +1.4 +1.4 | +1.12 | +0.21 | 3 | yes |
+| 16 heads, window 192, index 0, page 256, `decode` 16 x 128, compact | e67c06729576 | 1 to 16 | 10 to 11 | +1.1 +1.2 +1.0 +0.8 | +1.01 | +0.63 | 3 | yes |
+| 64 heads, window 128, index 512, page 128, `decode` 16 x 128, compact | 0c5d81368c85 | 1 to 16 | 14 to 48 | +0.5 +0.4 +0.3 -0.2 | +0.24 | -0.15 | 3 | yes |
+| 64 heads, window 128, index 512, page 256, `decode` 16 x 128, compact | eef15ba49ebf | 1 to 16 | 14 to 53 | +0.5 -0.7 +0.5 -0.4 | -0.02 | -0.03 | 2 | mixed |
+| 64 heads, window 128, index 0, page 128, `extend` 32 x 256 | 7d82559e4792 | 1 to 4192 | 12 to 2587 | -0.0 +0.5 -0.2 -0.4 -0.4 +0.4 -1.6 -0.8 -0.8 -0.9 | -0.41 | -1.18 | 3 | mixed |
+| 16 heads, window 128, index 512, page 128, `decode` 16 x 128, compact | 9afbad592c9f | 1 to 16 | 11 to 15 | -0.2 +0.2 -0.0 +0.1 | +0.00 | +0.19 | 2 | no |
+| 16 heads, window 192, index 0, page 256, `extend` 16 x 128 | 0bb8fc108700 | 1 to 128 | 13 to 69 | -0.6 -0.2 -0.1 -0.1 -0.3 -0.6 -0.2 | -0.30 | -0.19 | 3 | no |
+| 16 heads, window 128, index 512, page 256, `decode` 16 x 128, compact | c8acd8489960 | 1 to 16 | 11 to 15 | -0.0 -2.5 +0.1 +0.1 | -0.58 | +0.01 | 2 | no |
+| 64 heads, window 192, index 0, page 256, `extend` 16 x 128, compact | faaa3ec8b9f2 | 32 to 128 | 39 to 179 | -1.2 -1.1 +0.3 | -0.65 | +0.09 | 3 | no |
+| 64 heads, window 128, index 512, page 256, `extend` 16 x 128, compact | 757bc329aa43 | 32 to 128 | 68 to 272 | -0.7 -0.8 -0.6 | -0.69 | -0.49 | 2 | no |
+| 64 heads, window 128, index 512, page 128, `extend` 16 x 128, compact | 7bb58c7b0cf7 | 32 to 128 | 69 to 276 | -0.8 -0.9 -0.5 | -0.72 | -0.17 | 3 | no |
+| 64 heads, window 128, index 0, page 128, `extend` 32 x 256, RoPE inside | 88e4d7b0d32c | 1536 to 4192 | 988 to 2605 | -1.3 -0.8 -0.9 | -0.98 | -1.40 | 3 | no |
+| 16 heads, window 128, index 512, page 128, `extend` 16 x 128 | 1067bbded23c | 1 to 128 | 25 to 110 | -1.4 -1.6 -1.5 -1.8 -1.4 -1.6 -1.5 | -1.54 | -2.04 | 2 | no |
+| 16 heads, window 128, index 512, page 256, `extend` 16 x 128 | b9961e04839c | 1 to 128 | 19 to 118 | -2.1 -1.6 -1.4 -1.4 -1.5 -1.4 -1.5 | -1.56 | -0.04 | 2 | no |
+| 64 heads, window 128, index 512, page 256, `decode` 32 x 256 | faa8416466dc | 1 to 16 | 13 to 53 | -3.1 -3.6 -1.6 -1.0 | -2.32 | -1.55 | 2 | no |
+| 64 heads, window 128, index 512, page 128, `decode` 32 x 256 | 3be599ee092a | 1 to 16 | 13 to 50 | -3.6 -2.8 -2.4 -1.8 | -2.65 | -0.34 | 3 | no |
 
 - **Gain:** the kernels with the four-word Q/K path (index 512, `extend`, 32 x 256), +1.8 to +2.1% in both states; and most of those without an index
   part, +1.0 to +2.8%. The first group had the directive since the first runs; the eight others are new in `THROUGHPUT_SPARSE_MLA`.
@@ -232,20 +296,39 @@ The first of the three runs lacks the 16-head kernels with an index part: the ha
 
 ## Output head, vocabulary, drafter, indexer
 
-Launches of the kernel tests' plans (`tools/test_vocab_widths.py`, `tools/test_head_widths.py`), first run on dgx1:
+Launches of the kernel tests' plans (`tools/test_vocab_widths.py`, `tools/test_head_widths.py`) on dgx1; the table is the drafter's Markov partials:
 
-@@VOCAB@@
+| Kernel | Config | Rows | Without, us | Faster, % (lowest to highest row count) | Mean, % | Other state, % | Runs | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `drafter_mxfp8_markov_partials_kernel(32320, 256, block_M=32, block_N=64, block_K=128, thre...` | 507be063b64f | 24 to 32 | 24 to 25 | +15.7 +17.6 | +16.69 | +0.01 | 1 | yes |
+| `drafter_mxfp8_markov_partials_kernel(32320, 256, block_M=16, block_N=64, block_K=128, thre...` | 715d708774e5 | 1 to 8 | 10 to 11 | +18.4 +17.5 +14.2 | +16.66 | +1.20 | 1 | yes |
+| `drafter_mxfp8_markov_partials_kernel(64640, 256, block_M=16, block_N=64, block_K=128, thre...` | 5109a5d053e0 | 1 to 8 | 24 to 28 | +7.8 +7.3 +7.2 | +7.42 | +0.61 | 1 | yes |
+| `drafter_mxfp8_markov_partials_kernel(43136, 256, block_M=16, block_N=64, block_K=128, thre...` | 2914cbb4232c | 1 to 8 | 12 to 14 | +8.2 +4.9 +3.7 | +5.57 | +0.49 | 3 | yes |
+| `drafter_mxfp8_markov_partials_kernel(129280, 256, block_M=32, block_N=64, block_K=128, thr...` | 24e072021384 | 24 to 32 | 216 to 239 | +6.3 +4.7 | +5.46 | +0.97 | 1 | yes |
+| `drafter_mxfp8_markov_partials_kernel(43136, 256, block_M=32, block_N=64, block_K=128, thre...` | 57b14817138a | 24 to 32 | 26 to 28 | +4.0 +4.3 | +4.14 | +0.10 | 1 | yes |
+| `drafter_mxfp8_markov_partials_kernel(129280, 256, block_M=16, block_N=64, block_K=128, thr...` | 0d40ed7bf292 | 1 to 8 | 136 to 153 | +0.6 +0.5 +0.8 | +0.63 | +0.37 | 1 | yes |
+| `drafter_mxfp8_markov_partials_kernel(64640, 256, block_M=32, block_N=64, block_K=128, thre...` | a406f49acde0 | 24 to 32 | 62 to 70 | +8.7 +6.2 | +7.44 | -4.63 | 3 | no |
 
-- **Drafter's Markov partials (on since the first runs):** they gain on dgx1 as on Spaceport at all four vocabulary shares but one, `a406f49acde0`
-  (two Sparks, 24 to 32 rows), which reads
-  +0.3 to +12% warm and -3 to -9% cold in every run on both nodes. It had the directive after the first runs, against the rule; it is off now. In a step its
+- **Drafter's Markov partials:** seven of the eight are on. Each gained in every run, on a Spaceport node (`runs/first/`, one run or more) and on dgx1
+  (one to three). The eighth, `a406f49acde0` (two Sparks, 24 to 32 rows), reads +0.3 to +12% warm and -3 to -9% cold in every run on both nodes. It had the directive after the first runs, against the rule; it is off now. In a step its
   16 MB of weights can be in the cache or not.
 - **Output head's screening pass**, 3.3% of the one-Spark trace: level, 0.0 to +0.3%. Its refinement and finish passes lose 0.1 to 22% on launches of 5 to 7 us.
 - **Row thresholds** (0.1% of the one-Spark trace; 5 to 13 us a launch), runs `vocab-2` to `vocab-5` and `head-4`, `head-5`:
 
-@@THRESHOLDS@@
+| Kernel | Config | Rows | Without, us | Faster, % (lowest to highest row count) | Mean, % | Other state, % | Runs | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `row_thresholds_kernel(129280, 5120, 112, block_N=32, out_=('bfloat16'))` | 6e9cbf77ec1f | 1 to 6 | 11 to 13 | +3.6 +2.7 | +3.15 | +0.25 | 2 | yes |
+| `row_thresholds_kernel(64640, 5120, 112, block_N=32, out_=('float32'))` | 2b62d2d0b42e | 1 to 6 | 7 to 7 | +2.3 +2.7 | +2.54 | +2.19 | 4 | yes |
+| `row_thresholds_kernel(64640, 5120, 112, block_N=32, out_=('bfloat16'))` | 02bc88b3ed13 | 1 to 6 | 7 to 7 | +2.0 +2.7 | +2.32 | +2.25 | 4 | yes |
+| `row_thresholds_kernel(43136, 5120, 112, block_N=32, out_=('bfloat16'))` | 5a3e822dba41 | 1 to 6 | 6 to 7 | +0.3 +1.5 | +0.91 | +0.72 | 4 | yes |
+| `row_thresholds_kernel(129280, 5120, 112, block_N=32, out_=('float32'))` | 9051c3b4ce64 | 1 to 64 | 11 to 34 | +3.7 +2.6 +3.2 +1.8 +1.6 -0.3 | +2.24 | +0.23 | 3 | mixed |
+| `row_thresholds_kernel(43136, 5120, 112, block_N=32, out_=('float32'))` | cbea0a1619f8 | 1 to 6 | 5 to 7 | -0.0 +1.3 | +0.65 | +1.28 | 4 | no |
+| `row_thresholds_kernel(32320, 5120, 112, block_N=32, out_=('bfloat16'))` | bb1cd80bbdc7 | 1 to 6 | 6 to 6 | +0.7 +0.5 | +0.58 | +0.52 | 4 | no |
+| `row_thresholds_kernel(32320, 5120, 112, block_N=32, out_=('float32'))` | dcd65d769dbc | 1 to 64 | 6 to 10 | +0.4 +0.4 +0.4 -1.7 -0.2 -2.2 | -0.26 | -0.75 | 4 | no |
 
-  On for one Spark's and two Sparks' share of the vocabulary. The variants with a bias and the coupled one were not timed and stay without it.
+  **Off, all of them.** The two that are served were also timed at 8 to 64 rows (`head-4`, `head-5`). One Spark's gains 2 to 4% up to 16 rows and
+  loses 0.5% cold at 32 and 64; four Sparks' loses 1 to 4% cold at 8 and 16. Two Sparks' passes the rule, but only at 1 to 6 rows, where one Spark's
+  passes too, and its taller launches were not timed. The kernel is 0.1% of the GPU time, so all of it together is a few thousandths of a percent.
 - **Indexer:** decode's scores and top-k are level or slower, as on Spaceport (next section). Prefill's candidate scores gained 5.5 and 7.4% in the
   one-Spark engine; no kernel test launches that size, so dgx1 did not time them.
 
