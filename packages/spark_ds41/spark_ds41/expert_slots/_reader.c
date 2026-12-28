@@ -66,7 +66,7 @@
 #define PIECE_BYTES (1ull * 1024ull * 1024ull)
 #define KNEE_BYTES (24ull * 1024ull * 1024ull)
 /* Guesses with the drive at a time: what is there goes before the next layer's own reads.
- * It is enough, because every wait of the CPU sends the next piece (send_while_waiting). */
+ * It is enough, because the CPU sends the next one while it waits (wait_stream, wait_role). */
 #define PRED_CAP_BYTES (8ull * 1024ull * 1024ull)
 /* What is still being read when the next layer's routes arrive holds up that layer's own
  * reads. The drive needs this long for PRED_CAP_BYTES, so a guess that starts later than that
