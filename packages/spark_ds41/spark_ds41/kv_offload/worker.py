@@ -2,7 +2,7 @@
 """Worker-side Gen5 NVMe io_uring KV cache transfer engine.
 
 Wraps the native C99 ``_kv_uring`` extension (``O_DIRECT`` + ``io_uring``
-``READ_FIXED``/``WRITE_FIXED`` + ``cudaHostRegister`` 32 MiB pinned bounce ring)
+``READ_FIXED``/``WRITE_FIXED`` + ``cudaHostAlloc`` 32 MiB pinned bounce ring)
 on Linux/DGX Spark, and provides a bit-identical pure-Python ``pread``/``pwrite``
 backend with the exact same 64-byte CRC32C integrity trailer for host-only unit
 testing on macOS/CPU.

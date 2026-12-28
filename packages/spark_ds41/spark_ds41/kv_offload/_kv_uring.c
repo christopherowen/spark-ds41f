@@ -8,8 +8,7 @@
  *     and registered with io_uring_register_files() (IOSQE_FIXED_FILE index 0).
  *   - Fixed 32 MiB pinned host bounce ring (default: 32 x 1 MiB slots, each holding
  *     up to floor(1 MiB / slab_bytes) = 4 DSv4.1 packed slabs of 224 KiB):
- *       * Allocated with posix_memalign(4096, ...)
- *       * Registered with cudaHostRegister(..., cudaHostRegisterDefault)
+ *       * Allocated with cudaHostAlloc(..., cudaHostAllocDefault), page-aligned
  *       * Registered with io_uring_register_buffers() for zero-copy fixed DMA.
  *   - Dedicated non-blocking CUDA copy stream (`cudaStreamNonBlocking`) + background
  *     POSIX worker thread that owns the io_uring instance
@@ -141,7 +140,6 @@ typedef struct {
     bool verify_crc;
 
     char *bounce_mem;
-    bool cuda_registered;
     struct iovec *iovecs;
 
     /* Preallocated reusable scratch & CUDA events owned by worker thread. */
@@ -1384,12 +1382,10 @@ static void engine_close(kv_uring_engine_t *eng) {
         cudaStreamDestroy(eng->copy_stream);
         eng->copy_stream = NULL;
     }
-    if (eng->cuda_registered && eng->bounce_mem != NULL) {
-        cudaHostUnregister(eng->bounce_mem);
-        eng->cuda_registered = false;
+    if (eng->bounce_mem != NULL) {
+        cudaFreeHost(eng->bounce_mem);
+        eng->bounce_mem = NULL;
     }
-    free(eng->bounce_mem);
-    eng->bounce_mem = NULL;
     free(eng->iovecs);
     eng->iovecs = NULL;
     free(eng->free_stack);
@@ -1526,24 +1522,27 @@ static PyObject *py_create(PyObject *self, PyObject *args) {
     }
 
     size_t bounce_total = (size_t)eng->bounce_slots * eng->bounce_slot_bytes;
-    if (posix_memalign((void **)&eng->bounce_mem, PAGE_ALIGN, bounce_total) != 0) {
-        PyErr_NoMemory();
-        engine_destroy(eng);
-        return NULL;
-    }
-    memset(eng->bounce_mem, 0, bounce_total);
-
     if (cudaSetDevice(eng->device) != cudaSuccess) {
         PyErr_SetString(PyExc_RuntimeError, "cudaSetDevice failed");
         engine_destroy(eng);
         return NULL;
     }
-    if (cudaHostRegister(eng->bounce_mem, bounce_total, cudaHostRegisterDefault) != cudaSuccess) {
-        PyErr_SetString(PyExc_RuntimeError, "cudaHostRegister bounce ring failed");
+    /* The GPU copies every block through this memory, so CUDA allocates it. On a kernel
+     * with 64 KiB pages the GPU does not read other memory of the process reliably. The
+     * checksum of a slab would not tell: the CPU computes it here, after a save's copy and
+     * before a load's. */
+    if (cudaHostAlloc((void **)&eng->bounce_mem, bounce_total, cudaHostAllocDefault) != cudaSuccess) {
+        eng->bounce_mem = NULL;
+        PyErr_SetString(PyExc_RuntimeError, "cudaHostAlloc of the KV offload's staging memory failed");
         engine_destroy(eng);
         return NULL;
     }
-    eng->cuda_registered = true;
+    if (((uintptr_t)eng->bounce_mem % PAGE_ALIGN) != 0) {
+        PyErr_SetString(PyExc_RuntimeError, "the KV offload's staging memory is not aligned for O_DIRECT");
+        engine_destroy(eng);
+        return NULL;
+    }
+    memset(eng->bounce_mem, 0, bounce_total);
     if (cudaStreamCreateWithFlags(&eng->copy_stream, cudaStreamNonBlocking) != cudaSuccess) {
         PyErr_SetString(PyExc_RuntimeError, "cudaStreamCreateWithFlags failed");
         engine_destroy(eng);
