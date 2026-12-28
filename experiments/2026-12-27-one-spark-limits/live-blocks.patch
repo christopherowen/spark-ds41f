@@ -1,0 +1,40 @@
+--- a/model/model.py
++++ b/model/model.py
+@@ -994,6 +994,9 @@
+ 
+     def __init__(self, *, vllm_config: VllmConfig, prefix: str = ""):
+         super().__init__()
++        torch.cuda.memory._record_memory_history(  # measurement only
++            enabled="state", context="state", stacks="python"
++        )
+         from spark_ds41.cluster_features import configure_cluster_features
+ 
+         self._vllm_config = vllm_config
+--- a/worker/mixin.py
++++ b/worker/mixin.py
+@@ -388,6 +388,25 @@
+         "free_memory_bytes": free_memory_bytes,
+     }
+     worker.startup_memory_breakdown = breakdown
++    # Measurement only: the live PyTorch blocks by the code that allocated them.
++    import torch as _torch
++
++    groups: dict[str, list[int]] = {}
++    for segment in _torch.cuda.memory._snapshot()["segments"]:
++        for block in segment["blocks"]:
++            if block["state"] != "active_allocated":
++                continue
++            frames = [
++                f"{f['filename'].rsplit('/', 2)[-2]}/{f['filename'].rsplit('/', 1)[-1]}:{f['line']}({f['name']})"
++                for f in block.get("frames", ())
++                if "/torch/" not in f["filename"] and f["filename"] != "??"
++            ]
++            groups.setdefault(" < ".join(frames[:4]) or "no stack", []).append(block["size"])
++    for where, sizes in sorted(groups.items(), key=lambda g: -sum(g[1]))[:90]:
++        logger.info(
++            "[live_blocks] %8.1f MiB in %4d, largest %7.1f | %s",
++            sum(sizes) / 2**20, len(sizes), max(sizes) / 2**20, where,
++        )
+     logger.info(
+         "[memory_breakdown] rank=%s weights=%s GiB kv_cache=%s GiB "
+         "workspace=%s GiB other_torch_allocated=%s GiB "
