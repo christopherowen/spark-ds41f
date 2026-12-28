@@ -27,7 +27,7 @@ CASES = {
         (tile(5120, 2304, 32, block_N=32, block_K=256, num_stages=3, **C), (18, 24, 32)),
         (cast(8, 16, block_N=32, num_stages=5, block_K=256, fast_epilogue=True), (2, 6, 12, 16)),
         (cast(8, 32, block_N=32, num_stages=4, block_K=256, fast_epilogue=True), (18, 24, 32)),
-        (rope(4096, block_K=256, num_stages=4), (2, 6, 12, 16, 48)),
+        (rope(4096, block_K=128, num_stages=4), (2, 6, 12, 16, 48)),
         (tile(25600, 6144, 16, block_N=64, block_K=128, num_stages=3, groups=1), (6,)),
         (tile(5120, 15360, 16, block_N=64, block_K=128, num_stages=3, groups=1), (6,)),
     ],
@@ -45,7 +45,7 @@ CASES = {
         (cast(2, 16, block_N=32, num_stages=5, block_K=256, fast_epilogue=True), (1, 6, 12, 16)),
         (cast(2, 32, block_N=32, num_stages=4, block_K=256, fast_epilogue=True), (18, 24, 32)),
         (cast(2, 64, block_N=64, num_stages=2, block_K=128), (36, 48, 64)),
-        (rope(1024, block_K=256, num_stages=4), (1, 6, 12, 16, 48)),
+        (rope(1024, block_K=128, num_stages=4), (1, 6, 12, 16, 48)),
         (part(16, block_N=32, block_K=256, num_stages=3), (5, 6, 16)),
         (part(32, block_N=32, block_K=256, num_stages=2), (18, 24, 32)),
     ],
@@ -63,6 +63,8 @@ def main():
             groups = rest[0] if function == "_mxfp8_grouped_cast_decode" else 1
             words = -(-k // 128)
             kernels = {"base": getattr(old, function)(*args, **options), "new": getattr(new, function)(*args, **options)}
+            if function == ROPE:  # the block of the other decode tiles, with as much shared memory as now and with twice as much
+                kernels |= {f"wide{stages}": getattr(new, function)(*args, **options | dict(block_K=256, num_stages=stages)) for stages in (2, 3, 4)}
             print(function, args, sources(kernels), flush=True)
             size = groups * n * k
             count = max(1, min(8, (400 << 20) // size))
