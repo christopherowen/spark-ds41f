@@ -1,0 +1,138 @@
+"""What handing expert reads to the drive costs the engine's thread, and when the experts arrive.
+
+usage (in the engine image, GPU idle): bench.py PACK_DIR OUT.json [ROUNDS]
+
+Builds _reader.c with variants.patch once per way to submit, and reads random experts of the real
+expert files into GPU slots through each, in turn. Per case: the call that asks for the experts, the
+part of it inside io_uring_submit, the time until the W13 halves and then the W2 halves are there, all
+from the start of the call. "guess" adds two reads for the next layer while the first are under way,
+as a decode step does; they are submitted at the end of the wait for W13. "ahead" submits guesses alone."""
+import importlib.util, json, os, random, shutil, statistics as st, subprocess, sys, tempfile, time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from spark_ds41.expert_slots import _native, cache
+
+PACKS, OUT, ROUNDS = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 40
+WAYS = {
+    "today": "-DSUBMIT_BY=0",
+    "poll-thread": "-DSUBMIT_BY=1 -DSUBMIT_CPU=16",
+    "workers-1": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=1 -DSUBMIT_CPU=16",
+    "workers-2": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPU=16",
+    "workers-4": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=4 -DSUBMIT_CPU=15",
+}
+SLOTS, PIECES, METAS = 96, 512, 64
+CASES = [(1, 0), (2, 0), (3, 0), (5, 0), (1, 2), (2, 2), (0, 1), (0, 2)]
+
+build = Path(tempfile.mkdtemp())
+shutil.copy(_native._SOURCE, build / "_reader.c")
+subprocess.run(["patch", "-s", str(build / "_reader.c"), str(Path(__file__).with_name("variants.patch"))], check=True)
+_native._SOURCE = build / "_reader.c"
+os.environ["XDG_CACHE_HOME"] = str(build / "cache")
+
+
+def load(flags):
+    os.environ["CC"] = "cc " + flags
+    spec = importlib.util.spec_from_file_location(_native._NAME, _native._build(ignore_prebuilt=True))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+magic = lambda p: p.open("rb").read(8) == cache.PACK_MAGIC
+files = sorted(p for p in PACKS.rglob("*.bin") if p.stat().st_size > 2 << 30 and magic(p))[:12]
+raw = files[0].open("rb").read(4096)
+head = json.loads(raw[16 : 16 + int.from_bytes(raw[12:16], "little")])
+size = lambda k: head[k + "_slot_bytes"]
+device = torch.device("cuda:0")
+gpu = lambda n: torch.zeros(SLOTS * n + (2 << 20), dtype=torch.uint8, device=device)
+held, stream = {}, torch.cuda.Stream(device)
+consumer = int(torch.cuda.current_stream(device).cuda_stream)
+for role in ("w13", "w2"):
+    for name in ("tiles", "codes", "tails", "base"):
+        held[f"{role}_{name}"] = gpu(max(1, size(f"{role}_{name}")))
+meta_stage, _ = cache.alloc_pinned_aligned((METAS * (head["w13_meta_aligned_bytes"] + head["w2_meta_aligned_bytes"]),), device=device)
+tile_stage, _ = cache.alloc_pinned_aligned((PIECES << 20,), device=device)
+up = lambda p: p + (-p % 4096)
+
+
+def role(name):
+    out = []
+    for part in ("tiles", "codes", "tails", "base"):
+        n = size(f"{name}_{part}")
+        out += [up(held[f"{name}_{part}"].data_ptr()) if n else 0, n]
+    return (*out, head[f"{name}_meta_aligned_bytes"])
+
+
+readers = {}
+for way, flags in WAYS.items():
+    try:
+        module = load(flags)
+        ready = np.ones(SLOTS, dtype=np.uint8)
+        capsule = module.open_pool_reader(SLOTS, *role("w13"), *role("w2"), meta_stage.data_ptr(), ready.ctypes.data, METAS,
+                                          tile_stage.data_ptr(), PIECES, int(stream.cuda_stream))
+    except Exception as error:
+        print(way, "not available:", error, flush=True)
+        continue
+    layers = [module.register_pool_file(capsule, str(p), head["num_experts"]) for p in files]
+    readers[way] = (module, capsule, layers, ready)
+
+i32 = lambda v: np.asarray(v, dtype=np.int32).tobytes()
+now = time.perf_counter_ns
+random.seed(1)
+
+
+def once(way, n, guesses):
+    module, capsule, layers, ready = readers[way]
+    slots = random.sample(range(SLOTS), n + guesses)
+    module.submit_clock()
+    row = {}
+    t0 = now()
+    if n:
+        experts = random.sample(range(head["num_experts"]), n)
+        module.submit_pool_reads(capsule, i32([random.choice(layers)] * n), i32(experts), i32(slots[:n]), False)
+        row["call"] = now() - t0
+        row["submit"] = module.submit_clock()[0]
+    if guesses:
+        t1 = now()
+        experts = random.sample(range(head["num_experts"]), guesses)
+        module.enqueue_pool_bg_reads(capsule, i32([random.choice(layers)] * guesses), i32(experts), i32(slots[n:]),
+                                     np.full(guesses, 1, dtype=np.int64).tobytes(), np.full(guesses, 0.8, dtype=np.float32).tobytes(), 0)
+        row["guess call"] = now() - t1
+    if n:
+        module.wait_role(capsule, module.ROLE_W13, consumer); row["w13"] = now() - t0
+        row["w13 submit"] = module.submit_clock()[0]
+        module.wait_role(capsule, module.ROLE_W2, consumer); row["w2"] = now() - t0
+    for s in slots[n:]:
+        module.wait_slot_ready(capsule, s, consumer)
+    if guesses:
+        row["guesses"] = now() - t0
+    module.sync_copies(capsule)
+    row["done"] = now() - t0
+    return row
+
+
+rows = []
+for turn in range(ROUNDS + 2):
+    for n, guesses in CASES:
+        ways = list(readers); random.shuffle(ways)
+        for way in ways:
+            time.sleep(0.001)  # the drive and a layer's other work in between
+            row = once(way, n, guesses)
+            if turn >= 2:
+                rows.append(dict(way=way, n=n, guesses=guesses, **row))
+json.dump(dict(file_bytes=head["expert_stride"], pagesize=os.sysconf("SC_PAGESIZE"), rows=rows), open(OUT, "w"))
+keys = ["call", "submit", "guess call", "w13", "w13 submit", "w2", "guesses", "done"]
+print(f"{len(files)} files, {head['expert_stride'] / 2**20:.1f} MiB an expert, medians of {ROUNDS} in us")
+print(f"{'':22s}" + "".join(f"{k:>12s}" for k in keys))
+for n, guesses in CASES:
+    for way in readers:
+        got = [r for r in rows if (r["way"], r["n"], r["guesses"]) == (way, n, guesses)]
+        print(f"{n}+{guesses} {way:18s}" + "".join(
+            f"{st.median(r[k] for r in got) / 1e3:12.0f}" if k in got[0] else f"{'':12s}" for k in keys))
+threads = [Path(f"/proc/self/task/{t}/comm").read_text().strip() for t in os.listdir("/proc/self/task")]
+print("kernel threads:", sorted(t for t in threads if t.startswith("iou")))
+for module, capsule, *_ in readers.values():
+    module.close_reader(capsule)
