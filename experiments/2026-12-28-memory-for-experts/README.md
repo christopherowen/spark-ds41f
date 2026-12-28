@@ -76,7 +76,7 @@ Each is a commit, or a few, that merges alone. "For good" is memory that is free
 |---|---|---:|---|
 | ends of the packed vocabulary tables | tables in ordinary memory | 0.62 GiB | arithmetic (2 x 316 MiB), in the weights' sum |
 | one set of secondary graphs, 28 captures for 52 | one Spark | 0.21 GiB | capture memory 1.80 to 1.59 GiB |
-| token rows from the checkpoint file | one Spark | 0.92 GiB | the packed table's size (947 MiB) |
+| token rows from the checkpoint file (taken out again, see below) | one Spark | 0.92 GiB | the packed table's size (947 MiB) |
 | the row reader's large cache rows wait in its early buffers | all | 0.37 GiB, before the first long prompt | two 192 MiB buffers gone from the lists |
 | host copies of GPU programs in a file | one Spark | 0.83 GiB | the engine's own count, 1,186 programs |
 | the row reader's rings share their buffers | all | 0.07 GiB | the engine's ordinary memory |
@@ -84,8 +84,12 @@ Each is a commit, or a few, that merges alone. "For good" is memory that is free
 | 16 KiB a read, not 64 | all | 0.05 GiB | the engine's ordinary memory, 1.85 to 1.80 GiB |
 | the drafter's token table in the display memory | profiles with `display_carveout_weights` off | 0.03 GiB | net of the table it displaces |
 | one vocabulary for the API server's tokenizers | all (a vLLM patch) | 0.16 GiB in a process of its own, 0.04 in the server | see below |
-| rotary position tables in files | one Spark | 0.44 GiB | 512 MiB less the 64 locked |
+| rotary position tables: memory only for the rows in use | one Spark | 0.44 GiB | 512 MiB less the 64 locked |
 | the row readers' host memory lent | one Spark | 0.62 GiB between long prompts | sizes; in a boot only together with the rest |
+
+**Corrected on 2026-12-29:** with 64 KiB pages a kernel that reads a mapped file can hang, and one that reads ordinary private memory can get wrong words
+(`2026-12-28-one-spark-gains`, "Host memory that kernels read"). The token rows are therefore back in memory. The position tables and the row readers' host memory (HostRows) stay freed, but what
+kernels read of them is private memory, locked and registered. The timings below are of the versions before that.
 
 How they merge: every part but these applies to the base by itself. The token rows need the
 ends of the tables; the shared early buffers need the cache rows in them; the lent host memory

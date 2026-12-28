@@ -1,0 +1,648 @@
+RESULT cuda none: 8 s, rounds 669, 0 events, 0 pages changed place, 0 pages moved on the node, 3236 page faults, 0 flushes, longest read 18.1 ms; wrong: 0 rounds, 0 words
+RESULT private none: 8 s, rounds 605, 0 events, 3878 pages changed place, 5117 pages moved on the node, 5016 page faults, 0 flushes, longest read 15.7 ms; wrong: 0 rounds, 0 words
+WRONG in round 15 after 0.8 s: 608 words
+  page 3186 word 1568 pass 0: got a5000f000c720020 = round 15 page 3186 word 32, the CPU sees the right word
+  page 3186 word 1569 pass 0: got a5000f000c720021 = round 15 page 3186 word 33, the CPU sees the right word
+  page 3186 word 1570 pass 0: got a5000f000c720022 = round 15 page 3186 word 34, the CPU sees the right word
+  page 3186 word 1571 pass 0: got a5000f000c720023 = round 15 page 3186 word 35, the CPU sees the right word
+  page 3186 word 1572 pass 0: got a5000f000c720024 = round 15 page 3186 word 36, the CPU sees the right word
+  page 3186 word 1573 pass 0: got a5000f000c720025 = round 15 page 3186 word 37, the CPU sees the right word
+WRONG in round 66 after 2.9 s: 128 words
+  page 3601 word 6944 pass 0: got a50042000e110120 = round 66 page 3601 word 288, the CPU sees the right word
+  page 3601 word 6945 pass 0: got a50042000e110121 = round 66 page 3601 word 289, the CPU sees the right word
+  page 3601 word 6946 pass 0: got a50042000e110122 = round 66 page 3601 word 290, the CPU sees the right word
+  page 3601 word 6947 pass 0: got a50042000e110123 = round 66 page 3601 word 291, the CPU sees the right word
+  page 3601 word 6948 pass 0: got a50042000e110124 = round 66 page 3601 word 292, the CPU sees the right word
+  page 3601 word 6949 pass 0: got a50042000e110125 = round 66 page 3601 word 293, the CPU sees the right word
+WRONG in round 104 after 4.3 s: 1824 words
+  page 2448 word 7072 pass 1: got a5006800099001a0 = round 104 page 2448 word 416, the CPU sees the right word
+  page 2448 word 7073 pass 1: got a5006800099001a1 = round 104 page 2448 word 417, the CPU sees the right word
+  page 2448 word 7074 pass 1: got a5006800099001a2 = round 104 page 2448 word 418, the CPU sees the right word
+  page 2448 word 7075 pass 1: got a5006800099001a3 = round 104 page 2448 word 419, the CPU sees the right word
+  page 2448 word 7076 pass 1: got a5006800099001a4 = round 104 page 2448 word 420, the CPU sees the right word
+  page 2448 word 7077 pass 1: got a5006800099001a5 = round 104 page 2448 word 421, the CPU sees the right word
+WRONG in round 134 after 5.4 s: 6432 words
+  page 433 word 6464 pass 0: got a500860001b10140 = round 134 page 433 word 320, the CPU sees the right word
+  page 433 word 6465 pass 0: got a500860001b10141 = round 134 page 433 word 321, the CPU sees the right word
+  page 433 word 6466 pass 0: got a500860001b10142 = round 134 page 433 word 322, the CPU sees the right word
+  page 433 word 6467 pass 0: got a500860001b10143 = round 134 page 433 word 323, the CPU sees the right word
+  page 433 word 6468 pass 0: got a500860001b10144 = round 134 page 433 word 324, the CPU sees the right word
+  page 433 word 6469 pass 0: got a500860001b10145 = round 134 page 433 word 325, the CPU sees the right word
+WRONG in round 143 after 5.7 s: 640 words
+  page 243 word 5376 pass 1: got a5008f0000f30100 = round 143 page 243 word 256, the CPU sees the right word
+  page 243 word 5377 pass 1: got a5008f0000f30101 = round 143 page 243 word 257, the CPU sees the right word
+  page 243 word 5378 pass 1: got a5008f0000f30102 = round 143 page 243 word 258, the CPU sees the right word
+  page 243 word 5379 pass 1: got a5008f0000f30103 = round 143 page 243 word 259, the CPU sees the right word
+  page 243 word 5380 pass 1: got a5008f0000f30104 = round 143 page 243 word 260, the CPU sees the right word
+  page 243 word 5381 pass 1: got a5008f0000f30105 = round 143 page 243 word 261, the CPU sees the right word
+WRONG in round 241 after 8.7 s: 256 words
+  page 113 word 1664 pass 0: got a500f10000710080 = round 241 page 113 word 128, the CPU sees the right word
+  page 113 word 1665 pass 0: got a500f10000710081 = round 241 page 113 word 129, the CPU sees the right word
+  page 113 word 1666 pass 0: got a500f10000710082 = round 241 page 113 word 130, the CPU sees the right word
+  page 113 word 1667 pass 0: got a500f10000710083 = round 241 page 113 word 131, the CPU sees the right word
+  page 113 word 1668 pass 0: got a500f10000710084 = round 241 page 113 word 132, the CPU sees the right word
+  page 113 word 1669 pass 0: got a500f10000710085 = round 241 page 113 word 133, the CPU sees the right word
+WRONG in round 254 after 9.2 s: 160 words
+  page 3828 word 8128 pass 0: got a500fe000ef401c0 = round 254 page 3828 word 448, the CPU sees the right word
+  page 3828 word 8129 pass 0: got a500fe000ef401c1 = round 254 page 3828 word 449, the CPU sees the right word
+  page 3828 word 8130 pass 0: got a500fe000ef401c2 = round 254 page 3828 word 450, the CPU sees the right word
+  page 3828 word 8131 pass 0: got a500fe000ef401c3 = round 254 page 3828 word 451, the CPU sees the right word
+  page 3828 word 8132 pass 0: got a500fe000ef401c4 = round 254 page 3828 word 452, the CPU sees the right word
+  page 3828 word 8133 pass 0: got a500fe000ef401c5 = round 254 page 3828 word 453, the CPU sees the right word
+WRONG in round 257 after 9.2 s: 736 words
+  page 2897 word 5760 pass 1: got a50101000b510080 = round 257 page 2897 word 128, the CPU sees the right word
+  page 2897 word 5761 pass 1: got a50101000b510081 = round 257 page 2897 word 129, the CPU sees the right word
+  page 2897 word 5762 pass 1: got a50101000b510082 = round 257 page 2897 word 130, the CPU sees the right word
+  page 2897 word 5763 pass 1: got a50101000b510083 = round 257 page 2897 word 131, the CPU sees the right word
+  page 2897 word 5764 pass 1: got a50101000b510084 = round 257 page 2897 word 132, the CPU sees the right word
+  page 2897 word 5765 pass 1: got a50101000b510085 = round 257 page 2897 word 133, the CPU sees the right word
+RESULT private pageout: 25 s, rounds 831, 26432 events, 518650 pages changed place, 0 pages moved on the node, 3328913 page faults, 704 flushes, longest read 176.1 ms; wrong: 19 rounds, 28704 words
+WRONG in round 2 after 0.2 s: 192 words
+  page 1074 word 1504 pass 3: got a5000200043201e0 = round 2 page 1074 word 480, the CPU sees the right word
+  page 1074 word 1505 pass 3: got a5000200043201e1 = round 2 page 1074 word 481, the CPU sees the right word
+  page 1074 word 1506 pass 3: got a5000200043201e2 = round 2 page 1074 word 482, the CPU sees the right word
+  page 1074 word 1507 pass 3: got a5000200043201e3 = round 2 page 1074 word 483, the CPU sees the right word
+  page 1074 word 1508 pass 3: got a5000200043201e4 = round 2 page 1074 word 484, the CPU sees the right word
+  page 1074 word 1509 pass 3: got a5000200043201e5 = round 2 page 1074 word 485, the CPU sees the right word
+WRONG in round 21 after 1.6 s: 128 words
+  page 3760 word 1600 pass 3: got a50015000eb00040 = round 21 page 3760 word 64, the CPU sees the right word
+  page 3760 word 1601 pass 3: got a50015000eb00041 = round 21 page 3760 word 65, the CPU sees the right word
+  page 3760 word 1602 pass 3: got a50015000eb00042 = round 21 page 3760 word 66, the CPU sees the right word
+  page 3760 word 1603 pass 3: got a50015000eb00043 = round 21 page 3760 word 67, the CPU sees the right word
+  page 3760 word 1604 pass 3: got a50015000eb00044 = round 21 page 3760 word 68, the CPU sees the right word
+  page 3760 word 1605 pass 3: got a50015000eb00045 = round 21 page 3760 word 69, the CPU sees the right word
+WRONG in round 23 after 1.7 s: 1312 words
+  page 1194 word 6848 pass 1: got a500170004aa00c0 = round 23 page 1194 word 192, the CPU sees the right word
+  page 1194 word 6849 pass 1: got a500170004aa00c1 = round 23 page 1194 word 193, the CPU sees the right word
+  page 1194 word 6850 pass 1: got a500170004aa00c2 = round 23 page 1194 word 194, the CPU sees the right word
+  page 1194 word 6851 pass 1: got a500170004aa00c3 = round 23 page 1194 word 195, the CPU sees the right word
+  page 1194 word 6852 pass 1: got a500170004aa00c4 = round 23 page 1194 word 196, the CPU sees the right word
+  page 1194 word 6853 pass 1: got a500170004aa00c5 = round 23 page 1194 word 197, the CPU sees the right word
+WRONG in round 31 after 2.3 s: 32 words
+  page 3767 word 4736 pass 2: got a5001f000eb70080 = round 31 page 3767 word 128, the CPU sees the right word
+  page 3767 word 4737 pass 2: got a5001f000eb70081 = round 31 page 3767 word 129, the CPU sees the right word
+  page 3767 word 4738 pass 2: got a5001f000eb70082 = round 31 page 3767 word 130, the CPU sees the right word
+  page 3767 word 4739 pass 2: got a5001f000eb70083 = round 31 page 3767 word 131, the CPU sees the right word
+  page 3767 word 4740 pass 2: got a5001f000eb70084 = round 31 page 3767 word 132, the CPU sees the right word
+  page 3767 word 4741 pass 2: got a5001f000eb70085 = round 31 page 3767 word 133, the CPU sees the right word
+WRONG in round 32 after 2.4 s: 960 words
+  page 1616 word 768 pass 1: got a500200006500100 = round 32 page 1616 word 256, the CPU sees the right word
+  page 1616 word 769 pass 1: got a500200006500101 = round 32 page 1616 word 257, the CPU sees the right word
+  page 1616 word 770 pass 1: got a500200006500102 = round 32 page 1616 word 258, the CPU sees the right word
+  page 1616 word 771 pass 1: got a500200006500103 = round 32 page 1616 word 259, the CPU sees the right word
+  page 1616 word 772 pass 1: got a500200006500104 = round 32 page 1616 word 260, the CPU sees the right word
+  page 1616 word 773 pass 1: got a500200006500105 = round 32 page 1616 word 261, the CPU sees the right word
+WRONG in round 42 after 3.1 s: 96 words
+  page 1312 word 6592 pass 3: got a5002a00052001c0 = round 42 page 1312 word 448, the CPU sees the right word
+  page 1312 word 6593 pass 3: got a5002a00052001c1 = round 42 page 1312 word 449, the CPU sees the right word
+  page 1312 word 6594 pass 3: got a5002a00052001c2 = round 42 page 1312 word 450, the CPU sees the right word
+  page 1312 word 6595 pass 3: got a5002a00052001c3 = round 42 page 1312 word 451, the CPU sees the right word
+  page 1312 word 6596 pass 3: got a5002a00052001c4 = round 42 page 1312 word 452, the CPU sees the right word
+  page 1312 word 6597 pass 3: got a5002a00052001c5 = round 42 page 1312 word 453, the CPU sees the right word
+WRONG in round 49 after 3.6 s: 288 words
+  page 2500 word 2848 pass 1: got a500310009c40120 = round 49 page 2500 word 288, the CPU sees the right word
+  page 2500 word 2849 pass 1: got a500310009c40121 = round 49 page 2500 word 289, the CPU sees the right word
+  page 2500 word 2850 pass 1: got a500310009c40122 = round 49 page 2500 word 290, the CPU sees the right word
+  page 2500 word 2851 pass 1: got a500310009c40123 = round 49 page 2500 word 291, the CPU sees the right word
+  page 2500 word 2852 pass 1: got a500310009c40124 = round 49 page 2500 word 292, the CPU sees the right word
+  page 2500 word 2853 pass 1: got a500310009c40125 = round 49 page 2500 word 293, the CPU sees the right word
+WRONG in round 64 after 4.6 s: 32 words
+  page 2843 word 7904 pass 1: got a50040000b1b00e0 = round 64 page 2843 word 224, the CPU sees the right word
+  page 2843 word 7905 pass 1: got a50040000b1b00e1 = round 64 page 2843 word 225, the CPU sees the right word
+  page 2843 word 7906 pass 1: got a50040000b1b00e2 = round 64 page 2843 word 226, the CPU sees the right word
+  page 2843 word 7907 pass 1: got a50040000b1b00e3 = round 64 page 2843 word 227, the CPU sees the right word
+  page 2843 word 7908 pass 1: got a50040000b1b00e4 = round 64 page 2843 word 228, the CPU sees the right word
+  page 2843 word 7909 pass 1: got a50040000b1b00e5 = round 64 page 2843 word 229, the CPU sees the right word
+RESULT private cold: 15 s, rounds 232, 20913 events, 67707 pages changed place, 0 pages moved on the node, 2660291 page faults, 1292 flushes, longest read 101.9 ms; wrong: 15 rounds, 7488 words
+RESULT private move: 25 s, rounds 1752, 40 events, 6587 pages changed place, 80096 pages moved on the node, 2578700 page faults, 2 flushes, longest read 70.3 ms; wrong: 0 rounds, 0 words
+RESULT cuda pageout: 20 s, rounds 1547, 22651 events, 1343385 pages changed place, 2830 pages moved on the node, 1156199 page faults, 0 flushes, longest read 15.6 ms; wrong: 0 rounds, 0 words
+RESULT cuda move: 15 s, rounds 1161, 24 events, 1491 pages changed place, 83334 pages moved on the node, 1532119 page faults, 0 flushes, longest read 15.9 ms; wrong: 0 rounds, 0 words
+RESULT locked pageout: 15 s, rounds 1151, 27543 events, 0 pages changed place, 0 pages moved on the node, 5170 page faults, 0 flushes, longest read 14.9 ms; wrong: 0 rounds, 0 words
+RESULT locked cold: 15 s, rounds 1143, 27526 events, 0 pages changed place, 0 pages moved on the node, 5166 page faults, 0 flushes, longest read 15.0 ms; wrong: 0 rounds, 0 words
+RESULT locked move: 20 s, rounds 1417, 33 events, 0 pages changed place, 0 pages moved on the node, 2118837 page faults, 0 flushes, longest read 17.3 ms; wrong: 0 rounds, 0 words
+WRONG in round 2 after 0.4 s: 256 words
+  page 2347 word 6080 pass 3: got a5000200092b01c0 = round 2 page 2347 word 448, the CPU sees the right word
+  page 2347 word 6081 pass 3: got a5000200092b01c1 = round 2 page 2347 word 449, the CPU sees the right word
+  page 2347 word 6082 pass 3: got a5000200092b01c2 = round 2 page 2347 word 450, the CPU sees the right word
+  page 2347 word 6083 pass 3: got a5000200092b01c3 = round 2 page 2347 word 451, the CPU sees the right word
+  page 2347 word 6084 pass 3: got a5000200092b01c4 = round 2 page 2347 word 452, the CPU sees the right word
+  page 2347 word 6085 pass 3: got a5000200092b01c5 = round 2 page 2347 word 453, the CPU sees the right word
+WRONG in round 51 after 6.3 s: 96 words
+  page 1173 word 1600 pass 1: got a500330004950040 = round 51 page 1173 word 64, the CPU sees the right word
+  page 1173 word 1601 pass 1: got a500330004950041 = round 51 page 1173 word 65, the CPU sees the right word
+  page 1173 word 1602 pass 1: got a500330004950042 = round 51 page 1173 word 66, the CPU sees the right word
+  page 1173 word 1603 pass 1: got a500330004950043 = round 51 page 1173 word 67, the CPU sees the right word
+  page 1173 word 1604 pass 1: got a500330004950044 = round 51 page 1173 word 68, the CPU sees the right word
+  page 1173 word 1605 pass 1: got a500330004950045 = round 51 page 1173 word 69, the CPU sees the right word
+WRONG in round 65 after 7.5 s: 64 words
+  page 600 word 640 pass 1: got a500410002580080 = round 65 page 600 word 128, the CPU sees the right word
+  page 600 word 641 pass 1: got a500410002580081 = round 65 page 600 word 129, the CPU sees the right word
+  page 600 word 642 pass 1: got a500410002580082 = round 65 page 600 word 130, the CPU sees the right word
+  page 600 word 643 pass 1: got a500410002580083 = round 65 page 600 word 131, the CPU sees the right word
+  page 600 word 644 pass 1: got a500410002580084 = round 65 page 600 word 132, the CPU sees the right word
+  page 600 word 645 pass 1: got a500410002580085 = round 65 page 600 word 133, the CPU sees the right word
+WRONG in round 68 after 7.8 s: 64 words
+  page 3105 word 7040 pass 3: got a50044000c210180 = round 68 page 3105 word 384, the CPU sees the right word
+  page 3105 word 7041 pass 3: got a50044000c210181 = round 68 page 3105 word 385, the CPU sees the right word
+  page 3105 word 7042 pass 3: got a50044000c210182 = round 68 page 3105 word 386, the CPU sees the right word
+  page 3105 word 7043 pass 3: got a50044000c210183 = round 68 page 3105 word 387, the CPU sees the right word
+  page 3105 word 7044 pass 3: got a50044000c210184 = round 68 page 3105 word 388, the CPU sees the right word
+  page 3105 word 7045 pass 3: got a50044000c210185 = round 68 page 3105 word 389, the CPU sees the right word
+WRONG in round 72 after 8.0 s: 128 words
+  page 3124 word 5184 pass 1: got a50048000c340040 = round 72 page 3124 word 64, the CPU sees the right word
+  page 3124 word 5185 pass 1: got a50048000c340041 = round 72 page 3124 word 65, the CPU sees the right word
+  page 3124 word 5186 pass 1: got a50048000c340042 = round 72 page 3124 word 66, the CPU sees the right word
+  page 3124 word 5187 pass 1: got a50048000c340043 = round 72 page 3124 word 67, the CPU sees the right word
+  page 3124 word 5188 pass 1: got a50048000c340044 = round 72 page 3124 word 68, the CPU sees the right word
+  page 3124 word 5189 pass 1: got a50048000c340045 = round 72 page 3124 word 69, the CPU sees the right word
+WRONG in round 73 after 8.1 s: 224 words
+  page 316 word 2112 pass 3: got a5004900013c0040 = round 73 page 316 word 64, the CPU sees the right word
+  page 316 word 2113 pass 3: got a5004900013c0041 = round 73 page 316 word 65, the CPU sees the right word
+  page 316 word 2114 pass 3: got a5004900013c0042 = round 73 page 316 word 66, the CPU sees the right word
+  page 316 word 2115 pass 3: got a5004900013c0043 = round 73 page 316 word 67, the CPU sees the right word
+  page 316 word 2116 pass 3: got a5004900013c0044 = round 73 page 316 word 68, the CPU sees the right word
+  page 316 word 2117 pass 3: got a5004900013c0045 = round 73 page 316 word 69, the CPU sees the right word
+WRONG in round 86 after 9.7 s: 96 words
+  page 3476 word 7840 pass 1: got a50056000d9400a0 = round 86 page 3476 word 160, the CPU sees the right word
+  page 3476 word 7841 pass 1: got a50056000d9400a1 = round 86 page 3476 word 161, the CPU sees the right word
+  page 3476 word 7842 pass 1: got a50056000d9400a2 = round 86 page 3476 word 162, the CPU sees the right word
+  page 3476 word 7843 pass 1: got a50056000d9400a3 = round 86 page 3476 word 163, the CPU sees the right word
+  page 3476 word 7844 pass 1: got a50056000d9400a4 = round 86 page 3476 word 164, the CPU sees the right word
+  page 3476 word 7845 pass 1: got a50056000d9400a5 = round 86 page 3476 word 165, the CPU sees the right word
+WRONG in round 106 after 11.5 s: 256 words
+  page 3031 word 1536 pass 1: got a5006a000bd70000 = round 106 page 3031 word 0, the CPU sees the right word
+  page 3031 word 1537 pass 1: got a5006a000bd70001 = round 106 page 3031 word 1, the CPU sees the right word
+  page 3031 word 1538 pass 1: got a5006a000bd70002 = round 106 page 3031 word 2, the CPU sees the right word
+  page 3031 word 1539 pass 1: got a5006a000bd70003 = round 106 page 3031 word 3, the CPU sees the right word
+  page 3031 word 1540 pass 1: got a5006a000bd70004 = round 106 page 3031 word 4, the CPU sees the right word
+  page 3031 word 1541 pass 1: got a5006a000bd70005 = round 106 page 3031 word 5, the CPU sees the right word
+RESULT registered cold: 20 s, rounds 207, 14132 events, 0 pages changed place, 1679 pages moved on the node, 1322843 page faults, 708 flushes, longest read 350.0 ms; wrong: 21 rounds, 5824 words
+RESULT registered pageout: 20 s, rounds 1527, 35223 events, 0 pages changed place, 0 pages moved on the node, 6675 page faults, 0 flushes, longest read 15.5 ms; wrong: 0 rounds, 0 words
+host 0xe9c337990000, device pointer 0xe9c337990000: the same
+RESULT device-pointer none: 10 s, rounds 756, 0 events, 0 pages changed place, 0 pages moved on the node, 3612 page faults, 0 flushes, longest read 19.7 ms; wrong: 0 rounds, 0 words
+host 0xfd1495490000, device pointer 0xfd1495490000: the same
+WRONG in round 9 after 1.2 s: 64 words
+  page 3725 word 4768 pass 3: got a50009000e8d00a0 = round 9 page 3725 word 160, the CPU sees the right word
+  page 3725 word 4769 pass 3: got a50009000e8d00a1 = round 9 page 3725 word 161, the CPU sees the right word
+  page 3725 word 4770 pass 3: got a50009000e8d00a2 = round 9 page 3725 word 162, the CPU sees the right word
+  page 3725 word 4771 pass 3: got a50009000e8d00a3 = round 9 page 3725 word 163, the CPU sees the right word
+  page 3725 word 4772 pass 3: got a50009000e8d00a4 = round 9 page 3725 word 164, the CPU sees the right word
+  page 3725 word 4773 pass 3: got a50009000e8d00a5 = round 9 page 3725 word 165, the CPU sees the right word
+WRONG in round 10 after 1.5 s: 640 words
+  page 1464 word 6336 pass 3: got a5000a0005b800c0 = round 10 page 1464 word 192, the CPU sees the right word
+  page 1464 word 6337 pass 3: got a5000a0005b800c1 = round 10 page 1464 word 193, the CPU sees the right word
+  page 1464 word 6338 pass 3: got a5000a0005b800c2 = round 10 page 1464 word 194, the CPU sees the right word
+  page 1464 word 6339 pass 3: got a5000a0005b800c3 = round 10 page 1464 word 195, the CPU sees the right word
+  page 1464 word 6340 pass 3: got a5000a0005b800c4 = round 10 page 1464 word 196, the CPU sees the right word
+  page 1464 word 6341 pass 3: got a5000a0005b800c5 = round 10 page 1464 word 197, the CPU sees the right word
+WRONG in round 12 after 1.7 s: 1824 words
+  page 2353 word 1600 pass 1: got a5000c0009310040 = round 12 page 2353 word 64, the CPU sees the right word
+  page 2353 word 1601 pass 1: got a5000c0009310041 = round 12 page 2353 word 65, the CPU sees the right word
+  page 2353 word 1602 pass 1: got a5000c0009310042 = round 12 page 2353 word 66, the CPU sees the right word
+  page 2353 word 1603 pass 1: got a5000c0009310043 = round 12 page 2353 word 67, the CPU sees the right word
+  page 2353 word 1604 pass 1: got a5000c0009310044 = round 12 page 2353 word 68, the CPU sees the right word
+  page 2353 word 1605 pass 1: got a5000c0009310045 = round 12 page 2353 word 69, the CPU sees the right word
+WRONG in round 33 after 4.3 s: 32 words
+  page 313 word 6944 pass 3: got a500210001390120 = round 33 page 313 word 288, the CPU sees the right word
+  page 313 word 6945 pass 3: got a500210001390121 = round 33 page 313 word 289, the CPU sees the right word
+  page 313 word 6946 pass 3: got a500210001390122 = round 33 page 313 word 290, the CPU sees the right word
+  page 313 word 6947 pass 3: got a500210001390123 = round 33 page 313 word 291, the CPU sees the right word
+  page 313 word 6948 pass 3: got a500210001390124 = round 33 page 313 word 292, the CPU sees the right word
+  page 313 word 6949 pass 3: got a500210001390125 = round 33 page 313 word 293, the CPU sees the right word
+WRONG in round 39 after 5.0 s: 2144 words
+  page 2250 word 5760 pass 0: got a500270008ca0080 = round 39 page 2250 word 128, the CPU sees the right word
+  page 2250 word 5761 pass 0: got a500270008ca0081 = round 39 page 2250 word 129, the CPU sees the right word
+  page 2250 word 5762 pass 0: got a500270008ca0082 = round 39 page 2250 word 130, the CPU sees the right word
+  page 2250 word 5763 pass 0: got a500270008ca0083 = round 39 page 2250 word 131, the CPU sees the right word
+  page 2250 word 5764 pass 0: got a500270008ca0084 = round 39 page 2250 word 132, the CPU sees the right word
+  page 2250 word 5765 pass 0: got a500270008ca0085 = round 39 page 2250 word 133, the CPU sees the right word
+WRONG in round 41 after 5.2 s: 64 words
+  page 2743 word 2528 pass 2: got a50029000ab701e0 = round 41 page 2743 word 480, the CPU sees the right word
+  page 2743 word 2529 pass 2: got a50029000ab701e1 = round 41 page 2743 word 481, the CPU sees the right word
+  page 2743 word 2530 pass 2: got a50029000ab701e2 = round 41 page 2743 word 482, the CPU sees the right word
+  page 2743 word 2531 pass 2: got a50029000ab701e3 = round 41 page 2743 word 483, the CPU sees the right word
+  page 2743 word 2532 pass 2: got a50029000ab701e4 = round 41 page 2743 word 484, the CPU sees the right word
+  page 2743 word 2533 pass 2: got a50029000ab701e5 = round 41 page 2743 word 485, the CPU sees the right word
+WRONG in round 46 after 5.6 s: 128 words
+  page 3795 word 4128 pass 2: got a5002e000ed30020 = round 46 page 3795 word 32, the CPU sees the right word
+  page 3795 word 4129 pass 2: got a5002e000ed30021 = round 46 page 3795 word 33, the CPU sees the right word
+  page 3795 word 4130 pass 2: got a5002e000ed30022 = round 46 page 3795 word 34, the CPU sees the right word
+  page 3795 word 4131 pass 2: got a5002e000ed30023 = round 46 page 3795 word 35, the CPU sees the right word
+  page 3795 word 4132 pass 2: got a5002e000ed30024 = round 46 page 3795 word 36, the CPU sees the right word
+  page 3795 word 4133 pass 2: got a5002e000ed30025 = round 46 page 3795 word 37, the CPU sees the right word
+WRONG in round 47 after 5.6 s: 832 words
+  page 1714 word 5920 pass 1: got a5002f0006b20120 = round 47 page 1714 word 288, the CPU sees the right word
+  page 1714 word 5921 pass 1: got a5002f0006b20121 = round 47 page 1714 word 289, the CPU sees the right word
+  page 1714 word 5922 pass 1: got a5002f0006b20122 = round 47 page 1714 word 290, the CPU sees the right word
+  page 1714 word 5923 pass 1: got a5002f0006b20123 = round 47 page 1714 word 291, the CPU sees the right word
+  page 1714 word 5924 pass 1: got a5002f0006b20124 = round 47 page 1714 word 292, the CPU sees the right word
+  page 1714 word 5925 pass 1: got a5002f0006b20125 = round 47 page 1714 word 293, the CPU sees the right word
+RESULT device-pointer cold: 20 s, rounds 200, 13846 events, 0 pages changed place, 2306 pages moved on the node, 1302693 page faults, 718 flushes, longest read 404.1 ms; wrong: 34 rounds, 24448 words
+WRONG in round 1 after 0.1 s: 512 words
+  page 3275 word 3648 pass 3: got a50001000ccb0040 = round 1 page 3275 word 64, the CPU sees the right word
+  page 3275 word 3649 pass 3: got a50001000ccb0041 = round 1 page 3275 word 65, the CPU sees the right word
+  page 3275 word 3650 pass 3: got a50001000ccb0042 = round 1 page 3275 word 66, the CPU sees the right word
+  page 3275 word 3651 pass 3: got a50001000ccb0043 = round 1 page 3275 word 67, the CPU sees the right word
+  page 3275 word 3652 pass 3: got a50001000ccb0044 = round 1 page 3275 word 68, the CPU sees the right word
+  page 3275 word 3653 pass 3: got a50001000ccb0045 = round 1 page 3275 word 69, the CPU sees the right word
+WRONG in round 19 after 1.6 s: 384 words
+  page 2458 word 2528 pass 2: got a5001300099a01e0 = round 19 page 2458 word 480, the CPU sees the right word
+  page 2458 word 2529 pass 2: got a5001300099a01e1 = round 19 page 2458 word 481, the CPU sees the right word
+  page 2458 word 2530 pass 2: got a5001300099a01e2 = round 19 page 2458 word 482, the CPU sees the right word
+  page 2458 word 2531 pass 2: got a5001300099a01e3 = round 19 page 2458 word 483, the CPU sees the right word
+  page 2458 word 2532 pass 2: got a5001300099a01e4 = round 19 page 2458 word 484, the CPU sees the right word
+  page 2458 word 2533 pass 2: got a5001300099a01e5 = round 19 page 2458 word 485, the CPU sees the right word
+WRONG in round 51 after 3.8 s: 384 words
+  page 3852 word 7936 pass 2: got a50033000f0c0100 = round 51 page 3852 word 256, the CPU sees the right word
+  page 3852 word 7937 pass 2: got a50033000f0c0101 = round 51 page 3852 word 257, the CPU sees the right word
+  page 3852 word 7938 pass 2: got a50033000f0c0102 = round 51 page 3852 word 258, the CPU sees the right word
+  page 3852 word 7939 pass 2: got a50033000f0c0103 = round 51 page 3852 word 259, the CPU sees the right word
+  page 3852 word 7940 pass 2: got a50033000f0c0104 = round 51 page 3852 word 260, the CPU sees the right word
+  page 3852 word 7941 pass 2: got a50033000f0c0105 = round 51 page 3852 word 261, the CPU sees the right word
+WRONG in round 54 after 4.0 s: 192 words
+  page 3920 word 7968 pass 0: got a50036000f500120 = round 54 page 3920 word 288, the CPU sees the right word
+  page 3920 word 7969 pass 0: got a50036000f500121 = round 54 page 3920 word 289, the CPU sees the right word
+  page 3920 word 7970 pass 0: got a50036000f500122 = round 54 page 3920 word 290, the CPU sees the right word
+  page 3920 word 7971 pass 0: got a50036000f500123 = round 54 page 3920 word 291, the CPU sees the right word
+  page 3920 word 7972 pass 0: got a50036000f500124 = round 54 page 3920 word 292, the CPU sees the right word
+  page 3920 word 7973 pass 0: got a50036000f500125 = round 54 page 3920 word 293, the CPU sees the right word
+WRONG in round 122 after 9.0 s: 32 words
+  page 3317 word 704 pass 3: got a5007a000cf500c0 = round 122 page 3317 word 192, the CPU sees the right word
+  page 3317 word 705 pass 3: got a5007a000cf500c1 = round 122 page 3317 word 193, the CPU sees the right word
+  page 3317 word 706 pass 3: got a5007a000cf500c2 = round 122 page 3317 word 194, the CPU sees the right word
+  page 3317 word 707 pass 3: got a5007a000cf500c3 = round 122 page 3317 word 195, the CPU sees the right word
+  page 3317 word 708 pass 3: got a5007a000cf500c4 = round 122 page 3317 word 196, the CPU sees the right word
+  page 3317 word 709 pass 3: got a5007a000cf500c5 = round 122 page 3317 word 197, the CPU sees the right word
+RESULT private cold: 12 s, rounds 167, 16356 events, 52660 pages changed place, 0 pages moved on the node, 1984493 page faults, 1010 flushes, longest read 117.8 ms; wrong: 5 rounds, 1504 words
+RESULT cuda cold: 10 s, rounds 835, 17410 events, 120 pages changed place, 796 pages moved on the node, 3952 page faults, 0 flushes, longest read 18.2 ms; wrong: 0 rounds, 0 words
+host 0xea7bcc360000, device pointer 0xea7bcc360000: the same
+WRONG in round 104 after 2.0 s: 1760 words
+  page 904 word 1408 pass 1: got a500680003880180 = round 104 page 904 word 384, the CPU sees the right word
+  page 904 word 1409 pass 1: got a500680003880181 = round 104 page 904 word 385, the CPU sees the right word
+  page 904 word 1410 pass 1: got a500680003880182 = round 104 page 904 word 386, the CPU sees the right word
+  page 904 word 1411 pass 1: got a500680003880183 = round 104 page 904 word 387, the CPU sees the right word
+  page 904 word 1412 pass 1: got a500680003880184 = round 104 page 904 word 388, the CPU sees the right word
+  page 904 word 1413 pass 1: got a500680003880185 = round 104 page 904 word 389, the CPU sees the right word
+WRONG in round 156 after 3.1 s: 9440 words
+  page 514 word 608 pass 1: got a5009c0002020060 = round 156 page 514 word 96, the CPU sees the right word
+  page 514 word 609 pass 1: got a5009c0002020061 = round 156 page 514 word 97, the CPU sees the right word
+  page 514 word 610 pass 1: got a5009c0002020062 = round 156 page 514 word 98, the CPU sees the right word
+  page 514 word 611 pass 1: got a5009c0002020063 = round 156 page 514 word 99, the CPU sees the right word
+  page 514 word 612 pass 1: got a5009c0002020064 = round 156 page 514 word 100, the CPU sees the right word
+  page 514 word 613 pass 1: got a5009c0002020065 = round 156 page 514 word 101, the CPU sees the right word
+WRONG in round 411 after 7.7 s: 864 words
+  page 2536 word 4320 pass 0: got a5019b0009e800e0 = round 411 page 2536 word 224, the CPU sees the right word
+  page 2536 word 4321 pass 0: got a5019b0009e800e1 = round 411 page 2536 word 225, the CPU sees the right word
+  page 2536 word 4322 pass 0: got a5019b0009e800e2 = round 411 page 2536 word 226, the CPU sees the right word
+  page 2536 word 4323 pass 0: got a5019b0009e800e3 = round 411 page 2536 word 227, the CPU sees the right word
+  page 2536 word 4324 pass 0: got a5019b0009e800e4 = round 411 page 2536 word 228, the CPU sees the right word
+  page 2536 word 4325 pass 0: got a5019b0009e800e5 = round 411 page 2536 word 229, the CPU sees the right word
+WRONG in round 764 after 13.9 s: 2080 words
+  page 265 word 6496 pass 0: got a502fc0001090160 = round 764 page 265 word 352, the CPU sees the right word
+  page 265 word 6497 pass 0: got a502fc0001090161 = round 764 page 265 word 353, the CPU sees the right word
+  page 265 word 6498 pass 0: got a502fc0001090162 = round 764 page 265 word 354, the CPU sees the right word
+  page 265 word 6499 pass 0: got a502fc0001090163 = round 764 page 265 word 355, the CPU sees the right word
+  page 265 word 6500 pass 0: got a502fc0001090164 = round 764 page 265 word 356, the CPU sees the right word
+  page 265 word 6501 pass 0: got a502fc0001090165 = round 764 page 265 word 357, the CPU sees the right word
+WRONG in round 1122 after 20.0 s: 8832 words
+  page 1552 word 4064 pass 0: got a5046200061001e0 = round 1122 page 1552 word 480, the CPU sees the right word
+  page 1552 word 4065 pass 0: got a5046200061001e1 = round 1122 page 1552 word 481, the CPU sees the right word
+  page 1552 word 4066 pass 0: got a5046200061001e2 = round 1122 page 1552 word 482, the CPU sees the right word
+  page 1552 word 4067 pass 0: got a5046200061001e3 = round 1122 page 1552 word 483, the CPU sees the right word
+  page 1552 word 4068 pass 0: got a5046200061001e4 = round 1122 page 1552 word 484, the CPU sees the right word
+  page 1552 word 4069 pass 0: got a5046200061001e5 = round 1122 page 1552 word 485, the CPU sees the right word
+WRONG in round 1192 after 21.2 s: 576 words
+  page 3273 word 7552 pass 0: got a504a8000cc90180 = round 1192 page 3273 word 384, the CPU sees the right word
+  page 3273 word 7553 pass 0: got a504a8000cc90181 = round 1192 page 3273 word 385, the CPU sees the right word
+  page 3273 word 7554 pass 0: got a504a8000cc90182 = round 1192 page 3273 word 386, the CPU sees the right word
+  page 3273 word 7555 pass 0: got a504a8000cc90183 = round 1192 page 3273 word 387, the CPU sees the right word
+  page 3273 word 7556 pass 0: got a504a8000cc90184 = round 1192 page 3273 word 388, the CPU sees the right word
+  page 3273 word 7557 pass 0: got a504a8000cc90185 = round 1192 page 3273 word 389, the CPU sees the right word
+WRONG in round 1414 after 24.9 s: 2496 words
+  page 27 word 7552 pass 1: got a5058600001b0180 = round 1414 page 27 word 384, the CPU sees the right word
+  page 27 word 7553 pass 1: got a5058600001b0181 = round 1414 page 27 word 385, the CPU sees the right word
+  page 27 word 7554 pass 1: got a5058600001b0182 = round 1414 page 27 word 386, the CPU sees the right word
+  page 27 word 7555 pass 1: got a5058600001b0183 = round 1414 page 27 word 387, the CPU sees the right word
+  page 27 word 7556 pass 1: got a5058600001b0184 = round 1414 page 27 word 388, the CPU sees the right word
+  page 27 word 7557 pass 1: got a5058600001b0185 = round 1414 page 27 word 389, the CPU sees the right word
+RESULT device-pointer short: 25 s, rounds 1424, 8 events, 0 pages changed place, 0 pages moved on the node, 1666807 page faults, 86 flushes, longest read 328.2 ms; wrong: 7 rounds, 26048 words
+WRONG in round 81 after 1.8 s: 480 words
+  page 832 word 6560 pass 1: got a5005100034001a0 = round 81 page 832 word 416, the CPU sees the right word
+  page 832 word 6561 pass 1: got a5005100034001a1 = round 81 page 832 word 417, the CPU sees the right word
+  page 832 word 6562 pass 1: got a5005100034001a2 = round 81 page 832 word 418, the CPU sees the right word
+  page 832 word 6563 pass 1: got a5005100034001a3 = round 81 page 832 word 419, the CPU sees the right word
+  page 832 word 6564 pass 1: got a5005100034001a4 = round 81 page 832 word 420, the CPU sees the right word
+  page 832 word 6565 pass 1: got a5005100034001a5 = round 81 page 832 word 421, the CPU sees the right word
+WRONG in round 91 after 2.2 s: 3008 words
+  page 3343 word 2944 pass 2: got a5005b000d0f0180 = round 91 page 3343 word 384, the CPU sees the right word
+  page 3343 word 2945 pass 2: got a5005b000d0f0181 = round 91 page 3343 word 385, the CPU sees the right word
+  page 3343 word 2946 pass 2: got a5005b000d0f0182 = round 91 page 3343 word 386, the CPU sees the right word
+  page 3343 word 2947 pass 2: got a5005b000d0f0183 = round 91 page 3343 word 387, the CPU sees the right word
+  page 3343 word 2948 pass 2: got a5005b000d0f0184 = round 91 page 3343 word 388, the CPU sees the right word
+  page 3343 word 2949 pass 2: got a5005b000d0f0185 = round 91 page 3343 word 389, the CPU sees the right word
+WRONG in round 95 after 2.3 s: 4640 words
+  page 1816 word 4512 pass 3: got a5005f00071801a0 = round 95 page 1816 word 416, the CPU sees the right word
+  page 1816 word 4513 pass 3: got a5005f00071801a1 = round 95 page 1816 word 417, the CPU sees the right word
+  page 1816 word 4514 pass 3: got a5005f00071801a2 = round 95 page 1816 word 418, the CPU sees the right word
+  page 1816 word 4515 pass 3: got a5005f00071801a3 = round 95 page 1816 word 419, the CPU sees the right word
+  page 1816 word 4516 pass 3: got a5005f00071801a4 = round 95 page 1816 word 420, the CPU sees the right word
+  page 1816 word 4517 pass 3: got a5005f00071801a5 = round 95 page 1816 word 421, the CPU sees the right word
+WRONG in round 108 after 2.5 s: 1088 words
+  page 3998 word 1280 pass 2: got a5006c000f9e0100 = round 108 page 3998 word 256, the CPU sees the right word
+  page 3998 word 1281 pass 2: got a5006c000f9e0101 = round 108 page 3998 word 257, the CPU sees the right word
+  page 3998 word 1282 pass 2: got a5006c000f9e0102 = round 108 page 3998 word 258, the CPU sees the right word
+  page 3998 word 1283 pass 2: got a5006c000f9e0103 = round 108 page 3998 word 259, the CPU sees the right word
+  page 3998 word 1284 pass 2: got a5006c000f9e0104 = round 108 page 3998 word 260, the CPU sees the right word
+  page 3998 word 1285 pass 2: got a5006c000f9e0105 = round 108 page 3998 word 261, the CPU sees the right word
+WRONG in round 112 after 2.6 s: 2688 words
+  page 3640 word 4928 pass 1: got a50070000e380140 = round 112 page 3640 word 320, the CPU sees the right word
+  page 3640 word 4929 pass 1: got a50070000e380141 = round 112 page 3640 word 321, the CPU sees the right word
+  page 3640 word 4930 pass 1: got a50070000e380142 = round 112 page 3640 word 322, the CPU sees the right word
+  page 3640 word 4931 pass 1: got a50070000e380143 = round 112 page 3640 word 323, the CPU sees the right word
+  page 3640 word 4932 pass 1: got a50070000e380144 = round 112 page 3640 word 324, the CPU sees the right word
+  page 3640 word 4933 pass 1: got a50070000e380145 = round 112 page 3640 word 325, the CPU sees the right word
+WRONG in round 137 after 2.9 s: 3712 words
+  page 1325 word 1824 pass 0: got a5008900052d0120 = round 137 page 1325 word 288, the CPU sees the right word
+  page 1325 word 1825 pass 0: got a5008900052d0121 = round 137 page 1325 word 289, the CPU sees the right word
+  page 1325 word 1826 pass 0: got a5008900052d0122 = round 137 page 1325 word 290, the CPU sees the right word
+  page 1325 word 1827 pass 0: got a5008900052d0123 = round 137 page 1325 word 291, the CPU sees the right word
+  page 1325 word 1828 pass 0: got a5008900052d0124 = round 137 page 1325 word 292, the CPU sees the right word
+  page 1325 word 1829 pass 0: got a5008900052d0125 = round 137 page 1325 word 293, the CPU sees the right word
+WRONG in round 400 after 7.2 s: 1920 words
+  page 1975 word 3968 pass 0: got a501900007b70180 = round 400 page 1975 word 384, the CPU sees the right word
+  page 1975 word 3969 pass 0: got a501900007b70181 = round 400 page 1975 word 385, the CPU sees the right word
+  page 1975 word 3970 pass 0: got a501900007b70182 = round 400 page 1975 word 386, the CPU sees the right word
+  page 1975 word 3971 pass 0: got a501900007b70183 = round 400 page 1975 word 387, the CPU sees the right word
+  page 1975 word 3972 pass 0: got a501900007b70184 = round 400 page 1975 word 388, the CPU sees the right word
+  page 1975 word 3973 pass 0: got a501900007b70185 = round 400 page 1975 word 389, the CPU sees the right word
+WRONG in round 534 after 9.4 s: 2624 words
+  page 2452 word 5824 pass 0: got a5021600099400c0 = round 534 page 2452 word 192, the CPU sees the right word
+  page 2452 word 5825 pass 0: got a5021600099400c1 = round 534 page 2452 word 193, the CPU sees the right word
+  page 2452 word 5826 pass 0: got a5021600099400c2 = round 534 page 2452 word 194, the CPU sees the right word
+  page 2452 word 5827 pass 0: got a5021600099400c3 = round 534 page 2452 word 195, the CPU sees the right word
+  page 2452 word 5828 pass 0: got a5021600099400c4 = round 534 page 2452 word 196, the CPU sees the right word
+  page 2452 word 5829 pass 0: got a5021600099400c5 = round 534 page 2452 word 197, the CPU sees the right word
+RESULT private short: 25 s, rounds 1444, 9 events, 44031 pages changed place, 43530 pages moved on the node, 1848564 page faults, 135 flushes, longest read 249.4 ms; wrong: 17 rounds, 32512 words
+host 0xfc204b0c0000, device pointer 0xfc204b0c0000: the same
+the range at the end: 262144 KiB in memory, 262144 marked as used, 262144 locked; looks with unmarked pages: 0 of 290
+RESULT locked-device-pointer short: 30 s, rounds 2084, 11 events, 0 pages changed place, 28273 pages moved on the node, 1186025 page faults, 1 flushes, longest read 21.5 ms; wrong: 0 rounds, 0 words
+the range at the end: 262144 KiB in memory, 262144 marked as used, 262144 locked; looks with unmarked pages: 0 of 292
+RESULT locked short: 30 s, rounds 2092, 12 events, 1246 pages changed place, 18431 pages moved on the node, 1194810 page faults, 1 flushes, longest read 21.5 ms; wrong: 0 rounds, 0 words
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 9 of 289
+RESULT cuda short: 30 s, rounds 2380, 11 events, 2692 pages changed place, 12809 pages moved on the node, 1174115 page faults, 0 flushes, longest read 19.2 ms; wrong: 0 rounds, 0 words
+host 0xe47f0ddc0000, device pointer 0xe47f0ddc0000: the same
+WRONG in round 101 after 1.9 s: 640 words
+  page 2401 word 3872 pass 2: got a500650009610120 = round 101 page 2401 word 288, the CPU sees the right word
+  page 2401 word 3873 pass 2: got a500650009610121 = round 101 page 2401 word 289, the CPU sees the right word
+  page 2401 word 3874 pass 2: got a500650009610122 = round 101 page 2401 word 290, the CPU sees the right word
+  page 2401 word 3875 pass 2: got a500650009610123 = round 101 page 2401 word 291, the CPU sees the right word
+  page 2401 word 3876 pass 2: got a500650009610124 = round 101 page 2401 word 292, the CPU sees the right word
+  page 2401 word 3877 pass 2: got a500650009610125 = round 101 page 2401 word 293, the CPU sees the right word
+WRONG in round 1223 after 20.6 s: 1376 words
+  page 1211 word 3392 pass 2: got a504c70004bb0140 = round 1223 page 1211 word 320, the CPU sees the right word
+  page 1211 word 3393 pass 2: got a504c70004bb0141 = round 1223 page 1211 word 321, the CPU sees the right word
+  page 1211 word 3394 pass 2: got a504c70004bb0142 = round 1223 page 1211 word 322, the CPU sees the right word
+  page 1211 word 3395 pass 2: got a504c70004bb0143 = round 1223 page 1211 word 323, the CPU sees the right word
+  page 1211 word 3396 pass 2: got a504c70004bb0144 = round 1223 page 1211 word 324, the CPU sees the right word
+  page 1211 word 3397 pass 2: got a504c70004bb0145 = round 1223 page 1211 word 325, the CPU sees the right word
+WRONG in round 1283 after 21.5 s: 4960 words
+  page 3826 word 6016 pass 1: got a50503000ef20180 = round 1283 page 3826 word 384, the CPU sees the right word
+  page 3826 word 6017 pass 1: got a50503000ef20181 = round 1283 page 3826 word 385, the CPU sees the right word
+  page 3826 word 6018 pass 1: got a50503000ef20182 = round 1283 page 3826 word 386, the CPU sees the right word
+  page 3826 word 6019 pass 1: got a50503000ef20183 = round 1283 page 3826 word 387, the CPU sees the right word
+  page 3826 word 6020 pass 1: got a50503000ef20184 = round 1283 page 3826 word 388, the CPU sees the right word
+  page 3826 word 6021 pass 1: got a50503000ef20185 = round 1283 page 3826 word 389, the CPU sees the right word
+WRONG in round 1418 after 23.6 s: 7200 words
+  page 3154 word 7776 pass 0: got a5058a000c520060 = round 1418 page 3154 word 96, the CPU sees the right word
+  page 3154 word 7777 pass 0: got a5058a000c520061 = round 1418 page 3154 word 97, the CPU sees the right word
+  page 3154 word 7778 pass 0: got a5058a000c520062 = round 1418 page 3154 word 98, the CPU sees the right word
+  page 3154 word 7779 pass 0: got a5058a000c520063 = round 1418 page 3154 word 99, the CPU sees the right word
+  page 3154 word 7780 pass 0: got a5058a000c520064 = round 1418 page 3154 word 100, the CPU sees the right word
+  page 3154 word 7781 pass 0: got a5058a000c520065 = round 1418 page 3154 word 101, the CPU sees the right word
+WRONG in round 1486 after 24.6 s: 256 words
+  page 1117 word 3392 pass 3: got a505ce00045d0140 = round 1486 page 1117 word 320, the CPU sees the right word
+  page 1117 word 3393 pass 3: got a505ce00045d0141 = round 1486 page 1117 word 321, the CPU sees the right word
+  page 1117 word 3394 pass 3: got a505ce00045d0142 = round 1486 page 1117 word 322, the CPU sees the right word
+  page 1117 word 3395 pass 3: got a505ce00045d0143 = round 1486 page 1117 word 323, the CPU sees the right word
+  page 1117 word 3396 pass 3: got a505ce00045d0144 = round 1486 page 1117 word 324, the CPU sees the right word
+  page 1117 word 3397 pass 3: got a505ce00045d0145 = round 1486 page 1117 word 325, the CPU sees the right word
+WRONG in round 1705 after 28.5 s: 480 words
+  page 976 word 6432 pass 2: got a506a90003d00120 = round 1705 page 976 word 288, the CPU sees the right word
+  page 976 word 6433 pass 2: got a506a90003d00121 = round 1705 page 976 word 289, the CPU sees the right word
+  page 976 word 6434 pass 2: got a506a90003d00122 = round 1705 page 976 word 290, the CPU sees the right word
+  page 976 word 6435 pass 2: got a506a90003d00123 = round 1705 page 976 word 291, the CPU sees the right word
+  page 976 word 6436 pass 2: got a506a90003d00124 = round 1705 page 976 word 292, the CPU sees the right word
+  page 976 word 6437 pass 2: got a506a90003d00125 = round 1705 page 976 word 293, the CPU sees the right word
+WRONG in round 1773 after 29.7 s: 6592 words
+  page 643 word 2048 pass 1: got a506ed0002830000 = round 1773 page 643 word 0, the CPU sees the right word
+  page 643 word 2049 pass 1: got a506ed0002830001 = round 1773 page 643 word 1, the CPU sees the right word
+  page 643 word 2050 pass 1: got a506ed0002830002 = round 1773 page 643 word 2, the CPU sees the right word
+  page 643 word 2051 pass 1: got a506ed0002830003 = round 1773 page 643 word 3, the CPU sees the right word
+  page 643 word 2052 pass 1: got a506ed0002830004 = round 1773 page 643 word 4, the CPU sees the right word
+  page 643 word 2053 pass 1: got a506ed0002830005 = round 1773 page 643 word 5, the CPU sees the right word
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 31 of 285
+RESULT device-pointer short: 30 s, rounds 1797, 10 events, 0 pages changed place, 18198 pages moved on the node, 1981827 page faults, 68 flushes, longest read 261.8 ms; wrong: 7 rounds, 21504 words
+host 0xfb2b8d780000, device pointer 0xfb2b8d780000: the same
+the range at the end: 262144 KiB in memory, 262144 marked as used, 262144 locked; looks with unmarked pages: 0 of 1016
+RESULT locked-device-pointer short: 110 s, rounds 4110, 23 events, 0 pages changed place, 60457 pages moved on the node, 9345902 page faults, 350 flushes, longest read 337.4 ms; wrong: 0 rounds, 0 words
+host 0xe293f7c00000, device pointer 0xe293f7c00000: the same
+WRONG in round 19 after 0.8 s: 832 words
+  page 839 word 1088 pass 2: got a500130003470040 = round 19 page 839 word 64, the CPU sees the right word
+  page 839 word 1089 pass 2: got a500130003470041 = round 19 page 839 word 65, the CPU sees the right word
+  page 839 word 1090 pass 2: got a500130003470042 = round 19 page 839 word 66, the CPU sees the right word
+  page 839 word 1091 pass 2: got a500130003470043 = round 19 page 839 word 67, the CPU sees the right word
+  page 839 word 1092 pass 2: got a500130003470044 = round 19 page 839 word 68, the CPU sees the right word
+  page 839 word 1093 pass 2: got a500130003470045 = round 19 page 839 word 69, the CPU sees the right word
+WRONG in round 29 after 1.0 s: 928 words
+  page 1988 word 6656 pass 2: got a5001d0007c40000 = round 29 page 1988 word 0, the CPU sees the right word
+  page 1988 word 6657 pass 2: got a5001d0007c40001 = round 29 page 1988 word 1, the CPU sees the right word
+  page 1988 word 6658 pass 2: got a5001d0007c40002 = round 29 page 1988 word 2, the CPU sees the right word
+  page 1988 word 6659 pass 2: got a5001d0007c40003 = round 29 page 1988 word 3, the CPU sees the right word
+  page 1988 word 6660 pass 2: got a5001d0007c40004 = round 29 page 1988 word 4, the CPU sees the right word
+  page 1988 word 6661 pass 2: got a5001d0007c40005 = round 29 page 1988 word 5, the CPU sees the right word
+WRONG in round 179 after 5.9 s: 9504 words
+  page 1677 word 1312 pass 0: got a500b300068d0120 = round 179 page 1677 word 288, the CPU sees the right word
+  page 1677 word 1313 pass 0: got a500b300068d0121 = round 179 page 1677 word 289, the CPU sees the right word
+  page 1677 word 1314 pass 0: got a500b300068d0122 = round 179 page 1677 word 290, the CPU sees the right word
+  page 1677 word 1315 pass 0: got a500b300068d0123 = round 179 page 1677 word 291, the CPU sees the right word
+  page 1677 word 1316 pass 0: got a500b300068d0124 = round 179 page 1677 word 292, the CPU sees the right word
+  page 1677 word 1317 pass 0: got a500b300068d0125 = round 179 page 1677 word 293, the CPU sees the right word
+WRONG in round 251 after 7.9 s: 768 words
+  page 2143 word 2400 pass 1: got a500fb00085f0160 = round 251 page 2143 word 352, the CPU sees the right word
+  page 2143 word 2401 pass 1: got a500fb00085f0161 = round 251 page 2143 word 353, the CPU sees the right word
+  page 2143 word 2402 pass 1: got a500fb00085f0162 = round 251 page 2143 word 354, the CPU sees the right word
+  page 2143 word 2403 pass 1: got a500fb00085f0163 = round 251 page 2143 word 355, the CPU sees the right word
+  page 2143 word 2404 pass 1: got a500fb00085f0164 = round 251 page 2143 word 356, the CPU sees the right word
+  page 2143 word 2405 pass 1: got a500fb00085f0165 = round 251 page 2143 word 357, the CPU sees the right word
+WRONG in round 416 after 12.1 s: 2560 words
+  page 620 word 4320 pass 0: got a501a000026c00e0 = round 416 page 620 word 224, the CPU sees the right word
+  page 620 word 4321 pass 0: got a501a000026c00e1 = round 416 page 620 word 225, the CPU sees the right word
+  page 620 word 4322 pass 0: got a501a000026c00e2 = round 416 page 620 word 226, the CPU sees the right word
+  page 620 word 4323 pass 0: got a501a000026c00e3 = round 416 page 620 word 227, the CPU sees the right word
+  page 620 word 4324 pass 0: got a501a000026c00e4 = round 416 page 620 word 228, the CPU sees the right word
+  page 620 word 4325 pass 0: got a501a000026c00e5 = round 416 page 620 word 229, the CPU sees the right word
+WRONG in round 535 after 15.4 s: 1856 words
+  page 650 word 2240 pass 3: got a5021700028a00c0 = round 535 page 650 word 192, the CPU sees the right word
+  page 650 word 2241 pass 3: got a5021700028a00c1 = round 535 page 650 word 193, the CPU sees the right word
+  page 650 word 2242 pass 3: got a5021700028a00c2 = round 535 page 650 word 194, the CPU sees the right word
+  page 650 word 2243 pass 3: got a5021700028a00c3 = round 535 page 650 word 195, the CPU sees the right word
+  page 650 word 2244 pass 3: got a5021700028a00c4 = round 535 page 650 word 196, the CPU sees the right word
+  page 650 word 2245 pass 3: got a5021700028a00c5 = round 535 page 650 word 197, the CPU sees the right word
+WRONG in round 566 after 16.2 s: 608 words
+  page 549 word 3008 pass 2: got a5023600022501c0 = round 566 page 549 word 448, the CPU sees the right word
+  page 549 word 3009 pass 2: got a5023600022501c1 = round 566 page 549 word 449, the CPU sees the right word
+  page 549 word 3010 pass 2: got a5023600022501c2 = round 566 page 549 word 450, the CPU sees the right word
+  page 549 word 3011 pass 2: got a5023600022501c3 = round 566 page 549 word 451, the CPU sees the right word
+  page 549 word 3012 pass 2: got a5023600022501c4 = round 566 page 549 word 452, the CPU sees the right word
+  page 549 word 3013 pass 2: got a5023600022501c5 = round 566 page 549 word 453, the CPU sees the right word
+WRONG in round 606 after 17.2 s: 256 words
+  page 2509 word 7232 pass 3: got a5025e0009cd0040 = round 606 page 2509 word 64, the CPU sees the right word
+  page 2509 word 7233 pass 3: got a5025e0009cd0041 = round 606 page 2509 word 65, the CPU sees the right word
+  page 2509 word 7234 pass 3: got a5025e0009cd0042 = round 606 page 2509 word 66, the CPU sees the right word
+  page 2509 word 7235 pass 3: got a5025e0009cd0043 = round 606 page 2509 word 67, the CPU sees the right word
+  page 2509 word 7236 pass 3: got a5025e0009cd0044 = round 606 page 2509 word 68, the CPU sees the right word
+  page 2509 word 7237 pass 3: got a5025e0009cd0045 = round 606 page 2509 word 69, the CPU sees the right word
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 180 of 1010
+RESULT device-pointer short: 110 s, rounds 3994, 22 events, 0 pages changed place, 60457 pages moved on the node, 9344821 page faults, 432 flushes, longest read 660.9 ms; wrong: 52 rounds, 106400 words
+host 0xf8bbc4fc0000, device pointer 0xf8bbc4fc0000: the same
+the range at the end: 4096 KiB in memory, 4096 marked as used, 4096 locked; looks with unmarked pages: 0 of 100
+RESULT locked-device-pointer none: 10 s, rounds 33587, 0 events, 0 pages changed place, 0 pages moved on the node, 147455 page faults, 0 flushes, longest read 14.2 ms; wrong: 0 rounds, 0 words
+host 0xeac48c0e0000, device pointer 0xeac48c0e0000: the same
+the range at the end: 4096 KiB in memory, 4096 marked as used, 0 locked; looks with unmarked pages: 0 of 100
+RESULT device-pointer none: 10 s, rounds 33147, 0 events, 0 pages changed place, 1009 pages moved on the node, 133197 page faults, 0 flushes, longest read 14.4 ms; wrong: 0 rounds, 0 words
+host 0xe4fdf25f0000, device pointer 0xe4fdf25f0000: the same
+the range at the end: 262144 KiB in memory, 262144 marked as used, 262144 locked; looks with unmarked pages: 0 of 142
+RESULT locked-device-pointer fork: 15 s, rounds 525, 573 events, 0 pages changed place, 0 pages moved on the node, 51639 page faults, 9 flushes, longest read 331.4 ms; wrong: 0 rounds, 0 words
+host 0xe92e284d0000, device pointer 0xe92e284d0000: the same
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 0 of 114
+RESULT device-pointer fork: 12 s, rounds 397, 456 events, 0 pages changed place, 0 pages moved on the node, 53807 page faults, 9 flushes, longest read 334.5 ms; wrong: 0 rounds, 0 words
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 0 of 120
+RESULT private fork: 12 s, rounds 379, 1117 events, 855521 pages changed place, 0 pages moved on the node, 1628520 page faults, 1 flushes, longest read 21.8 ms; wrong: 0 rounds, 0 words
+cudaHostRegister: initialization error
+cudaHostRegister: initialization error
+cudaMallocHost: initialization error
+cudaHostRegister: initialization error
+host 0xe02e865d0000, device pointer 0xe02e865d0000: the same
+WRONG in round 36 after 0.9 s: 8640 words
+  page 914 word 5760 pass 0: got a500240003920080 = round 36 page 914 word 128, the CPU sees the right word
+  page 914 word 5761 pass 0: got a500240003920081 = round 36 page 914 word 129, the CPU sees the right word
+  page 914 word 5762 pass 0: got a500240003920082 = round 36 page 914 word 130, the CPU sees the right word
+  page 914 word 5763 pass 0: got a500240003920083 = round 36 page 914 word 131, the CPU sees the right word
+  page 914 word 5764 pass 0: got a500240003920084 = round 36 page 914 word 132, the CPU sees the right word
+  page 914 word 5765 pass 0: got a500240003920085 = round 36 page 914 word 133, the CPU sees the right word
+WRONG in round 357 after 6.2 s: 992 words
+  page 481 word 4448 pass 1: got a501650001e10160 = round 357 page 481 word 352, the CPU sees the right word
+  page 481 word 4449 pass 1: got a501650001e10161 = round 357 page 481 word 353, the CPU sees the right word
+  page 481 word 4450 pass 1: got a501650001e10162 = round 357 page 481 word 354, the CPU sees the right word
+  page 481 word 4451 pass 1: got a501650001e10163 = round 357 page 481 word 355, the CPU sees the right word
+  page 481 word 4452 pass 1: got a501650001e10164 = round 357 page 481 word 356, the CPU sees the right word
+  page 481 word 4453 pass 1: got a501650001e10165 = round 357 page 481 word 357, the CPU sees the right word
+WRONG in round 464 after 7.9 s: 768 words
+  page 1105 word 5632 pass 1: got a501d00004510000 = round 464 page 1105 word 0, the CPU sees the right word
+  page 1105 word 5633 pass 1: got a501d00004510001 = round 464 page 1105 word 1, the CPU sees the right word
+  page 1105 word 5634 pass 1: got a501d00004510002 = round 464 page 1105 word 2, the CPU sees the right word
+  page 1105 word 5635 pass 1: got a501d00004510003 = round 464 page 1105 word 3, the CPU sees the right word
+  page 1105 word 5636 pass 1: got a501d00004510004 = round 464 page 1105 word 4, the CPU sees the right word
+  page 1105 word 5637 pass 1: got a501d00004510005 = round 464 page 1105 word 5, the CPU sees the right word
+WRONG in round 550 after 9.2 s: 3744 words
+  page 3699 word 1312 pass 2: got a50226000e730120 = round 550 page 3699 word 288, the CPU sees the right word
+  page 3699 word 1313 pass 2: got a50226000e730121 = round 550 page 3699 word 289, the CPU sees the right word
+  page 3699 word 1314 pass 2: got a50226000e730122 = round 550 page 3699 word 290, the CPU sees the right word
+  page 3699 word 1315 pass 2: got a50226000e730123 = round 550 page 3699 word 291, the CPU sees the right word
+  page 3699 word 1316 pass 2: got a50226000e730124 = round 550 page 3699 word 292, the CPU sees the right word
+  page 3699 word 1317 pass 2: got a50226000e730125 = round 550 page 3699 word 293, the CPU sees the right word
+WRONG in round 946 after 15.3 s: 2880 words
+  page 2537 word 2048 pass 2: got a503b20009e90000 = round 946 page 2537 word 0, the CPU sees the right word
+  page 2537 word 2049 pass 2: got a503b20009e90001 = round 946 page 2537 word 1, the CPU sees the right word
+  page 2537 word 2050 pass 2: got a503b20009e90002 = round 946 page 2537 word 2, the CPU sees the right word
+  page 2537 word 2051 pass 2: got a503b20009e90003 = round 946 page 2537 word 3, the CPU sees the right word
+  page 2537 word 2052 pass 2: got a503b20009e90004 = round 946 page 2537 word 4, the CPU sees the right word
+  page 2537 word 2053 pass 2: got a503b20009e90005 = round 946 page 2537 word 5, the CPU sees the right word
+WRONG in round 949 after 15.6 s: 2784 words
+  page 130 word 6528 pass 3: got a503b50000820180 = round 949 page 130 word 384, the CPU sees the right word
+  page 130 word 6529 pass 3: got a503b50000820181 = round 949 page 130 word 385, the CPU sees the right word
+  page 130 word 6530 pass 3: got a503b50000820182 = round 949 page 130 word 386, the CPU sees the right word
+  page 130 word 6531 pass 3: got a503b50000820183 = round 949 page 130 word 387, the CPU sees the right word
+  page 130 word 6532 pass 3: got a503b50000820184 = round 949 page 130 word 388, the CPU sees the right word
+  page 130 word 6533 pass 3: got a503b50000820185 = round 949 page 130 word 389, the CPU sees the right word
+WRONG in round 1394 after 23.2 s: 480 words
+  page 2529 word 2432 pass 2: got a505720009e10180 = round 1394 page 2529 word 384, the CPU sees the right word
+  page 2529 word 2433 pass 2: got a505720009e10181 = round 1394 page 2529 word 385, the CPU sees the right word
+  page 2529 word 2434 pass 2: got a505720009e10182 = round 1394 page 2529 word 386, the CPU sees the right word
+  page 2529 word 2435 pass 2: got a505720009e10183 = round 1394 page 2529 word 387, the CPU sees the right word
+  page 2529 word 2436 pass 2: got a505720009e10184 = round 1394 page 2529 word 388, the CPU sees the right word
+  page 2529 word 2437 pass 2: got a505720009e10185 = round 1394 page 2529 word 389, the CPU sees the right word
+WRONG in round 1641 after 27.2 s: 384 words
+  page 972 word 5664 pass 3: got a506690003cc0020 = round 1641 page 972 word 32, the CPU sees the right word
+  page 972 word 5665 pass 3: got a506690003cc0021 = round 1641 page 972 word 33, the CPU sees the right word
+  page 972 word 5666 pass 3: got a506690003cc0022 = round 1641 page 972 word 34, the CPU sees the right word
+  page 972 word 5667 pass 3: got a506690003cc0023 = round 1641 page 972 word 35, the CPU sees the right word
+  page 972 word 5668 pass 3: got a506690003cc0024 = round 1641 page 972 word 36, the CPU sees the right word
+  page 972 word 5669 pass 3: got a506690003cc0025 = round 1641 page 972 word 37, the CPU sees the right word
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 55 of 552
+RESULT device-pointer short: 60 s, rounds 3541, 17 events, 0 pages changed place, 70575 pages moved on the node, 3372592 page faults, 109 flushes, longest read 356.9 ms; wrong: 11 rounds, 21952 words
+host 0xfe35a80f0000, device pointer 0xfe35a80f0000: the same
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 0 of 592
+RESULT device-pointer files: 60 s, rounds 4490, 170 events, 0 pages changed place, 23963 pages moved on the node, 58415 page faults, 0 flushes, longest read 21.2 ms; wrong: 0 rounds, 0 words
+host 0xf82271a40000, device pointer 0xf82271a40000: the same
+WRONG in round 32 after 0.9 s: 2912 words
+  page 934 word 2368 pass 0: got a500200003a60140 = round 32 page 934 word 320, the CPU sees the right word
+  page 934 word 2369 pass 0: got a500200003a60141 = round 32 page 934 word 321, the CPU sees the right word
+  page 934 word 2370 pass 0: got a500200003a60142 = round 32 page 934 word 322, the CPU sees the right word
+  page 934 word 2371 pass 0: got a500200003a60143 = round 32 page 934 word 323, the CPU sees the right word
+  page 934 word 2372 pass 0: got a500200003a60144 = round 32 page 934 word 324, the CPU sees the right word
+  page 934 word 2373 pass 0: got a500200003a60145 = round 32 page 934 word 325, the CPU sees the right word
+WRONG in round 155 after 3.0 s: 3648 words
+  page 2758 word 608 pass 0: got a5009b000ac60060 = round 155 page 2758 word 96, the CPU sees the right word
+  page 2758 word 609 pass 0: got a5009b000ac60061 = round 155 page 2758 word 97, the CPU sees the right word
+  page 2758 word 610 pass 0: got a5009b000ac60062 = round 155 page 2758 word 98, the CPU sees the right word
+  page 2758 word 611 pass 0: got a5009b000ac60063 = round 155 page 2758 word 99, the CPU sees the right word
+  page 2758 word 612 pass 0: got a5009b000ac60064 = round 155 page 2758 word 100, the CPU sees the right word
+  page 2758 word 613 pass 0: got a5009b000ac60065 = round 155 page 2758 word 101, the CPU sees the right word
+WRONG in round 700 after 11.7 s: 1824 words
+  page 384 word 3552 pass 1: got a502bc00018001e0 = round 700 page 384 word 480, the CPU sees the right word
+  page 384 word 3553 pass 1: got a502bc00018001e1 = round 700 page 384 word 481, the CPU sees the right word
+  page 384 word 3554 pass 1: got a502bc00018001e2 = round 700 page 384 word 482, the CPU sees the right word
+  page 384 word 3555 pass 1: got a502bc00018001e3 = round 700 page 384 word 483, the CPU sees the right word
+  page 384 word 3556 pass 1: got a502bc00018001e4 = round 700 page 384 word 484, the CPU sees the right word
+  page 384 word 3557 pass 1: got a502bc00018001e5 = round 700 page 384 word 485, the CPU sees the right word
+WRONG in round 789 after 13.2 s: 5760 words
+  page 3739 word 5536 pass 0: got a50315000e9b01a0 = round 789 page 3739 word 416, the CPU sees the right word
+  page 3739 word 5537 pass 0: got a50315000e9b01a1 = round 789 page 3739 word 417, the CPU sees the right word
+  page 3739 word 5538 pass 0: got a50315000e9b01a2 = round 789 page 3739 word 418, the CPU sees the right word
+  page 3739 word 5539 pass 0: got a50315000e9b01a3 = round 789 page 3739 word 419, the CPU sees the right word
+  page 3739 word 5540 pass 0: got a50315000e9b01a4 = round 789 page 3739 word 420, the CPU sees the right word
+  page 3739 word 5541 pass 0: got a50315000e9b01a5 = round 789 page 3739 word 421, the CPU sees the right word
+WRONG in round 971 after 16.2 s: 3584 words
+  page 1425 word 7328 pass 1: got a503cb00059100a0 = round 971 page 1425 word 160, the CPU sees the right word
+  page 1425 word 7329 pass 1: got a503cb00059100a1 = round 971 page 1425 word 161, the CPU sees the right word
+  page 1425 word 7330 pass 1: got a503cb00059100a2 = round 971 page 1425 word 162, the CPU sees the right word
+  page 1425 word 7331 pass 1: got a503cb00059100a3 = round 971 page 1425 word 163, the CPU sees the right word
+  page 1425 word 7332 pass 1: got a503cb00059100a4 = round 971 page 1425 word 164, the CPU sees the right word
+  page 1425 word 7333 pass 1: got a503cb00059100a5 = round 971 page 1425 word 165, the CPU sees the right word
+WRONG in round 1073 after 17.9 s: 5920 words
+  page 3238 word 768 pass 3: got a50431000ca60100 = round 1073 page 3238 word 256, the CPU sees the right word
+  page 3238 word 769 pass 3: got a50431000ca60101 = round 1073 page 3238 word 257, the CPU sees the right word
+  page 3238 word 770 pass 3: got a50431000ca60102 = round 1073 page 3238 word 258, the CPU sees the right word
+  page 3238 word 771 pass 3: got a50431000ca60103 = round 1073 page 3238 word 259, the CPU sees the right word
+  page 3238 word 772 pass 3: got a50431000ca60104 = round 1073 page 3238 word 260, the CPU sees the right word
+  page 3238 word 773 pass 3: got a50431000ca60105 = round 1073 page 3238 word 261, the CPU sees the right word
+WRONG in round 1164 after 19.3 s: 3584 words
+  page 1761 word 5312 pass 0: got a5048c0006e100c0 = round 1164 page 1761 word 192, the CPU sees the right word
+  page 1761 word 5313 pass 0: got a5048c0006e100c1 = round 1164 page 1761 word 193, the CPU sees the right word
+  page 1761 word 5314 pass 0: got a5048c0006e100c2 = round 1164 page 1761 word 194, the CPU sees the right word
+  page 1761 word 5315 pass 0: got a5048c0006e100c3 = round 1164 page 1761 word 195, the CPU sees the right word
+  page 1761 word 5316 pass 0: got a5048c0006e100c4 = round 1164 page 1761 word 196, the CPU sees the right word
+  page 1761 word 5317 pass 0: got a5048c0006e100c5 = round 1164 page 1761 word 197, the CPU sees the right word
+WRONG in round 1258 after 20.9 s: 8512 words
+  page 2150 word 5696 pass 2: got a504ea0008660040 = round 1258 page 2150 word 64, the CPU sees the right word
+  page 2150 word 5697 pass 2: got a504ea0008660041 = round 1258 page 2150 word 65, the CPU sees the right word
+  page 2150 word 5698 pass 2: got a504ea0008660042 = round 1258 page 2150 word 66, the CPU sees the right word
+  page 2150 word 5699 pass 2: got a504ea0008660043 = round 1258 page 2150 word 67, the CPU sees the right word
+  page 2150 word 5700 pass 2: got a504ea0008660044 = round 1258 page 2150 word 68, the CPU sees the right word
+  page 2150 word 5701 pass 2: got a504ea0008660045 = round 1258 page 2150 word 69, the CPU sees the right word
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 50 of 568
+RESULT device-pointer short: 60 s, rounds 3692, 18 events, 0 pages changed place, 47879 pages moved on the node, 3698674 page faults, 88 flushes, longest read 343.6 ms; wrong: 25 rounds, 99072 words
+host 0xf26438800000, device pointer 0xf26438800000: the same
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 0 of 585
+RESULT device-pointer files: 60 s, rounds 4538, 184 events, 0 pages changed place, 14761 pages moved on the node, 45129 page faults, 0 flushes, longest read 19.3 ms; wrong: 0 rounds, 0 words

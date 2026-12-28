@@ -80,11 +80,19 @@ the same offset within 4 KiB. The CPU sees the right word. `wrong_words.cu`, 256
 In one pair, locked and registered memory gave 0 of 4,110 and registered memory 52 of 3,994, at the same time in the same container. While memory was short, looks at `smaps` every 0.1 s found
 unmarked pages in the registered range (180 of 1,010) and never in the locked one (0 of 1,306). Pages paged out by `madvise` gave 19 wrong rounds of 831 in private memory.
 
+**Copies are right.** `wrong_copies.cu`: 0 wrong in 5,513,752 copies of 8 bytes to 64 MiB, in both directions, from and to private and registered memory, with marks cleared, pages paged out or never
+touched before, during 15,746,672 page faults of the node. A copy from a mapped file can hang like a kernel's read; seen once on dgx1, for more than six minutes.
+
+**What candidate-91 r13 does on one Spark.** A normal boot with every fault of the GPU on ordinary memory recorded (`trace.sh`): 60 lines of up to 2 MiB, 18 while starting and 42 during prompts, all of them
+copies from the GPU into PyTorch's CPU memory, none a kernel's read. In serving that is `expert_slots/cache.py:5779`, the list of experts a prompt's chunk needs. No range of a file. Not covered: other shapes,
+pictures, LoRA requests, and kernels that read memory which is there and marked, since that leaves no fault.
+
 **Most likely cause of both.** `uvm_ats_faults.c`, line 564 of the driver: after a read fault the GPU's translations are flushed only where the host has 4 KiB pages. The comment above it says that the
 GPU fetches an invalid entry again where pages are larger. `migrate_pageable_vma` in `uvm_migrate_pageable.c` returns early for memory that is not anonymous; the other path flushes.
 
 - What fits: the endless faults with a valid entry, their end with a flush, no hang in private memory; that wrong words always come from piece 0 of the same page (`wrong_pieces.cu`), as from a
-  translation of 4 KiB; that they come in whole requests of 256 bytes, seen by few cores for at most 17 us in the cases printed; and that more cores on a page at once give more of them.
+  translation of 4 KiB; that they come in whole requests of 256 bytes, seen by few cores for at most 17 us in the cases printed; and that more cores on a page at once give more of them: with 1, 8 and 32 blocks of 256 threads on a page 79, 255 and 457 wrong words a page
+  in a first round and 55, 294 and 375 in a second one in reversed order, each with 1.9 to 2.0 million page faults.
 - What does not decide: the piece touched first. After a first touch of piece 5 or 11 other pieces went wrong. Nothing here looks into the GPU, so the 4 KiB translation is inferred.
 - The final proof would be a driver with the flush. CVE-2026-43486 is fixed in this kernel and is not the cause.
 
@@ -101,6 +109,8 @@ control stayed at 0 too. A container that may not swap (`--memory-swap` equal to
 
 **The rule.** A kernel may read host memory from `cudaHostAlloc`, or private memory that is locked and then registered (`lock_for_kernels` in `worker/mem_utils.py`). Never a mapped file, shared memory
 or private memory that is only registered.
+
+Raw output: `results/host-memory/`.
 
 **In the set:**
 
