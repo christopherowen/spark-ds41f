@@ -1,7 +1,7 @@
 # One Spark: read common experts back while nothing runs
 
 - **Date:** 2026-12-28
-- **Status:** written, not run yet. No tests and no boots so far.
+- **Status:** kept. Four boots passed the rule below; mid-size prompts and follow-up questions are being measured.
 - **Base commit:** `5392aa579d8` (candidate-91 r7, which reads the first experts in the background; this uses the same
   background reads).
 - **One variable:** `spark_ds41` with and without the reads (`idle.json`, `base.json`).
@@ -36,6 +36,29 @@ least 10% sooner, no group of `straight` or `four` decodes more than 1% slower, 
 
 Unit tests: `tests/kernels/moe/test_expert_idle_reads.py`, `test_expert_first_fill.py` and the other pool tests.
 
+Added after the first four boots: `mid`, prompts of 400 to 3,500 tokens after a pause, and `next`, the next question of a
+chat after a pause.
+
 ## Results
 
-None yet.
+`spark-0013`, 4 KiB pages, the r6 image with `spark_ds41` of the arm. Order: `base-1`, `idle-1`, `base-2`, `idle-2`
+(`runs/`). Ten requests a group, two of four for `four`. Means of a boot; speed is tokens per second after the first token.
+
+| | First token, base (s) | with the reads (s) | | Speed, base | with the reads | |
+| --- | --- | --- | --- | --- | --- | --- |
+| `pause`, prose | 1.857, 1.859 | 1.428, 1.424 | -23% | 17.24, 17.26 | 17.20, 17.21 | -0.3% |
+| `pause`, code | 1.612, 1.616 | 1.211, 1.209 | -25% | 20.82, 20.86 | 20.78, 20.87 | -0.1% |
+| `straight`, prose | 1.698, 1.694 | 1.693, 1.694 | 0% | 17.90, 17.91 | 17.84, 17.87 | -0.3% |
+| `straight`, code | 1.505, 1.505 | 1.497, 1.492 | -1% | 21.52, 21.59 | 21.56, 21.60 | +0.1% |
+| `four`, prose | 3.978, 4.023 | 3.451, 3.453 | -14% | 25.84, 26.12 | 25.90, 26.49 | +0.8% |
+| `four`, code | 4.087, 4.133 | 3.351, 3.360 | -18% | 26.83, 26.70 | 26.43, 26.71 | -0.7% |
+
+- All 40 answers are the same in the four boots.
+- A pause reads 287 to 640 experts (5 to 12 GB) in 0.4 to 0.9 s. The prompt after it reads about 5 GB less with one request
+  and 7 to 10 GB less with four. What decoding reads does not change.
+- Lowest free memory: 4.1 and 4.3 GiB without, 4.1 and 4.4 GiB with the reads.
+
+The first start of each arm took 129 to 131 s because the node had no kernels for this build yet; the second took 79 to 80 s.
+
+Unit tests on the same node, in the r6 image: 684 passed, 6 skipped. Six tests of the first fill failed at first, because
+the batch size had become a default argument that the tests could not change; callers name it now.

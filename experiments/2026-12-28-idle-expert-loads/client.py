@@ -1,7 +1,8 @@
-"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of pause, straight, four)
+"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of pause, straight, four, mid, next)
 
 Prose and code at temperature 0: one request at a time with four seconds between them (pause),
-the same without a pause (straight), and four at once with a pause before (four). Each group
+the same without a pause (straight), four at once with a pause before (four), prompts of 400 to
+3,500 tokens after a pause (mid) and the next question of a chat after a pause (next). Each group
 records its first-token time, token rate and the drive's reads before the first token, after it
 and while nothing ran, and a hash of every answer. Runs on the serving node."""
 import hashlib, json, re, sys, threading, time, urllib.request, uuid
@@ -47,7 +48,8 @@ def counters():
 
 
 def ask(path, body):
-    body = dict(body, model=MODEL, temperature=0, stream=True, stream_options={"include_usage": True}, cache_salt=uuid.uuid4().hex)
+    body = dict(body, model=MODEL, temperature=0, stream=True, stream_options={"include_usage": True})
+    body.setdefault("cache_salt", uuid.uuid4().hex)
     req = urllib.request.Request(URL + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
     t0 = time.perf_counter(); first = last = None; usage = {}; text = ""
     with urllib.request.urlopen(req, timeout=1800) as r:
@@ -61,12 +63,13 @@ def ask(path, body):
                 if s:
                     last = time.perf_counter(); first = first or last; text += s
     end = time.perf_counter()
-    return dict(t0=t0, first=first or end, last=last or end, prompt=usage.get("prompt_tokens"), out=usage.get("completion_tokens"),
+    return dict(t0=t0, first=first or end, last=last or end, prompt=usage.get("prompt_tokens"), out=usage.get("completion_tokens"), text=text,
                 sha=hashlib.sha256(text.encode()).hexdigest()[:12])
 
 
 def chat(text, n, **more):
-    return ask("/v1/chat/completions", dict(messages=[dict(role="user", content=text)], max_tokens=n,
+    messages = [dict(role="user", content=text)] if isinstance(text, str) else text
+    return ask("/v1/chat/completions", dict(messages=messages, max_tokens=n,
                                             chat_template_kwargs=dict(thinking=False, enable_thinking=False), **more))
 
 
@@ -87,19 +90,20 @@ def read_by(t):
     return next((b for s, b in reversed(samples) if s <= t), samples[0][1])
 
 
-def group(name, texts, pause):
+def group(name, texts, pause, tokens=256, **more):
     before_idle = result["groups"][-1]["last"] if result["groups"] else samples[0][0]
     time.sleep(pause)
     c0, got = counters(), [None] * len(texts)
 
     def one(i):
-        got[i] = chat(texts[i], 256, ignore_eos=True)
+        got[i] = chat(texts[i], tokens, ignore_eos=True, **more)
 
     threads = [threading.Thread(target=one, args=(i,)) for i in range(len(texts))]
     [t.start() for t in threads]; [t.join() for t in threads]
     c1 = counters()
     t0, first, last = min(g["t0"] for g in got), max(g["first"] for g in got), max(g["last"] for g in got)
     time.sleep(0.1)
+    answers = [g.pop("text") for g in got]
     g = dict(name=name, last=last, ttft=round(first - t0, 3),
              tps=round(sum(g["out"] - 1 for g in got) / (last - min(g["first"] for g in got)), 2),
              gb_idle=round((read_by(t0) - read_by(before_idle)) / 1e9, 2),
@@ -110,6 +114,7 @@ def group(name, texts, pause):
     result["groups"].append(g)
     json.dump(result, open(OUT, "w"), indent=1)
     print(name, {k: g[k] for k in ("ttft", "tps", "gb_idle", "gb_first", "gb_decode")}, flush=True)
+    return answers
 
 
 threading.Thread(target=watch, daemon=True).start()
@@ -125,4 +130,18 @@ if "four" in GROUPS:
     for name, texts in (("prose", PROSE), ("code", CODE)):
         group(f"four-{name}", texts[:4], 4)
         group(f"four-{name}", texts[4:], 4)
+if "mid" in GROUPS:
+    source = "".join(open(f"docs/{name}.md").read() for name in ("methodology", "setup", "switchless-topology"))
+    for i, size in enumerate((400, 800, 1200, 1800, 2600, 3500)):
+        part = source[i * 14000:][: size * 4]
+        group("mid", [f"Say in a few sentences what this text is about.\n\n{part}"], 4, tokens=64)
+if "next" in GROUPS:
+    for first, then in ((PROSE[0], "Which places have the largest tides, and why there?"),
+                        (CODE[0], "Now make it safe to use from several threads."),
+                        (PROSE[1], "How did the city's new rulers treat its people?"),
+                        (CODE[1], "Now add a test for two clients at once.")):
+        salt = uuid.uuid4().hex
+        answer, = group("next-first", [first], 0, cache_salt=salt)
+        turns = [dict(role="user", content=first), dict(role="assistant", content=answer), dict(role="user", content=then)]
+        group("next", [turns], 4, tokens=128, cache_salt=salt)
 print("ok")
