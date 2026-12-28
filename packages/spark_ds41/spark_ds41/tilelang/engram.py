@@ -536,11 +536,6 @@ def engram_post_gate_blocked_kernel(
             acc = T.alloc_local((3,), T.float32)
             partial = T.alloc_shared((3, warps), T.float32)
             gate = T.alloc_shared((1,), T.float32)
-            # Read with the first loads: read where it is asked, the gate's inputs wait for it.
-            is_image = T.alloc_var(
-                T.int32,
-                init=T.if_then_else(T.cast(ids[t], T.int64) == IMAGE_SENTINEL, 1, 0),
-            )
             _reconstruct_stream(
                 layer_out,
                 residual,
@@ -556,7 +551,7 @@ def engram_post_gate_blocked_kernel(
                 hc_mult,
                 world,
             )
-            if is_image != 0:
+            if T.cast(ids[t], T.int64) == IMAGE_SENTINEL:
                 for c in T.serial(chunks):
                     for i in T.vectorized(vec):
                         out[t, h, (c * threads + tx) * vec + i] = T.cast(

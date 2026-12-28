@@ -15,7 +15,7 @@ tile = lambda n, k, m, **kw: ("_mxfp8_gemm_decode", (n, k), dict(block_M=m, thre
 cast = lambda groups, m, **kw: ("_mxfp8_grouped_cast_decode", (1024, 4096, groups), dict(shards=4, tile_contiguous=True, threads=128, block_M=m) | kw)
 part = lambda m, **kw: ("_mxfp8_gemm_partials", (1536, 5120, 5), dict(block_M=m, threads=128) | kw)
 C = dict(groups=1, tile_contiguous=True)
-ROPE = "_mxfp8_gemm_rope_mxfp4_decode"
+ROPE = "mxfp8_gemm_rope_mxfp4_decode"
 rope = lambda n, **kw: (ROPE, (n, 1280), dict(block_M=16, threads=128, padded_rows=True, block_N=32) | kw)
 CASES = {
     "one": [

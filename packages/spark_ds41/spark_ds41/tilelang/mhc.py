@@ -807,13 +807,19 @@ def finalize_prefill(
                 for step in T.unroll(steps):
                     chunk = step * workers + worker
                     if chunk < chunks:
+                        # In place: the weights' registers are free again before the casts.
                         for v in T.unroll(VEC):
-                            xv[v] = T.Cast(
+                            cv[step * VEC + v] = T.Cast(
                                 T.bfloat16,
                                 T.Cast(T.float32, cv[step * VEC + v])
                                 * total[0]
                                 * T.Cast(T.float32, wv[step * VEC + v]),
                             )
+                for step in T.unroll(steps):
+                    chunk = step * workers + worker
+                    if chunk < chunks:
+                        for v in T.unroll(VEC):
+                            xv[v] = cv[step * VEC + v]
                         if write_bf16:
                             for v in T.vectorized(VEC):
                                 y[pid, chunk * VEC + v] = xv[v]
