@@ -86,9 +86,6 @@ IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used
 # has. Starting a read takes the CPU 0.2 ms an expert, and the drive needs 0.6 ms for this
 # much: the wait for the rest, after the launch, starts them in time.
 READS_BEFORE_LAUNCH_BYTES = 8 * 1024 * 1024
-# Pieces of 1 MiB of a missing expert to ask the drive for before choosing its slot. The CPU needs
-# 0.1 ms for the choice, the drive 0.09 ms a piece.
-FIRST_READ_PIECES = 2
 DEFAULT_PIN_ALIGN = 65536
 MAP_GRANULE = 2 << 20  # a huge page
 # Tile staging of the reader, in pieces of 1 MiB (PIECE_BYTES in _reader.c). The reader's
@@ -6660,15 +6657,6 @@ class PooledLayerSlotView:
                 hit_bytes,
             ) = split_res
             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
-        if n_misses:
-            miss_list = np.frombuffer(miss_bytes, dtype=np.int32).tolist()
-            for ei in miss_list:
-                if (self.view_id, ei) not in p.bg_inflight_map:
-                    p._mod.start_expert_read(
-                        p._reader, self._ensure_file_registered(), ei, FIRST_READ_PIECES
-                    )
-                    break
-
         # Weighs this layer's experts for the choice of a slot, so before that when there is one.
         if p.pair_gain is not None and n_misses:
             p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
@@ -6777,6 +6765,8 @@ class PooledLayerSlotView:
                 0, (time.perf_counter_ns() - t_host0) - io_wait_ns
             )
             return res
+
+        miss_list = np.frombuffer(miss_bytes, dtype=np.int32).tolist()
 
         if n_hits == 0:
             raw_misses_0: list[int] = []
