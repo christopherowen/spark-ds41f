@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import json
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,6 +11,7 @@ import pytest
 import torch
 from pydantic import ValidationError
 
+from spark_ds41.cluster_features import ExpertOffloadConfig
 from spark_ds41.spec_decode import adaptive_verification as adaptive_module
 from spark_ds41.spec_decode.adaptive_verification import (
     AdaptiveVerificationManager,
@@ -27,7 +30,7 @@ def make_manager(
     row_cost: float = 0.02,
     *,
     single_req_calibrated_row_cost_scale: float | None = None,
-    online_row_cost: bool = False,
+    drive_row_cost_knee: int = 0,
     c1_concave: bool = False,
 ) -> AdaptiveVerificationManager:
     num_reqs, num_steps = confidences.shape
@@ -48,9 +51,7 @@ def make_manager(
             single_req_calibrated_row_cost_scale
         )
     manager.c1_concave = bool(c1_concave)
-    if online_row_cost and row_cost > 0.0:
-        manager._online_cost = adaptive_module.OnlineStepCostModel(row_cost)
-    manager._pending_live_rows = None
+    manager.drive_row_cost_knee = drive_row_cost_knee
     manager._step_cutoff = None
     return manager
 
@@ -1546,88 +1547,131 @@ def test_c1_concave_preserves_short_rows_and_unblocks_wide_copy():
     assert admitted_concave > 16
 
 
-def test_online_step_cost_model_converges_and_ignores_outliers():
-    from spark_ds41.spec_decode.adaptive_verification import OnlineStepCostModel
-
-    model = OnlineStepCostModel(prior_row_cost=0.25)
-    assert model.row_cost(1) == pytest.approx(0.25)
-
-    # Simulate low marginal NVMe slope (code-like: a=0.10s, s=0.010s -> rc=0.10).
-    t = 100.0
-    for step in range(40):
-        rows = 2 if (step % 2 == 0) else 6
-        model.observe(now_s=t, num_reqs=1, rows=rows, pure_decode=True)
-        t += 0.10 + 0.010 * rows
-    # Inject a prefill outlier (pure_decode=False) and an idle gap (dt=5.0s).
-    model.observe(now_s=t, num_reqs=1, rows=1024, pure_decode=False)
-    t += 5.0
-    model.observe(now_s=t, num_reqs=1, rows=4, pure_decode=True)
-    fitted = model.row_cost(1)
-    assert 0.08 <= fitted <= 0.14
-    # Unseen concurrency falls back cleanly to prior.
-    assert model.row_cost(4) == pytest.approx(0.25)
-
-    # Wide-batch concurrencies (c8 = 8 reqs, c16 = 16 reqs) converge without
-    # off-center prior leverage distortion (true rc = 0.008 / 0.16 = 0.05).
-    for step in range(40):
-        rows_c8 = 16 if (step % 2 == 0) else 48
-        model.observe(now_s=t, num_reqs=8, rows=rows_c8, pure_decode=True)
-        t += 0.16 + 0.008 * rows_c8
-    model.observe(now_s=t, num_reqs=8, rows=32, pure_decode=True)
-    assert 0.04 <= model.row_cost(8) <= 0.07
+def recorded_steps(name: str) -> list[list[float]]:
+    """Steps recorded on one Spark: [requests, rows, ms, whether a request made a long
+    copy, whether the ms hold the pause and the prompt that followed]."""
+    path = Path(__file__).with_name("recorded_steps.json")
+    return json.loads(path.read_text())[name]
 
 
-def test_online_row_cost_observes_the_rows_the_device_kept():
-    """The fit's row count for a one-stream step is its live rows, not those laid out."""
-    confs = np.array([[0.15, 0.15, 0.15, 0.15, 0.15]], dtype=np.float32)
-    mgr = make_manager(
-        confs,
-        row_cost=0.25,
-        single_req_calibrated_row_cost_scale=1.0,
-        online_row_cost=True,
+def make_drive_manager(confs, *, row_cost: float = 0.2) -> AdaptiveVerificationManager:
+    """One Spark with experts on the drive, its requests past their first tokens."""
+    mgr = make_manager(confs, row_cost=row_cost, drive_row_cost_knee=32)
+    mgr.calibrated_confidence = True
+    mgr.num_draft_steps = 5
+    mgr.req_states.req_id_to_index = {f"r{i}": i for i in range(len(confs))}
+    mgr.req_states.num_computed_tokens_np[:] = 9
+    return mgr
+
+
+def budget_step(mgr, drafts: int, num_reqs: int = 1) -> tuple[int, float]:
+    """The drafts that a step with ``drafts`` a request keeps, and its cutoff."""
+    ids = [f"r{i}" for i in range(num_reqs)]
+    tokens = mgr.get_num_tokens(
+        dict.fromkeys(ids, 1 + drafts), {i: list(range(drafts)) for i in ids}
     )
-    mgr.req_states.req_id_to_index = {"r0": 0}
-    mgr.calibrated_confidence = True
-
-    # At a price of 0.25 a draft that survives with 0.15 never pays: one live row.
-    assert mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]}) == 6
-    assert mgr._step_cutoff == pytest.approx(0.25 / 1.25)
-    import time as _time
-
-    _time.sleep(0.008)
-    # Step 1 observes step 0's one-row execution before recording step 1.
-    mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
-    st = mgr._online_cost._stats.get(1)
-    assert st is not None and st[0] >= 1.0
-    assert st[1] / st[0] == pytest.approx(1.0)
+    return tokens - num_reqs, mgr._step_cutoff
 
 
-def test_online_row_cost_counts_live_rows_of_every_stream():
-    """Dead rows cost no reads. With them in the fit, a row looks cheaper than it is."""
-    confs = np.array([[0.9, 0.9, 0.2], [0.9, 0.1, 0.9]], dtype=np.float32)
-    mgr = make_manager(confs, row_cost=0.4, online_row_cost=True)
-    mgr.calibrated_confidence = True
-    slots = np.array([0, 1])
-    # Survivals 0.9, 0.81, 0.162 and 0.9, 0.09, 0.081.
-    assert mgr._live_rows(2, 6, slots, np.array([3, 3]), 0.5) == 5
-    assert mgr._live_rows(2, 2, slots, np.array([3, 3]), 0.5) == 4  # the budget's best two
-    assert mgr._live_rows(2, 6, slots, np.array([1, 3]), 0.5) == 4  # as many as were drafted
-
-
-def test_online_row_cost_prices_every_row_alike():
-    """Each row reads its own experts: no discount past a tile, and no cap on the cutoff."""
-    confs = np.full((4, 5), 0.9, dtype=np.float32)
-    mgr = make_manager(confs, row_cost=0.4, online_row_cost=True)
-    mgr.calibrated_confidence = True
-    rows = np.array([1, 4, 16, 17, 33, 40])
+def test_rows_from_the_drive_have_one_price_and_a_lower_one_past_the_knee():
+    mgr = make_drive_manager(np.full((4, 5), 0.9, dtype=np.float32))
+    rows = np.array([1, 4, 16, 32, 33, 40, 64])
     for streams in (1, 4):
         assert mgr._step_cost(rows, num_sampling_requests=streams) == pytest.approx(
-            1.0 + 0.4 * rows
+            1.0 + 0.2 * np.array([1, 4, 16, 32, 32.7, 37.6, 54.4])
         )
-    # Four streams without drafts: 4 tokens for a cost of 2.6.
-    cutoff = mgr._break_even_cutoff(4 / 2.6, 4, num_requests=4, one_stream=False)
-    assert cutoff == pytest.approx(0.4 * 4 / 2.6)
+    # Four streams without drafts: 4 tokens for a cost of 1.8, and no cap on the cutoff.
+    cutoff = mgr._break_even_cutoff(4 / 1.8, 4, num_requests=4, one_stream=False)
+    assert cutoff == pytest.approx(0.2 * 4 / 1.8)
     assert cutoff > adaptive_module.BATCH_CUTOFF_CAP
+
+
+def test_four_copying_requests_verify_whole_copies():
+    """Every draft was right in four such recorded replies, yet at a price fitted to other
+    steps they stayed at 9 of 15."""
+    confs = np.full((4, 15), 0.985, dtype=np.float32)
+    kept, cutoff = budget_step(make_drive_manager(confs), 15, num_reqs=4)
+    assert kept == 60
+    assert cutoff < 0.985**15
+
+
+def test_a_first_token_waits_for_a_short_step():
+    confs = np.full((4, 15), 0.985, dtype=np.float32)
+    mgr = make_drive_manager(confs)
+    first = adaptive_module.DRIVE_FIRST_TOKEN_ROW_COST
+    # One of the four has just finished its prompt.
+    mgr.req_states.num_computed_tokens_np[2] = mgr.req_states.prefill_len.np[2]
+    kept, _ = budget_step(mgr, 15, num_reqs=4)
+    assert 0 < kept < 40
+    assert mgr._step_cost(np.array([64]))[0] == pytest.approx(1.0 + first * 64)
+    # The next step is an ordinary one again.
+    mgr.req_states.num_computed_tokens_np[2] += 1
+    assert budget_step(mgr, 15, num_reqs=4)[0] == 60
+
+
+def test_the_step_of_a_first_token_stays_out_of_the_average_rate():
+    confs = np.array([[0.7, 0.6, 0.5, 0.5, 0.5]], dtype=np.float32)
+    mgr = make_drive_manager(confs)
+    mgr.req_states.num_computed_tokens_np[0] = mgr.req_states.prefill_len.np[0]
+    _, first_cutoff = budget_step(mgr, 5)
+    assert mgr._one_stream_rate is None
+    mgr.req_states.num_computed_tokens_np[0] += 2
+    _, cutoff = budget_step(mgr, 5)
+    assert cutoff < first_cutoff
+    _, expected = budget_step(make_drive_manager(confs), 5)
+    assert cutoff == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("name", ["one_request", "four_requests"])
+def test_the_budget_does_not_depend_on_how_long_steps_and_pauses_take(monkeypatch, name):
+    """A pause of 1.502 s used to change the price of a row and one of 1.504 s did not."""
+    clock = [0.0]
+    for reader in ("perf_counter", "monotonic", "time"):
+        monkeypatch.setattr(f"time.{reader}", lambda: clock[0])
+
+    def budgets(pause_s: float) -> list[tuple[int, float]]:
+        confs = np.empty((4, 15), dtype=np.float32)
+        mgr = make_drive_manager(confs)
+        result = []
+        for reqs, rows, ms, copying, pause in recorded_steps(name)[:400]:
+            confs[:] = np.where(np.arange(15) < rows / reqs - 1, 0.9, 0.3)
+            result.append(budget_step(mgr, 15 if copying else 5, num_reqs=reqs))
+            clock[0] += pause_s if pause else ms / 1e3
+        return result
+
+    assert budgets(1.502) == budgets(1.504)
+
+
+@pytest.mark.parametrize(
+    ("slots", "world_size", "knee"), [(108, 1, 32), (-1, 1, 32), (0, 1, 0), (256, 2, 0), (0, 4, 0)]
+)
+def test_only_one_spark_with_experts_on_the_drive_has_the_drive_price(
+    monkeypatch, slots, world_size, knee
+):
+    created = {}
+    monkeypatch.setattr(
+        adaptive_module,
+        "AdaptiveVerificationManager",
+        lambda *_args, **kwargs: created.update(kwargs),
+    )
+    monkeypatch.setattr(
+        adaptive_module,
+        "get_expert_offload_config",
+        lambda _config: ExpertOffloadConfig(slots=slots, prefill_protect_rows=32),
+    )
+    maybe_create_adaptive_verification_manager(
+        enable_adaptive_verification=True,
+        attn_groups=[],
+        attn_cg_support=AttentionCGSupportInfo(AttentionCGSupport.ALWAYS, None),
+        req_states=object(),
+        query_start_loc=object(),
+        num_bonus_tokens=1,
+        max_total_logits=1,
+        vllm_config=SimpleNamespace(
+            parallel_config=SimpleNamespace(tensor_parallel_size=world_size)
+        ),
+    )
+    assert created["drive_row_cost_knee"] == knee
 
 
 @pytest.mark.parametrize(("row_cost", "confidence"), [(0.035, 0.01), (0.25, 0.15)])
