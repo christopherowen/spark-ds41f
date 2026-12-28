@@ -97,5 +97,73 @@ All on one Spark (sp7, 2026-12-28), image `spark-ds41f:exp-candidate-91-r6` with
    | 64 directions coded in 4 bits, 3 groups | 4,316 | 10,254 | 5,691 | 36,518 | 0.549 |
    | 128 directions coded in 4 bits, 3 groups | 3,708 | 8,826 | 4,863 | 32,903 | 0.549 |
 
-   Written, not compiled or timed yet: 4 groups. The directions are fitted offline on the captured inputs (`count2.py OUT.pt --fit`) and shipped as 1.3 MB of
-   8-bit values. They decide speed only: the bound holds for any orthonormal set.
+   Built with 4 groups. The directions are fitted offline on the captured inputs and shipped as 8-bit values. They decide speed
+   only: the bound holds for any orthonormal set.
+
+The next runs are on sp6, 18:18 to 18:44 UTC, on a loan of about 20 minutes that ran 6 minutes over. The captures were copied
+there and deleted at the end.
+
+7. **Unit tests and a first benchmark of the groups: a defect.** 15 passed, 1 failed (rows right at the bound), and in
+   `bench.py --one-pass never --parts --check` 2,152 comparisons differed. When the code moved into a module of its own (`9118bb5bd1a`)
+   the constant for the columns a 16-byte load holds became 32 instead of 16, so half of every decoded vector was left-over
+   stack. The scores were garbage, nearly every row was then read in full, and the token was still right nearly every time, which
+   is why most tests passed. Runs 1 to 6 used the old constant and stand. Fixed in `dd4cd81f26d`; a new test compares the first pass's scores
+   themselves. That test still fails on infinite values in the buffer and is not explained yet; the tests at the bound pass in all ways.
+8. **Kernels with 4 groups**, after the fix. No pair differs in a bit on any of the 2,048 steps, in any of the five runs. Whole head in ms,
+   cold L2, alternating. "Held out": every kind of text is timed with directions fitted on the other two
+   (`directions.py OUT.json --save`, then `bench.py OUT.json --directions code|prose|other --one-pass never --parts --check`,
+   `results/held-out-*.json`), which is what a text unlike the captured ones gets. "Two passes" (`results/groups-two-passes.json`) has the shipped directions, which
+   have seen these very inputs, so it flatters. "One pass" reads both halves of every row at once
+   (`--one-pass always`, `results/one-pass.json`).
+
+   | Request | Rows a step | Steps | Today | Two passes | Two passes, held-out directions | slower than today, held out | Left, held out | One pass over both |
+   | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+   | greedy, best 1 | 2 to 2 | 5 | 2.85 | 1.62 | 1.61 | 0 of 5 | 1,123 | 3.07 |
+   | greedy, best 4 | 2 to 2 | 5 | 2.85 | 1.74 | 1.93 | 0 of 5 | 17,309 | 3.09 |
+   | greedy, best 1 | 3 to 4 | 27 | 2.83 | 1.63 | 1.71 | 0 of 27 | 6,202 | 3.10 |
+   | greedy, best 4 | 3 to 4 | 27 | 2.88 | 2.03 | 2.30 | 4 of 27 | 37,115 | 3.10 |
+   | greedy, best 1 | 5 to 8 | 1194 | 2.84 | 1.68 | 1.89 | 1 of 90 | 15,429 | 3.08 |
+   | greedy, best 4 | 5 to 8 | 1194 | 2.87 | 1.98 | 2.48 | 23 of 90 | 48,102 | 3.11 |
+   | greedy, best 1 | 9 to 16 | 93 | 2.85 | 1.65 | 1.80 | 1 of 59 | 8,689 | 3.10 |
+   | greedy, best 4 | 9 to 16 | 93 | 2.88 | 2.64 | 3.26 | 41 of 59 | 84,815 | 3.12 |
+   | greedy, best 1 | 17 to 32 | 1 | 2.99 | 1.98 | 2.39 | 0 of 1 | 30,594 | 3.33 |
+   | greedy, best 4 | 17 to 32 | 1 | 3.02 | 3.36 | 4.14 | 1 of 1 | 112,305 | 3.37 |
+   | sampled, best 1 | 2 to 2 | 1 | 2.86 | 1.62 | 1.64 | 0 of 1 | 3 | 3.08 |
+   | sampled, best 4 | 2 to 2 | 1 | 2.87 | 1.67 | 1.73 | 0 of 1 | 3,636 | 3.12 |
+   | sampled, best 1 | 3 to 4 | 14 | 2.85 | 1.70 | 1.80 | 0 of 14 | 8,362 | 3.10 |
+   | sampled, best 4 | 3 to 4 | 14 | 2.88 | 2.06 | 2.36 | 2 of 14 | 37,465 | 3.21 |
+   | sampled, best 1 | 5 to 8 | 583 | 2.88 | 1.74 | 1.89 | 1 of 90 | 12,068 | 3.11 |
+   | sampled, best 4 | 5 to 8 | 583 | 2.90 | 1.95 | 2.48 | 16 of 90 | 45,579 | 3.15 |
+   | sampled, best 1 | 9 to 16 | 121 | 2.91 | 1.85 | 1.99 | 1 of 90 | 12,066 | 3.14 |
+   | sampled, best 4 | 9 to 16 | 121 | 2.92 | 2.57 | 3.19 | 60 of 90 | 71,626 | 3.24 |
+   | sampled, best 1 | 17 to 32 | 9 | 3.02 | 1.94 | 2.10 | 0 of 9 | 11,145 | 3.45 |
+   | sampled, best 4 | 17 to 32 | 9 | 3.07 | 3.42 | 4.06 | 9 of 9 | 104,419 | 3.51 |
+
+   Parts at 5 to 8 rows: first pass 1.52 ms, second 0.09 (held out 0.14 to 0.36), products with the directions 0.03, full rows 0.02.
+9. **Where the directions can come from** (`directions.py OUT.json`, `results/directions.json`). Rows left after the first pass, greedy:
+
+   | Directions | Best, 3 to 4 | Best, 5 to 8 | Best, 9 to 16 | Best four, 5 to 8 | Best four, 9 to 16 | Full rows at best, 5 to 8 |
+   | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+   | fitted on all three kinds of text (shipped) | 1,993 | 4,039 | 2,606 | 20,640 | 46,563 | 26 |
+   | fitted on the other two kinds | 5,825 | 14,436 | 8,114 | 45,026 | 81,446 | 44 |
+   | weights that write into the last six layers' residual | 9,351 | 30,957 | 16,985 | 66,047 | 90,538 | 78 |
+   | the same with the final norm's weights | 9,481 | 31,639 | 17,249 | 66,712 | 90,440 | 76 |
+   | directions the head's rows use most | 10,350 | 37,657 | 20,199 | 73,926 | 95,928 | 85 |
+   | directions the head's rows use least | 14,390 | 44,050 | 25,191 | 79,121 | 97,687 | 98 |
+   | last routers' rows | 14,740 | 46,398 | 25,988 | 82,588 | 100,213 | 102 |
+   | columns with the largest final norm weight | 15,534 | 48,410 | 27,389 | 84,616 | 101,541 | 104 |
+   | input embedding | 15,629 | 48,584 | 27,515 | 84,812 | 101,678 | 106 |
+
+   Directions from the checkpoint alone need no captures but leave twice the rows of held-out fitted ones, about 0.3 ms more a step at 5 to 8
+   rows, so the fitted ones are kept.
+
+   Why one uncertain row costs the whole step: at 5 to 8 rows 4,039 vocabulary rows are left, and the step's most uncertain row alone accounts
+   for 3,368 of them; without it 1,505 would be left. Reading its survivors for that row only saves nothing, because the cost is the
+   bytes of the vocabulary rows and not the products. Sending only that row the old way means reading all of the lower half (331 MB) for it.
+   What helps is to spend fewer bytes on each survivor: with 512 directions of what the first pass left over coded in 4 bits (256 bytes a row, 33 MB in
+   all) read first, the reads after the first pass fall from 10.3 to 2.7 MB at 5 to 8 rows and, for the best four at 9 to 16, from 119 to 32 MB.
+   Counted with the shipped directions; built as a middle pass, not timed yet.
+10. **The drafter on the same table** (`bench_drafter.py OUT.json`, `results/drafter.json`, 2,300 rows): 1.50 ms against 1.71 with its own 4-bit copy, the best
+   token is among its 16 candidates for every row in both, and the mean error of a score is 0.251 against 0.278. The copy it no longer
+   needs is 331 MB, about 19 expert slots.
+11. **Sweep of settings**: stopped with an error, one setting needs more shared memory than a block may have. Not repeated yet.

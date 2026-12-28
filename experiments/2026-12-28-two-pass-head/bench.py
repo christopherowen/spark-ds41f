@@ -1,6 +1,6 @@
 """The whole head on captured steps: today's 8-bit pass against the two halves, in alternating pairs with a cold L2 cache.
 
-    bench.py OUT.json [--one-pass served|never|always] [--join N] [--first TILE:JSON] [--second TILE:JSON] [--refine-grid N] [--rows LO-HI] [--parts] [--check]
+    bench.py OUT.json [--one-pass served|never|always] [--middle served|never|always] [--join N] [--first TILE:JSON] [--second TILE:JSON] [--refine-grid N] [--rows LO-HI] [--parts] [--check]
 
 --one-pass picks which steps read both halves at once (served: as the package decides); --join N puts captured steps of the same
 request group together until they hold N rows, for widths that were not captured. --first, --second and --refine-grid try other kernel settings; --parts also times each kernel alone; --check compares every
@@ -22,11 +22,14 @@ ask.add_argument("out"); ask.add_argument("--first", action="append", default=[]
 ask.add_argument("--refine-grid", type=int); ask.add_argument("--rows", default="1-127"); ask.add_argument("--timed", type=int, default=30)
 ask.add_argument("--repeats", type=int, default=5); ask.add_argument("--parts", action="store_true"); ask.add_argument("--check", action="store_true")
 ask.add_argument("--one-pass", choices=("served", "never", "always"), default="served"); ask.add_argument("--join", type=int, default=0)
-ask.add_argument("--directions", help="KIND: time only this kind of text, with directions fitted on the other kinds (directions.py --save writes them)")
+ask.add_argument("--middle", choices=("served", "never", "always"), default="served")
+ask.add_argument("--directions", help="KIND: only this kind of text, with directions fitted on the other kinds; all: as shipped (directions.py --save)")
 opt = ask.parse_args()
 if opt.directions:
-    _held_out = torch.load(f"/cache/directions/without-{opt.directions}.pt", weights_only=True)
+    _held_out = torch.load(f"/cache/directions/{'' if opt.directions == 'all' else 'without-'}{opt.directions}.pt", weights_only=True)
     H._orthonormal = lambda k, device: torch.linalg.qr(_held_out.to(device).double()).Q
+if opt.middle != "served":
+    H.has_middle = lambda rows: opt.middle == "always"
 if opt.one_pass != "served":
     H.in_one_pass = lambda rows, top_k: opt.one_pass == "always"
 for table, given in ((H.FIRST_CONFIGS, opt.first), (H.SECOND_CONFIGS, opt.second)):
@@ -73,7 +76,10 @@ def left(layer, step, top_k):
     """Columns after the first pass and columns read in full, of the layer's last call."""
     count = int(layer._tilelang_vocab_greedy_scratch[8].item())
     two = layer.tilelang_head_halves and not H.in_one_pass(len(step["x"]), top_k)
-    return (count, int(layer._tilelang_vocab_halves_scratch.next_count.item())) if two else (count, count)
+    if not two:
+        return count, count, count
+    full, middle = layer._tilelang_vocab_halves_scratch.counts.tolist()
+    return count, middle if H.has_middle(len(step["x"])) else count, full
 
 
 def joined(steps, rows):
@@ -124,7 +130,7 @@ def main():
     torch.cuda.set_per_process_memory_fraction(0.5)
     lo, hi = map(int, opt.rows.split("-"))
     steps = [s for p in sorted(Path("/head-inputs").glob("steps-*.pt")) for s in torch.load(p, weights_only=True)]
-    if opt.directions:
+    if opt.directions not in (None, "all"):
         steps = [s for s in steps if s["label"].startswith(opt.directions)]
     steps = joined(steps, opt.join) if opt.join else [s for s in steps if lo <= len(s["x"]) <= hi]
     for s in steps:
@@ -139,7 +145,7 @@ def main():
             names = ("norm", "first", "cut", "compact", "full", "finish")
             new.tilelang_vocab_greedy[tile] = tuple(clock.wrap(n, k) for n, k in zip(names, kernels)) + kernels[6:]
         new._tilelang_vocab_halves_kernels = {
-            name: clock.wrap("second" if isinstance(name, int) else name if isinstance(name, str) else "both", k) for name, k in new._tilelang_vocab_halves_kernels.items()}
+            name: clock.wrap("second" if isinstance(name, int) else name if isinstance(name, str) else name[0], k) for name, k in new._tilelang_vocab_halves_kernels.items()}
     groups = defaultdict(list)
     for s in steps:
         groups[s["kind"], next(b for b in BANDS if len(s["x"]) <= b[1])].append(s)
@@ -149,7 +155,7 @@ def main():
             chosen = got[:: max(1, len(got) // opt.timed)][: opt.timed]
             counts, times = [], {"old": [], "new": []}
             for s in got if opt.check else chosen:
-                a = head(old, s, top_k).clone(); full = left(old, s, top_k)[1]
+                a = head(old, s, top_k).clone(); full = left(old, s, top_k)[-1]
                 b = head(new, s, top_k).clone(); counts.append((full, *left(new, s, top_k)))
                 differ += not torch.equal(a.contiguous().view(torch.int32), b.contiguous().view(torch.int32))
             for s in chosen:
@@ -176,7 +182,7 @@ def main():
             entry = dict(kind=kind, best=top_k, rows=band, steps=len(got), timed=len(chosen), old_us=round(statistics.fmean(times["old"]), 1),
                          new_us=round(statistics.fmean(times["new"]), 1), saved_us=round(statistics.fmean(saved), 1),
                          saved_p10_p90=[round(saved[int(len(saved) * q)], 1) for q in (0.1, 0.9)], slower=sum(v < 0 for v in saved),
-                         full_old=mean(0), after_first=mean(1), after_first_p90=sorted(c[1] for c in counts)[int(len(counts) * 0.9)], full_new=mean(2))
+                         full_old=mean(0), after_first=mean(1), after_first_p90=sorted(c[1] for c in counts)[int(len(counts) * 0.9)], after_middle=mean(2), full_new=mean(3))
             if parts:
                 entry["parts_us"] = {k: round(statistics.fmean(v), 1) for k, v in parts.items()}
             out["cases"].append(entry)

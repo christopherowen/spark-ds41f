@@ -1,6 +1,6 @@
 """Where the directions of the bound's groups may come from, and what one uncertain row costs a step (PyTorch only).
 
-    directions.py OUT.json [--save]
+    directions.py OUT.json [--save | --ends]
 
 Every source gives 256 orthonormal directions in an order; the bound has the built groups (16, 64, 256, everything else). Sources:
 - served: principal directions of all captured inputs (what the package ships);
@@ -80,6 +80,33 @@ def checkpoint_sources(head):
     return out
 
 
+def ends(steps, inputs, w):
+    """Rows left after the first pass with other cuts between the groups, directions fitted on the other kinds."""
+    slack = torch.linalg.vector_norm(w, dim=1) * 5e-4 + 1e-7
+    hi = torch.cat([coarse(p) for p in w.split(4096)]); rest = w - hi
+    cuts = ((16, 64, 256), (4, 32, 256), (8, 48, 256), (16, 96, 512), (8, 64, 512), (4, 48, 512), (32, 128, 512), (32, 160, 768), (1, 32, 256), (1, 16, 128), (1, 24, 384))
+    found = defaultdict(list)
+    for kind in inputs:
+        u = principal(torch.cat([x for other, x in inputs.items() if other != kind]))[:, :1024].contiguous()
+        inside = (rest @ u) ** 2; whole = (rest**2).sum(1)
+        norms = {c: torch.stack([*(inside[:, a:z].sum(1) for a, z in zip((0, *c), c)), (whole - inside[:, : c[-1]].sum(1)).clamp_min(0)], 1).sqrt() for c in cuts}
+        for s in steps[::3]:
+            if s["kind"] != "greedy" or not s["label"].startswith(kind):
+                continue
+            x = s["x"].to(D).float(); band = next(b for b in BANDS if b[0] <= len(x) <= b[1])
+            xn = torch.linalg.vector_norm(x, dim=1, keepdim=True); xu = (x @ u) ** 2
+            exact, v = x @ w.T - xn * slack, x @ hi.T
+            tops = exact.gather(1, v.topk(4, 1).indices)
+            for c in cuts:
+                xg = torch.stack([*(xu[:, a:z].sum(1) for a, z in zip((0, *c), c)), (xn[:, 0] ** 2 - xu[:, : c[-1]].sum(1)).clamp_min(0)], 1).sqrt()
+                upper = v + xg @ norms[c].T + xn * slack
+                found[band, "best", c].append(int((upper >= tops[:, :1]).any(0).sum())); found[band, "best4", c].append(int((upper >= tops.amin(1, keepdim=True)).any(0).sum()))
+    rows = [dict(rows=b, want=want, ends=c, steps=len(v), left=round(statistics.fmean(v), 1)) for (b, want, c), v in found.items()]
+    for r in sorted(rows, key=lambda r: (r["rows"], r["want"], r["left"])):
+        print(r)
+    json.dump(rows, open(sys.argv[1], "w"), indent=1)
+
+
 def main():
     torch.set_grad_enabled(False)
     torch.cuda.set_per_process_memory_fraction(0.7)
@@ -88,11 +115,15 @@ def main():
     inputs = {kind: unit(torch.cat([s["x"] for s in steps if s["label"].startswith(kind)])) for kind in kinds}
     if "--save" in sys.argv:  # for bench.py --directions KIND, rounded as the shipped ones are; ends here
         os.makedirs("/cache/directions", exist_ok=True)
-        for kind in kinds:
-            u = principal(torch.cat([x for other, x in inputs.items() if other != kind]))[:, :256]
-            torch.save(torch.round(u / u.abs().amax(0) * 127).to(torch.int8).cpu(), f"/cache/directions/without-{kind}.pt")
+        for kind in (*kinds, "all"):
+            u = principal(torch.cat([x for other, x in inputs.items() if other != kind]))[:, : H.DIRECTIONS]
+            u = torch.round(u / u.abs().amax(0) * 127).to(torch.int8).cpu()
+            torch.save(u, f"/cache/directions/{'' if kind == 'all' else 'without-'}{kind}.pt")
+        Path("/t/here/head_directions.bin").write_bytes(u.T.contiguous().numpy().tobytes())  # what the package ships
         print("saved", kinds); return
     head = load_head(); w = head.float(); n, k = w.shape
+    if "--ends" in sys.argv:
+        return ends(steps, inputs, w)
     slack = torch.linalg.vector_norm(w, dim=1) * 5e-4 + 1e-7
     hi = torch.cat([coarse(p) for p in w.split(4096)])
     lo = torch.cat([coarse(p) for p in (w - hi).split(4096)])

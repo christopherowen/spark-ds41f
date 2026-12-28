@@ -62,6 +62,12 @@ def _values(table, scale):
     return (2 * codes.double() - 15) / 32 * scale.double()[:, None]
 
 
+def _along(halves):
+    """What the middle table stands for, along the directions and as weights, in FP64."""
+    along = _values(halves.mid, halves.scale_mid)
+    return along, along @ H._orthonormal(halves.directions.shape[1], along.device).T
+
+
 def _bits(t):
     return t.contiguous().view(torch.int32)
 
@@ -81,7 +87,7 @@ def _within(rest, halves):
     basis = H._orthonormal(rest.shape[1], rest.device)
     inside = (rest @ basis).square()
     parts = [inside[:, a:z].sum(1) for a, z in zip((0, *H.GROUP_ENDS), H.GROUP_ENDS)]
-    parts.append((rest.square().sum(1) - inside.sum(1)).clamp_min(0))
+    parts.append((rest.square().sum(1) - inside[:, : H.GROUP_ENDS[-1]].sum(1)).clamp_min(0))
     return torch.stack(parts, dim=1).sqrt()
 
 
@@ -99,6 +105,8 @@ def test_both_bounds_hold_for_every_row(k):
     second = first - _values(halves.lo, halves.scale_lo)
     assert (_within(first, halves) <= halves.row_bound.double())[fine].all()
     assert (_within(second, halves) <= halves.row_bound.double() - halves.row_drop.double())[fine].all()
+    between = first - _along(halves)[1]
+    assert (_within(between, halves) <= halves.row_bound.double() - halves.mid_drop.double())[fine].all()
     assert torch.isinf(halves.row_bound[~fine]).all() and int((~fine).sum()) == 2
     # As tight as on the real head (0.109 and 0.027 of a row's norm): a loose table would still be exact, but useless.
     norm = torch.linalg.vector_norm(whole, dim=1)
@@ -126,10 +134,31 @@ def test_the_inputs_norms_are_upper_bounds():
     assert ((bound - true) <= 0.1 * size + 1e-9).all() and ((bound - true)[50:] <= 0.004 * size[50:] + 1e-9).all()
 
 
-@pytest.fixture(params=["two passes", "one pass", "as served"])
+def test_scores_with_the_middle_table_are_upper_bounds():
+    """With the inputs' rounded products and rounded norms, as the kernels use them."""
+    n, k = 4096, 5120
+    weight = _head(n, k, seed=31)
+    layer = _layer(weight)
+    halves = H.ensure(layer)
+    basis = H._orthonormal(k, DEVICE).float()
+    x = torch.randn(100, k, device=DEVICE) * 0.5
+    x[:50] = x[:50] @ basis @ basis.T + 0.1 * x[:50]  # mostly along the directions, as served inputs are
+    x = x.bfloat16()
+    V.project_head_greedy_pairs(layer, x)
+    step = layer._tilelang_vocab_halves_scratch
+    projected, norms = step.projected[: len(x)].double(), step.x_norms[: len(x)].double()
+    size = torch.linalg.vector_norm(x.double(), dim=1, keepdim=True)
+    assert ((projected - x.double() @ basis.double()).abs() <= 0.006 * size).all()
+    coarse = x.double() @ _values(H.rows_of_hi(halves), halves.scale_hi).T + projected @ _along(halves)[0].T
+    slack = norms @ (halves.row_bound - halves.mid_drop).double().T
+    assert (x.double() @ weight.double().T <= coarse + slack).all()
+
+
+@pytest.fixture(params=["two passes", "middle pass", "one pass", "as served"])
 def way(request, monkeypatch):
     if request.param != "as served":
         monkeypatch.setattr(H, "in_one_pass", lambda rows, top_k: request.param == "one pass")
+        monkeypatch.setattr(H, "has_middle", lambda rows: request.param == "middle pass")
 
 
 @pytest.mark.parametrize("n,k", [(1000, 512), (4096, 5120), (129280, 5120)])
@@ -196,7 +225,7 @@ def test_the_first_pass_scores_are_those_of_its_tables(way):
             assert off < 2e-3, (rows, top_k, off)
 
 
-@pytest.mark.parametrize("which", ["first", "second"])
+@pytest.mark.parametrize("which", ["first", "middle", "second"])
 def test_rows_that_sit_right_at_the_bound(which, way):
     """The winner's coarse score is as far below its true score as the bound allows, and a rival that the
     coarse table shows in full comes within a hair of it, just below or just above."""
@@ -207,6 +236,8 @@ def test_rows_that_sit_right_at_the_bound(which, way):
     rest = weight.double() - _values(H.rows_of_hi(halves), halves.scale_hi)
     if which == "second":
         rest = rest - _values(halves.lo, halves.scale_lo)
+    if which == "middle":
+        rest = rest - _along(halves)[1]
     # Inputs along what the table leaves over of one row: Cauchy-Schwarz is then an equality.
     x = (rest[picks] / torch.linalg.vector_norm(rest[picks], dim=1, keepdim=True) * 40).bfloat16()
     for above in (False, True):
@@ -222,6 +253,9 @@ def test_rows_that_sit_right_at_the_bound(which, way):
             if which == "second":
                 coarse = coarse + _values(table.lo, table.scale_lo)[picks]
                 bound = bound - table.row_drop[picks].double()
+            if which == "middle":
+                coarse = coarse + _along(table)[1][picks]
+                bound = bound - table.mid_drop[picks].double()
             tight = (score - (x.double() * coarse).sum(1)) / (_within(x.double(), table) * bound).sum(1)
             assert (tight > (0.99 if which == "first" else 0.8)).all(), tight.min()
             for width in (1, 6, rows):
