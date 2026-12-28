@@ -116,10 +116,12 @@ def empty_cpu_lists() -> int:
     started = time.perf_counter()
     lists = _read_lists()
     cpus = get_container_cpuset(record_env=False) & lists.keys()
-    long = sorted(cpu for cpu in cpus if lists[cpu][0] >= LONG_LIST)
-    if not long or len(long) == len(cpus):
+    if len(cpus) < 2:
         return 0
-    passes_on = min(cpus.difference(long), key=lambda cpu: lists[cpu][1])
+    passes_on = min(cpus, key=lambda cpu: (lists[cpu][1], cpu))
+    long = sorted(cpu for cpu in cpus - {passes_on} if lists[cpu][0] >= LONG_LIST)
+    if not long:
+        return 0
     allowed = os.sched_getaffinity(0)
     held: list[object] = []
     try:

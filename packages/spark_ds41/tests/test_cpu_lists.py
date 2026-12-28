@@ -91,8 +91,17 @@ def test_short_lists_are_left_alone(monkeypatch):
     assert cpu_lists.empty_cpu_lists() == 0 and not kernel.visited
 
 
-def test_nothing_happens_if_every_list_is_long(monkeypatch):
-    kernel = Kernel(monkeypatch, {cpu: {"host": 100 * MIB} for cpu in range(20)})
+def test_only_the_cpu_that_passes_memory_on_keeps_a_list_if_all_are_long(monkeypatch):
+    cpus = [5, 6, 7, 8, 9, 15, 16, 17, 18, 19]  # those of a one-Spark engine
+    lists = {cpu: {"host": 300 * MIB} for cpu in cpus}
+    kernel = Kernel(monkeypatch, lists, high={cpu: 300 * MIB for cpu in cpus} | {18: 90 * MIB}, cpus=cpus)
+    assert cpu_lists.empty_cpu_lists() > 2800 * MIB
+    assert {cpu for cpu in cpus if sum(kernel.lists[cpu].values()) >= cpu_lists.LONG_LIST} == {18}
+    assert sum(kernel.lists[18].values()) == 90 * MIB
+
+
+def test_one_cpu_alone_keeps_its_list(monkeypatch):
+    kernel = Kernel(monkeypatch, {3: {"host": 300 * MIB}}, cpus=[3])
     assert cpu_lists.empty_cpu_lists() == 0 and not kernel.visited
 
 
