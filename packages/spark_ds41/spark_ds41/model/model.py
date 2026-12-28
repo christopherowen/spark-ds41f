@@ -978,10 +978,8 @@ def _dummy_segment_output(
             full_num_tokens,
             getattr(model, "_max_num_batched_tokens", full_num_tokens),
         )
-        zeros = torch.zeros(
-            (cap, model.config.hidden_size),
-            dtype=dtype,
-            device=device,
+        zeros = chunk_buffer(
+            cap, model.config.hidden_size, dtype=dtype, device=device
         )
         model._encoder_only_zeros = zeros
     out_hidden = zeros[:full_num_tokens]

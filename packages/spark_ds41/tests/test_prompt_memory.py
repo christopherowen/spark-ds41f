@@ -126,3 +126,25 @@ def test_the_runner_backs_the_workspaces_before_it_captures(monkeypatch):
     assert calls == ["capture"]
     Runner().capture_model()
     assert calls == ["capture", "manager", "capture"]
+
+
+def test_layers_of_a_slot_pool_share_the_ticket_scratch(monkeypatch):
+    from types import SimpleNamespace
+
+    from spark_ds41.tilelang import moe
+
+    monkeypatch.setattr(moe, "_pool_ticket_buffers", None)
+
+    def layer(slot_map):
+        plan = SimpleNamespace(
+            slot_map=slot_map, max_rows=32816, _l2_band_fp32=None, _l2_tickets=None, _l2_work_ctrs=None
+        )
+        return moe.MoeExpertsV41Plan._ensure_l2_ticket_buffers(
+            plan, 600, 16, torch.device("cuda:0")
+        )
+
+    (band, tickets, _), (band2, tickets2, _) = layer(True), layer(True)
+    assert band.shape == (600, 256) and not tickets.any()
+    assert (band.data_ptr(), tickets.data_ptr()) == (band2.data_ptr(), tickets2.data_ptr())
+    assert prompt_memory.mapped_tail_bytes() > 28 << 20
+    assert layer(False)[0].data_ptr() != layer(False)[0].data_ptr()
