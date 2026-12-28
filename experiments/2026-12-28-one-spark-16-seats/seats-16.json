@@ -1,0 +1,15 @@
+{
+  "notes": "16 requests at a time. The token budget grows by 48 rows, so the prompt chunk stays, and 48 slots pay for the graphs of the larger steps.",
+  "extends": {
+    "config": "experiments/2026-12-28-one-spark-16-seats/seats-8.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_seqs": 16,
+      "max_num_batched_tokens": 32864
+    },
+    "expert_offload": {
+      "global_slots": 5424
+    }
+  }
+}

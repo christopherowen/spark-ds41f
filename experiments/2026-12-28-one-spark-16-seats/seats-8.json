@@ -1,0 +1,25 @@
+{
+  "notes": "candidate-91 r6's one-Spark profile, 8 requests at a time. Saved conversations go to a folder of their own, so the node's stay.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/one-spark-16-seats-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ]
+      ]
+    },
+    "expert_offload": {
+      "global_slots": 5472
+    }
+  }
+}

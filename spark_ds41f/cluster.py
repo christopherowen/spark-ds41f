@@ -524,6 +524,31 @@ def mount_test_script(cluster: dict) -> str:
     return "\n".join(lines) + "\ntrue\n"
 
 
+def node_doctor_problems(
+    nodes: dict, node: dict, repo: str, revision: str, cluster_config: str
+) -> list[str]:
+    """What the node's own doctor finds in the profile."""
+    if run_ssh(nodes, node, "test", "-f", f"{repo}/{cluster_config}").returncode:
+        # The node's doctor would only fail on the missing file.
+        return [
+            Drift(f"{node['name']}: has no {cluster_config}")
+            if profile_committed(revision, cluster_config)
+            else missing_profile(node, cluster_config)
+        ]
+    doctor = run_ssh(
+        nodes,
+        node,
+        f"{repo}/bin/spark",
+        "--cluster-config",
+        cluster_config,
+        "doctor",
+    )
+    if doctor.returncode:
+        detail = doctor.stdout.strip() or doctor.stderr.strip()
+        return [f"{node['name']}: repository doctor failed: {detail}"]
+    return []
+
+
 def node_runtime_problems(
     cluster: dict,
     nodes: dict,
@@ -540,6 +565,10 @@ def node_runtime_problems(
         remote_revision, remote_origin, dirty = remote_repository_state(cluster, nodes, node)
     except RuntimeError as error:
         return [str(error)]
+    # The doctor takes seconds: the other questions are asked meanwhile.
+    background = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    doctor = background.submit(node_doctor_problems, nodes, node, repo, revision, cluster_config)
+    background.shutdown(wait=False)
     if remote_revision != revision:
         problems.append(Drift(
             f"{node['name']}: checkout {remote_revision} differs from deployment {revision}"
@@ -565,25 +594,7 @@ def node_runtime_problems(
     gids = remote_shell(nodes, node, roce_gid_query(hcas))
     problems.extend(roce_gid_findings(cluster, node, gids.stdout, hcas=hcas))
     problems.extend(unrecorded_subnet_problems(nodes, node, hcas))
-    if run_ssh(nodes, node, "test", "-f", f"{repo}/{cluster_config}").returncode:
-        # The node's doctor would only fail on the missing file.
-        problems.append(
-            Drift(f"{node['name']}: has no {cluster_config}")
-            if profile_committed(revision, cluster_config)
-            else missing_profile(node, cluster_config)
-        )
-    else:
-        doctor = run_ssh(
-            nodes,
-            node,
-            f"{repo}/bin/spark",
-            "--cluster-config",
-            cluster_config,
-            "doctor",
-        )
-        if doctor.returncode:
-            detail = doctor.stdout.strip() or doctor.stderr.strip()
-            problems.append(f"{node['name']}: repository doctor failed: {detail}")
+    problems.extend(doctor.result())
     mounts = run_ssh(nodes, node, "sh", "-c", mount_test_script(cluster))
     for line in mounts.stdout.splitlines():
         mode, _, source = line.partition(" ")
@@ -677,13 +688,16 @@ def start_findings(
     cluster: dict, nodes: dict, upstreams: dict, *, allow_existing: bool, cluster_config: str
 ) -> list[str]:
     """Every check a start makes before it touches a node: this checkout's, then each node's
-    against this checkout's commit. They only read, so the plan makes them too."""
-    return [
-        *local_deployment_problems(cluster, nodes, upstreams),
-        *kernel_agreement_problems(nodes),
-        *remote_runtime_problems(cluster, nodes, repository_revision(),
-                                 allow_existing=allow_existing, cluster_config=cluster_config),
-    ]
+    against this checkout's commit. They only read, so the plan makes them too, and they
+    run beside each other."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        checks = [
+            pool.submit(local_deployment_problems, cluster, nodes, upstreams),
+            pool.submit(kernel_agreement_problems, nodes),
+            pool.submit(remote_runtime_problems, cluster, nodes, repository_revision(),
+                        allow_existing=allow_existing, cluster_config=cluster_config),
+        ]
+        return [finding for check in checks for finding in check.result()]
 
 
 def report_start_findings(findings: list[str], cluster_config: str, file) -> bool:

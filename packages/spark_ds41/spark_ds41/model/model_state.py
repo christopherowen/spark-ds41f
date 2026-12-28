@@ -588,7 +588,10 @@ class DeepseekV41ModelState(DefaultModelState):
         from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
 
         pool = GlobalExpertSlotPool.get_active_pool()
-        if pool is None or pool.memory_slots == 0:
+        if pool is None:
+            return
+        pool.pause_first_fill()
+        if pool.memory_slots == 0:
             return
         n = batch.num_reqs
         rows = np.asarray(batch.num_scheduled_tokens[:n], dtype=np.int64)

@@ -407,6 +407,11 @@ def log_startup_memory_breakdown(
         format_gib(non_torch_cuda_bytes),
         format_gib(free_memory_bytes),
     )
+    from spark_ds41.expert_slots import GlobalExpertSlotPool
+
+    pool = GlobalExpertSlotPool.get_active_pool()
+    if pool is not None:
+        pool.resume_first_fill()  # the start's own steps are over
     return breakdown
 
 

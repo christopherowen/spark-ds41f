@@ -229,6 +229,23 @@ class NodePreflightTest(unittest.TestCase):
     def test_a_clean_node_has_no_problem(self) -> None:
         self.assertEqual(self.problems("dgx2"), [])
 
+    def test_the_checks_of_a_start_run_beside_each_other_and_report_in_order(self) -> None:
+        together = threading.Barrier(3, timeout=10)  # breaks if one waits for another
+
+        def check(finding):
+            def run(*args, **kwargs):
+                together.wait()
+                return [finding]
+            return run
+
+        with mock.patch.object(spark, "local_deployment_problems", side_effect=check("checkout")), \
+                mock.patch.object(spark, "kernel_agreement_problems", side_effect=check("kernels")), \
+                mock.patch.object(spark, "remote_runtime_problems", side_effect=check("nodes")), \
+                mock.patch.object(spark, "repository_revision", return_value="a"):
+            self.assertEqual(
+                spark.start_findings(self.CLUSTER, NODES3, {}, allow_existing=True, cluster_config="x.json"),
+                ["checkout", "kernels", "nodes"])
+
     def test_a_checkout_behind_is_drift(self) -> None:
         problems = self.problems("dgx2", at="b")
         self.assertEqual((problems, self.drift(problems)), (["dgx2: checkout b differs from deployment a"], [True]))

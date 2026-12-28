@@ -331,7 +331,9 @@ def _cluster_shape(cluster: dict) -> str | None:
     transport = fabric.get("transport") if isinstance(fabric, dict) else None
     topo = fabric.get("topology") if isinstance(fabric, dict) else None
     if transport == "local" or tp == 1:
-        return "tp1"
+        kernel = cluster.get("host", {}).get("kernel")
+        page_size = kernel.get("page_size") if isinstance(kernel, dict) else None
+        return "tp1-4k" if page_size == 4096 else "tp1"
     if topo == "switched" or (isinstance(transport, str) and transport.endswith("-switched")):
         return f"tp{tp}-switched"
     if tp == 4 and transport in ("oneshot-ring4", "nccl-ring"):

@@ -143,6 +143,11 @@ class SparkModelRunnerMixin:
 
             @torch.inference_mode()
             def _wrapped_capture_model(self, *, profile_only: bool = False) -> int:
+                from spark_ds41.expert_slots import GlobalExpertSlotPool
+
+                pool = GlobalExpertSlotPool.get_active_pool()
+                if pool is not None:
+                    pool.pause_first_fill()  # no other thread may use CUDA during a capture
                 if not profile_only:
                     prompt_memory.back_workspaces()
                 if orig_needs is not None and orig_needs(self):
