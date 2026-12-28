@@ -4,15 +4,17 @@
 #   node.sh boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS       one more boot with the spark_ds41 of COMMIT
 #   SET=COMMIT node.sh first SLOTS PROMPT_SLOTS             three short boots of the checked-out COMMIT: the first requests after a start, each time
 #                                                           without the checkpoint's pages in the page cache; the third with long prompts too
+#   SET=.. BASE=.. OUT=DIR node.sh pair SLOTS PROMPT_SLOTS GROUPS  one build against another: short boots of both, then without, with, with, without;
+#                                                           without has 5,640 slots, 526 of them for prompts
 # TRACE=DIR in the environment loads DIR/host_copies.so into the engine (trace.sh). How to start it: README.md. Needs the r12 image, the packed Engram files for one Spark and 60 GiB of free disk. Runs only while the holder in
 # ~/spark-hold.json names "memory for experts"; it writes neither the hold nor its heartbeat, uses a container name of its own (spark-ds41f-gains) and never
 # touches another container. Stops at the first test that fails only with the set, the first boot that fails, the first answer of the normal model that
 # differs, and before a boot that finds less than 40 GiB of free disk. The same command goes on after a stop: a boot that ended well is not repeated.
 # Results: ~/one-spark-gains/out. The engine's 16 GB for saved conversations are deleted whenever the script ends.
 set -uo pipefail
-SET=${SET:-2c5b6873489} BASE=c08cf507ade PROMPTS=917ff6c7bd0  # the set; r13; the documents whose text the long prompts of 2026-12-28 on sp6 took
+SET=${SET:-2c5b6873489} BASE=${BASE:-c08cf507ade} PROMPTS=917ff6c7bd0  # the set; r13; the documents whose text the long prompts of 2026-12-28 on sp6 took
 export IMAGE=spark-ds41f:exp-candidate-91-r12
-main=~/projects/spark-ds41f work=~/one-spark-gains repo=~/one-spark-gains/repo out=~/one-spark-gains/out name=spark-ds41f-gains
+main=~/projects/spark-ds41f work=~/one-spark-gains repo=~/one-spark-gains/repo out=${OUT:-$HOME/one-spark-gains/out} name=spark-ds41f-gains
 here=experiments/2026-12-28-one-spark-gains tools=experiments/2026-12-28-memory-for-experts
 mkdir -p "$out" $work/kv $work/arm
 say() { echo "$(date -u +%T) $*" | tee -a "$out/node.log"; }
@@ -108,12 +110,18 @@ boot() {  # boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS
     grep -qx ok "$dir/client.txt" 2> /dev/null || stop "boot $1 failed, see $1/"
     # The same prompts on sp6, 4 KiB pages and r10: told, not judged.
     say "$1 against sp6's r10: $(python3 $here/same.py $tools/results/base-1.json "$dir/client.json")"
-    [[ $1 == base-1 ]] && return
+    [[ $1 == base-1 || ! -e $out/base-1/client.json ]] && return
     say "$1 against base-1: $(python3 $here/same.py "$out/base-1/client.json" "$dir/client.json")"
     python3 $here/same.py "$out/base-1/client.json" "$dir/client.json" > /dev/null || stop "answers of $1 differ from base-1's"
 }
 
 setup
+if [[ ${1:-} == pair ]]; then
+    # Short boots first: they compile what is new, and show the memory left before the timed ones.
+    boot base-0 $BASE 5640 526 warm,longer; boot set-0 $SET "$2" "$3" warm,longer
+    boot base-1 $BASE 5640 526 "$4"; boot set-1 $SET "$2" "$3" "$4"; boot set-2 $SET "$2" "$3" "$4"; boot base-2 $BASE 5640 526 "$4"
+    say "PAIR DONE"; exit
+fi
 if [[ ${1:-} == boot ]]; then shift; boot "$@"; exit; fi
 if [[ ${1:-} == first ]]; then
     for n in 1 2 3; do
