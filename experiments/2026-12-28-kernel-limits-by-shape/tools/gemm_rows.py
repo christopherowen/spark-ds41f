@@ -1,5 +1,5 @@
 """The decode tiles of the 8-bit projections by rows, with the calls that engines on one and four Sparks make (list from 2026-12-28-mma-throughput):
-the base commit's kernels against the changed ones. `gemm_rows.py one|four`"""
+the base commit's kernels against the changed ones. `gemm_rows.py one|four|rope`"""
 import sys
 
 import torch
@@ -27,10 +27,10 @@ CASES = {
         (tile(5120, 2304, 32, block_N=32, block_K=256, num_stages=3, **C), (18, 24, 32)),
         (cast(8, 16, block_N=32, num_stages=5, block_K=256, fast_epilogue=True), (2, 6, 12, 16)),
         (cast(8, 32, block_N=32, num_stages=4, block_K=256, fast_epilogue=True), (18, 24, 32)),
-        (rope(4096, block_K=128, num_stages=4), (2, 6, 12, 16, 48)),
         (tile(25600, 6144, 16, block_N=64, block_K=128, num_stages=3, groups=1), (6,)),
         (tile(5120, 15360, 16, block_N=64, block_K=128, num_stages=3, groups=1), (6,)),
     ],
+    "rope": [(rope(4096, block_K=128, num_stages=4, tile_contiguous=True), (1, 2, 6, 12, 16, 32, 48))],  # replicated: the same on one to four Sparks
     "four": [
         (tile(8192, 1280, 16, block_N=32, block_K=256, num_stages=4, **C), (6, 12, 16)),
         (tile(8192, 1280, 48, block_N=32, block_K=256, num_stages=3, **C), (36, 48)),
@@ -45,7 +45,6 @@ CASES = {
         (cast(2, 16, block_N=32, num_stages=5, block_K=256, fast_epilogue=True), (1, 6, 12, 16)),
         (cast(2, 32, block_N=32, num_stages=4, block_K=256, fast_epilogue=True), (18, 24, 32)),
         (cast(2, 64, block_N=64, num_stages=2, block_K=128), (36, 48, 64)),
-        (rope(1024, block_K=128, num_stages=4), (1, 6, 12, 16, 48)),
         (part(16, block_N=32, block_K=256, num_stages=3), (5, 6, 16)),
         (part(32, block_N=32, block_K=256, num_stages=2), (18, 24, 32)),
     ],
