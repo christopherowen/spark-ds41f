@@ -46,7 +46,7 @@ def load(flags):
 
 
 magic = lambda p: p.open("rb").read(8) == cache.PACK_MAGIC
-files = sorted(p for p in PACKS.rglob("*.bin") if p.stat().st_size > 2 << 30 and magic(p))[:12]
+files = sorted(p for p in PACKS.glob("*/tp1-rank0/*.bin") if p.stat().st_size > 2 << 30 and magic(p))[:12]
 raw = files[0].open("rb").read(4096)
 head = json.loads(raw[16 : 16 + int.from_bytes(raw[12:16], "little")])
 size = lambda k: head[k + "_slot_bytes"]
@@ -122,7 +122,7 @@ def once(way, n, guesses):
     for s in slots[n:]:
         module.wait_slot_ready(capsule, s, consumer)
     if guesses:
-        row["guesses"] = now() - t0
+        row["guesses there"] = now() - t0
     module.sync_copies(capsule)
     row["done"] = now() - t0
     return row
@@ -138,14 +138,14 @@ for turn in range(ROUNDS + 2):
             if turn >= 2:
                 rows.append(dict(way=way, n=n, guesses=guesses, **row))
 json.dump(dict(file_bytes=head["expert_stride"], pagesize=os.sysconf("SC_PAGESIZE"), rows=rows), open(OUT, "w"))
-keys = ["call", "submit", "guess call", "w13", "w13 submit", "w2", "guesses", "done"]
+keys = ["call", "submit", "guess call", "w13", "w13 submit", "w2", "guesses there", "done"]
 print(f"{len(files)} files, {head['expert_stride'] / 2**20:.1f} MiB an expert, medians of {ROUNDS} in us")
-print(f"{'':22s}" + "".join(f"{k:>12s}" for k in keys))
+print(f"{'':22s}" + "".join(f"{k:>14s}" for k in keys))
 for n, guesses in CASES:
     for way in readers:
         got = [r for r in rows if (r["way"], r["n"], r["guesses"]) == (way, n, guesses)]
         print(f"{n}+{guesses} {way:18s}" + "".join(
-            f"{st.median(r[k] for r in got) / 1e3:12.0f}" if k in got[0] else f"{'':12s}" for k in keys))
+            f"{st.median(r[k] for r in got) / 1e3:14.0f}" if k in got[0] else f"{'':14s}" for k in keys))
 names = [Path(f"/proc/self/task/{t}/comm").read_text().strip() for t in os.listdir("/proc/self/task")]
 print("kernel threads:", sorted(t for t in names if t.startswith("iou")))
 for way, (module, capsule, *_) in readers.items():
