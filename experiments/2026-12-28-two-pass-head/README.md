@@ -163,8 +163,48 @@ there and deleted at the end.
    bytes of the vocabulary rows and not the products. Sending only that row the old way means reading all of the lower half (331 MB) for it.
    What helps is to spend fewer bytes on each survivor: with 512 directions of what the first pass left over coded in 4 bits (256 bytes a row, 33 MB in
    all) read first, the reads after the first pass fall from 10.3 to 2.7 MB at 5 to 8 rows and, for the best four at 9 to 16, from 119 to 32 MB.
-   Counted with the shipped directions; built as a middle pass, not timed yet.
+   Counted with the shipped directions. Built as a middle pass on the branch `exp/2026-12-28-head-middle-pass`, never compiled or run; it needs 512
+   directions, which are not fitted yet.
 10. **The drafter on the same table** (`bench_drafter.py OUT.json`, `results/drafter.json`, 2,300 rows): 1.50 ms against 1.71 with its own 4-bit copy, the best
    token is among its 16 candidates for every row in both, and the mean error of a score is 0.251 against 0.278. The copy it no longer
    needs is 331 MB, about 19 expert slots.
 11. **Sweep of settings**: stopped with an error, one setting needs more shared memory than a block may have. Not repeated yet.
+
+## Which kernel reads which step
+
+Chosen in the code by what the step holds (`vocab_halves.in_one_pass`), from the held-out timings of run 8:
+
+| Step | Way | Head in ms, held out (shipped directions) | Today |
+| --- | --- | ---: | ---: |
+| each row's best token, 2 to 32 rows | two passes | 1.89 (1.70) | 2.85 |
+| best four, up to 8 rows | two passes | 2.48 at 5 to 8 rows (1.98) | 2.87 |
+| best four, more than 8 rows | one pass | see below | 2.88 at 9 to 16 rows |
+
+Two passes win for the best token at every width captured, 17 to 32 rows included (one greedy and nine sampled steps only). For the best
+four of 9 to 16 rows they take 3.26 ms held out against 2.88 and lose on 41 of 59 greedy steps. The 8-bit copy is not kept beside the
+halves for them: it would take 662 MB, about 38 expert slots. One pass reads both halves instead. The version timed in run 8 multiplied each half on its own
+and took 3.12 ms, 0.24 more than today. The version here (`ade798ecaec`) adds both halves in the decoder and multiplies once, so it reads the bytes and
+does the products of today's kernel; **it has not been compiled or timed**. The profile of one Spark has no sink check, so its ordinary
+requests never ask for more than the best token; relaxed acceptance does.
+
+## What a step gains
+
+Mean over the 2,048 captured steps, best token, weighted as they came:
+
+| | Today | Held-out directions | Shipped directions |
+| --- | ---: | ---: | ---: |
+| head, ms a step | 2.85 | 1.89 | 1.70 |
+| gain, ms a step | | 0.96 (code 1.10, prose 0.92, other languages 0.90) | 1.15 |
+| vocabulary rows read in full | 12 | 43 | 27 |
+
+Text unlike the captured one gets the held-out column. Of a step of 114 to 127 ms that is about 0.8%. The drafter's scores take 0.21 ms less a call
+(run 10), one call a step. Both are sums of kernel timings; no engine has run with either change yet.
+Memory: the two halves take the 662 MB of the 8-bit copy, the bounds 6 MB more, the directions 3 MB; the drafter's own copy, 331 MB, is gone. With 64 KiB pages a
+part of the vocabulary weights lies in the display's memory, so how much of it becomes room for expert slots has to be read from the engine's log there.
+
+## Still to run
+
+On one dgx node with 64 KiB pages (at least 160 GB free, so not dgx1), captures in `~/two-pass-head/inputs`, the node's hold naming this work:
+`node.sh tests` (about 20 minutes: unit tests, both ways of reading on the captured steps, steps joined to 24, 48 and 100 rows, the drafter, a
+sweep of settings), then `node.sh boots` (about 80 minutes: r10 without and with the change in turn, two boots each, 5,640 slots in all). The prompts of
+the boots are not those of the capture. Numbers from there are not compared with those above.
