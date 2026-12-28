@@ -182,16 +182,18 @@ the first layer of a step takes back the counts of rejected drafts.
 - **The first read needs no slot.** The drive reads into staging, and only the copy from there needs to know where the expert goes. `start_first_half`
   starts the first missing expert's W13 tiles right after the routes are split; `submit_pool_reads` names the slot later. A piece that has arrived before that stays in
   staging and is copied then. Without staging, or without room in it, the function does nothing and the read goes as before.
-- **Before the routes**, while the GPU computes them: land the guesses that have arrived and take back the counts of rejected drafts. The thread then waits for an
+- **Before the routes**, while the GPU computes them: land the guesses that have arrived, take back the counts of rejected drafts and copy the state before the step. If a guess lands
+  after that, the state is copied again. The thread then waits for an
   event recorded behind the routes and not for the stream, because the stream may now wait for copies.
 - **After the read and the launch:** hit counters, the count for prompts, the outcome of the guesses. They still run before the next guesses are chosen, which use them.
-- The state before the step is kept as arrays, not as a dictionary built expert by expert.
+- That state is kept as arrays, not as a dictionary built expert by expert.
 - The two copies of the code that picks slots and submits are one function, `_read_missing`.
 
 ### Why the order is safe
 
 - Slots are chosen as before: after the routes, with this layer's experts in memory protected, and before any kernel of the layer is launched.
 - The early read writes only to staging that nobody else holds. Nothing is copied to a slot before the slot is chosen.
+- Reading the first experts after a start is paused before a layer comes to this code, as before, so nobody else uses the reader.
 - A guess that lands before the routes are there goes to a slot that was chosen in an earlier layer, after that layer's experts were protected. The end of a layer already
   landed guesses while kernels ran.
 

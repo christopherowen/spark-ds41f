@@ -3522,13 +3522,23 @@ class GlobalExpertSlotPool:
         nr_np = self._pending_rb_host[: len(spans)].numpy()
         return self._apply_rejected_counts_spans(nr_np, spans)
 
+    def _heat_of_layer(self, view_id: int) -> tuple[np.ndarray, ...]:
+        """The scores, slots, last calls and probation of a layer's experts."""
+        v = self.views[view_id]
+        held = v.expert_to_slot_np.copy()
+        # Of an expert without a slot the last two are another's, and not used.
+        return v.expert_scores.copy(), held, self.slot_last_call[held], self.slot_probationary[held]
+
     def _record_step_heat_snapshot(
         self,
         view_id: int,
         row_topk: np.ndarray,
+        before: tuple[np.ndarray, ...] | None = None,
     ) -> None:
         """Record pre-mutation score/MRU state for experts routed in a multi-row
-        decode step so rejected draft positions can be rolled back after verify."""
+        decode step so rejected draft positions can be rolled back after verify.
+
+        ``before`` is that state (``_heat_of_layer``) if the caller has it already."""
         if self._pending_rb_spans is not None:
             self.apply_pending_rejected_draft_rollback()
         if row_topk.ndim != 2 or row_topk.shape[0] <= 1:
@@ -3537,14 +3547,9 @@ class GlobalExpertSlotPool:
             self._step_heat_journal.clear()
         if row_topk.max() < 0:
             return
-        v = self.views[view_id]
-        held = v.expert_to_slot_np.copy()
         self._step_heat_journal[view_id] = (
             row_topk.copy(),
-            v.expert_scores.copy(),
-            held,
-            self.slot_last_call[held],  # of an expert without a slot: not used
-            self.slot_probationary[held],
+            *(before or self._heat_of_layer(view_id)),
         )
 
     def rollback_rejected_draft_heat(
@@ -6573,38 +6578,41 @@ class PooledLayerSlotView:
                         pre_staged_la_rows = int(
                             enq_cap(lookahead_hidden, max_pred_rows=la_max_rows)
                         )
-            stream = torch.cuda.current_stream(self.device)
-            if p._w2_pending:
-                stream.synchronize()
-            else:
-                # While the GPU computes the routes, do what does not need them. An event,
-                # because the stream itself may now wait for the experts that landed.
-                p._routes_event.record(stream)
-                p.poll_completed_bg()
-                if rows > 1:
-                    p.apply_pending_rejected_draft_rollback()
-                p._routes_event.synchronize()
+            # An event, because the stream itself may soon wait for experts that landed.
+            p._routes_event.record(torch.cuda.current_stream(self.device))
         else:
             stage_host[:n_elem].copy_(topk_ids.reshape(-1))
+        before = None
+        if not p._w2_pending:
+            # While the GPU computes the routes, do what does not need them.
+            p.poll_completed_bg()
+            if rows > 1:
+                p.apply_pending_rejected_draft_rollback()
+                before = p._heat_of_layer(self.view_id)
+        if topk_ids.is_cuda:
+            p._routes_event.synchronize()
         p.host_sync_ns += time.perf_counter_ns() - t_sync0
         if p.lent_slots > 0:
             p.return_scratch()
+            before = None
 
         t_host0 = time.perf_counter_ns()
         io_wait_ns = 0
 
         if p._pending_nowait_live_rows > 0:
             p.drain_captured_nowait_views(stream_synced=True, tick=tick)
+            before = None
 
         if p._w2_pending:
             tw0 = time.perf_counter_ns()
             p.wait_role(p._mod.ROLE_ALL)
             io_wait_ns += time.perf_counter_ns() - tw0
             p._w2_pending = False
-        p.poll_completed_bg()
+        if p.poll_completed_bg():
+            before = None  # more guesses landed
         if rows > 1:
             p._record_step_heat_snapshot(
-                self.view_id, stage_host.numpy()[:n_elem].reshape(rows, topk)
+                self.view_id, stage_host.numpy()[:n_elem].reshape(rows, topk), before
             )
 
         split_res = p._mod.decode_split_routes(
