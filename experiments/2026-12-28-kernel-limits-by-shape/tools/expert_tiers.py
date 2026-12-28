@@ -75,6 +75,7 @@ def main():
         if slotted and len(sys.argv) > 2:  # with row counts: the engine's own 32- and 64-row kernels at all of them
             starts |= {"engine32": (1, 24), "engine64": (1, 2)}
         for name, (moe.SLOT_MID_ROUTES, moe.SLOT_PREFILL_ROUTES) in starts.items():
+            moe.SLOT_WIDE_MID_ROUTES = moe.SLOT_MID_ROUTES
             plans[name] = moe.MoeExpertsV41Plan(EXPERTS, TOPK, HIDDEN, inter, **options)
         for height in (32, 64) if len(sys.argv) < 3 or not slotted else ():
             plans[f"tile{height}"] = moe.MoeExpertsV41Plan(EXPERTS, TOPK, HIDDEN, inter, decode_block_M=height, block_M=height, prefill_block_M=64, **options)

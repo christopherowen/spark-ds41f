@@ -97,11 +97,12 @@ def _column_strip_width(
 # (-10.2 / -6.1 / -5.7 ms/40L at 256 / 384 / 512 rows, -28.3 ms on 512-tok + template
 # = 568-row prefill encoder layers L0..19).
 DECODE_1BIT_MAX_ROWS = 768
-# With a slot map (one and two Sparks) the 32-row tiles start at this many routes an expert,
-# the 64-row ones at that many: 256 and 1,024 rows for V4.1's 384 experts at top-6. A 16-row
-# tile reads an expert again for every 16 routes to it, and text routes unevenly
-# (experiments/2026-12-28-kernel-limits-by-shape).
-SLOT_MID_ROUTES, SLOT_PREFILL_ROUTES = 4, 16
+# With a slot map (one and two Sparks) the 32-row tiles start at 4 routes an expert for one
+# Spark's 2,304-wide experts and at 8 for narrower ones, the 64-row tiles at 16: 256, 512 and
+# 1,024 rows for V4.1's 384 experts at top-6. A 16-row tile reads an expert again for every
+# 16 routes to it, and text routes unevenly (experiments/2026-12-28-kernel-limits-by-shape).
+SLOT_WIDE_INTER = 2048
+SLOT_WIDE_MID_ROUTES, SLOT_MID_ROUTES, SLOT_PREFILL_ROUTES = 4, 8, 16
 # GB10 exposes 18 MiB max persisting L2 out of 24 MiB, with a hard L2
 # way-partition cliff at >=14 MiB on concurrent prefill GEMMs/mHC; 12 MiB matches
 # mhc.l2_persist_scope so both share one persisting carve-out with zero per-layer
@@ -7986,10 +7987,13 @@ class MoeExpertsV41Plan:
             and block_M in (32, 48, 64, 96)
         )
         slot_tiles = self.slot_map and self.narrow_codes and block_M != decode_block_M
+        slot_mid_routes = (
+            SLOT_WIDE_MID_ROUTES if intermediate >= SLOT_WIDE_INTER else SLOT_MID_ROUTES
+        )
         mid_min_routes = (
             min(decode_block_M * num_experts, _CHUNK + 1)
             if use_ws_mid
-            else min(decode_block_M, SLOT_MID_ROUTES if slot_tiles else decode_block_M)
+            else min(decode_block_M, slot_mid_routes if slot_tiles else decode_block_M)
             * num_experts
         )
         self.mid_min_routes = mid_min_routes
