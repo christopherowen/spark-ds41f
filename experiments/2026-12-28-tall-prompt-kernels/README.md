@@ -2,7 +2,8 @@
 
 Base: 3110838d417 (candidate-91 r10). Branch: `exp/2026-12-28-tall-prompt-kernels`.
 
-**Status: the kernels are measured, no engine has run the change yet.**
+**Result: on one Spark prompts from 29K tokens up start 0.9 to 2.0% sooner in both boots, with the same answers. Prompts of 2K to 12K
+tokens, decode, start and memory are level. Commit to take: 86cd7bbeeaa. Two Sparks get the same change and have not been booted.**
 
 ## What was wrong
 
@@ -58,6 +59,45 @@ Expected in the engine, calculated: a full chunk of 32K tokens runs 21 layers, 0
   one to four Sparks. For one and two Sparks it fails on the base.
 - `test_tall_tiles_give_the_same_bits_from_slots`: 64 against 96 rows a tile, on both paths, with the experts in two waves.
 
-## Boots
+The kernel tests passed on sp6 (186 passed, [runs/unit-sp6.txt](runs/unit-sp6.txt)). `tests/test_recipe.py` was not run.
 
-`SONAR=… arm.sh NAME 3110838d417|here sizes,c1,c4 OUTDIR`, order without, with, with, without. Not run yet.
+## Boots (sp3, 4 KiB pages, 2026-12-28 19:09 to 19:57 UTC)
+
+`GROUPS_ASKED=sizes,c1,c4 run.sh OUTDIR base-1 tall-1 tall-2 base-2` from `experiments/2026-12-28-prompt-stack` on
+`exp/2026-12-28-prompt-stack` (8bb24be626e): image `exp-candidate-91-r6` with the `spark_ds41` of 3110838d417 (base) or 86cd7bbeeaa
+(tall) mounted over the packaged one. The prompts are real text, a new one for every group, temperature 0.
+
+The node had rebooted at 18:44 UTC after another experiment used up its memory. Before the first boot: no Xid or drive error in the
+kernel log, 118 GiB available, 2,190 MHz under load, and the kernels alone 12.4 to 14.3% faster at 32,768 rows as on sp6
+([runs/sp3/heights-sp3.txt](runs/sp3/heights-sp3.txt)). The drive's heat counters stayed at 0 through all boots.
+
+First token, seconds:
+
+| Prompt tokens | Without, boots 1 and 4 | With, boots 2 and 3 | Mean |
+|---:|---|---|---:|
+| 1,849 | 10.51, 10.57 | 10.58, 10.58 | +0.4% |
+| 3,649 | 10.54, 10.51 | 10.58, 10.54 | +0.3% |
+| 7,560 | 12.12, 12.14 | 12.13, 12.14 | 0.0% |
+| 11,352 | 13.27, 13.32 | 13.26, 13.26 | -0.3% |
+| 28,875 | 16.25, 16.34 | 16.11, 16.15 | -1.0% |
+| 29,833 | 16.42, 16.43 | 16.17, 16.20 | -1.5% |
+| 48,105 | 23.75, 23.85 | 23.56, 23.61 | -0.9% |
+| 100,378 | 40.88, 41.03 | 40.22, 40.47 | -1.5% |
+| 113,775 | 44.07, 44.14 | 43.20, 43.30 | -1.9% |
+| 349,559 | 118.86, 118.70 | 116.22, 116.50 | -2.0% |
+
+- Decode, one request: the eight groups of 256 tokens are within 0.7% either way. Four requests: prose 26.3 and 26.8 tok/s without,
+  26.2 and 26.9 with; code 29.3 and 29.9 without, 29.6 and 30.0 with.
+- The 48 tokens after the 349K prompt: 15.6 and 14.6 tok/s without, 15.6 and 13.9 with. Too short a sample to call it level or worse.
+- Start: 64.3 s without and 64.7 s with, kernels cached. The first start that builds them: 114.8 s for 367 kernels without, 128.1 s for
+  375 with, one boot each.
+- Lowest available memory: 3.91 and 3.92 GiB without, 3.88 and 3.92 with. All answers are the same in the four boots.
+
+All groups: [runs/sp3/compare.txt](runs/sp3/compare.txt).
+
+### Against the rule and the expectation
+
+- The rule asked for a gain from 8K tokens up. At 7,560 tokens there is none, and 11,352 is 0.01 to 0.06 s sooner. That part is not
+  met. The change stays because it gains in both boots from 29K tokens up and costs nothing measurable elsewhere.
+- Expected were 0.36 to 0.47 s a full chunk. The 349K prompt has about ten full chunks and gained 2.4 s, 0.24 s a chunk. A likely reason,
+  not measured here: a chunk also waits for the drive, and part of the time saved becomes waiting.
