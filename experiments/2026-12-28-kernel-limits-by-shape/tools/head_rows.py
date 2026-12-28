@@ -30,11 +30,8 @@ def main():
             make = lambda module: (module.drafter_mxfp4_lm_head_pp256_kernel(pad, K, block_N=64, block_K=128, threads=256) if height == 256 else
                                    module.drafter_mxfp4_lm_head_kernel(pad, K, block_M=height, **CONFIG.get(height, {})))
             kernels = {"base": make(old), "new": make(new)}
-            if height == 256:
-                big = lambda **skip: new.drafter_mxfp4_lm_head_pp256_kernel(pad, K, block_N=64, block_K=128, threads=256, **skip)
-                kernels |= {"reads": big(skip_products=False), "products": big(skip_reads=False)}
-                if rows in (130, 256):
-                    print(fit(kernels), flush=True)
+            if rows in (130, 256):
+                print(fit(kernels), flush=True)
             if 32 < rows <= 48:  # seven to nine requests: a tile between 32 and 64 rows, which the engine does not build
                 kernels["tile48"] = new.drafter_mxfp4_lm_head_kernel(pad, K, block_M=48)
             sets = copies([x, x_scales, weight, scales, out], most=4)
