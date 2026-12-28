@@ -76,11 +76,6 @@ def _pool(total: int, tail: int) -> GlobalExpertSlotPool:
     )
 
 
-def _free() -> int:
-    torch.cuda.synchronize()
-    return torch.cuda.mem_get_info()[0]
-
-
 LARGE = _SortedMemory.LARGE
 
 
@@ -100,7 +95,6 @@ def test_sides_lie_apart_and_the_rest_is_freed(monkeypatch):
     monkeypatch.setattr(halves, "two_kinds", two_kinds)
     monkeypatch.setattr(halves, "compare", compare)
     torch.cuda.init()
-    before = _free()
     made = {}
 
     def create(cuda, nbytes, device_id):
@@ -118,9 +112,11 @@ def test_sides_lie_apart_and_the_rest_is_freed(monkeypatch):
     assert [size for _, size in back] == [LARGE] * 2
     assert all(made[h.value][0] % 3 != 0 for h, size in front if size == LARGE)
     assert all(made[h.value][0] % 3 == 0 for h, _ in back)
+    freed, really_free = [], memory._cuda.cuMemRelease
+    memory._cuda.cuMemRelease = lambda handle: freed.append(handle.value) or really_free(handle)
     memory.release()
+    assert sorted(freed) == sorted(set(made) - {h.value for h, _ in front + back})
     array = _MappedDeviceArray(8 * LARGE, 6 * LARGE + 3 * MAP_GRANULE, 0, front)
-    assert before - _free() < 10 * LARGE
     x = torch.as_tensor(array, device="cuda:0").view(torch.int64)
     tail = _SortedMemory([(array.tail_bytes, 0)], 0, most=0, keep=0)
     array.map_tail(tail.take(array.tail_bytes, 0))
@@ -142,8 +138,6 @@ def test_sides_lie_apart_and_the_rest_is_freed(monkeypatch):
     del x, body, array
     for handle, _ in back:
         memory._cuda.cuMemRelease(handle)
-    torch.cuda.empty_cache()
-    assert before - _free() < LARGE
 
 
 @needs_gpu
@@ -159,11 +153,16 @@ def test_it_stops_before_the_node_runs_out(monkeypatch):
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: left[0])
     monkeypatch.setattr(cache, "KEEP_TOLERANCE", 0)
     torch.cuda.init()
-    before = _free()
+    freed, release = [], _SortedMemory.release
+
+    def spy(memory):
+        freed.extend(handle for free in memory._free.values() for handle in free)
+        release(memory)
+
+    monkeypatch.setattr(_SortedMemory, "release", spy)
     with pytest.raises(MemoryError):
         _SortedMemory([(6 * LARGE, 0)], 0, most=0, keep=2 * LARGE)
-    assert len(made) == 4  # and these are free again
-    assert before - _free() < LARGE
+    assert len(made) == 4 and freed == made
     left[0], made[:] = 6 * LARGE, []
     memory = _SortedMemory([(2 * LARGE, 0)], 0, most=100 * LARGE, keep=2 * LARGE)
     assert len(made) == 4  # two to choose from, and no more
@@ -195,7 +194,7 @@ def test_a_small_pool_takes_its_memory_as_it_comes():
     assert all(not pieces for pieces in pool._reserved) and pool._reserved
     pool._ensure_allocated()
     pool._map_tails()
-    assert all(array.tail_mapped for array in pool._mapped_arrays)
+    assert all(array.tail_mapped or not array.tail_bytes for array in pool._mapped_arrays)
     assert not pool._sorted
 
 

@@ -1,0 +1,136 @@
+......F..F..F..FF..........s............................................ [ 78%]
+....................                                                     [100%]
+=================================== FAILURES ===================================
+__________________ test_sides_lie_apart_and_the_rest_is_freed __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xf56d2b39e8b0>
+
+    @needs_gpu
+    def test_sides_lie_apart_and_the_rest_is_freed(monkeypatch):
+        """A third of the pieces is of one kind; the other kind, with more, is side 0's."""
+        kinds = []
+    
+        def two_kinds(at, *, device):
+            return at[:1], at[1:2]
+    
+        def compare(at, known, *, sweeps, device):
+            piece = np.concatenate([np.repeat(np.arange(at.size // 8), 8), np.zeros(at.size % 8, int)])
+            kinds.append(np.where(piece % 3 == 0, 0.04, -0.04))
+            return kinds[-1]
+    
+        monkeypatch.setattr(halves, "two_kinds", two_kinds)
+        monkeypatch.setattr(halves, "compare", compare)
+        torch.cuda.init()
+        before = _free()
+        made = {}
+    
+        def create(cuda, nbytes, device_id):
+            handle = _create_memory(cuda, nbytes, device_id)
+            made[handle.value] = (len(made), nbytes)
+            return handle
+    
+        monkeypatch.setattr(cache, "_create_memory", create)
+        memory = _SortedMemory(
+            [(6 * LARGE + 3 * MAP_GRANULE, 0), (2 * LARGE, 1)], 0, most=12 * LARGE, keep=0
+        )
+        front = memory.take(6 * LARGE + 3 * MAP_GRANULE, 0)
+        back = memory.take(2 * LARGE, 1)
+        assert [size for _, size in front] == [LARGE] * 6 + [MAP_GRANULE] * 3
+        assert [size for _, size in back] == [LARGE] * 2
+        assert all(made[h.value][0] % 3 != 0 for h, size in front if size == LARGE)
+        assert all(made[h.value][0] % 3 == 0 for h, _ in back)
+        memory.release()
+        array = _MappedDeviceArray(8 * LARGE, 6 * LARGE + 3 * MAP_GRANULE, 0, front)
+>       assert before - _free() < 10 * LARGE
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/test_memory_halves.py:123: AssertionError
+________________ test_a_small_pool_takes_its_memory_as_it_comes ________________
+
+    @needs_gpu
+    def test_a_small_pool_takes_its_memory_as_it_comes():
+        pool = _pool(total=64, tail=8)
+        pool.reserve_memory()
+        assert all(not pieces for pieces in pool._reserved) and pool._reserved
+        pool._ensure_allocated()
+        pool._map_tails()
+>       assert all(array.tail_mapped for array in pool._mapped_arrays)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/test_memory_halves.py:198: AssertionError
+_____________________ test_rows_past_the_body_come_and_go ______________________
+
+    def test_rows_past_the_body_come_and_go():
+        x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.bfloat16, device="cuda")
+        address = x.data_ptr()
+        assert x.shape == (32816, 5120) and not x.any()
+        x.fill_(3)
+        tail = prompt_memory.mapped_tail_bytes()
+        assert tail > 270 << 20
+        before = free()
+        prompt_memory.unmap_tails()
+>       assert free() - before > tail * 0.9 and prompt_memory.mapped_tail_bytes() == 0
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/test_prompt_memory.py:32: AssertionError
+____________________ test_a_dropped_buffer_frees_its_memory ____________________
+
+    def test_a_dropped_buffer_frees_its_memory():
+        before = free()
+        x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+>       assert before - free() > 600 << 20
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/test_prompt_memory.py:71: AssertionError
+__________ test_a_workspace_keeps_what_small_steps_and_graphs_ask_for __________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xf56ae0e416d0>
+
+    def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for(monkeypatch):
+        from vllm.v1.worker import workspace
+    
+        manager = workspace.WorkspaceManager(torch.device("cuda:0"))
+        monkeypatch.setattr(workspace, "_manager", manager)
+        (big,) = manager.get_simultaneous(((300 << 20,), torch.uint8))
+        del big
+        prompt_memory.back_workspaces()
+        prompt_memory.unmap_tails()  # the slots take their memory before the capture
+        backed = manager._current_workspaces[0].data_ptr()
+        prompt_memory.back_workspaces()
+        assert manager._current_workspaces[0].data_ptr() == backed
+        manager.lock()
+        graph = torch.cuda.CUDAGraph()
+        out = torch.zeros(1, device="cuda")
+        with torch.cuda.graph(graph):
+            (a,) = manager.get_simultaneous(((5 << 20,), torch.float32))
+            a.fill_(1)
+            out.copy_(a.sum())
+        prompt_memory.map_tails()
+        before = free()
+        prompt_memory.unmap_tails()
+>       assert free() - before > 250 << 20
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/test_prompt_memory.py:100: AssertionError
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_expert_pool_prefill_plan.py: 6 warnings
+tests/kernels/moe/test_deepseek_v41_expert_slots.py: 3 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_memory_halves.py::test_sides_lie_apart_and_the_rest_is_freed
+FAILED tests/test_memory_halves.py::test_a_small_pool_takes_its_memory_as_it_comes
+FAILED tests/test_prompt_memory.py::test_rows_past_the_body_come_and_go - Ass...
+FAILED tests/test_prompt_memory.py::test_a_dropped_buffer_frees_its_memory - ...
+FAILED tests/test_prompt_memory.py::test_a_workspace_keeps_what_small_steps_and_graphs_ask_for
+5 failed, 86 passed, 1 skipped, 23 warnings in 172.61s (0:02:52)
+guard: lowest 70.0 GiB available
+exit 1
