@@ -4,7 +4,7 @@ Prompts of ordinary source text and decode of prose and code, at temperature 0. 
 its first-token time, token rate, the drive's reads (all, and up to the first token), the lowest
 memory available and a hash of every answer. ``arrive`` sends a request while a long prompt runs.
 Runs on the serving node with Sonar's checkout on PYTHONPATH."""
-import hashlib, json, re, sys, threading, time, urllib.request, uuid
+import hashlib, json, os, re, sys, threading, time, urllib.request, uuid
 from sonar.matrix import source_text
 
 URL, OUT, GROUPS = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3].split(",")
@@ -136,6 +136,11 @@ if "sizes" in GROUPS:
 if "marks" in GROUPS:  # for the boots with marks: a chunk alone, a few chunks, many
     for i, tokens in enumerate((12000, 30000, 110000, 110000)):
         group(f"prompt-{tokens // 1000}k", [prompt_job(tokens, 120 + i)])
+if "pieces" in GROUPS:  # 2026-12-29-late-copies: each prompt with another variant
+    folder = os.environ["PIECES"]
+    for i, variant in enumerate((0, 1, 2, 3, 0)):
+        open(folder + "/variant", "w").write(str(variant))
+        group(f"variant-{variant}", [prompt_job(110000, 130 + i, out=8)])
 if "several" in GROUPS:  # at once
     group("three-40k", [prompt_job(40000, 101 + i) for i in range(3)])
     group("four-10k", [prompt_job(10000, 105 + i) for i in range(4)])
