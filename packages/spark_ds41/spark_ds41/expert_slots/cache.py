@@ -2422,6 +2422,10 @@ class ExpertDiskCache:
 READ_AHEAD_CAP_BYTES = 960 * 1024 * 1024
 # A layer's experts are read ahead when this chance or more says the next chunk uses them.
 READ_AHEAD_MIN_CHANCE = 0.6
+# At most this many experts are read ahead for a layer, about 3 GB: 0.25 s for the drive.
+READ_AHEAD_MAX = 160
+# Prompt steps of fewer rows do not read ahead: the drive has no time between their layers.
+READ_AHEAD_MIN_ROWS = 1024
 # A prompt gets a plan if at least this much of it follows the chunk: fewer tokens use too
 # few of a layer's experts to pay for reading the later layers' again.
 PLAN_MIN_TOKENS_LEFT = 4096
@@ -2599,6 +2603,11 @@ class GlobalExpertSlotPool:
         self._next_view: int = 0
         self._ahead_view: int = -1
         self._ahead_budget: int = 32
+        self._ahead_slots: set[int] = set()  # read ahead without a plan: see ``read_ahead``
+        # The rows behind ``prefill_use``, averaged the same way.
+        self._prefill_rows = np.zeros(self.layer_slot_count.size, dtype=np.float32)
+        # How many of the first layers run every row of a prompt; set by the model.
+        self.prompt_layers: int = 0
         self._ahead_end: int = 0
         self.ahead_reads: int = 0
         self.ahead_wait_ns: int = 0
@@ -3182,6 +3191,9 @@ class GlobalExpertSlotPool:
             use = np.zeros((new_cap, self.prefill_use.shape[1]), dtype=np.float32)
             use[: self.prefill_use.shape[0]] = self.prefill_use
             self.prefill_use = use
+            rows = np.zeros(new_cap, dtype=np.float32)
+            rows[: self._prefill_rows.size] = self._prefill_rows
+            self._prefill_rows = rows
         for attr in ("_prompt_use", "_prompt_steps"):
             old = getattr(self, attr)
             arr = np.zeros((new_cap, *old.shape[1:]), dtype=old.dtype)
@@ -3894,12 +3906,14 @@ class GlobalExpertSlotPool:
         else:
             self.prefill_layers, self._plan_request = 0, None
 
-    def count_prefill_use(self, view_id: int, experts: np.ndarray) -> None:
-        """Count a chunk's routes (``experts``, one entry per route) for the layer."""
+    def count_prefill_use(self, view_id: int, experts: np.ndarray, rows: int = 0) -> None:
+        """Count the routes (``experts``, one entry per route) of a chunk of ``rows`` for the
+        layer."""
         if self.prefill_use is not None:
             row = self.prefill_use[view_id]
             row *= 0.5
             row += 0.5 * np.bincount(experts, minlength=row.size)[: row.size]
+            self._prefill_rows[view_id] = 0.5 * (self._prefill_rows[view_id] + rows)
 
     def _next_use_victims(
         self, count: int, protected: Iterable[int]
@@ -4074,16 +4088,24 @@ class GlobalExpertSlotPool:
         self.mapped_slots = self.total_slots
         return True
 
-    def read_ahead(self, view_id: int, *, protected_slots: set[int] | None = None) -> int:
+    def read_ahead(
+        self, view_id: int, *, protected_slots: set[int] | None = None, rows: int = 0
+    ) -> int:
         """Start reading the experts that the layer after ``view_id`` will probably miss.
 
         Called when the layer's own reads are done; the drive would idle until the next
         layer's routes are known. ``finish_read_ahead`` waits for the rest there.
+
+        ``rows`` is the size of a prompt step without a plan. Decode may follow it, so the
+        slots of such reads are the first to go once the layer has run, like those of the
+        layer's own later waves.
         """
         if self._reader is None or self._w2_pending or self.prefill_use is None:
             return 0
         view = self.views[self._next_view]
         use = self.prefill_use[view.view_id, : view.num_experts]
+        if rows > 0:
+            use = use * (rows / max(1.0, float(self._prefill_rows[view.view_id])))
         cold = np.flatnonzero(
             (view.expert_to_slot_np < 0) & (use >= -np.log(1.0 - READ_AHEAD_MIN_CHANCE))
         )
@@ -4118,6 +4140,10 @@ class GlobalExpertSlotPool:
         self._w2_pending = True
         self._ahead_view = view.view_id
         self.ahead_reads += len(experts)
+        if rows > 0:
+            self.slot_probationary[slots] = True
+            self.slot_score[slots] = 0.0
+            self._ahead_slots = set(slots)
         return len(experts)
 
     def read_ahead_until(self, tensor: torch.Tensor) -> None:
@@ -4148,7 +4174,9 @@ class GlobalExpertSlotPool:
         self.wait_all_pending()
         self.ahead_wait_ns += time.perf_counter_ns() - start
         if left == 0:
-            self._ahead_budget = min(self._meta_staging_slots, self._ahead_budget + 4)
+            self._ahead_budget = min(
+                READ_AHEAD_MAX, self._ahead_budget + max(4, self._ahead_budget // 4)
+            )
         elif left > 4:
             self._ahead_budget = max(8, self._ahead_budget - left)
 
@@ -4157,13 +4185,24 @@ class GlobalExpertSlotPool:
         cur_view_id: int,
         *,
         protected_slots: set[int] | None = None,
+        rows: int = 0,
     ) -> int:
         """Pre-stage top cold topic/hotlist experts for the next target MoE view
         during long-context prefill attention/indexer compute using ONLY free or
         already-probationary overflow slots (zero eviction of active decode/tail slots).
-        With a plan for the prompt, read ahead by the plan instead."""
+        With a plan for the prompt, read ahead by the plan instead, and in a step of
+        ``rows`` prompt tokens by how often such steps used each expert."""
         if self.prefill_layers > 0:
             return self.read_ahead(cur_view_id, protected_slots=protected_slots)
+        following = int(cur_view_id) + 1
+        if (
+            self.prefill_use is not None
+            and rows >= READ_AHEAD_MIN_ROWS
+            and following < self.prompt_layers
+            and self._prefill_rows[following] > 0
+        ):
+            self._next_view = following
+            return self.read_ahead(cur_view_id, protected_slots=protected_slots, rows=rows)
         if self._reader is None or self._mod is None or self._w2_pending:
             return 0
         next_v: PooledLayerSlotView | None = None
@@ -5809,12 +5848,13 @@ class PooledLayerSlotView:
     ):
         p = self.pool
         p.wait_all_pending()
+        ahead_slots, p._ahead_slots = p._ahead_slots, set()
         open_slots = p.mapped_slots - p.lent_slots
         planned = p.prefill_layers > 0 and self.view_id < p.prefill_layers
         if planned:
             p._next_view = (self.view_id + 1) % p.prefill_layers
         if topk_np is not None and topk_ids.shape[0] >= 1024 and not self.nowait_decode:
-            p.count_prefill_use(self.view_id, topk_np[topk_np >= 0])
+            p.count_prefill_use(self.view_id, topk_np[topk_np >= 0], topk_ids.shape[0])
         if p.bg_inflight_map and p._reader is not None:
             waited_bg = False
             for ei in uniq.tolist():
@@ -5939,6 +5979,7 @@ class PooledLayerSlotView:
                 p.prefetch_next_target_hotlist_for_prefill(
                     self.view_id,
                     protected_slots=set(int(s) for s in slots.tolist() if int(s) >= 0),
+                    rows=rows,
                 )
             return res0
 
@@ -6004,6 +6045,7 @@ class PooledLayerSlotView:
                         p.prefetch_next_target_hotlist_for_prefill(
                             self.view_id,
                             protected_slots=active_prot,
+                            rows=rows,
                         )
 
                     return _run_single_wave_prefill(_wait_w2_and_hotlist)
@@ -6131,6 +6173,11 @@ class PooledLayerSlotView:
                     for s in wave_slots[keep:]:
                         p.slot_probationary[s] = True
                         p.slot_score[s] = 0.0
+
+            # What was read ahead goes first, so it takes no share of what the layer keeps.
+            kept_before = int(resident_exps.size) - sum(
+                1 for s in slots[slots >= 0].tolist() if s in ahead_slots
+            )
 
             ping = 0
             prev_gpu_event: torch.cuda.Event | None = None
@@ -6334,6 +6381,7 @@ class PooledLayerSlotView:
                         p.prefetch_next_target_hotlist_for_prefill(
                             self.view_id,
                             protected_slots=set(cur_wave_slots),
+                            rows=rows,
                         )
 
                 mask_np = self._prefill_masks_host[ping].numpy()
@@ -6372,7 +6420,7 @@ class PooledLayerSlotView:
                 is_final_wave = next_start >= total_cold
                 _demote_excess_wave_slots(
                     cur_wave_slots,
-                    int(resident_exps.size) + batch_start,
+                    kept_before + batch_start,
                     is_final_wave=is_final_wave,
                 )
                 prefetched_next = next_prefetched_box[0]

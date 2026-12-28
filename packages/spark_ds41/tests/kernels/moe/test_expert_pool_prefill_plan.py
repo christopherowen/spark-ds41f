@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from spark_ds41.expert_slots.cache import (
+    READ_AHEAD_MAX,
     ExpertPackMeta,
     GlobalExpertSlotPool,
     pack_layer_experts,
@@ -285,3 +286,64 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
     with_plan, ahead = serve(True)
     assert ahead > 0
     assert with_plan < 0.9 * without, (with_plan, without)
+
+
+def _reading_pool(rows: int = 1000):
+    """A pool of four layers without a GPU that notes its reads. Chunks of ``rows`` used the even
+    experts of layer 1 a lot and the odd ones never, and expert 0 is in slot 0."""
+    pool = _bare_pool(slots=64)
+    pool.views = [
+        SimpleNamespace(
+            view_id=v, num_experts=EXPERTS, expert_to_slot_np=np.full(EXPERTS, -1), nowait_decode=False,
+            meta=SimpleNamespace(expert_stride=100), _ensure_file_registered=lambda v=v: v,
+        )
+        for v in range(4)
+    ]
+    pool.views[1].expert_to_slot_np[0] = 0
+    pool.count_prefill_use(1, np.repeat(np.arange(0, EXPERTS, 2), 8), rows)
+    pool._prefill_rows[1] = rows
+    pool.meta.expert_stride = 100
+    read, done = [], [0]
+    pool._reader = object()
+    pool._mod = SimpleNamespace(
+        stats=lambda _: {"total_bytes_read": done[0]},
+        submit_pool_reads=lambda _r, _f, experts, slots, *_: read.append(
+            (np.frombuffer(experts, np.int32).tolist(), np.frombuffer(slots, np.int32).tolist())
+        ),
+    )
+    pool.allocate_slots = lambda _v, experts, **_: (list(experts), [s + 4 for s in range(len(experts))])
+    pool.wait_all_pending = lambda: setattr(pool, "_w2_pending", False)
+    return pool, read, done
+
+
+def test_a_prompt_without_a_plan_reads_ahead_what_such_prompts_use():
+    pool, read, _ = _reading_pool()
+    likely = [e for e in range(2, EXPERTS, 2)]
+    ahead = lambda rows: pool.prefetch_next_target_hotlist_for_prefill(0, rows=rows)
+    pool._ahead_budget = 100
+    pool.prompt_layers = 1
+    pool._w2_pending = True  # what follows layer 0 does not run every row: the old way, which waits
+    assert ahead(2000) == 0 and read == []
+    pool._w2_pending, pool.prompt_layers = False, 2
+    assert ahead(2000) == len(likely)
+    experts, slots = read.pop()
+    assert sorted(experts) == likely
+    assert pool.slot_probationary[slots].all() and pool._ahead_slots == set(slots)
+    pool.finish_read_ahead()
+    # The same routes from forty times the rows: a small step hardly uses any of them.
+    pool._prefill_rows[1] = 80000
+    assert ahead(2000) == 0 and read == []
+
+
+def test_read_ahead_follows_what_the_drive_gets_done():
+    pool, _, done = _reading_pool()
+    pool.prompt_layers = 2
+    pool._ahead_budget, budgets = 40, []
+    for left in (0, 0, 3, 20, 500, 0):
+        pool._ahead_view, pool._ahead_end = 1, 100 * left
+        pool.finish_read_ahead()
+        budgets.append(pool._ahead_budget)
+    assert budgets == [50, 62, 62, 42, 8, 12]
+    pool._ahead_budget, pool._ahead_view, pool._ahead_end = 150, 1, 0
+    pool.finish_read_ahead()
+    assert pool._ahead_budget == READ_AHEAD_MAX
