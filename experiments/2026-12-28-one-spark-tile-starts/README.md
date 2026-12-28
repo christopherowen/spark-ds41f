@@ -1,6 +1,6 @@
 # One Spark: taller expert tiles from fewer rows
 
-Status: kernels timed on dgx1 on 28 December 2026; package tests and engine still to run.
+Status: kernels timed and package tests passed on dgx1 on 28 December 2026; the engine still to run.
 
 **One variable:** from how many rows a step on one Spark uses the 32-, 64- and 96-row expert tiles: 96, 192 and 1,280 instead of 256, 1,024 and 2,048.
 Base commit: `bc9c20312fd` (`exp/2026-12-28-one-spark-safe-stack`). The timing ran before that, on `6ab1cdbe870` with image `spark-ds41f:exp-candidate-91-r12`.
@@ -34,7 +34,17 @@ caches cold, same bytes in every case. Per cent faster than the served tiles, fo
 - A decode-like step of 96 rows (16 requests) reads -1.4 [-2.7, +2.5]. One Spark has 8 seats, so its decode steps have at most 48 rows and keep the 16-row tiles.
 - Not timed: steps that read experts from the drive, and the kernels with the `mma_throughput` setting that this stack also has.
 
+## Tests
+
+The package's tests of the expert kernels, the slots, the prepared kernels and the split steps ran on commit `a6308e22605` in image `spark-ds41f:exp-candidate-91-r12`:
+759 passed, 1 skipped, none failed (`tests.sh`, `runs/tests.txt`).
+
 ## What gains
 
 Prompts, second turns and last chunks of 96 to 2,047 rows. Whole chunks of longer prompts already have 96-row tiles. The kernels are only a part of such a step, so the
 engine's gain is smaller than the table and still to be measured.
+
+## For the integrator
+
+- One commit on top of the stack's tip `bc9c20312fd`; it changes `tilelang/moe.py` and two test files. Two, three and four Sparks keep their tiles.
+- The identifiers of the package (`spark_ds41` in the lock and the profiles' labels) are not updated here, because the stack has not locked its own changes either.
