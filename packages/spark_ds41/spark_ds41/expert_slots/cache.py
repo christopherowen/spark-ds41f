@@ -57,6 +57,7 @@ import torch.nn.functional as F
 from spark_ds41 import prompt_memory
 
 from . import _native
+from .copied_text import CopiedText
 
 try:
     from spark_ds41.tilelang import expert_offload as _tilelang_offload
@@ -89,6 +90,12 @@ PAIR_SEATS = 64
 PAIR_PROMPT_ROWS = 256
 PAIR_ROWS_BACK = 12
 PAIR_TOPK_MAX = 16
+
+# Copied text (``copied_text``): a longer step than this is followed, with so many experts
+# waiting for the drive at most, and the weight that keeps a named expert in its slot.
+COPY_ROWS = 8
+COPY_READS_WAITING = 16
+COPY_KEEP = 64.0
 DEFAULT_PIN_ALIGN = 65536
 # Tile staging of the reader, in pieces of 1 MiB (PIECE_BYTES in _reader.c). The reader's
 # queue limits keep at most about 135 MiB of reads in flight; the rest covers copies.
@@ -2455,6 +2462,10 @@ class GlobalExpertSlotPool:
     # ``pair_past``. ``None`` before the first step: all rows are one request's.
     pair_ends: np.ndarray | None = None
     pair_seats: np.ndarray | None = None
+    # Where copied text comes from and which experts it used there.
+    copied: CopiedText | None = None
+    _copying = False
+    _copy_asked = 0  # the layers whose named experts were asked for, over two steps
     # [layer, expert] uses per chunk of a long prompt, or ``None`` without
     # ``prefill_next_use``. See ``plan_prefill``.
     prefill_use: np.ndarray | None = None
@@ -4346,6 +4357,62 @@ class GlobalExpertSlotPool:
                 self.slot_score[slots], v.expert_scores[exps]
             )
 
+    def note_copy_sources(self, slots, lengths, chosen, slot_of) -> None:
+        """After the drafter: see ``CopiedText.note_sources``."""
+        if self.pair_gain is None or not self._n_target_views:
+            return
+        if self.copied is None:
+            self.copied = CopiedText(self._n_target_views)
+        self.copied.note_sources(slots, lengths, chosen, slot_of)
+
+    def follow_copied_text(self, view_id: int, ids: np.ndarray) -> None:
+        """Keep a layer's routes, and hold on to the experts that the copied rows of this
+        step and the next will use. After ``update_pair_gain``, before the eviction."""
+        text = self.copied
+        if text is None or view_id >= text.layers:
+            return
+        if view_id == 0:
+            self._copying = text.find_copies(COPY_ROWS)
+            self._copy_asked = 0
+            for layer in range(1, text.layers) if self._copying else ():
+                self.pair_gain[layer][text.named(layer, 0)] *= COPY_KEEP
+        if self._copying:
+            self.pair_gain[view_id][text.named(view_id, 1)] *= COPY_KEEP
+        text.keep(view_id, ids)
+
+    def read_copied_ahead(self, view_id: int, tick: int, protected_slots: set[int] | None) -> None:
+        """Ask for the missing experts of the copied rows: this step's layers after
+        ``view_id`` first, then the next step's layers up to it."""
+        if not self._copying:
+            return
+        layers = self.copied.layers
+        self._copy_asked = max(self._copy_asked, view_id + 1)
+        while self._copy_asked < view_id + layers:
+            waiting = len(self.bg_inflight_map)
+            if waiting >= COPY_READS_WAITING:
+                return
+            step, layer = divmod(self._copy_asked, layers)
+            named = self.copied.named(layer, step)
+            missing = [
+                e
+                for e in named[self.views[layer].expert_to_slot_np[named] < 0].tolist()
+                if (layer, e) not in self.bg_inflight_map
+            ]
+            if missing and self.views[layer].prefetch_async(
+                missing,
+                max_prefetch=COPY_READS_WAITING,
+                exclude_view_id=view_id,
+                protected_slots=protected_slots,
+                allow_behind_demand=True,
+                max_bg_inflight=COPY_READS_WAITING,
+                stream_synced=True,
+                demand_nowait=True,
+                target_step=tick + self._copy_asked - view_id,
+                bg_tier=int(getattr(self._mod, "BG_TIER_PRED", 0)),
+            ) < len(missing):
+                return
+            self._copy_asked += 1
+
     def set_step_requests(self, req_ids: Sequence[str], rows: np.ndarray) -> None:
         """Name the requests of the coming step in the order of their rows, for the pair
         counts. ``rows`` is each one's number of rows as the CPU knows it: a batch whose
@@ -5446,6 +5513,7 @@ class PooledLayerSlotView:
         live_row_mask: int | None = None,
     ) -> int:
         p = self.pool
+        p.read_copied_ahead(self.view_id, tick, protected_slots)
         if (
             next_lookahead is None
             or pre_staged_la_rows <= 0
@@ -5504,7 +5572,8 @@ class PooledLayerSlotView:
             exclude_view_id=self.view_id,
             protected_slots=protected_slots,
             allow_behind_demand=True,
-            max_bg_inflight=max_inf,
+            # Named experts of copied text do not take the guesses' places.
+            max_bg_inflight=max_inf + len(p.bg_demand_set),
             stream_synced=True,
             ranked_with_probs=ranked_probs,
             target_step=tick + 1,
@@ -5837,6 +5906,7 @@ class PooledLayerSlotView:
         if is_prefill:
             if not self.nowait_decode:
                 p.update_pair_gain(self.view_id, topk_np, weigh=False)
+                p.follow_copied_text(self.view_id, topk_np)
             return self._run_prefill(
                 plan,
                 x,
@@ -5854,6 +5924,7 @@ class PooledLayerSlotView:
         if rows > 1 and not self.nowait_decode:
             p._record_step_heat_snapshot(self.view_id, topk_np)
         p.update_pair_gain(self.view_id, topk_np)
+        p.follow_copied_text(self.view_id, topk_np)
         return self._run_resident_first_decode(
             plan,
             x,
@@ -6664,7 +6735,9 @@ class PooledLayerSlotView:
             ) = split_res
             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
         if p.pair_gain is not None:
-            p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem].reshape(rows, topk))
+            routes = stage_host.numpy()[:n_elem].reshape(rows, topk)
+            p.update_pair_gain(self.view_id, routes)
+            p.follow_copied_text(self.view_id, routes)
         if p.counts_prompt:
             p.count_prompt_experts(self.view_id, stage_host.numpy()[:n_elem])
         self.hits += int(n_hits)

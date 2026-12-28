@@ -597,11 +597,14 @@ class DeepseekV41ModelState(DefaultModelState):
         ends = starts + rows
         live = self.__dict__.get("_live_requests", ())
         served = all(req_id in live for req_id in batch.req_ids[:n])  # else the warm-up's
+        in_prompt = starts < np.asarray(batch.prefill_len_np[:n])
         pool.set_step_requests(batch.req_ids[:n] if served else (), rows if served else rows[:0])
+        if pool.copied is not None:
+            pool.copied.begin_step(batch.req_ids[:n] if served else (), rows, starts, in_prompt)
         pool.counts_prompt = bool(
             n > 0
             and rows.sum() <= IDLE_PROMPT_ROWS
-            and (starts < np.asarray(batch.prefill_len_np[:n])).all()
+            and in_prompt.all()
         )
         if pool.memory_slots == 0:
             return
