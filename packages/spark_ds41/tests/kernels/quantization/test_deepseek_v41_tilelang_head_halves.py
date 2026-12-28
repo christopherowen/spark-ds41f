@@ -95,7 +95,7 @@ def test_both_bounds_hold_for_every_row(k):
     halves = H.ensure(layer)
     whole = weight.double()
     fine = torch.isfinite(whole).all(dim=1)
-    first = whole - _values(halves.hi, halves.scale_hi)
+    first = whole - _values(H.rows_of_hi(halves), halves.scale_hi)
     second = first - _values(halves.lo, halves.scale_lo)
     assert (_within(first, halves) <= halves.row_bound.double())[fine].all()
     assert (_within(second, halves) <= halves.row_bound.double() - halves.row_drop.double())[fine].all()
@@ -172,7 +172,7 @@ def test_rows_that_sit_right_at_the_bound(which):
     weight = _head(n, k, seed=9)
     halves = H.ensure(_layer(weight))
     picks = torch.arange(400, 400 + rows, device=DEVICE)
-    rest = weight.double() - _values(halves.hi, halves.scale_hi)
+    rest = weight.double() - _values(H.rows_of_hi(halves), halves.scale_hi)
     if which == "second":
         rest = rest - _values(halves.lo, halves.scale_lo)
     # Inputs along what the table leaves over of one row: Cauchy-Schwarz is then an equality.
@@ -186,7 +186,7 @@ def test_rows_that_sit_right_at_the_bound(which):
             trial[picks + 600] = (x.double() * factor[:, None]).bfloat16()
             layer = _layer(trial)
             table = H.ensure(layer)
-            coarse, bound = _values(table.hi, table.scale_hi)[picks], table.row_bound[picks].double()
+            coarse, bound = _values(H.rows_of_hi(table), table.scale_hi)[picks], table.row_bound[picks].double()
             if which == "second":
                 coarse = coarse + _values(table.lo, table.scale_lo)[picks]
                 bound = bound - table.row_drop[picks].double()

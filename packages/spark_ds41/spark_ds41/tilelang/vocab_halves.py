@@ -11,7 +11,9 @@ left after both is read in full by the same kernels as with the 8-bit copy, so t
 scores have the same bits.
 
 A code ``n`` stands for ``(2n - 15) / 32`` of its row's scale, which BF16 holds exactly. Byte
-``c`` of a 128-column group's 64 carries column ``c`` low and column ``c + 64`` high.
+``c`` of a 128-column group's 64 carries column ``c`` low and column ``c + 64`` high. ``lo`` is
+stored by rows, ``hi`` by tiles of ``TILE_ROWS`` rows and in a tile by column groups, so that
+one step of a block of the first pass reads one contiguous piece.
 
 The bound of a row is a sum over ``GROUPS`` orthogonal subspaces of (norm of the input in it)
 times (norm of what the table leaves over in it). That holds for any orthonormal directions;
@@ -38,6 +40,7 @@ VEC = 32  # columns a 16-byte load of codes holds
 DIRECTIONS = 256
 GROUP_ENDS = (16, 64, DIRECTIONS)  # the last group is everything outside the directions
 GROUPS = len(GROUP_ENDS) + 1
+TILE_ROWS = 32
 _CHUNK = 256  # columns one block multiplies with the directions
 _CLIPS = (1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.17, 0.14, 0.12, 0.1)
 
@@ -216,8 +219,8 @@ __device__ __forceinline__ void vllm_head_input_norms(
 class HeadHalves:
     """Both tables, what a row needs to use them, and the directions of the bound's groups."""
 
-    hi: torch.Tensor  # [N, K / 2] codes
-    lo: torch.Tensor
+    hi: torch.Tensor  # [tiles, K / GROUP, TILE_ROWS, HALF] codes
+    lo: torch.Tensor  # [N, K / 2]
     scale_hi: torch.Tensor  # [N]
     scale_lo: torch.Tensor
     row_bound: torch.Tensor  # [N, GROUPS]: norms of the rest after hi
@@ -280,9 +283,13 @@ def build(packed: "V.PackedBf16Weight", *, out: torch.Tensor | None = None, rows
     """Both tables of a packed head with their certified bounds; ``out`` (N x K bytes) holds the tables."""
     n, k = packed.values.shape[0], packed.values.shape[1] * 2 // 3
     device = packed.values.device
-    if out is None:
-        out = torch.empty((n, k), dtype=torch.uint8, device=device)
-    hi, lo = out.view(2, n, k // 2)
+    tiles = -(-n // TILE_ROWS)
+    bytes_hi = tiles * TILE_ROWS * k // 2
+    if out is None or out.numel() < bytes_hi + n * k // 2:
+        out = torch.empty(bytes_hi + n * k // 2, dtype=torch.uint8, device=device)
+    hi = out.view(-1)[:bytes_hi].view(tiles, k // GROUP, TILE_ROWS, HALF)
+    lo = out.view(-1)[bytes_hi : bytes_hi + n * k // 2].view(n, k // 2)
+    assert rows_at_once % TILE_ROWS == 0
     scale_hi, scale_lo, tol = (torch.empty(n, dtype=torch.float32, device=device) for _ in range(3))
     bound, drop = (torch.empty((n, GROUPS), dtype=torch.float32, device=device) for _ in range(2))
     exact = _orthonormal(k, device)
@@ -306,7 +313,11 @@ def build(packed: "V.PackedBf16Weight", *, out: torch.Tensor | None = None, rows
         # Covers the rounding of both passes' products many times over, as the 8-bit copy's does.
         slack = norm * 5e-4 + 1e-7
         codes, scale_hi[a:z], values = _encode(weight)
-        hi[a:z] = _pack(codes)
+        rows = _pack(codes)
+        full = nn.functional.pad(rows, (0, 0, 0, -len(rows) % TILE_ROWS))
+        first_tile = a // TILE_ROWS
+        full = full.view(-1, TILE_ROWS, k // GROUP, HALF).transpose(1, 2)
+        hi[first_tile : first_tile + len(full)] = full
         rest = weight - values
         one = _group_norms(rest, basis, slack)
         codes, scale_lo[a:z], values = _encode(rest)
@@ -319,6 +330,11 @@ def build(packed: "V.PackedBf16Weight", *, out: torch.Tensor | None = None, rows
     directions = basis.T.bfloat16().contiguous()
     off = torch.linalg.matrix_norm(directions.double() - exact.T, ord=2).item()
     return HeadHalves(hi, lo, scale_hi, scale_lo, bound, drop, tol, directions, off * 1.001 + 8e-4)
+
+
+def rows_of_hi(halves: HeadHalves) -> torch.Tensor:
+    """``hi`` by rows as ``lo`` is (for tests)."""
+    return halves.hi.transpose(1, 2).flatten(2).flatten(0, 1)[: len(halves.lo)]
 
 
 def ensure(layer: nn.Module) -> HeadHalves:
@@ -396,7 +412,8 @@ def first_half_partials(
     act_stages: int | None = None, coupled: bool = False,
 ):
     """``screen_vocab_greedy_partials`` (``coupled``: ``screen_vocab_coupled_partials``) for FP32 heads on the upper halves."""
-    STEP, HSTEP = GROUP * step_groups, HALF * step_groups
+    assert block_N == TILE_ROWS
+    STEP = GROUP * step_groups
     steps = K // STEP
     slices = HALF // VEC
     items = block_N * step_groups * slices
@@ -410,7 +427,7 @@ def first_half_partials(
     @T.prim_func
     def vocab_first_half_partials(
         A: T.Tensor((M, K), T.bfloat16),
-        W_hi: T.Tensor((N, K // 2), T.uint8),
+        W_hi: T.Tensor((num_tiles, K // GROUP, TILE_ROWS, HALF), T.uint8),
         row_scale: T.Tensor((N,), T.float32),
         row_bound: T.Tensor((N, GROUPS), T.float32),
         x_norms: T.Tensor((M, GROUPS), T.float32),
@@ -429,7 +446,7 @@ def first_half_partials(
             pdl.chain()
             T.import_source(source)
             A_shared = T.alloc_shared((block_M, STEP), T.bfloat16)
-            q_shared = T.alloc_shared((block_N, HSTEP), T.uint8)
+            q_shared = T.alloc_shared((step_groups, block_N, HALF), T.uint8)
             B_shared = T.alloc_shared((block_N, STEP), T.bfloat16)
             smem_v = T.alloc_shared((block_M * warps_n,), T.float32)
             smem_i = T.alloc_shared((block_M * warps_n,), T.int32)
@@ -449,7 +466,7 @@ def first_half_partials(
                 else T.Pipelined(steps, order=[0, 1, 2, 3], stage=[act_stage, 0, last, last])
             ):
                 T.copy(A[by * block_M, s * STEP], A_shared)
-                T.copy(W_hi[bx * block_N, s * HSTEP], q_shared)
+                T.copy(W_hi[bx, s * step_groups : (s + 1) * step_groups, :, :], q_shared)
                 for step in T.serial(T.ceildiv(items, threads)):
                     item = step * threads + tx
                     if items % threads == 0 or item < items:
@@ -457,7 +474,7 @@ def first_half_partials(
                         g = item // slices % step_groups
                         c = item % slices * VEC
                         for v in T.vectorized(VEC):
-                            codes[v] = q_shared[j, g * HALF + c + v]
+                            codes[v] = q_shared[g, j, c + v]
                         T.call_extern("handle", "vllm_vocab_decode_q4_vec32", T.address_of(codes[0]),
                                       T.address_of(out_a[0]), T.address_of(out_b[0]))
                         for v in T.vectorized(VEC):
