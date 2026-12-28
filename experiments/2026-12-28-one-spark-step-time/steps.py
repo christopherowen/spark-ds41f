@@ -53,8 +53,7 @@ def trace(path):
 def step(ker, end, copies):
     t0 = ker[0][0]
     ms, state, layers = collections.Counter(), dict(part="head", gemm=0, routed=False, engram=False), []
-    running, layer = [], None
-    busy = 0
+    layer = None
     items = []
     for start, stop, name in ker:
         if name == "attention_front_kernel":
@@ -75,10 +74,20 @@ def step(ker, end, copies):
         if state["part"] == "model" and name == "router_lookahead_topk_kernel":
             layer = dict(router=stop, moe=None, missing=False)
             layers.append(layer); state["routed"] = True
+        elif state["part"] == "model" and name == "moe_dispatch_kernel" and not state["routed"]:  # the last layer looks no further
+            layer = dict(router=max(e for _, e, _ in items), moe=start, missing=False)
+            layers.append(layer); state["routed"] = True
         elif state["routed"] and name.startswith("moe_"):
             layer["moe"] = layer["moe"] or start
             layer["missing"] |= name.startswith("moe_grouped")
         items.append((start, min(stop, end), what))
+    near = [c for c in copies if t0 <= c[0] < end]
+    busy = []  # the copies, joined where they overlap
+    for x, y, _ in near:
+        if busy and x <= busy[-1][1]:
+            busy[-1][1] = max(busy[-1][1], y)
+        else:
+            busy.append([x, y])
     edges = sorted({t for s, e, _ in items for t in (s, e)} | {end})
     order, i, live = sorted(items), 0, []
     for a, b in zip(edges, edges[1:]):
@@ -90,6 +99,7 @@ def step(ker, end, copies):
             ms[(real or live)[0][2]] += (b - a) / 1e6
             continue
         mid = (a + b) / 2
+        ms["(of the idle time, a copy runs)"] += sum(max(0, min(b, y) - max(a, x)) for x, y in busy) / 1e6
         inside = next((l for l in layers if l["router"] <= mid < l.get("next", end)), None)
         if inside is None:
             ms["idle, elsewhere"] += (b - a) / 1e6
@@ -97,7 +107,6 @@ def step(ker, end, copies):
             ms["idle, host after router" + (", layer misses" if inside["missing"] else ", nothing missing")] += (b - a) / 1e6
         else:
             ms["idle, in the experts" + (", layer misses" if inside["missing"] else ", nothing missing")] += (b - a) / 1e6
-    near = [c for c in copies if t0 <= c[0] < end]
     return dict(ms=ms, total=(end - t0) / 1e6, layers=layers, copied=sum(c[2] for c in near), copy_ms=sum(c[1] - c[0] for c in near) / 1e6)
 
 

@@ -1,0 +1,7 @@
+('miss', 'copy') layers/step 14.0 gap mean 0.616 median 0.502 of it under a copy 0.315 copies in it 15.1 ms/step 8.62
+('miss', 'no copy') layers/step 8.5 gap mean 0.535 median 0.429 of it under a copy 0.000 copies in it 0.0 ms/step 4.55
+('none', 'copy') layers/step 2.7 gap mean 0.424 median 0.455 of it under a copy 0.322 copies in it 15.4 ms/step 1.16
+('none', 'no copy') layers/step 14.8 gap mean 0.206 median 0.111 of it under a copy 0.000 copies in it 0.0 ms/step 3.05
+[((1, 1024), 32818), ((1, 0), 6338), ((2, 0), 2262), ((1, 256), 2051), ((1, 90), 2051), ((1, 640), 2051), ((8, 0), 138)]
+44 steps; layers without a miss: 2.27 ms a step above the median gap of 0.117
+layers with a miss: 10.54 ms a step above it; of that 1.78 ms would shorten the step even if no expert arrived earlier; layers that never wait for the drive 4.2 of 22.5

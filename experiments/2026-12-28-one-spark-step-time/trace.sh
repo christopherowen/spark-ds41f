@@ -23,5 +23,5 @@ if [[ $code == 0 ]]; then
 fi
 docker logs --timestamps spark-ds41f > "$out/engine.log" 2>&1
 bin/spark --cluster-config "$profile" cluster stop --apply > "$out/stop.txt" 2>&1
-for f in cache/step-time-trace/step-*.nsys-rep; do nsys export --quiet --type sqlite --force-overwrite true -o "${f%.nsys-rep}.sqlite" "$f" > /dev/null 2>&1; done
+for f in cache/step-time-trace/step-*.nsys-rep; do nsys export --type sqlite --force-overwrite true -o "${f%.nsys-rep}.sqlite" "$f" > /dev/null 2>&1; done
 ls -la cache/step-time-trace

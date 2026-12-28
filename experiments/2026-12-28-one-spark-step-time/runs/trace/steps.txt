@@ -1,0 +1,25 @@
+44 steps, mean 114.1 ms, median 99.2; layers a step 40.0, without a miss 17.5; copied 0.80 GB, 44.9 experts, copies busy 26.7 ms
+experts                                         31.04 ms  27.2%
+idle, in the experts, layer misses              19.36 ms  17.0%
+(of the idle time, a copy runs)                 13.35 ms  11.7%
+idle, host after router, layer misses           13.17 ms  11.5%
+wq_b                                             7.18 ms   6.3%   1.68 GB    234 GB/s
+wo_b                                             6.85 ms   6.0%   1.68 GB    245 GB/s
+drafter                                          6.29 ms   5.5%
+shared                                           5.40 ms   4.7%   1.42 GB    263 GB/s
+idle, host after router, nothing missing         4.21 ms   3.7%
+wo_a                                             3.85 ms   3.4%   1.34 GB    348 GB/s
+attention itself and index                       3.69 ms   3.2%
+head                                             3.12 ms   2.7%
+mhc                                              2.32 ms   2.0%
+router                                           2.21 ms   1.9%
+wqa_wkv                                          1.59 ms   1.4%   0.36 GB    227 GB/s
+engram                                           1.35 ms   1.2%   0.31 GB    229 GB/s
+idle, elsewhere                                  1.16 ms   1.0%
+prefetch alone                                   0.55 ms   0.5%
+norms, casts, other                              0.35 ms   0.3%
+idle, in the experts, nothing missing            0.31 ms   0.3%
+between steps                                    0.10 ms   0.1%
+idle in all 38.21 ms
+router to experts, layers without a miss: 770, mean 0.240 ms, 10/50/90% 0.098/0.117/0.457
+router to experts, layers with a miss: 990, mean 0.585 ms, 10/50/90% 0.389/0.465/0.957
