@@ -70,21 +70,27 @@ Among the 774, registers let fewer blocks run on an SM in 62 kernels and more in
 
 ## Why the indexer's scores get slower
 
-`indexer_score_kernel` in decode (128 threads, tile of 4 rows) loses 13 to 24% warm, 2 to 2.5 us of 6.5 to 11.
+`indexer_score_kernel` in decode, with groups of 4 rows, loses 14 to 24% warm: 1.5 to 2.5 us of 8 to 11. It has two causes.
 
-| Build of `044b8f8fcfa3` (launch of the kernel tests) | Registers | Blocks an SM | Warm, us | Against no directive |
+**It no longer runs in one wave.** `_decode_score_max_ctas` caps the kernel's grid at 144 blocks: three on each of the 48 SMs, so all run at once.
+An SM has 65,536 registers, given out eight a thread, and three blocks of 128 threads fit up to 168 registers a thread. The kernel uses 164. With the
+directive it uses 177 or 178, so two blocks fit, and a third of the grid waits for a second wave. Launches with short live extents, which end most
+blocks early, are level. To measure this alone, the build with the directive also got launch bounds that ask for three blocks an SM:
+
+| Build of `044b8f8fcfa3`, 4 rows (kernel test) | Registers | Blocks an SM | Warm, us | Against no directive |
 | --- | --- | --- | --- | --- |
 | No directive | 164 | 3 | 10.88 | |
-| Directive | 178 | 2 | 12.95 | -16.0% [-16.2, -15.6] |
-| Directive, launch bounds that ask for three blocks | 168 | 3 | 11.55 | -5.7% [-6.5, -2.1] |
+| Directive | 178 | 2 | 12.95 | -16.0, -16.4, -16.5% |
+| Directive, three blocks asked for | 168 | 3 | 11.55 | -5.5, -5.8% (a noisy first run: -3.5%, blocks from -33 to +26%) |
 
-An SM has 65,536 registers, given out eight a thread. At 128 threads three blocks fit up to 168 registers a thread. The directive asks for 178, so
-only two fit, and a third of the blocks wait for a second wave. That is two thirds of the loss. Asking the assembler for three blocks brings the third
-one back and leaves 5.7%, which is the code itself: the tile of 3 rows stays at three blocks with the directive (146 to 157 registers) and also loses
-5 to 6%. Its instruction count and its scheduled stall cycles are no worse (`tools/stalls.py`: 1,736 against 1,728 instructions, 4,649 against 4,460
-cycles), so the rest is waiting inside the kernel that a static count does not show. I did not trace it further.
+So the lost block is about two thirds of the loss.
 
-The kernel runs one row tile after another with synchronisation in between, and does little arithmetic for each load. It needs many blocks at once more
-than it needs a better order inside one. Cold, when it waits for memory, the loss mostly disappears.
+**The code itself is about 5% slower.** That is what remains with three blocks. The configurations with groups of 3 rows show the same without any
+help: they go from 146 or 148 registers to 157, keep three blocks, and lose 4.7 to 6.2%. The static schedule does not explain it: with the directive
+there are 1,728 instructions instead of 1,736 and 4,460 scheduled stall cycles instead of 4,649 (`tools/stalls.py`). It is waiting inside the kernel
+that a static count does not show. I did not trace it further.
+
+Cold, waiting for memory hides most of it: level to +2.4%, but -11 and -15% on two launches of `3ac32eb9aa6f`. Prefill's candidate scores are the opposite
+case: 32 threads a block and 122 to 128 registers, so the number of blocks stays the same, and they gain.
 
 `--maxrregcount=168` did not test this: the launch bounds in the source win over the flag, and the registers stayed at 178 (`runs/indexer-capped`).
