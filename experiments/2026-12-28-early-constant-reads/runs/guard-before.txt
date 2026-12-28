@@ -1,4 +1,4 @@
-.FFFFFF                                                                  [100%]PDL sources: 63 kernels launched, 51 with PDL, 67 inputs written by the kernel launched just before, 39 violations
+.FFFFFF                                                                  [100%]PDL sources: 64 kernels launched, 52 with PDL, 72 inputs written by the kernel launched just before, 40 violations
 E       AssertionError: vocab_active_greedy_finish_kernel: reads partial_idxs as constant memory, but vocab_packed_refine_partials_kernel, launched just before, writes it (partial_idxs)
 E       vocab_active_greedy_finish_kernel: reads partial_vals as constant memory, but vocab_packed_refine_partials_kernel, launched just before, writes it (partial_vals)
 E       vocab_active_greedy_finish_kernel: reads refined_vals as constant memory, but vocab_packed_refine_partials_kernel, launched just before, writes it (refined_vals)
@@ -38,5 +38,7 @@ E       vocab_drafter_rescore_cand_kernel: reads cand_idx as constant memory, bu
 E       vocab_drafter_select_top16_kernel: reads part_idx as constant memory, but vocab_drafter_mxfp8_markov_partials_kernel, launched just before, writes it (partial_idxs)
 E       vocab_drafter_select_top16_kernel: reads part_val as constant memory, but vocab_drafter_mxfp8_markov_partials_kernel, launched just before, writes it (partial_vals)
 E       AssertionError: indexer_score_kernel: reads Q as constant memory, but indexer_mxfp4_quantize_kernel, launched just before, writes it (Q)
-E       AssertionError: ['moe_combine', 'moe_dispatch', 'moe_grouped_fp8_fp4_gemm', 'moe_swiglu_cast_kernel', 'moe_w13_fused_swiglu_1bit', 'moe_w2_fused_combine_1bit']
-6 failed, 1 passed in 40.35s
+E       AssertionError: moe_grouped_fp8_fp4_gemm_kernel: reads Weights as constant memory, but moe_dispatch_kernel, launched just before, writes it (LayoutWeights)
+E       moe_mega_decode_1bit_kernel: reads Weights as constant memory, but moe_dispatch_kernel, launched just before, writes it (LayoutWeights)
+E       moe_w13_fused_swiglu_1bit_kernel: reads Weights as constant memory, but moe_dispatch_kernel, launched just before, writes it (LayoutWeights)
+6 failed, 1 passed in 29.88s

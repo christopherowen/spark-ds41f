@@ -83,7 +83,7 @@ How this was checked: the launch order from the source, and then by recording th
 `tools/probe.cu` launches a slow writer and a reader early, 2,000 rounds for each case (`runs/probe.log`).
 
 - After the wait, ordinary and constant reads never returned old data, whether the writer had read the buffer before or not.
-- An ordinary read before the wait returned old data in PROBE of 2,000 rounds, so the probe does see early reads.
+- An ordinary read before the wait returned old data in 1,999 of 2,000 rounds, so the probe does see early reads.
 - A constant read written *before* the wait in the source returned none: in the machine code the compiler had moved it behind the wait. So it does move constant reads across the wait. Here it moved them to the safe side.
 
 ## The fix
@@ -101,3 +101,59 @@ The parameters in the first table lose `__restrict__`, or `__ldg(p)` becomes `*(
 | **all rows of `Q` as `uint4`, scales and weights first** (kept) | **0 / 7, 0 / 8** | 2 |
 
 `fp4_e2_32_t` is a struct of bytes, which the compiler takes apart and puts together again when it is held in registers.
+
+### Bytes and time
+
+`tools/run.sh heads`, `scorers` and `pairs`: each changed kernel against the old one on the same inputs. Alternating pairs, ten blocks of eight, cold and warm L2, on one node with nothing else running. Raw data in `runs/`, one line for each kernel from `tools/summary.py`.
+
+- **Bytes:** no difference on any compared launch of any form. `vocab_compact_tiles` writes its columns in the order its blocks finish, so its list was compared sorted; the old kernel does not repeat the order either.
+- **Time:** over all kernels except the scorer, 3 of 694 cases were slower with the whole spread below zero, and 1 faster. By chance alone about one is expected. The three:
+
+| Case | Slower | Other run |
+|---|---|---|
+| `vocab_screen_coupled_partials`, 48 rows, 129,280 columns, cold | 0.26% [-3.55, -0.01] | 0.12% [-1.5, +1.33] slower: not repeated |
+| `vocab_active_coupled_finish`, 6 rows, 129,280 columns, warm | 1.80% [-3.69, -0.25], 0.03 us | 6.7% faster [-36, +52]: too noisy to settle it |
+| `vocab_screen_greedy_partials`, a test shape of 1,000 columns, cold | 0.81% [-5.68, -0.36] | run once; none of 32 cases at served shapes is slower |
+
+- `vocab_coupled_x_norm` was tried without the marking as well and is 3 to 7% (0.2 to 0.4 us) slower. Its inputs come from the runner, so it keeps the marking.
+- The committed source compiles to the machine code of the measured builds: `tools/same_code.py` found the code of every launched configuration of the heads and of the scorer among the trial builds. For the expert kernels the edit is the same line, but this was not checked.
+- Not timed: `moe_mega_decode_1bit_roce`. It needs the network and shares the changed line with `moe_mega_decode_1bit`, which costs nothing.
+
+## Test
+
+`tests/kernels/test_deepseek_v41_tilelang_constant_reads.py` runs the greedy, sampled, Markov, drafter, index and expert chains, records the launches, and fails if a waiting kernel reads through `ld.global.nc` what the kernel launched before it stores to. The last kernel of a joined stream counts as launched before.
+
+- Old kernels: all six chains fail, 40 findings (`runs/guard-before.txt`). Changed kernels: none, over 72 buffers written just before (`runs/guard-after.txt`).
+- A toy kernel with such a read must be found, also across a joined stream, and must not be found one launch later.
+- Each chain also names the readers it must have seen, so a chain that no longer runs them does not pass for nothing.
+- `tests/kernels/deepseek_v41_pdl_sources.py`, the check over a whole test session, now reports the same findings for every kernel the session launches. `Shared` is no longer allowed ahead of the wait in `moe_combine`: patch `0799` moved it behind.
+
+SUITES
+
+## Does this explain changing answers?
+
+**No, not for the builds examined.** For an answer to change this way, a kernel would have to read one of these buffers before its wait, or a constant read after the wait would have to return old data. The first does not occur in any of the 2,990 builds, the second in none of 2,000 rounds for each case. The change removes a risk for the next compiler or tile size; it is not the cure for a fault that was seen.
+
+Limits:
+- Only the cache of one Spaceport node and one compiler were examined. Older images with another compiler, and shapes that this node never served, were not.
+- The probe tests one buffer size and one pattern of launches.
+
+## Commands
+
+On a node held for the work, from a checkout of this branch:
+
+```bash
+export IMAGE=spark-ds41f:exp-candidate-91-r6
+CACHE=~/projects/spark-ds41f/cache/spark-ds41f/jit/tilelang/0.1.16_snapshot_3535ada26855650c2700b4ef74f8e3ba704fc258 experiments/2026-12-28-early-constant-reads/tools/run.sh early OUT/cache
+experiments/2026-12-28-early-constant-reads/tools/run.sh probe OUT/probe 2000
+experiments/2026-12-28-early-constant-reads/tools/run.sh test OUT/guard tests/kernels/test_deepseek_v41_tilelang_constant_reads.py
+```
+
+The timings need the old kernels, so they run from commit `6dd7d719`, whose settings hold all the forms:
+
+```bash
+experiments/2026-12-28-early-constant-reads/tools/run.sh heads OUT/heads
+experiments/2026-12-28-early-constant-reads/tools/run.sh scorers OUT/scorers
+PAIRS_SHAPES=12 experiments/2026-12-28-early-constant-reads/tools/run.sh pairs OUT/experts tests/kernels/moe/test_deepseek_v41_tilelang_moe.py -k "test_decode_1bit_parity_deadrows_and_cudagraph_replay or test_slot_map_1bit_decode or test_moe_experts_fold_shared or test_warp0_sfb"
+PAIRS_SHAPES=6 experiments/2026-12-28-early-constant-reads/tools/run.sh pairs OUT/markov tests/kernels/quantization/test_deepseek_v41_tilelang_vocab.py -k markov_greedy_pairs
+```
