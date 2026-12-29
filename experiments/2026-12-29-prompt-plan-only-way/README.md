@@ -1,6 +1,6 @@
 # The plan for long prompts is the only way
 
-**State: proven on two Sparks, ready to merge.** On this code the first token of 40,000 tokens comes 8.4% sooner than without the plan, that of 100,000 tokens 7.1%. Nothing is slower, all answers are the same.
+**State: proven on two Sparks, ready to merge.** The plan brings the first token 3.6% sooner at 40,000 tokens and 4.0% at 100,000 (`no-pairs` against `proven`). Round four and the plan together bring it 8.4 and 7.1% sooner (`plan` against `proven`). Nothing is slower, all answers are the same.
 
 `expert_offload.prefill_next_use` was a setting: off in the code, on only in one Spark's profile. With it, a long prompt's slots serve only the layers that its next chunks run, and the next layer's experts are
 read ahead. If that is better on both shapes that have slots, it has to be the only way. So this change removes the setting, and with it long prompts without a plan.
@@ -41,6 +41,13 @@ window's test build with the plan, `plan` this branch's package (`263b46c2805`).
 | First token, 16,000 tokens: one chunk, no plan (s) | 3.54 | 3.35 | 3.37 | 3.34 |
 | Decode, one request, prose and code (tok/s) | 41.7, 58.5 | 43.9, 61.5 | 43.8, 61.4 | 43.8, 61.3 |
 | Decode, four, prose and code | 76.0, 99.3 | 78.5, 102.2 | 78.5, 102.6 | 78.5, 102.3 |
+
+| First token sooner by | Compared | 40,000 tokens | 100,000 tokens |
+|---|---|---:|---:|
+| The plan | `no-pairs` against `proven`, both without round four | 3.6% | 4.0% |
+| Round four and the plan together | `plan` against `proven` | 8.4% | 7.1% |
+
+Round four without the plan has not run on two Sparks, so no boot shows the plan's share on top of round four. `no-pairs` also has the eviction rules of the window's test build; in answers it misses the same experts as `proven`, so they do not act there.
 
 - The plan wins from three chunks of 16,384 on, the shortest length that was measured. The last chunk was expected to cost up to 2 s at 40,000 tokens; it does not, so `PLAN_MIN_TOKENS_LEFT` stays as it is.
 - The order of a prompt's victims without a plan (`proven`) reads more experts at 100,000 tokens than r15 did. With the plan that loss is gone.
