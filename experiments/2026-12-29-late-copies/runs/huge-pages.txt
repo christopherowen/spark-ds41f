@@ -1,0 +1,30 @@
+2026-12-29T01:37:18Z dgx4, pages of 65536 bytes, transparent huge pages: always madvise [never]
+us: the CPU's part of the call, W1/W3 in the slot, all in the slot: median (mean)
+== now
+AnonHugePages:         0 kB
+buffers registered: True frames: False
+1 missing, staging:      27 (    31)     1153 (  1174)     1574 (  1573)
+2 missing, staging:      26 (    31)     2084 (  2100)     3076 (  3081)
+5 missing, staging:      28 (    32)     4939 (  4947)     7419 (  7420)
+exit 0
+== huge
+AnonHugePages:         0 kB
+buffers registered: True frames: False
+1 missing, staging:      27 (    35)     1170 (  1174)     1572 (  1577)
+2 missing, staging:      27 (    33)     2093 (  2104)     3094 (  3103)
+5 missing, staging:      28 (    38)     4953 (  4965)     7430 (  7436)
+exit 0
+== huge
+AnonHugePages:         0 kB
+buffers registered: True frames: False
+1 missing, staging:      26 (    32)     1172 (  1175)     1581 (  1582)
+2 missing, staging:      26 (    32)     2089 (  2095)     3075 (  3084)
+5 missing, staging:      27 (    32)     4952 (  4954)     7425 (  7424)
+exit 0
+== now
+AnonHugePages:         0 kB
+buffers registered: True frames: False
+1 missing, staging:      28 (    34)     1164 (  1176)     1579 (  1581)
+2 missing, staging:      27 (    36)     2086 (  2115)     3078 (  3098)
+5 missing, staging:      29 (    35)     4943 (  4954)     7436 (  7435)
+exit 0

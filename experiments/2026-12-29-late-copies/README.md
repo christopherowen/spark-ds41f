@@ -66,7 +66,9 @@ The same prompt of 104,059 tokens started after 36.55 s with 8 and 36.56 s with 
 3. Kernels chained by programmatic launch, and 1,600 short kernels.
 4. Other streams that wait for the compute stream, with 32 and with 8 queues.
 
-`when.py FILE.bin` says from the records whether copies issued outside attention are late as well. The records (2 x 90 MB) were not kept.
+**Only attention does it** (`runs/when.txt`, made with `when.py` from the first prompts of both boots): copies issued while the experts' kernels run are done after 4 ms (nine of ten within 10 ms, all within 17), those issued
+in attention after 161 ms. Both times the compute stream has long kernels queued. So look for what attention's 20 to 30 launches a layer have that the experts' kernels do not: a copy, a memset, a wait for another stream,
+or one certain kernel. Leaving out one after another in a test of one attention would show it. The records themselves (150 MB) were not kept.
 
 What it is worth: the read-ahead (`exp/2026-12-29-read-ahead-in-attention`) reads more than 11 experts in an attention only if copies are done during it.
 
