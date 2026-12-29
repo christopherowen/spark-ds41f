@@ -82,6 +82,10 @@ gets its own arm (`last.json`) in the same window.
 - **A small model** with made-up routes (about 380 of a layer's experts used in a whole chunk, 200 to 230 in the last 128 rows) gives the experts
   that layers 20 to 39 wait for: 1,000 to 1,800 as r10 is, 3,100 to 3,800 with the plan alone, 1,900 to 2,500 when finished
   layers go first, and 700 to 1,700 with 60 to 120 experts a layer read back meanwhile.
+- **Later simulation, before any run (29 December):** with routes recorded on one Spark and 10,240 slots, this order lets the answer after the prompt miss
+  about half as many experts again in each step (87 against 59 over the next 40 steps). The order of `exp/2026-12-28-prompt-victims`, together with this
+  plan's reading ahead, waits for as few experts (964 against 994) and the answer misses hardly more than today (60). So that pair replaces the `last`
+  arm. The two are not joined in code yet; the numbers are in that branch's record.
 
 ## Rule, written before any run
 
