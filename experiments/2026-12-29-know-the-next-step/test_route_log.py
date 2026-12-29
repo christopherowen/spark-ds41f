@@ -17,7 +17,7 @@ for k in range(3):
     r.stage(torch.arange(8, device="cuda") + k, torch.tensor([20 + k], device="cuda"), torch.tensor([0], device="cuda"), torch.tensor([0, 8], device="cuda"), Dead)
     xs = torch.randn(40, 8, 4096, device="cuda", dtype=torch.bfloat16); want.append(xs.view(torch.int16).cpu().numpy())
     w = W[k]
-    for v in Pool.views[1:]: torch.cuda.synchronize(); r.layer(Pool, v, np.full((8, 6), v.view_id), np.array([0, 2, 9]), xs[v.view_id - 1], w[v.view_id])
+    for v in Pool.views[1:]: torch.cuda.synchronize(); r.layer(Pool, v, np.full((8, 6), v.view_id), np.array([0, 2, 99]), xs[v.view_id - 1], w[v.view_id])
 got = []
 with open("/cache/route-log/all.pkl", "rb") as f:
     while True:
