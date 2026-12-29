@@ -16,7 +16,7 @@ log = open(sys.argv[2], errors="replace").read()
 clock = lambda stamp: datetime.datetime.fromisoformat(stamp[:19] + "+00:00")
 stamps = re.findall(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", log, flags=re.M)
 ready = re.search(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d).*startup complete", log, flags=re.M)
-begin, end = clock(sys.argv[3]), clock(ready[1] if ready else stamps[-1])
+begin, end = clock(sys.argv[3] if sys.argv[3:] and sys.argv[3] else stamps[0]), clock(ready[1] if ready else stamps[-1])
 some = [r for r in rows if f"{begin:%H:%M:%S}" <= r["t"] <= f"{end:%H:%M:%S}"]
 low, both = min(some, key=lambda r: r["available"]), min(some, key=lambda r: r["available"] + r["lists"])
 print(f"{'ready' if ready else 'NOT READY, last line'} {(end - begin).total_seconds():.0f} s after the container started ({begin:%T} to {end:%T})")
