@@ -168,9 +168,13 @@ def test_fast_host_route_and_victim_select_bit_exact_with_python_path(
             pool.step_tick(is_nowait=True)
         v0.run(pool_plan, x_q, ids, tw, out_fast, shared=shared_t)
         assert (pool.held_since, v0.last_run) == (runs[0], runs[1] + 4)
+        # A prompt's layer that ran since then ends the hold.
+        pool.prompt_tick = v0.last_run
+        v1.run(pool_plan, x_q, ids, tw, out_fast, shared=shared_t)
+        assert (pool.held_since, v1.last_run) == (pool.prompt_tick, v0.last_run + 1)
 
         summary = pool.timing_summary()
-        assert summary["decode_steps"] == len(batches)
+        assert summary["decode_steps"] == len(batches) + 1  # with the two runs above
         assert summary["host_sync_ns"] > 0
         assert summary["host_route_evict_ns"] > 0
         assert (

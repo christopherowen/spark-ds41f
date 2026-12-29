@@ -456,9 +456,8 @@ def test_touch_hits_credits_the_expert_in_decode():
         assert pool.slot_score.tolist() == [credit, 0, credit, 0]
 
 
-def _pair_pool(native=None) -> GlobalExpertSlotPool:
-    """Two layers without a GPU. Layer 0 holds experts 0..15 in slots 0..15."""
-    S, E = 16, 20
+def _pair_pool(native=None, S: int = 16, E: int = 20) -> GlobalExpertSlotPool:
+    """Two layers without a GPU. Layer 0 holds experts 0..S-1 in slots 0..S-1."""
     pool = object.__new__(GlobalExpertSlotPool)
     pool.total_slots = S
     pool.device = torch.device("cpu")
@@ -480,7 +479,7 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
     pool.max_score = 32.0
     pool.lru_window_frac = 0.5
     pool._n_target_views = 2
-    pool.held_since = 0
+    pool.held_since = pool.call_counter = 0
     pool.pair_gain = np.ones((2, 32), dtype=np.float32)
     pool.views = [
         SimpleNamespace(
@@ -538,12 +537,13 @@ def _load_native():
 
 def _open_reader(pool: GlobalExpertSlotPool) -> None:
     """Let the reader in C choose the victims of a ``_pair_pool``."""
-    pool._reader_memory = role = np.zeros((3, 16 * 4096), dtype=np.uint8)
+    S = pool.total_slots
+    pool._reader_memory = role = np.zeros((3, S * 4096), dtype=np.uint8)
     tiles, codes, base = (int(row.ctypes.data) for row in role)
     fields = (tiles, 4096, codes, 0, 0, 0, base, 4096, 4096)
     pool._reader = pool._mod.open_pool_reader(
-        16, *fields, *fields, int(role.ctypes.data), int(pool.slot_ready_np.ctypes.data),
-        16, 0, 0, 0,  # meta staging slots; pinned slots have no tile staging
+        S, *fields, *fields, int(role.ctypes.data), int(pool.slot_ready_np.ctypes.data),
+        S, 0, 0, 0,  # meta staging slots; pinned slots have no tile staging
     )
 
 
@@ -555,6 +555,8 @@ def test_a_wide_step_keeps_the_experts_of_the_step_before(in_c: bool, is_prefill
     pool = _pair_pool(_load_native() if in_c else None)
     if in_c:
         _open_reader(pool)
+    pool.runs_prompt = is_prefill
+    pool._next_use_victims = lambda *_: None  # test_prompt_victims.py
     pool.held_since = 50
     pool.slot_last_call[:] = [*range(30, 34), *range(51, 63)]
     pool.slot_score[:4], pool.slot_score[4:] = 9.0, np.linspace(0.1, 0.9, 12)
@@ -564,6 +566,40 @@ def test_a_wide_step_keeps_the_experts_of_the_step_before(in_c: bool, is_prefill
     pool.slot_probationary[:] = False
     pool.slot_last_call[:4], pool.slot_score[:4] = 110, 9.0
     assert sorted(pool.allocate_slots(1, range(4, 6), **kept)[1]) == [4, 5]
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+@pytest.mark.parametrize("used, victims", [(8, [0, 1, 2, 3]), (12, [16, 17, 18, 19])])
+def test_the_newer_half_stays_only_after_a_narrow_step(in_c: bool, used: int, victims: list[int]):
+    """Slots 0..15 are older and used often, 16..31 newer and used little. The last ``used``
+    of them are the step before's: with 12, more than WINDOW_STEP_SHARE of the 32, the use
+    counts choose."""
+    pool = _pair_pool(_load_native() if in_c else None, S=32, E=40)
+    if in_c:
+        _open_reader(pool)
+    pool.slot_last_call[:] = np.arange(1, 33)
+    pool.slot_score[:16], pool.slot_score[16:] = np.linspace(5, 6, 16), np.linspace(1, 2, 16)
+    pool.held_since = 32 - used
+    assert sorted(pool.allocate_slots(1, range(4), stream_synced=True, tick=40)[1]) == victims
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+@pytest.mark.parametrize("runs_prompt", [False, True])
+def test_a_wide_step_of_answers_chooses_as_a_narrow_one(in_c: bool, runs_prompt: bool):
+    """Slots 0..7 have the more uses, but by the weights run in another text. A step of answers
+    evicts them, whatever its rows; the rule for prompts knows only the uses."""
+    pool = _pair_pool(_load_native() if in_c else None)
+    if in_c:
+        _open_reader(pool)
+    pool.runs_prompt = runs_prompt
+    pool._next_use_victims = lambda *_: None  # test_prompt_victims.py
+    pool.slot_last_call[:] = 10
+    pool.held_since = 20
+    pool.slot_score[:8], pool.slot_score[8:] = np.linspace(0.5, 0.9, 8), np.linspace(0.1, 0.4, 8)
+    pool.pair_gain[0, :8], pool.pair_gain[0, 8:] = 0.01, 4.0
+    kept = dict(is_prefill=True, stream_synced=True, tick=40)
+    want = [8, 9, 10, 11] if runs_prompt else [0, 1, 2, 3]
+    assert sorted(pool.allocate_slots(1, range(4), **kept)[1]) == want
 
 
 @pytest.mark.parametrize("in_c", [False, True])
@@ -606,9 +642,10 @@ def _routes(rng, rows: int) -> np.ndarray:
 def test_pair_gain_is_the_same_in_c_and_python():
     """Same weights and counts to the bit, for int32 and int64 routes, one to four
     requests, dead rows, padding, a step or a request without a live row, an unknown
-    expert and the halving of the counts after 4,096 rows."""
+    expert and the halving of the counts when an expert has 4,096 uses."""
     c, py = _pair_pool(_load_native()), _pair_pool()
     rng = np.random.default_rng(5)
+    counted = 0
     for step in range(1000):
         rows = rng.integers(1, 5, size=1 + step % 4)
         names = [f"r{step // 50 + i}" for i in range(rows.size)]
@@ -620,15 +657,37 @@ def test_pair_gain_is_the_same_in_c_and_python():
             ids[0] = 25  # beyond the layer's 20 experts, inside the table
         elif step % 10 == 3:
             ids[: rows[0]] = -1
+        counted += int((ids[: rows.sum()] >= 0).any(1).sum())
         for pool, dtype in ((c, np.int32 if step % 2 else np.int64), (py, np.int64)):
             pool.set_step_requests(names, rows)
             pool.update_pair_gain(0, ids.astype(dtype), weigh=step % 7 > 0)
         np.testing.assert_array_equal(c.pair_gain, py.pair_gain)
     a, b = c.views[0], py.views[0]
-    assert a.pair_steps == b.pair_steps < 4096
+    assert a.pair_steps == b.pair_steps < counted
     np.testing.assert_array_equal(a.pair_counts, b.pair_counts)
     np.testing.assert_array_equal(a.pair_uses, b.pair_uses)
     np.testing.assert_array_equal(a.pair_past, b.pair_past)
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+def test_pair_counts_are_halved_after_many_rows_and_never_overflow(in_c: bool):
+    """A table of 16-bit counts: rows of rare experts halve it after PAIR_HALVE_ROWS, one expert
+    in every row after PAIR_HALVE_USES, when its count with itself is near 13 a row."""
+    rows, uses = slot_cache.PAIR_HALVE_ROWS, slot_cache.PAIR_HALVE_USES
+    rare = np.arange(rows).reshape(-1, 1) % 16
+    for ids, after in ((rare, rows), (np.zeros((uses, 1), dtype=np.int64), uses)):
+        pool = _pair_pool(_load_native() if in_c else None)
+        view = pool.views[0]
+        pool.set_step_requests(["a"], np.array([after - 1]))
+        pool.update_pair_gain(0, ids[: after - 1])
+        assert view.pair_steps == after - 1
+        top = int(view.pair_counts.max())
+        pool.set_step_requests(["a"], np.array([1]))
+        pool.update_pair_gain(0, ids[after - 1 : after])
+        assert view.pair_steps == after // 2
+        assert top // 2 <= view.pair_counts.max() <= (top + 13) // 2
+        assert top == 13 * (uses - 1) - 78 if ids is not rare else top < uses
+    assert 13 * uses + 13 < 1 << 16
 
 
 @pytest.mark.parametrize("in_c", [False, True])
@@ -675,10 +734,11 @@ def test_a_prompt_step_counts_the_last_rows_of_each_request(in_c: bool):
     np.testing.assert_array_equal(got.pair_past, want.pair_past)
 
 
-def test_pair_gain_is_the_mean_over_the_requests():
-    """Two requests in one step weigh the experts as the mean of what each would alone."""
+def test_pair_gain_is_the_mean_over_the_rows_of_the_requests():
+    """Two requests in one step weigh the experts as the mean of what each would alone, a
+    request of 16 rows eight times as much as one of two. One without a live row does not count."""
     rng = np.random.default_rng(4)
-    seen, a, b = _routes(rng, 400), _routes(rng, 2), _routes(rng, 3)
+    seen, a, b, dead = _routes(rng, 400), _routes(rng, 2), _routes(rng, 16), np.full((5, 6), -1)
 
     def gain(ids, rows):
         pool = _pair_pool()
@@ -689,7 +749,9 @@ def test_pair_gain_is_the_mean_over_the_requests():
         return pool.pair_gain[0].copy()
 
     np.testing.assert_allclose(
-        gain(np.concatenate([a, b]), [2, 3]), (gain(a, [2]) + gain(b, [3])) / 2, rtol=1e-6
+        gain(np.concatenate([a, dead, b]), [2, 5, 16]),
+        (2 * gain(a, [2]) + 16 * gain(b, [16])) / 18,
+        rtol=1e-6,
     )
 
 

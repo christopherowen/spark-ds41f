@@ -3540,21 +3540,28 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
  * A request's weight of e is the product over the request's n experts f of (that
  * ratio)^(1/4), with PAIR_SMOOTH added to both sides so that a rarely seen f says little,
  * and the exponent times PAIR_EXPERTS / n above PAIR_EXPERTS experts. gain[e] is the
- * mean over the step's requests. log2 is read from the float's bits (linear between
+ * mean over the step's requests, each counted once for every row it has: a request that
+ * copies 16 tokens a step uses more experts in its next step than an answer that runs
+ * three rows. log2 is read from the float's bits (linear between
  * powers of two) and summed as integers. The Python fallback gives the same bits if the
  * compiler does not fuse a product and a sum (checked: GCC 13.3 on aarch64 with the
  * flags of _native.py). Called once per layer and step, after routing and before the
  * eviction; a prompt step (weigh = 0) only counts, at most the last PAIR_PROMPT_ROWS rows
  * of each request, because it picks its victims by another rule. The arrays' length is a multiple of PAIR_BLOCK, so that -O2 vectorizes
- * the inner loops. A count grows by at most PAIR_ROWS_BACK + 1 a row, so the halving
- * keeps it below 65,536. */
+ * the inner loops.
+ *
+ * All counts are halved after PAIR_HALVE_ROWS rows, so that old texts fade, but not while
+ * one long answer or copy is written: the pairs of the texts before it are needed again.
+ * counts[f][e] grows by at most PAIR_ROWS_BACK + 1 in a row that uses e, so it stays below
+ * 65,536 if uses[e] stays below PAIR_HALVE_USES, which halves them too. */
 #define PAIR_BLOCK 16
 #define PAIR_ROWS_BACK 12
 #define PAIR_TOPK_MAX 16
 #define PAIR_CHANCE (16.0f * (PAIR_ROWS_BACK + 1))
 #define PAIR_SMOOTH 128.0f
 #define PAIR_EXPERTS 12
-#define PAIR_HALVE_ROWS 4096
+#define PAIR_HALVE_ROWS 8192
+#define PAIR_HALVE_USES 4096
 #define PAIR_PROMPT_ROWS 256
 #define PAIR_MAX_LOG2 (20 * 8192)
 
@@ -3607,7 +3614,7 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     if (weigh) {
         float lift[1024];
         float total[1024] = {0};
-        int weighed = 0;
+        int weighed_rows = 0;
         const float scaled_steps = 16.0f * (float)(steps + 1);
         for (int e = 0; e < width; e++) {
             lift[e] = scaled_steps / (float)(uses[e] + 1);
@@ -3616,8 +3623,10 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
             uint8_t cur[1024] = {0};
             int32_t sum[1024] = {0};
             int n_cur = 0;
+            const int start = r > 0 ? ends[r - 1] : 0;
+            const float rows = (float)(ends[r] - start);
             const size_t stop = (size_t)ends[r] * (size_t)topk;
-            for (size_t i = r > 0 ? (size_t)ends[r - 1] * (size_t)topk : 0; i < stop; i++) {
+            for (size_t i = (size_t)start * (size_t)topk; i < stop; i++) {
                 const int f = pair_id(ids, is_int64, i, n_experts);
                 if (f < 0 || cur[f]) continue;
                 cur[f] = 1u;
@@ -3633,7 +3642,7 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
                 }
             }
             if (n_cur == 0) continue;
-            weighed++;
+            weighed_rows += ends[r] - start;
             /* 1/4 of the sum, less above PAIR_EXPERTS experts: 8192 per power of two. */
             const int32_t share =
                 PAIR_EXPERTS * 1024 / (n_cur > PAIR_EXPERTS ? n_cur : PAIR_EXPERTS);
@@ -3644,14 +3653,13 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
                 const int32_t bits = 0x3F800000 + log2_gain * 1024;
                 float weight;
                 memcpy(&weight, &bits, sizeof(weight));
-                total[e] += weight;
+                total[e] += weight * rows;
             }
         }
-        if (weighed == 0) {
+        if (weighed_rows == 0) {
             return PyLong_FromLong(steps);
         }
-        const float per_request = 1.0f / (float)weighed;
-        for (int e = 0; e < width; e++) gain[e] = total[e] * per_request;
+        for (int e = 0; e < width; e++) gain[e] = total[e] / (float)weighed_rows;
     }
 
     int request = 0;
@@ -3672,10 +3680,12 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
         if (n_row == 0) continue;
         for (int k = n_row; k < topk; k++) row_ids[k] = -1;
         int16_t *before = past + (size_t)seats[request] * past_ids;
+        int most_uses = 0;
         for (int k = 0; k < n_row; k++) {
             uint16_t *row = counts + (size_t)row_ids[k] * (size_t)width;
             for (int j = 0; j < n_row; j++) row[row_ids[j]]++;
-            uses[row_ids[k]]++;
+            const int n_uses = ++uses[row_ids[k]];
+            if (n_uses > most_uses) most_uses = n_uses;
         }
         for (size_t k = 0; k < past_ids; k++) {
             if (before[k] < 0) continue;
@@ -3684,7 +3694,7 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
         }
         memmove(before, before + topk, (past_ids - (size_t)topk) * sizeof(*before));
         memcpy(before + past_ids - topk, row_ids, (size_t)topk * sizeof(*before));
-        if (++steps >= PAIR_HALVE_ROWS) {
+        if (++steps >= PAIR_HALVE_ROWS || most_uses >= PAIR_HALVE_USES) {
             steps /= 2;
             for (int e = 0; e < width; e++) uses[e] /= 2;
             for (size_t k = 0; k < (size_t)width * (size_t)width; k++) counts[k] /= 2u;
@@ -3692,6 +3702,9 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     }
     return PyLong_FromLong(steps);
 }
+
+/* WINDOW_STEP_SHARE in cache.py. */
+#define WINDOW_STEP_SHARE 0.3
 
 static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     (void)self;
@@ -3793,10 +3806,12 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
 
     int n_cand = 0;
     int n_pool = 0;
+    int n_used = n_prot;
     int64_t *lc_scratch = r->evict_lc_scratch;
 
     for (int s = 0; s < S; s++) {
         if (slot_ready[s] == 0u || prot_mask[s] != 0u) continue;
+        if (prob[s] == 0u && last_call[s] > 0 && last_call[s] > (int64_t)held_since) n_used++;
         int32_t ow = owners[s];
         if (exclude_view_id >= 0 && ow == exclude_view_id) continue;
         n_cand++;
@@ -3823,7 +3838,8 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     bool use_mru_cut = false;
     int64_t lc_cut = 0;
     int min_cand_for_lru = (take * 2 > 16) ? (take * 2) : 16;
-    if (collect_pool && n_cand > min_cand_for_lru && n_pool > take) {
+    const bool narrow = (double)n_used < WINDOW_STEP_SHARE * (double)S;
+    if (collect_pool && narrow && n_cand > min_cand_for_lru && n_pool > take) {
         int win_sz = (int)((double)n_pool * lru_window_frac);
         if (win_sz < take) win_sz = take;
         if (win_sz < n_pool) {

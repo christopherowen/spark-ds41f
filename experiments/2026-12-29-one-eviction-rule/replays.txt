@@ -1,0 +1,262 @@
+# Long prompts, 1: since = the hold as committed, own = own latest run, ans = ended by prompts, 25 = share 0.25, need = the prompts' order
+
+recorded prompts 11 rows [136, 136, 136] [1877, 2111, 3622] late layers 512
+missing experts: in the prompt | in a decode step between its parts | in one of the 24 decode steps after it
+4000 tokens, alone
+   r14          9253 |      0 |   94.7 | all  +0.0 ±0.0%
+   since        9253 |      0 |   94.6 | all  -0.0 ±0.0%
+   own          9253 |      0 |   94.6 | all  -0.0 ±0.0%
+   ans          9253 |      0 |   94.7 | all  +0.0 ±0.0%
+   ans25        9251 |      0 |   94.7 | all  -0.0 ±0.0%
+   need         7062 |      0 |  102.4 | all -17.4 ±0.8%
+   ansneed      7062 |      0 |  102.7 | all -17.3 ±0.8%
+30000 tokens, alone
+   r14          9960 |      0 |   96.2 | all  +0.0 ±0.0%
+   since        9960 |      0 |   96.1 | all  -0.0 ±0.0%
+   own          9960 |      0 |   96.1 | all  -0.0 ±0.0%
+   ans          9960 |      0 |   96.2 | all  +0.0 ±0.0%
+   ans25        9959 |      0 |   96.2 | all  -0.0 ±0.0%
+   need         7622 |      0 |  101.0 | all -18.1 ±0.8%
+   ansneed      7622 |      0 |  101.3 | all -18.1 ±0.7%
+120000 tokens, alone
+   r14         18048 |      0 |   94.4 | all  +0.0 ±0.0%
+   since       18051 |      0 |   94.2 | all  +0.0 ±0.0%
+   own         18051 |      0 |   94.2 | all  +0.0 ±0.0%
+   ans         18051 |      0 |   94.4 | all  +0.0 ±0.0%
+   ans25       18044 |      0 |   94.4 | all  -0.0 ±0.0%
+   need        17375 |      0 |   99.9 | all  -2.7 ±0.6%
+   ansneed     17375 |      0 |  100.2 | all  -2.6 ±0.6%
+4000 tokens, beside two answers
+   r14          9253 |    342 |  247.1 | all  +0.0 ±0.0%
+   since        9253 |    342 |  247.1 | all  +0.0 ±0.0%
+   own          9253 |    342 |  247.1 | all  +0.0 ±0.0%
+   ans          9253 |    342 |  247.1 | all  +0.0 ±0.0%
+   ans25        9251 |    342 |  242.1 | all  -0.8 ±0.1%
+   need         7062 |    598 |  269.7 | all  -9.0 ±0.8%
+   ansneed      7062 |    599 |  269.6 | all  -9.0 ±0.8%
+30000 tokens, beside two answers
+   r14         22958 |    131 |  283.6 | all  +0.0 ±0.0%
+   since       22942 |    133 |  292.1 | all  +0.8 ±0.1%
+   own         22967 |    131 |  292.6 | all  +0.7 ±0.1%
+   ans         22967 |    131 |  286.5 | all  +0.3 ±0.1%
+   ans25       22705 |    138 |  282.1 | all  -0.2 ±0.1%
+   need        19212 |    225 |  273.4 | all  -2.9 ±0.3%
+   ansneed     19213 |    225 |  273.5 | all  -2.9 ±0.3%
+120000 tokens, beside two answers
+   r14         75184 |    129 |  292.8 | all  -0.0 ±0.0%
+   since       75157 |    131 |  300.4 | all  +0.3 ±0.0%
+   own         75196 |    129 |  299.2 | all  +0.2 ±0.0%
+   ans         75196 |    129 |  293.9 | all  +0.0 ±0.0%
+   ans25       74882 |    135 |  289.4 | all  +0.3 ±0.2%
+   need        62096 |    227 |  277.4 | all  -1.7 ±0.4%
+   ansneed     62096 |    227 |  277.5 | all  -1.7 ±0.4%
+
+# Long prompts, 2: one = the rule of this branch for answers
+
+recorded prompts 11 rows [136, 136, 136] [1877, 2111, 3622] late layers 512
+missing experts: in the prompt | in a decode step between its parts | in one of the 24 decode steps after it
+4000 tokens, alone
+   r14          9253 |      0 |   94.7 | all  +0.0 ±0.0%
+   since        9253 |      0 |   94.6 | all  -0.0 ±0.0%
+   ans25        9251 |      0 |   94.7 | all  -0.0 ±0.0%
+   one          9253 |      0 |   94.7 | all  +0.0 ±0.0%
+   one25        9251 |      0 |   94.7 | all  -0.0 ±0.0%
+   oneneed25     7062 |      0 |  102.6 | all -17.4 ±0.8%
+30000 tokens, alone
+   r14          9960 |      0 |   96.2 | all  +0.0 ±0.0%
+   since        9960 |      0 |   96.1 | all  -0.0 ±0.0%
+   ans25        9959 |      0 |   96.2 | all  -0.0 ±0.0%
+   one          9960 |      0 |   96.2 | all  +0.0 ±0.0%
+   one25        9959 |      0 |   96.2 | all  -0.0 ±0.0%
+   oneneed25     7623 |      0 |  101.3 | all -18.0 ±0.7%
+120000 tokens, alone
+   r14         18048 |      0 |   94.4 | all  +0.0 ±0.0%
+   since       18051 |      0 |   94.2 | all  +0.0 ±0.0%
+   ans25       18044 |      0 |   94.4 | all  -0.0 ±0.0%
+   one         18051 |      0 |   94.4 | all  +0.0 ±0.0%
+   one25       18044 |      0 |   94.4 | all  -0.0 ±0.0%
+   oneneed25    17370 |      0 |  100.2 | all  -2.6 ±0.6%
+4000 tokens, beside two answers
+   r14          9253 |    342 |  247.1 | all  +0.0 ±0.0%
+   since        9253 |    342 |  247.1 | all  +0.0 ±0.0%
+   ans25        9251 |    342 |  242.1 | all  -0.8 ±0.1%
+   one          9253 |    342 |  247.1 | all  +0.0 ±0.0%
+   one25        9251 |    342 |  242.1 | all  -0.8 ±0.1%
+   oneneed25     7062 |    598 |  265.8 | all  -9.6 ±0.9%
+30000 tokens, beside two answers
+   r14         22958 |    131 |  283.6 | all  +0.0 ±0.0%
+   since       22942 |    133 |  292.1 | all  +0.8 ±0.1%
+   ans25       22705 |    138 |  282.1 | all  -0.2 ±0.1%
+   one         22958 |    131 |  283.5 | all  -0.0 ±0.0%
+   one25       22933 |    131 |  279.2 | all  -0.3 ±0.1%
+   oneneed25    19122 |    227 |  268.6 | all  -3.3 ±0.4%
+120000 tokens, beside two answers
+   r14         75184 |    129 |  292.8 | all  -0.0 ±0.0%
+   since       75157 |    131 |  300.4 | all  +0.3 ±0.0%
+   ans25       74882 |    135 |  289.4 | all  +0.3 ±0.2%
+   one         75184 |    129 |  292.8 | all  -0.0 ±0.0%
+   one25       75132 |    130 |  288.3 | all  -0.1 ±0.0%
+   oneneed25    61557 |    231 |  272.1 | all  -2.0 ±0.3%
+
+# Long prompts, 3: 8 = weight 0.8 while answers run, h = the answers' latest step held
+
+recorded prompts 11 rows [136, 136, 136] [1877, 2111, 3622] late layers 512
+missing experts: in the prompt | in a decode step between its parts | in one of the 24 decode steps after it
+4000 tokens, alone
+   r14              9253 |      0 |   94.7 | all  +0.0 ±0.0%
+   one25            9251 |      0 |   94.7 | all  -0.0 ±0.0%
+   oneneed25        7041 |      0 |  104.6 | all -17.1 ±0.9%
+   oneneed8.25      7041 |      0 |  104.3 | all -17.2 ±0.9%
+   oneneed8h25      7041 |      0 |  104.3 | all -17.2 ±0.9%
+30000 tokens, alone
+   r14              9960 |      0 |   96.2 | all  +0.0 ±0.0%
+   one25            9959 |      0 |   96.2 | all  -0.0 ±0.0%
+   oneneed25        7598 |      0 |  103.2 | all -17.9 ±0.9%
+   oneneed8.25      7598 |      0 |  102.8 | all -18.0 ±0.9%
+   oneneed8h25      7598 |      0 |  102.8 | all -18.0 ±0.9%
+120000 tokens, alone
+   r14             18048 |      0 |   94.4 | all  +0.0 ±0.0%
+   one25           18044 |      0 |   94.4 | all  -0.0 ±0.0%
+   oneneed25       17370 |      0 |  102.8 | all  -2.3 ±0.6%
+   oneneed8.25     17370 |      0 |  102.4 | all  -2.4 ±0.6%
+   oneneed8h25     17370 |      0 |  102.4 | all  -2.4 ±0.6%
+4000 tokens, beside two answers
+   r14              9253 |    342 |  247.1 | all  +0.0 ±0.0%
+   one25            9251 |    342 |  242.1 | all  -0.8 ±0.1%
+   oneneed25        7041 |    679 |  268.9 | all  -8.7 ±0.9%
+   oneneed8.25      7041 |    145 |  237.3 | all -17.0 ±0.4%
+   oneneed8h25      7043 |    129 |  237.6 | all -17.1 ±0.4%
+30000 tokens, beside two answers
+   r14             22958 |    131 |  283.6 | all  +0.0 ±0.0%
+   one25           22933 |    131 |  279.2 | all  -0.3 ±0.1%
+   oneneed25       19053 |    236 |  271.2 | all  -2.4 ±0.4%
+   oneneed8.25     20675 |    120 |  247.4 | all -10.3 ±0.1%
+   oneneed8h25     20566 |    116 |  247.8 | all -10.9 ±0.2%
+120000 tokens, beside two answers
+   r14             75184 |    129 |  292.8 | all  -0.0 ±0.0%
+   one25           75132 |    130 |  288.3 | all  -0.1 ±0.0%
+   oneneed25       61197 |    238 |  275.5 | all  -1.3 ±0.3%
+   oneneed8.25     68541 |    125 |  252.3 | all  -8.3 ±0.3%
+   oneneed8h25     68352 |    121 |  252.6 | all  -9.0 ±0.3%
+
+# When an expert was last used, and what the perfect order misses
+# with = the fixed price alone, held = with the hold, final = hold and share 0.25
+
+text 1 at once: 3.3 rows, 543 experts used a step; missing a step: with 50.6, held 50.6, final 50.6, perfect order 29.8
+     last used 1-1 steps before: uses a step   221.9, of them the perfect order misses    0.0
+     last used 2-2 steps before: uses a step    54.6, of them the perfect order misses    0.0
+     last used 3-5 steps before: uses a step    74.8, of them the perfect order misses    0.0
+     last used 6-20 steps before: uses a step    96.2, of them the perfect order misses    0.0
+     last used 21-100 steps before: uses a step    59.5, of them the perfect order misses    1.7
+     last used 101-100000 steps before: uses a step    31.0, of them the perfect order misses   24.2
+     last used 100000-1000000000 steps before: uses a step     5.3, of them the perfect order misses    3.9
+text 4 at once: 8.2 rows, 1416 experts used a step; missing a step: with 207.4, held 207.4, final 205.7, perfect order 107.0
+     last used 1-1 steps before: uses a step   623.1, of them the perfect order misses    0.0
+     last used 2-2 steps before: uses a step   173.5, of them the perfect order misses    0.0
+     last used 3-5 steps before: uses a step   228.8, of them the perfect order misses    0.0
+     last used 6-20 steps before: uses a step   254.3, of them the perfect order misses    2.6
+     last used 21-100 steps before: uses a step   105.1, of them the perfect order misses   77.3
+     last used 101-100000 steps before: uses a step    15.9, of them the perfect order misses   15.9
+     last used 100000-1000000000 steps before: uses a step    15.3, of them the perfect order misses   11.3
+text 8 at once: 13.8 rows, 2134 experts used a step; missing a step: with 401.7, held 389.8, final 383.3, perfect order 199.3
+     last used 1-1 steps before: uses a step  1061.1, of them the perfect order misses    0.0
+     last used 2-2 steps before: uses a step   289.6, of them the perfect order misses    0.0
+     last used 3-5 steps before: uses a step   342.1, of them the perfect order misses    0.0
+     last used 6-20 steps before: uses a step   310.7, of them the perfect order misses   80.3
+     last used 21-100 steps before: uses a step    97.0, of them the perfect order misses   92.5
+     last used 101-100000 steps before: uses a step     7.3, of them the perfect order misses    7.3
+     last used 100000-1000000000 steps before: uses a step    26.0, of them the perfect order misses   19.3
+mix 4 at once: 11.9 rows, 1755 experts used a step; missing a step: with 373.6, held 356.6, final 354.6, perfect order 169.9
+     last used 1-1 steps before: uses a step   824.8, of them the perfect order misses    0.0
+     last used 2-2 steps before: uses a step   231.1, of them the perfect order misses    0.0
+     last used 3-5 steps before: uses a step   282.5, of them the perfect order misses    0.0
+     last used 6-20 steps before: uses a step   277.1, of them the perfect order misses   58.8
+     last used 21-100 steps before: uses a step    97.1, of them the perfect order misses   78.5
+     last used 101-100000 steps before: uses a step     5.7, of them the perfect order misses    5.7
+     last used 100000-1000000000 steps before: uses a step    36.5, of them the perfect order misses   26.9
+pure 4 at once: 47.7 rows, 3899 experts used a step; missing a step: with 956.9, held 949.6, final 908.8, perfect order 506.0
+     last used 1-1 steps before: uses a step  2383.0, of them the perfect order misses    0.0
+     last used 2-2 steps before: uses a step   551.9, of them the perfect order misses    0.1
+     last used 3-5 steps before: uses a step   491.8, of them the perfect order misses  130.1
+     last used 6-20 steps before: uses a step   286.9, of them the perfect order misses  226.2
+     last used 21-100 steps before: uses a step    45.5, of them the perfect order misses   45.5
+     last used 101-100000 steps before: uses a step     0.0, of them the perfect order misses    0.0
+     last used 100000-1000000000 steps before: uses a step   140.1, of them the perfect order misses  104.3
+
+# Knowing the next steps
+
+missing experts a step with our order, and with true knowledge of the next 1, 2, 4, 8, 16, 32 and all steps
+text 1:    50.8    50.3    49.9    49.1    47.5    44.9    40.8    29.8   avoided:    1%    2%    3%    6%   12%   20%   41%
+text 2:    97.2    94.8    92.6    88.7    82.4    73.3    62.2    51.7   avoided:    3%    5%    9%   15%   25%   36%   47%
+text 4:   205.3   193.0   183.7   168.8   148.2   123.6   107.6   107.1   avoided:    6%   11%   18%   28%   40%   48%   48%
+text 8:   382.2   340.1   312.4   274.2   228.0   201.4   199.6   199.3   avoided:   11%   18%   28%   40%   47%   48%   48%
+mix 4:   354.6   310.7   281.2   244.4   202.2   181.1   171.7   170.2   avoided:   12%   21%   31%   43%   49%   52%   52%
+pure 4:   908.9   731.9   607.5   537.3   506.4   506.0   506.0   506.0   avoided:   19%   33%   41%   44%   44%   44%   44%
+
+# An order fitted offline on one half of the texts, judged on the other
+
+texts 12 12
+1 answers: weights rate 2 +0.04 rate 8 +0.10 rate 32 -0.15 rate 128 +0.51 rate 512 -0.40 age -0.10 pair +0.11 prior +0.25 pair>1 +0.17 one +1.29 | used within 32 steps 0.287
+2 answers: weights rate 2 +0.07 rate 8 +0.14 rate 32 +0.02 rate 128 +0.58 rate 512 -0.65 age +0.02 pair +0.13 prior +0.34 pair>1 +0.06 one +1.11 | used within 24 steps 0.340
+4 answers: weights rate 2 +0.18 rate 8 +0.14 rate 32 +0.11 rate 128 +0.50 rate 512 -0.65 age +0.21 pair +0.20 prior +0.32 pair>1 +0.12 one +1.00 | used within 16 steps 0.361
+8 answers: weights rate 2 +0.28 rate 8 +0.14 rate 32 +0.24 rate 128 +0.26 rate 512 -0.51 age +0.41 pair +0.30 prior +0.26 pair>1 +0.11 one +0.76 | used within 8 steps 0.329
+1 answers: weights rate 2 +0.03 rate 8 +0.13 rate 32 -0.19 rate 128 +0.44 rate 512 -0.31 age -0.14 pair +0.11 prior +0.19 pair>1 +0.17 one +1.37 | used within 32 steps 0.262
+2 answers: weights rate 2 +0.09 rate 8 +0.16 rate 32 -0.03 rate 128 +0.50 rate 512 -0.54 age +0.02 pair +0.15 prior +0.26 pair>1 +0.12 one +1.25 | used within 24 steps 0.321
+4 answers: weights rate 2 +0.18 rate 8 +0.16 rate 32 +0.16 rate 128 +0.42 rate 512 -0.63 age +0.23 pair +0.22 prior +0.27 pair>1 +0.05 one +1.00 | used within 16 steps 0.333
+8 answers: weights rate 2 +0.27 rate 8 +0.17 rate 32 +0.31 rate 128 +0.24 rate 512 -0.54 age +0.42 pair +0.30 prior +0.22 pair>1 +0.05 one +0.72 | used within 8 steps 0.318
+missing experts a step on the other half: the engine's rule | fitted for this many answers | the weights of one answer | of four
+1    51.6    51.7    51.7    52.1   +0.3±0.2% +0.3±0.2% +1.0±0.1%
+2    95.3    95.6    95.4    95.4   +0.4±0.3% +0.0±0.3% +0.1±0.4%
+4   174.9   175.8   178.5   175.8   +0.5±0.1% +2.1±0.2% +0.5±0.1%
+8   346.4   353.9   368.8   358.6   +2.2±0.2% +6.5±0.4% +3.5±0.1%
+
+# Steps of more than 32 rows: ways to choose
+
+mix 8 at once
++ window (c6dd16df650)                18.23 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy +0.00 drafts 14.52 right 0
+wide: decode rule                     17.96 tok/s  -1.49 ±0.07%  prose -1.43 code -1.47 copy -1.78 drafts 14.52 right 0
+wide: without pair weights            18.22 tok/s  -0.06 ±0.01%  prose -0.06 code -0.07 copy -0.07 drafts 14.52 right 0
+wide: with the band                   17.95 tok/s  -1.51 ±0.07%  prose -1.45 code -1.50 copy -1.81 drafts 14.52 right 0
+wide: hold and use counts (both)      18.22 tok/s  -0.07 ±0.01%  prose -0.07 code -0.08 copy -0.08 drafts 14.52 right 0
+both, no pair weights at all          18.08 tok/s  -0.81 ±0.25%  prose -1.34 code -0.65 copy +1.37 drafts 14.52 right 0
+both, weights up to 16 rows           18.45 tok/s  +1.20 ±0.15%  prose +1.13 code +1.27 copy +1.39 drafts 14.52 right 0
+pure 4 at once
++ window (c6dd16df650)                33.22 tok/s  +0.00 ±0.00%  prose  +nan code  +nan copy +0.00 drafts 44.71 right 1
+wide: decode rule                     33.52 tok/s  +0.89 ±0.29%  prose  +nan code  +nan copy +0.89 drafts 44.71 right 1
+wide: without pair weights            33.24 tok/s  +0.05 ±0.01%  prose  +nan code  +nan copy +0.05 drafts 44.71 right 1
+wide: with the band                   33.50 tok/s  +0.81 ±0.30%  prose  +nan code  +nan copy +0.81 drafts 44.71 right 1
+wide: hold and use counts (both)      33.22 tok/s  +0.00 ±0.00%  prose  +nan code  +nan copy +0.00 drafts 44.71 right 1
+both, no pair weights at all          32.49 tok/s  -2.22 ±0.36%  prose  +nan code  +nan copy -2.22 drafts 44.71 right 1
+both, weights up to 16 rows           32.49 tok/s  -2.22 ±0.36%  prose  +nan code  +nan copy -2.22 drafts 44.71 right 1
+pure 8 at once
++ window (c6dd16df650)                41.74 tok/s  +0.00 ±0.00%  prose  +nan code  +nan copy +0.00 drafts 74.51 right 1
+wide: decode rule                     41.92 tok/s  +0.41 ±0.07%  prose  +nan code  +nan copy +0.41 drafts 74.51 right 1
+wide: without pair weights            41.91 tok/s  +0.41 ±0.08%  prose  +nan code  +nan copy +0.41 drafts 74.51 right 1
+wide: with the band                   41.90 tok/s  +0.36 ±0.07%  prose  +nan code  +nan copy +0.36 drafts 74.51 right 1
+wide: hold and use counts (both)      41.91 tok/s  +0.41 ±0.08%  prose  +nan code  +nan copy +0.41 drafts 74.51 right 1
+both, no pair weights at all          41.09 tok/s  -1.56 ±0.22%  prose  +nan code  +nan copy -1.56 drafts 74.51 right 1
+both, weights up to 16 rows           41.09 tok/s  -1.56 ±0.22%  prose  +nan code  +nan copy -1.56 drafts 74.51 right 1
+text 8 at once
++ window (c6dd16df650)                22.72 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  6.75 right 0
+wide: decode rule                     22.72 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  6.75 right 0
+wide: without pair weights            22.72 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  6.75 right 0
+wide: with the band                   22.72 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  6.75 right 0
+wide: hold and use counts (both)      22.72 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  6.75 right 0
+both, no pair weights at all          21.39 tok/s  -5.85 ±0.48%  prose -6.24 code -5.15 copy  +nan drafts  6.75 right 0
+both, weights up to 16 rows           22.55 tok/s  -0.74 ±0.14%  prose -0.68 code -0.82 copy  +nan drafts  6.75 right 0
+mix 4 at once
++ window (c6dd16df650)                21.44 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy +0.00 drafts  8.85 right 0
+wide: decode rule                     21.44 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy +0.00 drafts  8.85 right 0
+wide: without pair weights            21.44 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy +0.00 drafts  8.85 right 0
+wide: with the band                   21.44 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy +0.00 drafts  8.85 right 0
+wide: hold and use counts (both)      21.44 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy +0.00 drafts  8.85 right 0
+both, no pair weights at all          20.07 tok/s  -6.42 ±0.17%  prose -6.56 code -7.48 copy -4.04 drafts  8.85 right 0
+both, weights up to 16 rows           20.92 tok/s  -2.44 ±0.11%  prose -2.38 code -1.94 copy -3.50 drafts  8.85 right 0
+text 4 at once
++ window (c6dd16df650)                22.93 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  4.39 right 0
+wide: decode rule                     22.93 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  4.39 right 0
+wide: without pair weights            22.93 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  4.39 right 0
+wide: with the band                   22.93 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  4.39 right 0
+wide: hold and use counts (both)      22.93 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  4.39 right 0
+both, no pair weights at all          20.21 tok/s -11.82 ±0.11%  prose -11.98 code -11.53 copy  +nan drafts  4.39 right
+both, weights up to 16 rows           22.93 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  4.39 right 0

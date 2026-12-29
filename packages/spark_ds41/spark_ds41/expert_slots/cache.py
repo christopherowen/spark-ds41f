@@ -75,6 +75,10 @@ PACK_MAGIC = b"DS41EXPK"
 PACK_VERSION = 2
 MIN_FREE_DISK_BYTES = 8 * (1 << 30)
 FIRST_FILL_BATCH = 64  # experts, about 1 GB: a request waits for one batch at most
+# A decode step evicts from the older ``lru_window_frac`` of the slots only while a step uses
+# less than this share of them. After a wider step the newer slots hold little more than that
+# step's experts, which are evicted last anyway, and the use counts choose better among the rest.
+WINDOW_STEP_SHARE = 0.3
 # Experts read while nothing runs (``GlobalExpertSlotPool.read_while_idle``).
 IDLE_SECONDS = 1.0  # without a step before the reads start
 IDLE_BATCH = 16  # experts, about 0.3 GB: a request waits for one batch at most
@@ -89,13 +93,22 @@ IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used
 PAIR_SEATS = 64
 PAIR_PROMPT_ROWS = 256
 PAIR_ROWS_BACK = 12
+PAIR_HALVE_ROWS = 8192
+PAIR_HALVE_USES = 4096
 PAIR_TOPK_MAX = 16
 # An expert that at least this share of the recent prompt steps used has no smaller weight than
 # this in an answer: another text's experts go first, but the next prompt still finds most of its own.
 # An answer also pushes out what only another kind of prompt uses, and holding that as well costs
 # the later steps more than it saves. So what all prompts share is held firmly enough to make up for it.
 PROMPT_HELD_SHARE = 0.75
-PROMPT_HELD_WEIGHT = 1 / 12
+PROMPT_HELD_WEIGHT = 1 / 6
+# What a prompt step evicts (``_prompt_order``). The answers' first rows, this many, are taken to
+# use the experts as often as the prompt's rows did. Each use that decode counted for an expert
+# makes it likelier to be needed (exp(-uses * this) that it is not): a little when the answers
+# that used it have ended, much while answers run beside the prompt or between its parts.
+ANSWER_ROWS = 60
+NEED_PER_USE = 0.012
+NEED_PER_USE_ANSWERING = 0.8
 
 # Bytes of missing experts a decode layer asks the drive for before it launches the experts it
 # has. Starting a read takes the CPU 0.2 ms an expert, and the drive needs 0.6 ms for this
@@ -2580,6 +2593,8 @@ class GlobalExpertSlotPool:
     # ``prefill_next_use``. See ``plan_prefill``.
     prefill_use: np.ndarray | None = None
     prefill_layers: int = 0
+    # Whether the step has a prompt's rows. See ``start_prompt``.
+    runs_prompt: bool = False
     _ahead_view: int = -1
 
     @classmethod
@@ -2728,6 +2743,16 @@ class GlobalExpertSlotPool:
         )
         self._prompt_steps = np.zeros(self.layer_slot_count.size, dtype=np.int64)
         self._prompt_held: dict[int, np.ndarray] = {}  # by layer: PROMPT_HELD_SHARE
+        # A step of prompts (``start_prompt``): the chance that a layer's expert is needed again,
+        # and how many routes of a prompt's row name it, over the recent ones. Before a layer
+        # has seen any, as if each row named 8 at random.
+        self._prompt_step: object = None
+        self._prompt_ends: list[np.ndarray] = []  # where each request's rows end
+        self._need_per_use = NEED_PER_USE
+        self._prompt_need = np.zeros_like(self._prompt_use)
+        # What the latest step of the answers used that run beside the prompt.
+        self._answers_used = np.zeros(self._prompt_use.shape, dtype=bool)
+        self._prompt_rate = np.full_like(self._prompt_use, 8 / meta_template.num_experts)
         self._plan_request: str | None = None
         self._plan_decode_steps: int = -1
         self._next_view: int = 0
@@ -2761,8 +2786,11 @@ class GlobalExpertSlotPool:
         self._n_target_views: int = 0
         # The tick at which the layer that runs now ran before. What has been used since is
         # one step's experts, and is evicted last: their layers come before this one's next
-        # turn. The drafter's layers tick as well, so a number of ticks would not do.
+        # turn. The drafter's layers tick as well, so a number of ticks would not do. A prompt's
+        # layer in between ends the hold: its experts are not a running answer's.
         self.held_since: int = 0
+        self.prompt_tick: int = 0  # of the latest layer that a prompt step ran
+        self.answers_since: int = 0  # the tick before the latest step without a prompt
         self.fast_host_route: bool = True
         self.priority_io: bool = True
         self._log_timing_steps: int = 256
@@ -3014,23 +3042,26 @@ class GlobalExpertSlotPool:
                     and last != filled_after
                     and time.monotonic() - last >= IDLE_SECONDS
                 ):
-                    filled_after = last
                     reads = self._plan_idle_reads()
+                    if reads is not None:
+                        filled_after = last  # else the steps' own reads come first: look again
                     if reads:
                         self._idle_filling = True
                         self._start_first_fill(reads, IDLE_BATCH)
 
-    def _plan_idle_reads(self) -> list[tuple[int, int, int]]:
+    def _plan_idle_reads(self) -> list[tuple[int, int, int]] | None:
         """Give slots to the experts that most prompts use and that have none.
 
         Returns ``(layer, expert, slot)``, the most used first. The slots come from the
-        experts that decode misses least, but never from one that prompts use often.
+        experts that decode misses least, but never from one that prompts use often. None
+        while reads that a step started are under way.
         """
+        self.poll_completed_bg()  # no step will land what the last one read ahead
         reader = self._mod.stats(self._reader)
         if self.bg_inflight_map or any(
             int(reader[key]) for key in ("pending_w13", "pending_w2", "pending_bg", "bg_queue_active")
         ):
-            return []  # both readers would use the same staging
+            return None  # both readers would use the same staging
         wanted: list[tuple[float, int, int]] = []
         kept = np.zeros(self.total_slots, dtype=bool)
         for view in self.views:
@@ -3319,7 +3350,9 @@ class GlobalExpertSlotPool:
             use = np.zeros((new_cap, self.prefill_use.shape[1]), dtype=np.float32)
             use[: self.prefill_use.shape[0]] = self.prefill_use
             self.prefill_use = use
-        for attr in ("_prompt_use", "_prompt_steps"):
+        for attr in (
+            "_prompt_use", "_prompt_steps", "_prompt_need", "_prompt_rate", "_answers_used",
+        ):
             old = getattr(self, attr)
             arr = np.zeros((new_cap, *old.shape[1:]), dtype=old.dtype)
             arr[: old.shape[0]] = old
@@ -3861,10 +3894,94 @@ class GlobalExpertSlotPool:
             row *= 0.5
             row += 0.5 * np.bincount(experts, minlength=row.size)[: row.size]
 
+    def start_answers(self) -> None:
+        """A step without a prompt's rows starts."""
+        self.runs_prompt = False
+        self.answers_since = self.call_counter
+
+    def start_prompt(
+        self,
+        step: object,
+        rows: np.ndarray,
+        later: int,
+        later_rows: np.ndarray,
+        *,
+        answering: bool,
+    ) -> None:
+        """A step with a prompt's rows among its own starts. Each request runs ``rows``, and
+        ``later_rows`` of them from layer ``later`` on. ``step`` names it: a step that paused
+        between two layers goes on under the same name, and its layers so far have run.
+        ``answering``: other requests are being answered meanwhile, in this step or between."""
+        self.runs_prompt = True
+        self._need_per_use = NEED_PER_USE_ANSWERING if answering else NEED_PER_USE
+        self._prompt_ends = [np.cumsum(rows), np.cumsum(later_rows)]
+        # Now, as the prompt will mark the experts that it uses too. If no step of the answers
+        # has run since the prompt's last layer, their latest is the one noted before.
+        if not answering:
+            self._answers_used[:] = False
+        elif self.answers_since >= self.prompt_tick:
+            used = (self.slot_owner_layer >= 0) & ~self.slot_probationary
+            used &= self.slot_last_call > self.answers_since
+            self._answers_used[:] = False
+            self._answers_used[self.slot_owner_layer[used], self.slot_owner_expert[used]] = True
+        if step == self._prompt_step:
+            return
+        self._prompt_step = step
+        layer_rows = np.full((len(self._prompt_need), 1), rows.sum(), dtype=np.float32)
+        layer_rows[later:] = later_rows.sum()
+        self._prompt_need[:] = 1.0 - np.exp(-self._prompt_rate * layer_rows)
+
+    def count_prompt_rows(self, view_id: int, ids: np.ndarray) -> None:
+        """Note what a layer of the step ran: ``ids``, [rows, top-k], -1 for no expert."""
+        rows, width = len(ids), self._prompt_need.shape[1]
+        if rows == 0:
+            return
+        # Other rows than announced: whose they are is not known.
+        ends = next((e for e in self._prompt_ends if e[-1] == rows), np.array([rows]))
+        uses, share = np.zeros((2, width), dtype=np.float32)
+        start = 0
+        for end in ends.tolist():
+            if end > start:
+                named = ids[start:end]
+                count = np.bincount(named[named >= 0], minlength=width)[:width]
+                uses += count
+                # Each request alike: an answer's few rows count as much as a long prompt's.
+                share += count / ((end - start) * ends.size)
+            start = end
+        self._prompt_rate[view_id] += (uses / rows - self._prompt_rate[view_id]) / IDLE_PROMPT_STEPS
+        self._prompt_need[view_id] = 1.0 - np.exp(-ANSWER_ROWS * share)
+
+    def _prompt_order(self, cand: np.ndarray, layer: int) -> np.ndarray:
+        """The order in which slots ``cand`` lose their experts while ``layer`` of a prompt step
+        without a plan reads its own, lowest first.
+
+        Free and probationary slots go first. An expert of a layer that is still to come costs a
+        read if this step uses it, one of a layer that has run if the answer's first rows do,
+        and either one if an answer that runs meanwhile uses it: the likeliest of these stay.
+        What such an answer's latest step used goes after all of them: its next step comes
+        after a few layers of the prompt.
+        The layer's own experts stay, as do the drafter's and those of a layer that has no more
+        than its least number.
+        """
+        owner, expert = self.slot_owner_layer[cand], self.slot_owner_expert[cand]
+        order = np.full(cand.size, 9.0)
+        known = (owner >= 0) & (owner < self._n_target_views)
+        own = owner[known]
+        chance = self._prompt_need[own, expert[known]].astype(np.float64)
+        need = 1.0 - (1.0 - chance) * np.exp(-self._need_per_use * self.slot_score[cand[known]])
+        need += 2.0 * self._answers_used[own, expert[known]]
+        need += 5.0 * ((own == layer) & (chance > 0))
+        need += 3.0 * (self.layer_slot_count[own] <= self.layer_min_floor[own])
+        order[known] = need
+        order[self.slot_probationary[cand]] = -4.0
+        order[owner < 0] = -5.0
+        return order
+
     def _next_use_victims(
-        self, count: int, protected: Iterable[int]
+        self, count: int, protected: Iterable[int], layer: int = 0
     ) -> list[int] | None:
-        """The ``count`` slots whose experts the rest of a planned prompt misses least.
+        """The ``count`` slots whose experts a prompt misses least while ``layer`` runs: by
+        ``_prompt_order`` or, with a plan, as follows.
 
         Free and probationary slots go first, then the experts of layers the plan does not
         run, the least used in decode first, then the experts least likely to be used by the
@@ -3877,7 +3994,8 @@ class GlobalExpertSlotPool:
         cand = np.flatnonzero(ready)
         if cand.size < count:
             return None
-        order = self._next_use_order(cand)
+        planned = self.prefill_layers > 0
+        order = self._next_use_order(cand) if planned else self._prompt_order(cand, layer)
         if count < cand.size:
             cand = cand[np.argpartition(order, count - 1)[:count]]
         return cand.tolist()
@@ -4351,8 +4469,8 @@ class GlobalExpertSlotPool:
         of another text then goes before one that is as warm and usually runs
         together with the current experts. Each row is counted with the rows shortly
         before it in its request, whatever the step's size, and a step's requests are
-        weighed one by one. Rows of rejected drafts count too: the same text routed
-        them. A prompt step only counts (``weigh`` false), at most the last
+        weighed one by one, each by its number of rows. Rows of rejected drafts count too:
+        the same text routed them. A prompt step only counts (``weigh`` false), at most the last
         PAIR_PROMPT_ROWS rows of each request: its victims are chosen by another rule,
         but the answer that follows is of the same text."""
         if self.pair_gain is None:
@@ -4405,13 +4523,13 @@ class GlobalExpertSlotPool:
         f32 = np.float32
         ids = np.where((ids >= 0) & (ids < v.num_experts), ids, -1)
         lift = f32(16 * (v.pair_steps + 1)) / (v.pair_uses + 1).astype(f32)
-        total, weighed, start = np.zeros(width, dtype=f32), 0, 0
+        total, weighed_rows, start = np.zeros(width, dtype=f32), 0, 0
         for end in ends if weigh else ():
-            cur = np.unique(ids[start:end])
+            cur, rows = np.unique(ids[start:end]), int(end - start)
             cur, start = cur[cur >= 0], end
             if cur.size == 0:
                 continue
-            weighed += 1
+            weighed_rows += rows
             seen = v.pair_counts[cur].astype(f32) * lift + f32(128)
             chance = f32(16 * (PAIR_ROWS_BACK + 1))
             expected = v.pair_uses[cur].astype(f32) * chance + f32(128)
@@ -4419,11 +4537,11 @@ class GlobalExpertSlotPool:
             share = 12 * 1024 // max(cur.size, 12)
             log2_gain = (diff >> 10).sum(axis=0, dtype=np.int64) * share >> 12
             log2_gain = np.clip(log2_gain, -20 * 8192, 20 * 8192)
-            total += (0x3F800000 + log2_gain * 1024).astype(np.int32).view(f32)
+            total += (0x3F800000 + log2_gain * 1024).astype(np.int32).view(f32) * f32(rows)
         if weigh:
-            if weighed == 0:
+            if weighed_rows == 0:
                 return
-            gain[:] = total * (f32(1) / f32(weighed))
+            gain[:] = total / f32(weighed_rows)
             self._hold_prompt_experts(view_id)
         start = 0
         for end, seat in zip(ends, seats):
@@ -4441,7 +4559,7 @@ class GlobalExpertSlotPool:
                 past[-1] = -1
                 past[-1, : cur.size] = cur
                 v.pair_steps += 1
-                if v.pair_steps >= 4096:
+                if v.pair_steps >= PAIR_HALVE_ROWS or v.pair_uses[cur].max() >= PAIR_HALVE_USES:
                     v.pair_steps //= 2
                     v.pair_uses //= 2
                     v.pair_counts //= 2
@@ -4453,10 +4571,10 @@ class GlobalExpertSlotPool:
             gain = self.pair_gain[view_id]
             gain[held] = np.maximum(gain[held], np.float32(PROMPT_HELD_WEIGHT))
 
-    def _pair_args(self, is_prefill: bool) -> tuple[int, ...]:
+    def _pair_args(self, by_prompt: bool) -> tuple[int, ...]:
         """The last arguments of ``pool_select_victims``. Taken anew for every call,
         because the table moves when the pool grows."""
-        if self.pair_gain is None or is_prefill:
+        if self.pair_gain is None or by_prompt:
             return ()
         return (
             int(self.slot_owner_expert.ctypes.data),
@@ -4496,6 +4614,10 @@ class GlobalExpertSlotPool:
         if getattr(self, "_first_fill", None) is not None:
             self.pause_first_fill()
 
+        # Only a prompt's experts leave by a prompt's rule. A step of many rows without a prompt is
+        # answers that copy: their next step is like this one, as after any step of answers.
+        by_prompt = is_prefill and (self.runs_prompt or self.prefill_layers > 0)
+
         exps_sorted = sorted(int(e) for e in experts)
         chosen: list[int] = []
         picked_victims: list[int] = []
@@ -4506,9 +4628,9 @@ class GlobalExpertSlotPool:
         if rem > 0:
             if not stream_synced and torch.cuda.is_available():
                 torch.cuda.current_stream(self.device).synchronize()
-            if is_prefill and self.prefill_layers > 0:
+            if by_prompt:
                 held = () if protected_slots is None else protected_slots
-                planned = self._next_use_victims(rem, [*held, *chosen])
+                planned = self._next_use_victims(rem, [*held, *chosen], view_id)
                 if planned is not None:
                     picked_victims, rem = planned, 0
             if (
@@ -4534,7 +4656,7 @@ class GlobalExpertSlotPool:
                     int(rem),
                     int(exclude_view_id),
                     prot_bytes,
-                    1 if is_prefill else 0,
+                    1 if by_prompt else 0,
                     int(n_target),
                     int(self.held_since),
                     float(self.lru_window_frac),
@@ -4547,7 +4669,7 @@ class GlobalExpertSlotPool:
                     int(self.layer_slot_count.size),
                     int(view_id),
                     float(self.max_score),
-                    *self._pair_args(is_prefill),
+                    *self._pair_args(by_prompt),
                 )
                 if (len(picked_bytes) // 4) < rem and self.bg_inflight_map:
                     for _, bg_slot in list(self.bg_inflight_map.items()):
@@ -4558,7 +4680,7 @@ class GlobalExpertSlotPool:
                         int(rem),
                         int(exclude_view_id),
                         prot_bytes,
-                        1 if is_prefill else 0,
+                        1 if by_prompt else 0,
                         int(n_target),
                         int(self.held_since),
                         float(self.lru_window_frac),
@@ -4571,7 +4693,7 @@ class GlobalExpertSlotPool:
                         int(self.layer_slot_count.size),
                         int(view_id),
                         float(self.max_score),
-                        *self._pair_args(is_prefill),
+                        *self._pair_args(by_prompt),
                     )
                 if picked_bytes:
                     picked_victims.extend(
@@ -4621,7 +4743,7 @@ class GlobalExpertSlotPool:
                 )
                 ms_ev = max(1.0, float(self.max_score))
                 s_vals = np.maximum(self.slot_score[cand_idx].astype(np.float64), 0.0)
-                if self.pair_gain is not None and not is_prefill:
+                if self.pair_gain is not None and not by_prompt:
                     exps_ev = self.slot_owner_expert[cand_idx]
                     known = (owners >= 0) & (exps_ev >= 0)
                     known &= exps_ev < self.pair_gain.shape[1]
@@ -4640,9 +4762,17 @@ class GlobalExpertSlotPool:
                     100.0 / (d_norm + (1.0 / p_vals))
                     + self.slot_last_call[cand_idx].astype(np.float64) * 1e-12
                 )
+                used = self.slot_last_call[cand_idx]
+                in_last_step = (used > 0) & (used > self.held_since)
+                recent = (self.slot_last_call > 0) & (self.slot_last_call > self.held_since)
+                recent &= (self.slot_ready_np != 0) & ~self.slot_probationary
+                own = [*(protected_slots or ()), *chosen]
+                recent[np.asarray(own, dtype=np.intp)] = False
+                n_used = len(own) + int(np.count_nonzero(recent))
                 if (
-                    not is_prefill
+                    not by_prompt
                     and 0.0 < self.lru_window_frac < 1.0
+                    and n_used < WINDOW_STEP_SHARE * self.total_slots
                     and cand_idx.size > max(take * 2, 16)
                 ):
                     pool_mask = (~self.slot_probationary[cand_idx]) & (~below_floor)
@@ -4656,9 +4786,7 @@ class GlobalExpertSlotPool:
                             )
                             in_mru = self.slot_last_call[cand_idx] > lc_cut
                             base_prio = np.where(in_mru, base_prio + 1e3, base_prio)
-                used = self.slot_last_call[cand_idx]
-                in_last_step = (used > 0) & (used > self.held_since)
-                if is_prefill:
+                if by_prompt:
                     warm = ~in_last_step & (self.slot_score[cand_idx] >= 1.0)
                     base_prio = np.where(warm, base_prio + 1e3, base_prio)
                 base_prio = np.where(in_last_step, base_prio + 2e3, base_prio)
@@ -5688,7 +5816,9 @@ class PooledLayerSlotView:
         is_prefill = rows > p.prefill_protect_rows
         tick = p.step_tick(is_prefill=is_prefill, is_nowait=self.nowait_decode)
         if not self.nowait_decode:
-            p.held_since, self.last_run = self.last_run, tick
+            p.held_since, self.last_run = max(self.last_run, p.prompt_tick), tick
+            if is_prefill and p.runs_prompt:
+                p.prompt_tick = tick
         if not is_prefill:
             p.finish_read_ahead()
         if runner_up_ids is not None and not is_prefill and not self.nowait_decode:
@@ -5814,7 +5944,9 @@ class PooledLayerSlotView:
 
         if is_prefill:
             if not self.nowait_decode:
-                p.update_pair_gain(self.view_id, topk_np, weigh=False)
+                p.update_pair_gain(self.view_id, topk_np, weigh=not p.runs_prompt)
+                if p.runs_prompt:
+                    p.count_prompt_rows(self.view_id, topk_np)
             return self._run_prefill(
                 plan,
                 x,
