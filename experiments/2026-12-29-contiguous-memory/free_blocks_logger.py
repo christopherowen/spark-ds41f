@@ -2,6 +2,9 @@
 
     sudo -n python3 free_blocks_logger.py OUTPUT_DIR USER [HOURS [SECONDS]]      SECONDS between two readings
 
+For a minute after free memory has changed by 1 GiB between two readings (an engine starts or stops) it reads four
+times a second.
+
 It opens /proc/pagetypeinfo as root (nobody else may), then becomes USER for good. It reads five files under /proc
 and nothing else, starts no other process, runs at nice 19 on the efficiency cores that are kept free for the host,
 and ends by itself after HOURS (24).
@@ -50,6 +53,7 @@ def main() -> None:
     with open(f"{folder}/pid", "w") as pid:
         pid.write(f"{os.getpid()}\n")
     with open(f"{folder}/free-blocks.jsonl", "a", buffering=1) as log:
+        last_free, quick_until = 0, 0.0
         while time.time() < end:
             begin = time.monotonic()
             blocks, meminfo, vmstat = (os.pread(file, 1 << 16, 0).decode() for file in files)
@@ -71,7 +75,11 @@ def main() -> None:
                                   "free": free, "types": types,
                                   "kib": {name: int(values[name].split()[0]) for name in FIELDS if name in values},
                                   "vm": counters, "ticks": ticks}) + "\n")
-            time.sleep(max(0, every - (time.monotonic() - begin)))
+            now_free = int(values["MemFree"].split()[0])
+            if abs(now_free - last_free) >= 1 << 20:
+                quick_until = begin + 60
+            last_free = now_free
+            time.sleep(max(0, (min(every, 0.25) if begin < quick_until else every) - (time.monotonic() - begin)))
 
 
 if __name__ == "__main__":

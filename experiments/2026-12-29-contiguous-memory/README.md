@@ -109,3 +109,36 @@ Decode differs by 0.2% and the first token by 0.3% at most, in both directions: 
 - `free_blocks_logger.py`: free blocks and memory figures, every 30 s, on all four nodes since 01:41 UTC; it ends by itself after 30 h.
 - `who_holds_blocks.py`: what lies in every 512 MiB block; stopped.
 - `unit.sh`, `boot.sh`, `slots_got.py`: the tests and the boot of the change.
+
+## Plan: does the size of the blocks alone change speed? (written 29 December, 08:05 UTC, before the run)
+
+**Question.** Reads within one memory half are 7 to 9% faster than mixed reads; that is known. Not known is whether the size of the
+physical blocks matters by itself, for the expert kernels, for plain reads and for copies.
+
+**Test.** `block_size.py`, no engine, one process on one free GPU. It takes nearly all free memory in single 64 KiB pages, reads their
+physical addresses and gives back the same amount from the same stretch of **one** memory half in three ways: whole blocks of 512 MiB,
+every second 2 MiB, every second page of 64 KiB. The slot table (up to 24 GiB) is allocated the way the engine does it and filled with the
+same random bytes. Timed on random slots: 40 layers of the decode expert kernel at 1, 4 and 8 rows, the prompt kernel at 2,048 rows, plain
+reads, copies from host memory. Five turns, the order of the three changes every turn. Same data, so the sums of the output bits must agree.
+
+**Where.** It needs about 50 whole blocks of 512 MiB in one half. A node that has run engines has none; dgx3 has them since its restart at
+08:00 UTC. So it runs there, after the two timed starts, if enough blocks are left.
+
+**Time.** 12 minutes at most (the script stops itself): start and holding the memory 1.5, fifteen turns of about 20 seconds 5, one repeat if
+something in the script has to be corrected.
+
+**Rule.**
+
+1. A difference counts if it has the same sign in all five turns and is larger than the spread of the same arm between turns.
+   The test must be able to see 0.5%; if the spread is larger than that, the answer is "not measured", not "no difference".
+2. A turn counts only if at least 85% of its table lies in the pages that were given back (`share`) and the output bits agree.
+3. 512 MiB against 2 MiB says what whole blocks could still win: 95.5% of the engine's slots lie in blocks of 2 MiB and more already.
+   No difference: contiguity above 2 MiB is closed with that number, and a restart of a node does not help through its blocks.
+4. 64 KiB against 2 MiB, times the 4.5% of the slots that lie in smaller pieces, is what the pieces cost today. No difference: the source of
+   the small pieces does not matter for speed either.
+5. A difference that counts is turned into milliseconds of a step with the measured share of the expert kernels, and stays open work
+   whatever its size.
+
+**What it cannot say.** The table is at most 24 GiB and the engine's is 87. If the GPU's address translation covers 24 GiB of 2 MiB blocks
+but not 87, the loss with 2 MiB blocks is larger in the engine than here. The run on dgx3 before and after its restart covers that case.
+
