@@ -1,6 +1,6 @@
 # The price of an added draft on one Spark, for candidate-91
 
-**State: boots running, not for a candidate yet.** The unit tests of this branch and one boot of it are open; the four boots that decide run on 29 December.
+**State: proven on the older one-Spark stack, two boots with it and two without: the whole set takes 2.5% less time, all answers are the same.** Open: the unit tests of this branch and the confirming boot on its own base (below).
 
 - **Base commit:** `84301477269` (`exp/2026-12-29-proven-next`): candidate-91 r18 with the shared window blocks and 5,869 slots on one Spark. The merge adds the same lines as on r18 itself (`274d3c7a116`) and on the proven branch `5476c4f6747`.
 - **One variable:** `adaptive_verification_row_cost`, the share of a step's fixed time that the engine charges for one more row to check. Before, one Spark fitted it to step times while it served and started at 0.38. Now it is 0.2,
@@ -12,20 +12,54 @@
 
 The engine checks one more draft if its expected tokens, divided by the time it adds, beat the average rate. For that it needs the time of an *added* row.
 
-**0.38 charged every added draft what an average row costs, 20 ms, and an added draft costs about 12, because its experts are mostly the ones that the next step needs anyway.**
+**0.38 charged every added draft what an average row costs, 20 ms. Over a whole answer an added draft costs about 6 ms, because the experts it reads are mostly the ones that the next step then no longer has to read, and it saves 0.28 of a step, 15 ms.**
 
-- A step takes 52.9 ms (± 1.0) + 1.18 ms (± 0.02) for each missing expert, R² 0.997. That is a fit to the 20 single requests of the boot `without-1` (four of the warm-up, eight of prose and eight of code, 256 tokens each), one mean step a request, weighted by its
-  steps. A term for the rows themselves comes out at 0.8 ± 1.8 ms: a row costs nothing measurable beyond its reads.
-- An average row misses 17 experts: 20 ms, 0.38 of the fixed part.
-- An added draft misses about 10 more in the replay: 12 ms, 0.22 of it. If the draft is right, the next step would have read its experts; it only reads them earlier.
+- A step takes 52.8 ms (± 0.7) + 1.18 ms (± 0.01) for each missing expert, R² 0.997. That is a fit to the 40 single requests of the two boots without the change (four of the warm-up, eight of prose and eight of code in each, 256 tokens), one mean step a request,
+  weighted by its steps. A term for the rows themselves comes out at 1.4 ± 1.2 ms.
+- An average row misses 17 experts in prose: 20 ms, 0.38 of the fixed part.
+- In the step that checks it, an added draft misses 12 more experts in prose and 15 in code, 14 and 17 ms. Over the whole answers it reads 5 more, 6 ms: the others are read earlier, not more often.
+- The added drafts are right in 28% of the cases in prose and 29% in code. Each one that is right saves a step.
 
-The fit had a second fault: it measured time between steps, so pauses between requests changed the price, and the number of drafts depended on the clock.
+| one request, two boots each | rows a step | tokens a step | ms a step | missing experts a step | last draft right | tok/s |
+|---|---:|---:|---:|---:|---:|---:|
+| prose, fitted from 0.38 | 2.37 | 1.99 | 100.5 | 40.4 | 0.66 | 19.84 |
+| prose, 0.2 | 2.70 | 2.13 | 105.8 | 44.4 | 0.46 | 20.11 |
+| code, fitted from 0.38 | 3.89 | 3.46 | 143.2 | 76.5 | 0.77 | 24.16 |
+| code, 0.2 | 4.45 | 3.76 | 154.1 | 84.6 | 0.60 | 24.43 |
 
-A price of 0.15 is up to 0.7% better than 0.2 in the replay, for prose with one request. It is a note, not a plan: it gets a boot only if the last draft checked is right clearly more often than the replay says.
+"Last draft right" is from two answers a boot that are not timed, 130 to 194 steps an entry. The added time brings 25 tokens a second in prose and 28 in code, against 20 and 24 on average. That is the rule: one more draft pays as long as its expected tokens,
+divided by the time it adds, beat the average rate.
+
+The fit had a second fault: it measured time between steps, so pauses between requests changed the price, and the number of drafts depended on the clock. In the two boots without the change 17 of 22 single requests checked different numbers of drafts; with
+it none did.
+
+**0.15 is closed.** It is up to 0.7% better than 0.2 in the replay, for prose with one request, if the last draft is right more often than the replay says. It is right less often: 0.46 and 0.60, against 0.53 and 0.68 in the replay.
 
 ## Results
 
-Open.
+Two boots of each on dgx4, 29 December, on the older one-Spark stack: `03bfb28891e` without the change, `b0af621d580` with it. All 64 answers of a boot are the same in all four.
+
+| Decode, tok/s | without | with | |
+|---|---:|---:|---:|
+| one request, prose | 19.85 / 19.82 | 20.11 / 20.12 | +1.4% |
+| one request, code | 24.19 / 24.14 | 24.42 / 24.43 | +1.1% |
+| four requests, prose | 30.45 / 30.75 | 31.57 / 31.50 | +3.1% |
+| four requests, code | 31.99 / 32.10 | 32.47 / 32.48 | +1.4% |
+| four of prose after copies | 28.43 / 28.39 | 29.52 / 29.73 | +4.3% |
+| four of code after copies | 31.14 / 31.21 | 32.86 / 33.18 | +5.9% |
+| one copy | 35.31 / 35.28 | 35.47 / 35.49 | +0.5% |
+| two copies | 35.29 / 35.01 | 34.78 / 34.78 | **-1.1%** |
+| four copies | 29.27 / 29.33 | 32.10 / 32.16 | +9.6% |
+| two copies and two questions | 25.34 / 25.26 | 25.78 / 25.89 | +2.1% |
+| eight requests | 25.66 / 25.41 | 26.26 / 26.02 | +2.4% |
+| **all groups, s** | **906.2 / 907.0** | **884.1 / 883.6** | **-2.5%** |
+
+**Losses.** Two copies at once, 1.1%. The first token comes 2.9% later with two copies beside two questions (11.44 s against 11.11) and 0.8% later with four copies; the others are level or sooner. By the rules written before the boots two checks fail for the
+copies (two not slower, and four with at least 13 drafts a step: 12.7).
+
+**Two copies.** All their drafts are right, and still a token misses more experts with more drafts: 19.7 instead of 19.4, in steps of 29 rows instead of 27. The suspected cause is in the replays of the boots' record: steps of 28 to 32 rows use more than half of the
+slots, and the rule for a decode step then evicts experts that the step before used and the next one needs. From 33 rows on another rule holds them, which is why four copies gain. The hold of the step before's experts removes it in the replay
+(`exp/2026-12-28-hold-last-step`, not proven).
 
 ## Tests
 
