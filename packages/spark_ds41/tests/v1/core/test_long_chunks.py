@@ -204,7 +204,8 @@ def test_a_short_request_runs_in_the_pauses(engine):
     assert dict(out.num_scheduled_tokens) == {"short": 100}
     _complete_step(scheduler, out)
     assert short.num_output_tokens == 1
-    # The chunk goes on with one layer at a time and a decode step in each pause. It is not cut.
+    # The chunk goes on with one layer at a time and two decode steps (_FakeSegConfig) in each
+    # pause, of which the first had one for the prompt. It is not cut.
     layers, steps = [], 0
     while req.num_computed_tokens == 0:
         out = scheduler.schedule()
@@ -215,7 +216,7 @@ def test_a_short_request_runs_in_the_pauses(engine):
             steps += 1
         _complete_step(scheduler, out)
     assert layers == [(i, i + 1) for i in range(2, 20)] + [(20, 40)]
-    assert steps == len(layers) - 1
+    assert steps == 2 * (len(layers) - 1) + 1
 
 
 def test_the_pauses_get_rare_again_when_the_others_are_done(engine):
