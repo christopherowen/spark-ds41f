@@ -1,0 +1,14 @@
+........................................................................ [ 59%]
+.................................................                        [100%]
+=============================== warnings summary ===============================
+../../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/models/test_deepseek_v4_1_attention.py: 57 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+60.53s call     tests/models/test_deepseek_v4_1_attention.py::test_sp_wo_local_exchange_matches_native_tilelang_kernels_on_sm12x[3]
+51.59s call     tests/models/test_deepseek_v4_1_attention.py::test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x[2]
+51.56s call     tests/models/test_deepseek_v4_1_compressor.py::test_compressor_tp_sharded_fused_wkv_wgate_matches_tp1[1]
+121 passed, 71 warnings in 370.69s (0:06:10)
