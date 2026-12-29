@@ -23,11 +23,9 @@ freed-memory	c9f141b72dd	older	Give the capture tests' runners a configuration
 freed-memory	d1ca3a6c492	older	Move the program copies before the graphs are captured, and the rest after
 freed-memory	d745fdb0a51	older	Lock every row of the position tables before the step that uses it
 freed-memory	f09eb9dab87	older	Allow for the unwritten pages of a program's image in the test
-cache-back-when-low	1cbaaf21188	-	Cache back when low: also look while the engine is idle, and leave room for what other processes take
 cache-back-when-low	3ae393bb26b	older	The tests' bare pools know the cache's fields
 cache-back-when-low	5b92ace50e1	-	Merge exp/2026-12-29-slots-leave-room (36af218692b): the slots leave room, and the cache goes back when that is not enough
 cache-back-when-low	68d497b517a	-	Merge round seven: its middle prompts get their memory from the slots, so the cache is watched for shorter ones
-cache-back-when-low	c50594fd7de	-	Give PyTorch's cache back before little memory reaches the guard's limit
 last-slots-when-low	b8f6d6d8c36	-	When little memory is available, the last expert slots give theirs up until it is there again
 api-memory-back	4c70c3a0ef2	-	Free memory of the server's CPUs goes on through any CPU, not only its own two
 api-memory-back	97c7ce02dc0	-	The API server gives its memory back after a long request
@@ -161,20 +159,8 @@ prefetch-pace	f673afb8e80	-	Ask for prefetched weights no faster than the memory
 copy-kernel	a8d5d630029	-	Take the copy kernel out again: not measured, and slots that the drive writes may not need it
 copy-kernel	fc0faffed7c	-	Copy experts to their slots with a kernel instead of the copy engine
 middle-prompts	09e8e744291	older	The planned prompt's test takes monkeypatch, as the base has no request fixture there
-middle-prompts	2cc93392d0c	-	Read the real lists in the test that replaces the engine's reading
-middle-prompts	47d55f1c274	-	Say that lent slots have no memory before it goes, and wait for a buffer's first fill in the tests
-middle-prompts	50313204a4b	-	Lend slots to prompt steps of 1,024 to 4,095 rows
-middle-prompts	5743d5a626d	-	Give the tests' stand-in pool the layout of the real one
 middle-prompts	62d9b56f44f	-	Merge the memory of the start and candidate-91 r15 into the memory of middle prompts
-middle-prompts	8bc728a4808	-	The joined test takes the fixture under its new name
-middle-prompts	b1944063d79	-	Use the new name of the list reading in the pool's test
 middle-prompts	d2704b101b8	-	Merge exp/2026-12-29-slots-back-with-all-lists: other CPUs' lists come back when that gives more slots their memory
-middle-prompts	f23d2c129ac	-	Give back as many expert slots as fit, and look again soon
-slots-leave-room	2039206d7da	-	Slots leave room: count for the growth of both processes after the start until it has happened
-slots-leave-room	3e539f9470c	-	Slots leave room: the pool itself knows when the start is over
-slots-leave-room	6eddce88119	-	Slots leave room: the start's own steps leave the last slots without memory
-slots-leave-room	d5cdd5943d1	-	The slots leave what others may take without asking: the guard's limit, short prompts, a long count and a margin
-slots-leave-room	ee62ea0cd2e	-	Slots leave room: results of the second boot, and what the growth consists of
 tiles-in-bands	84322d1cd59	-	Three and four Sparks: split steps up to 768 rows go in bands
 tiles-in-bands	bacaee0f126	-	Bands of split steps: the test's own tile heights again
 mma-throughput	101393b6d39	-	Sparse attention: the directive in the decode kernels' two entry functions too; the check looks for every winner
@@ -207,7 +193,7 @@ own-use-counts	5df872b39cb	older	Expert slots: each request's own uses beside th
 own-use-counts	9a2e8cb8c25	older	Several requests: each one's own use counts choose the experts that leave memory
 own-use-counts	c5fbd4bce08	older	Own use counts: its test says how often two requests choose otherwise than one
 own-use-counts	e562123c84a	older	Own use counts: what nearly every prompt uses counts as used
-back-to-copying-after-a-change	157b4c80342	-	Record the drafter's drafts and chances while text is written again with changes
+back-to-copying-after-a-change	157b4c80342	older	Record the drafter's drafts and chances while text is written again with changes
 packed-experts-on-the-drive	10e729556d0	-	Tests of packed tiles: weights as alike as an expert's
 packed-experts-on-the-drive	4700ae2da0c	-	Packed experts: lengths instead of positions, 7.85% instead of 7.1% smaller
 packed-experts-on-the-drive	59be6242362	-	Packed experts, unfinished: a visit chooses the plain or the packed file by its missing experts; never compiled or run
@@ -287,8 +273,6 @@ lend-kv-blocks	53102506ad3	-	Lend the KV blocks in parts, and take only the part
 lend-kv-blocks	579db75a881	-	Correct the groups of the simulation and the pool of a test
 lend-kv-blocks	8a14f8996a0	-	Hand lent blocks to long requests first and to others last
 lend-kv-blocks	bfa1287b4c1	-	Correct what two tests of lent blocks expect
-compile-memory	471c2f45789	-	Count one GiB for a compile process, as measured
-compile-memory	aefc8f2fe68	-	Give the tests of the compile pool memory for nine processes of 1 GiB
 two-pass-layer	5d9cc412feb	-	Import numpy in the expert slot tests
 two-pass-layer	9efb14c779b	-	Leave a batch of padding rows to the plain path, and test two passes with padding
 shared-expert-first	5e473454b79	older	Compute the shared expert while the host reads a decode layer's routes
