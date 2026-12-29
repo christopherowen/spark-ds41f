@@ -5393,9 +5393,9 @@ class IndexerV41Plan:
 
     def _should_use_blockmax(self, rows: int) -> bool:
         """Block maxima for prompt chunks and for decode steps above one request's six rows.
-        From 12 rows on the faster route depends on how many of the rows are live, which a
-        captured graph does not know: scoring all positions wins with half of them live and
-        loses with all (experiments/2026-12-29-index-six-rows)."""
+        From 12 rows on the faster route depends on how many rows a request has, which a
+        captured graph does not know: scoring all positions wins with requests of six rows
+        and loses with one request's 16 or more (experiments/2026-12-29-index-six-rows)."""
         return self._blockmax and (
             rows >= _BLOCKMAX_MIN_ROWS
             or (

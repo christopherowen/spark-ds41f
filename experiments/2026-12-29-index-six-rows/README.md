@@ -24,20 +24,30 @@ That is 5 to 7 us a step at 4K, 10 to 11 us at 64K with one or three live rows, 
 
 ## Why not for more rows
 
-An earlier version sent all whole requests of up to 60 rows this way. It loses where most rows are live. Per cent, texts as above:
+An earlier version sent all whole requests of up to 60 rows this way. It loses where one request holds many rows, as copied text does. Per cent, texts as above, all positions
+against the scorer with block maxima after its faults were fixed (`fc121cb62b2`), with five blocks an SM and groups of four rows:
 
-| Rows | Live rows | Other layers | This layer |
-|---:|---|---|---|
-| 12 | 6, two requests | +32 +22 +11 +9 +8 | +38 +31 +24 +21 +12 |
-| 12 | 9, one request | +32 +15 +1 0 0 | +36 +23 +16 +15 +3 |
-| 12 | 12, one request | +21 +1 **-9 -9 -9** | +32 +12 +6 +5 **-6** |
-| 24 | 12, four requests | +18 +18 +20 +24 +30 | +34 +27 +28 +31 +28 |
-| 24 | 24, one request | **-3 -10 -18 -21 -25** | +18 +7 **-3 -7 -17** |
-| 48 | 24, eight requests | +13 +11 +14 +20 +21 | +31 +19 +23 +22 +24 |
-| 48 | 48, eight requests | -1 **-18 -23 -26 -28** | +21 **-6 -11 -11 -17** |
+| Rows | Requests | Live rows each | Other layers | This layer |
+|---:|---|---:|---|---|
+| 12 | 2 of 6 | 3 | +32 +22 +10 +9 +8 | +38 +30 +24 +21 +12 |
+| 24 | 4 of 6 | 3 | +18 +18 +20 +24 +30 | +33 +27 +28 +31 +28 |
+| 48 | 8 of 6 | 3 | +13 +11 +14 +20 +21 | +30 +19 +23 +22 +24 |
+| 48 | 8 of 6 | 6 | +2 +8 +25 +47 +71 | +21 +17 +40 +65 +81 |
+| 96 | 16 of 6 | 6 | **-15 -9** +16 +42 +69 | +11 +5 +31 +57 +70 |
+| 12 | 1 of 12 | 9 | +32 +15 +1 0 0 | +36 +23 +16 +15 +3 |
+| 12 | 1 of 12 | 12 | +21 +1 **-9 -9 -9** | +32 +12 +6 +5 **-6** |
+| 24 | 1 of 24 | 24 | **-3 -12 -18 -20 -25** | +18 +32 **-2 -8 -17** |
+| 48 | 2 of 24 | 24 | **-2 -20 -28 -29 -31** | +21 **-7 -12 -14 -18** |
+| 48 | 3 of 16 | 16 | **-1 -18 -23 -26 -28** | +21 **-6 -10 -11 -17** |
 
-The number of live rows decides, and a captured graph knows only the launched rows. **Worth trying next:** let the GPU choose by the live rows. Steps of 12 to 60 rows with half
-of them live stand to gain 10 to 30% of the selection in every such layer, on every shape.
+**Correction, 29 December 2026:** this table first showed the last row as "48 live rows, eight requests" and concluded that the number of live rows decides. That is wrong. The three
+steps with 48 live rows had the same label in the log, and the last one was taken for the first. The logs in `runs/` give a step's requests by their order only.
+
+**What decides is the rows a request has against the rows of a group.** The scorer with block maxima takes groups of four rows. With requests of six, every second group holds rows of
+two requests, which have no keys in common, so it reads the keys row by row. The scorer of all positions takes groups of three, and six is two of those. With groups of six
+(`blocks6`) the first scorer's loss at eight full requests and 256K tokens falls from 71% to about 4%.
+
+**Worth trying next:** groups that begin where a request begins. The GPU can see that in the page table, also in a captured graph.
 
 ## Commands
 
