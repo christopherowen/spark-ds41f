@@ -1,6 +1,8 @@
 # Four kernel branches joined with round four, for the ring boot
 
-Status: joined on 29 December 2026, nothing has run. For tests only: each change keeps its own branch, and those are what goes into the candidate.
+Status: joined on 29 December 2026, nothing has run.
+The four changes go into the candidate through the merges on this branch, each as its own merge: `34b27180090`, `46afb47ddeb`, `0004ef51fe7`, and `1118e750bde` only if the timing of the dead rows holds.
+Their separate branches stay for review. Taken alone they conflict with round four in `moe.py`, and the two missing names under "What git did not see" would come back.
 Base: `507847ffb97` (`exp/2026-12-29-round-four`, before its boot). If round four moves on, it is merged in here before the boot.
 
 ## Order
