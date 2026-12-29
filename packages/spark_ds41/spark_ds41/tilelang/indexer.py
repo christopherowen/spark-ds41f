@@ -251,8 +251,8 @@ def _make(kernel_call):
 
 _DECODE_SCORE_MAX_ROWS = 96
 _BLOCKMAX_MIN_ROWS = _DECODE_SCORE_MAX_ROWS + 1  # keep short-context <=96 decode on R=3/4
-_BLOCKMAX_DECODE_MIN_ROWS = 6
-_BLOCKMAX_DECODE_MIN_CELLS = 4_194_304  # >=4M cells (e.g. M>=16@262K, M>=8@524K, M>=6@1M)
+_BLOCKMAX_DECODE_MIN_ROWS = 7  # one request's step of six rows is faster over all positions
+_BLOCKMAX_DECODE_MIN_CELLS = 4_194_304  # >=4M cells (e.g. M>=16@262K, M>=8@524K, M>=7@1M)
 _DECODE_SCORE_ROW_GROUP = 3
 _DECODE_SCORE_ROW_GROUP_ALT = 4
 _PREFILL_SCORE_ROW_GROUP = 4
@@ -5408,6 +5408,10 @@ class IndexerV41Plan:
         return calls
 
     def _should_use_blockmax(self, rows: int) -> bool:
+        """Block maxima for prompt chunks and for decode steps above one request's six rows.
+        From 12 rows on the faster route depends on how many of the rows are live, which a
+        captured graph does not know: scoring all positions wins with half of them live and
+        loses with all (experiments/2026-12-29-index-six-rows)."""
         return self._blockmax and (
             rows >= _BLOCKMAX_MIN_ROWS
             or (
