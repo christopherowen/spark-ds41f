@@ -13,11 +13,20 @@ one filling of the 192 MiB of staging. The staging does not empty until attentio
 `2026-12-26-expert-read-options` ("Open: copies that finish late") and `2026-12-28-copies-during-prompts` saw the same. Ruled out there: the order of the copy engine, the speed of copies beside
 kernels (10 to 12 GB/s, enough for 100 experts), other streams, stream priority.
 
-## Two guesses
+## Three possible causes, and what the record shows for each (written before the run)
 
-1. **The CPU is held.** Each poll that finds new copies tells the main stream to wait for them (`cudaStreamWaitEvent`). All of attention's kernels are queued there. If that queue is full, the call returns only
-   when the GPU has made room, and until then no read is collected and no copy issued. The wait is needed only once, before the kernels that read the experts.
-2. **The GPU's fence waits.** A copy is done when a fence after it completes, and a fence waits for all writes in flight in its memory domain, attention's too. A copy stream in a domain of its own would not.
+A piece goes: read sent (S), arrived (A), copy issued (C), marked (M), copy done on the GPU (F, the GPU's clock), seen by the CPU (F, the CPU's clock). Then its staging is free for the next read.
+
+| Cause | What the record shows | Which variant is faster |
+|---|---|---|
+| **The CPU does not issue it.** Each poll that finds copies tells the main stream to wait for them (`cudaStreamWaitEvent`). All of attention's kernels are queued there. If that queue is full, the call returns only when the GPU has made room | few polls during attention, single calls of W, M, C or D that take tens of ms, reads that arrive long before their copy is issued | 1: polls that leave out the stream's wait |
+| **The GPU does not start or finish it.** Copies are issued in time but are done only when attention's kernels are. A fence after a copy waits for all writes in flight in its memory domain | many polls of 50 us, all calls short, issue to done tens of ms and ending together | 2: copies in a memory domain of their own. If not, the copies wait for something else and the time of the first kernel's end shows for what |
+| **The CPU does not notice it.** The copy is done, but its event is not asked for, or no read is sent into the free staging | issue to done short, done to seen long; or staging free and no S | none: the fault is in the reader's polling |
+
+I expect the first. `2026-12-28-copies-during-prompts` found copies at 10 to 12 GB/s beside kernels, which speaks against the second, and the reader asks for finished copies in every poll, which speaks against the third.
+
+If the cause is found and goes, the drive can deliver up to 40 GB in the attention of a steady chunk, and the chunk reads 53. Then the GPU's waits for experts, about 1 s of 7.7, can go, if what is read ahead is
+right: the 14 a layer were right in 280 of 280, for 100 a layer that is unknown.
 
 ## Measurement
 
