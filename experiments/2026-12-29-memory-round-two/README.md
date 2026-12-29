@@ -2,7 +2,7 @@
 
 Status: joined and checked line by line; no test and no engine has run on it yet.
 
-Base: `84301477269` (`exp/2026-12-29-proven-next`: candidate-91 r18 with the shared window blocks, the settings buffers, the reader's repair and the prompt gaps). This branch only joins three
+Base: `84301477269` (`exp/2026-12-29-proven-next`: candidate-91 r18 with the shared window blocks, the settings buffers, the reader's repair and the prompt gaps). This branch joins four
 changes for one visit to a node; each has its own branch and record.
 
 | Change | Branch | What it should give on one Spark |
@@ -10,6 +10,10 @@ changes for one visit to a node; each has its own branch and record.
 | Steps of 1,024 to 4,095 rows borrow 900 MiB from the last slots, and as many slots as fit come back after a long prompt | `exp/2026-12-29-memory-of-middle-prompts`, on this base as `exp/2026-12-29-middle-prompts-on-proven` | about 0.8 GiB more at the tightest point while serving, calculated |
 | 1 GiB instead of 1.5 for each compile process of a start | `exp/2026-12-29-compile-process-memory` | about a minute less for a first start, calculated |
 | Prompt scores in pieces of 256 rows | `exp/2026-12-29-prompt-scores-in-pieces` | up to 0.77 GiB that three prompts with scores used to keep, measured |
+| Memory on the lists of other CPUs comes back when it gives more of the lent slots their memory | `exp/2026-12-29-slots-back-with-all-lists` | after long prompts the lent slots came back up to 107 s late, measured |
+
+The first and the last change the same function, `_take_memory_back`. Joined (`exp/2026-12-29-lent-slots-come-back-soon`): as many slots as fit come back, and before that the other CPUs' lists, if they
+make room for more of them. While some are missing, a look every 16 small steps does the same if at least 8 more would fit. Two tests show it, one from each side.
 
 The third change is here because the 58 slots need it. With 5,869 slots three prompts with the scores of their tokens left 2.91 GiB available, and short prompts after those and a full context
 2.47 (`2026-12-29-window-blocks-and-freed-memory`). They have fewer than 1,024 rows, so they borrow nothing. 58 slots more, 0.87 GiB, would leave about 2.0, and at 2 GiB the memory guard stops the engine.
