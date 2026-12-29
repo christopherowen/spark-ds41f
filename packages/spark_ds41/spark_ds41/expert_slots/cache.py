@@ -81,7 +81,7 @@ IDLE_PER_LAYER = 16  # experts at most in one pause
 IDLE_PROMPT_ROWS = 4096  # a longer prompt step uses nearly every expert, which tells nothing
 IDLE_PROMPT_STEPS = 8  # a prompt step's weight in the shares is one in this many
 IDLE_READ_SHARE = 0.5  # read an expert that at least this share of the prompt steps used
-IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used
+IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used, nor do ``offer_names``
 
 # Pair counts (``update_pair_gain``): the requests whose latest rows are kept, and the
 # limits that _reader.c has under the same names.
@@ -2762,7 +2762,8 @@ class GlobalExpertSlotPool:
         self.bg_demand_set: set[tuple[int, int]] = set()
         self._names: collections.deque[tuple[int, int]] = collections.deque()  # not asked for yet
         self._named: set[tuple[int, int]] = set()  # asked for, perhaps landed since
-        self._names_offered = False  # for the next step to run
+        self._names_step = -1  # the count of steps when the namer was last asked
+        self._names_keep = np.zeros(S, dtype=np.bool_)  # slots of experts that prompts use often
         self._layer_tick = 0  # of the last layer that asked for names
         self._names_landed: dict[tuple[int, int], int] = {}  # and the call; not seen used yet
         self.names_read = self.names_used = 0
@@ -3877,14 +3878,19 @@ class GlobalExpertSlotPool:
         is dropped when its layer runs. A name decides what is read early, never a result."""
         order = np.argsort(-chances, kind="stable")[:NAMES_A_STEP]
         self._names = collections.deque(zip(layers[order].tolist(), experts[order].tolist()))
-        self._names_offered = True
 
     def read_names(self, view_id: int, tick: int | None = None) -> None:
         """Ask the drive for the likeliest names. Called while the CPU waits for the routes of
         layer ``view_id``, and, without a ``tick``, when the drafter starts (``view_id`` 0)."""
         first = view_id == 0
-        if first and not self._names_offered:
+        if first and self._names_step != self.decode_steps:
+            self._names_step = self.decode_steps
             self._count_used_names()
+            self._names_keep[:] = False
+            for view in self.views[: self._n_target_views]:
+                slots = view.expert_to_slot_np
+                often = self.prompt_shares(view.view_id)[: slots.size] >= IDLE_KEEP_SHARE
+                self._names_keep[slots[often & (slots >= 0)]] = True
             if self.namer is not None:
                 self.offer_names(*self.namer.names(self))
         # The GPU may still run the experts of the last layer before this one, and the
@@ -3892,7 +3898,6 @@ class GlobalExpertSlotPool:
         used_since = self._layer_tick
         if tick is not None:
             self._layer_tick = tick
-            self._names_offered = first and self._names_offered
         if not self._names:
             return
         self._named.intersection_update(self.bg_inflight_map)
@@ -3909,7 +3914,8 @@ class GlobalExpertSlotPool:
                 continue
             if kept is None:
                 drafters = self.slot_owner_layer >= self._n_target_views
-                kept = np.flatnonzero(drafters | (self.slot_last_call >= used_since))
+                in_use = drafters | (self.slot_last_call >= used_since)
+                kept = np.flatnonzero(in_use | self._names_keep)
             if not view.prefetch_async(
                 (expert,),
                 max_prefetch=1,
@@ -3934,7 +3940,7 @@ class GlobalExpertSlotPool:
     def drop_names(self) -> None:
         """Forget the names. The slots of those that were asked for go back."""
         self._names.clear()
-        self._names_offered = False
+        self._names_step = -1
         for layer in {layer for layer, _ in self._named}:
             self.cancel_stale_bg_for_view(self.views[layer].file_idx, 2**62)
         self._named.clear()

@@ -32,7 +32,10 @@ def _pool(held: int = 40):
     pool._mod = pool._reader = pool.namer = None
     pool._n_target_views, pool.bg_inflight_map = LAYERS, {}
     pool._names, pool._named = slot_cache.collections.deque(), set()
-    pool._names_offered, pool._layer_tick = False, 0
+    pool._names_step, pool.decode_steps, pool._layer_tick = -1, 0, 0
+    pool._names_keep = np.zeros(LAYERS * held, dtype=np.bool_)
+    pool.prompt_use = np.zeros((LAYERS, EXPERTS), dtype=np.float32)
+    pool.prompt_shares = lambda layer: pool.prompt_use[layer]
     pool._names_landed, pool.names_read, pool.names_used = {}, 0, 0
     pool.pair_gain = np.ones((LAYERS, EXPERTS), dtype=np.float32)
     pool.slot_owner_layer = np.repeat(np.arange(LAYERS, dtype=np.int32), held)
@@ -52,7 +55,10 @@ def _pool(held: int = 40):
 
         scores = np.zeros(EXPERTS, dtype=np.float32)
         return SimpleNamespace(
-            expert_to_slot_np=slots, expert_scores=scores, prefetch_async=prefetch_async
+            view_id=layer,
+            expert_to_slot_np=slots,
+            expert_scores=scores,
+            prefetch_async=prefetch_async,
         )
 
     pool.views = [view(layer) for layer in range(LAYERS)]
@@ -119,6 +125,21 @@ def test_the_slots_that_kernels_may_still_read_are_kept():
     np.testing.assert_array_equal(pool.kept[1], sorted([7, 8, 11, *drafters]))
 
 
+def test_an_expert_that_prompts_use_often_keeps_its_slot():
+    pool = _pool()
+    pool._layer_tick = 30
+    pool.prompt_use[1, [2, 3, 45]] = [0.5, 0.1, 0.9]  # 45 is not in memory
+    for names in ([(2, 50, 0.5)], [(2, 51, 0.5)]):
+        _offer(pool, names)
+        pool.read_names(0)
+        assert pool.kept[-1].tolist() == [42]
+        pool.views[1].expert_to_slot_np[2] = -1  # seen at the next step
+    pool.decode_steps += 1
+    _offer(pool, [(2, 52, 0.5)])
+    pool.read_names(0)
+    assert pool.kept[-1].tolist() == []
+
+
 def test_the_namer_is_asked_once_a_step():
     pool, asked = _pool(), []
 
@@ -133,6 +154,7 @@ def test_the_namer_is_asked_once_a_step():
     for layer in range(1, LAYERS):
         pool.read_names(layer, 10 + layer)
     assert len(asked) == 1
+    pool.decode_steps += 1
     pool.read_names(0, 20)  # no drafter ran: the step's first layer asks
     assert len(asked) == 2 and pool.asked == [(2, 41), (2, 42)]
 
