@@ -1,6 +1,6 @@
 # Two Sparks: memory that one Spark already frees becomes expert slots
 
-**Status, 29 December, 08:15 UTC:** written; **nothing measured yet.** All sizes below are arithmetic or one Spark's figures unless they say otherwise. Open: unit tests in the image, two boots with and two without.
+**Status, 29 December, 08:15 UTC:** written; **nothing measured yet.** All sizes below are arithmetic or one Spark's figures unless they say otherwise. Open: unit tests in the image, the boots.
 
 - **Base:** `691166b5d36`, rounds four to six for candidate-91; candidate-91 r19 (`60eac444d41`), which holds it, is merged. **Branch:** `exp/2026-12-29-two-spark-memory-to-slots`, one commit for each part.
 - **Why:** two Sparks hold 10,240 of their 15,360 half experts and read the others from the drive. Four ways to free memory acted on one Spark only.
@@ -40,17 +40,20 @@ The pair's boots of 29 December left at least 7.31 GiB available on dgx1 and 9.2
 
 ## Boots
 
-Planned for the afternoon of 29 December on dgx1 and dgx2, about 20 minutes each: `without-1 with-1 with-2 without-2`. `without` is the package of r19 with the sizes that two Sparks had, `with` is everything with 10,900 slots.
-The four parts get no pair of their own; what each one frees is read from the logs.
+Planned for the afternoon of 29 December on dgx1 and dgx2, about 20 minutes each: `base-1 slots-1 slots-2 base-2`. If pair eviction for two Sparks shares the base, `base-1 pairs-1 slots-1 slots-2 pairs-2 base-2`.
+
+- `base`: candidate-91 r19 as it is, 10,240 slots.
+- `slots`: everything of this branch, 10,900 slots. The four parts get no pair of their own; what each one frees is read from the logs.
+- `pairs`: `6f0afd828c3` of `exp/2026-12-29-pair-eviction-for-candidate-91`, which also counts the pairs after the launch. The sizes of `base`.
 
     setup.sh COMMIT                          # on dgx1, the checkouts; starts nothing
-    HOLDER="..." boot.sh without-1 60eac444d41 ~/two-spark-slots-out
+    HOLDER="..." boot.sh base-1 60eac444d41 ~/two-spark-slots-out
 
 `client.py` of the pair's window gives decode and first tokens, with four groups of short questions. `after.py` then sends the three other names of the model, three `/tokenize` of a million tokens, a full context, ten prompts of 366 to 4,050 tokens and two long ones.
 
 **Rules, written before the first boot:**
 
-1. It goes in if all answers are the same as without, and decode or first tokens gain in both boots with nothing slower beyond the spread.
+1. It goes in if all answers are the same as in `base`, and decode or first tokens gain in both boots with nothing slower beyond the spread.
 2. The lowest available memory stays above 2.6 GiB on both nodes, while starting and with the full context.
 3. An `ultra` answer (LoRA) must not be slower beyond the spread; else part 3 comes out.
 4. The slot count is set from the lowest value of the two boots with the change, not from this page.
