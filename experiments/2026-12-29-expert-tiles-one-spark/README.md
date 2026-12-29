@@ -1,6 +1,7 @@
 # One Spark: taller expert tiles from fewer rows
 
-**Status: kernels timed and package tests passed on dgx1 on 28 December 2026. In an engine only as a part of a test build, not compared yet.**
+**Status: the kernels are faster by their own timing; in an engine on one Spark answers equal, speed level (29 December 2026). For the candidate the same change exists without the kernel limits:
+`exp/2026-12-29-expert-tiles-one-spark-alone-for-candidate-91`. Merge one of the two, not both.**
 
 **One variable:** from how many rows a step on one Spark uses the 32-, 64- and 96-row expert tiles: 96, 192 and 1,280 instead of 256, 1,024 and 2,048.
 Base: `exp/2026-12-29-kernel-limits-for-candidate-91`, that is candidate-91 r16 at `3d00bb63515` with the slot tiles' limits that this change moves. The change was made on
@@ -38,6 +39,8 @@ caches cold, same bytes in every case. Per cent faster than the served tiles, fo
 
 ## Tests
 
+On this base the tests ran as a part of `exp/2026-12-29-expert-tiles-two-sparks-for-candidate-91`, which contains this branch: 239 passed.
+
 On dgx1 in image `spark-ds41f:exp-candidate-91-r12`, commit `bad3672fa96`: expert kernels, slots and column strips, 236 passed, 1 skipped, none failed.
 
 The same change on the combined one-Spark branch (`a6308e22605`): expert kernels, slots, prepared kernels and split steps, 759 passed, 1 skipped, none failed
@@ -52,16 +55,16 @@ engine's gain is smaller than the table and still to be measured.
 
 | Shape | Acts | Measured | Left to test |
 |---|---|---|---|
-| One Spark | yes, steps of 96 to 2,047 rows | kernels only | a boot: first token at 128 to 2,000 tokens, second turns, answers compared |
+| One Spark | yes, steps of 96 to 2,047 rows | kernels, and a pair of boots | nothing that is known |
 | Two | no | - | its own limits are `exp/2026-12-29-expert-tiles-two-sparks`, which builds on this branch |
 | Three and more | no, no slots there | - | nothing |
 
 A shape that gets expert slots later takes the limits of one Spark if its experts are at least 2,048 wide (`SLOT_WIDE_INTER`), otherwise those of two.
 
-## In an engine so far
+## In an engine
 
-`exp/2026-12-29-one-spark-test-build` (`f9426257f90`) has these limits among many other changes. Its first boot runs on dgx3 since 01:50 UTC on 29 December: started in 140 s with 3.3 GiB free, six answers
-at temperature 0 the same twice, a prompt of 4,018 tokens and eight requests at once passed. That says that the tiles run in an engine. The gain and the comparison of answers with and without them are missing.
+`exp/2026-12-29-kernel-limits-boots`, one Spark (dgx2), 29 December, with and without three kernel branches, of which this is one: all 67 answers at temperature 0 the same, one and four requests and the first token at 130 to 4,000 tokens level.
+Before the first token most of the time goes to reading experts from the drive.
 
 ## For the integrator
 
