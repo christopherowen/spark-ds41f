@@ -336,4 +336,11 @@ lock-bounce-rings	29250b97169	-	Lock direct_io and kv_uring host bounce rings wi
 pdl-eager-spin	8eb11f44ac4	-	Lengthen PDL test producer spin so eager overlap survives launch recording
 back-to-copying-after-a-change	e7e47f91a68	-	Let DSpark override unlikely copy tokens near a changed spot
 back-to-copying-after-a-change	9dc872e4dce	-	Keep replaced words in a request's copy drafts
-back-to-copying-after-a-change	d9200ae0061	-	Resume copying from the cursor after three equal tokens
+back-to-copying-after-a-change	236b89407eb	-	Resume copying from the cursor after three equal tokens
+mhc-grid-barrier-wrap	55899ac1ae8	-	Replace wrapping mHC grid barrier counter with sense-reversing barrier
+kv-offload-replay-alignment	218020a2933	-	Align external KV offload bounds with scheduler block alignment
+adaptive-offsets-query-bound	b834010c697	-	Clamp adaptive_offsets bonus and draft counts to non-draft token count
+paused-prefill-addend	b76b3af1e63	-	Preserve paused prefill addend and guard DirectMesh slab aliasing
+engram-row-publish-priority	5a4c83c7101	-	Prioritize foreground Engram steps over prefetches and isolate per-table GPU sync
+exact-cycle-runaway-guard	43294f3dd30	-	Stop only exact three-cycle loops in the runaway guard
+engram-wide-decode-cache	5376063b949	-	Preserve Engram decode row caching above 64 tokens and explicit cache-size overrides
