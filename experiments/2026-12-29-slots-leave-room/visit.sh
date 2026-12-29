@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # visit.sh HOLDER END [PART...]   The slots that leave room for what others take, on one Spark: unit tests, then one boot. HOLDER is a word in this node's hold, END is HHMM (UTC).
 #   Without a PART: the unit tests, then the order of requests that leaves the least memory (worst.py), about 20 minutes. With PARTs of worst.py (`long`): no tests, only a boot with these.
-# Works in ~/slots-leave-room with a checkout and a container of its own, changes no setting under /proc or /sys, and leaves the hold in place. Start:
+# Works in ~/slots-leave-room with the checkout ~/memory-round-two/repo, which the profile names, and a container of its own, changes no setting under /proc or /sys, and leaves the hold in place. Start:
 #   mkdir -p ~/slots-leave-room && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-29-slots-leave-room \
 #     && git show FETCH_HEAD:experiments/2026-12-29-slots-leave-room/visit.sh > ~/slots-leave-room/visit.sh \
 #     && setsid -f bash ~/slots-leave-room/visit.sh HOLDER END > ~/slots-leave-room/visit.txt 2>&1 < /dev/null
@@ -9,14 +9,14 @@
 # SEED: a kernel cache of this node, which is copied and only read. Without it the start compiles everything (six minutes).
 set -uo pipefail
 holder=${1:?a word in the hold of this node} end=${2:?HHMM}; shift 2; parts=$*
-work=~/slots-leave-room main=~/projects/spark-ds41f round=experiments/2026-12-29-memory-round-two
+work=~/slots-leave-room main=~/projects/spark-ds41f repo=~/memory-round-two/repo round=experiments/2026-12-29-memory-round-two
 left() { echo $(( $(date -u -d "${end:0:2}:${end:2:2}" +%s) - $(date +%s) )); }
 [[ $(jq -r .holder ~/spark-hold.json 2> /dev/null) == *"$holder"* ]] || { echo "the hold does not name $holder"; exit 1; }
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node"; exit 1; }
 (( $(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) >= 40 )) || { echo "less than 40 GiB of free disk"; exit 1; }
 for layer in 1 14; do ls $main/cache/spark-ds41f/engram-*/engram-layer$layer-tp1-rank0-*.packed > /dev/null || { echo "no packed Engram file of layer $layer"; exit 1; }; done
-[[ -d $work/repo/.git ]] || { git clone -q --shared --no-checkout $main $work/repo && git -C $work/repo remote set-url origin "$(git -C $main remote get-url origin)"; } || exit 1
-cd $work/repo && git fetch -q origin ${BRANCH:-exp/2026-12-29-slots-leave-room} && git checkout -q --detach FETCH_HEAD || exit 1
+mkdir -p ${repo%/*} && [[ -d $repo/.git ]] || { git clone -q --shared --no-checkout $main $repo && git -C $repo remote set-url origin "$(git -C $main remote get-url origin)"; } || exit 1
+cd $repo && git fetch -q origin ${BRANCH:-exp/2026-12-29-slots-leave-room} && git checkout -q --detach FETCH_HEAD || exit 1
 printf '{\n  "schema_version": 1,\n  "ssh_user": "%s",\n  "nodes": [\n    {"name": "%s", "rank": 0, "management_ip": "127.0.0.1", "head": true}\n  ]\n}\n' "$USER" "$(hostname)" > config/nodes-tp1.local.json
 echo "$(date -u +%T) $(git log --oneline -1); screens: $(cat /sys/class/drm/card*-*/status | grep -cx connected) connected"
 if [[ -z $parts ]]; then
