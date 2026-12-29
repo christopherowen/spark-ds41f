@@ -1,0 +1,120 @@
+2026-12-29T07:16:36Z
+dgx3
+7.0.0-1027-nvidia-64k
+03b3418d993ff76751d763e6f16713111fda4683
+03b3418d993ff76751d763e6f16713111fda4683
+0
+start exit 0 at 07:17:53
+ready 62 s after the container started (07:16:50 to 07:17:52)
+lowest available 3.88 GiB at 07:17:44, 0.27 more on the CPUs' lists; lowest of both together 4.13 GiB at 07:17:52
+  compile seconds: 0.02 + 0.01 + 2.93 + 1.01
+speed (straight,four): lowest MemAvailable GiB 3.65 ok, ended 07:24:35
+36 of 36 answers the same, different: none; lite: 0 of 0 the same
+  prompt of 1807 tokens beside it: first token 8.79 s, af03365a7b79
+  prompt of 3985 tokens beside it: first token 8.96 s, 30bd567d8abe
+  prompt of 4928 tokens beside it: first token 11.59 s, 1e75c80b85ef
+  prompt of 5428 tokens beside it: first token 11.55 s, 2957ac64c36b
+turn 1, with prompts beside it: 700 tokens, first 3.45 s, 10.31 tok/s, longest gaps [8.59, 8.36, 2.57, 2.49, 2.43, 1.4] s, 5cd387c8fcf4
+  prompt of 1807 tokens beside it: first token 8.62 s, af03365a7b79
+  prompt of 3985 tokens beside it: first token 8.87 s, 30bd567d8abe
+  prompt of 4928 tokens beside it: first token 11.07 s, 1e75c80b85ef
+rest (mid,edge,long,longer): , ended 07:26:55
+2026-12-29T07:17:16.149641503Z (EngineCore pid=83) INFO 12-29 07:17:16 [prepare.py:985] TileLang warm index: 4 fast-loaded, 0 compiled/missed (warm) in 0.02 s (index=prepare-index-796587ce45a82a6c.json)
+2026-12-29T07:17:28.445537891Z (EngineCore pid=83) INFO 12-29 07:17:28 [prepare.py:985] TileLang warm index: 4 fast-loaded, 0 compiled/missed (warm) in 0.01 s (index=prepare-index-796587ce45a82a6c.json)
+2026-12-29T07:17:36.044309387Z (EngineCore pid=83) INFO 12-29 07:17:36 [prepare.py:985] TileLang warm index: 390 fast-loaded, 0 compiled/missed (warm) in 2.93 s (index=prepare-index-796587ce45a82a6c.json)
+2026-12-29T07:17:36.147652980Z (EngineCore pid=83) INFO 12-29 07:17:36 [cpu_lists.py:148] Free memory on the lists of 2 CPUs is back in the shared free memory: 0.21 GiB in 17 ms
+2026-12-29T07:17:37.132279577Z (EngineCore pid=83) INFO 12-29 07:17:37 [cpu_lists.py:148] Free memory on the lists of 2 CPUs is back in the shared free memory: 0.28 GiB in 15 ms
+2026-12-29T07:17:38.226477003Z (EngineCore pid=83) INFO 12-29 07:17:38 [prepare.py:985] TileLang warm index: 237 fast-loaded, 0 compiled/missed (warm) in 1.01 s (index=prepare-index-796587ce45a82a6c.json)
+2026-12-29T07:17:38.492271155Z (EngineCore pid=83) INFO 12-29 07:17:38 [mixin.py:1452] Prepared 394 TileLang calls and the registry's other kernels in 6.0 s.
+2026-12-29T07:17:38.646641619Z (EngineCore pid=83) INFO 12-29 07:17:38 [kv_cache_utils.py:1242] GPU KV cache size: 1,051,106 tokens, Maximum concurrency for 1,048,576 tokens per request: 1.00x
+2026-12-29T07:17:43.390090271Z (EngineCore pid=83) INFO 12-29 07:17:43 [cache.py:7736] [memory_marks] _take_memory_back: 5364 to 5927 of 5927 slots in 248 ms, 4.40 GiB available
+2026-12-29T07:17:51.031738254Z (EngineCore pid=83) INFO 12-29 07:17:51 [core.py:460] init engine (profile, create kv cache, warmup model) took 18.55 s
+2026-12-29T07:17:52.090226042Z INFO:     Application startup complete.
+2026-12-29T07:24:40.828451512Z (EngineCore pid=83) INFO 12-29 07:24:40 [cache.py:7713] [memory_marks] before a step of 1813 rows: 9894 MiB in use and 10058 reserved; 5927 slots, 3948 MiB available, 12 on this CPU's list
+2026-12-29T07:24:40.844004040Z (EngineCore pid=83) INFO 12-29 07:24:40 [cache.py:7736] [memory_marks] _lend_to_step: 5927 to 5874 of 5927 slots in 14 ms, 4.76 GiB available
+2026-12-29T07:24:49.180961444Z (EngineCore pid=83) INFO 12-29 07:24:49 [cache.py:7707] [memory_marks] step of 1813 rows: PyTorch peak 10204 MiB, reserved at most 10376, afterwards 9894 in use and 10376 reserved; 5874 slots
+2026-12-29T07:24:50.140464045Z (EngineCore pid=83) INFO 12-29 07:24:50 [cache.py:7736] [memory_marks] _take_memory_back: 5874 to 5927 of 5927 slots in 31 ms, 3.92 GiB available
+2026-12-29T07:24:53.704640678Z (EngineCore pid=83) INFO 12-29 07:24:53 [cache.py:7713] [memory_marks] before a step of 3991 rows: 9894 MiB in use and 10022 reserved; 5927 slots, 3985 MiB available, 9 on this CPU's list
+2026-12-29T07:24:53.719342556Z (EngineCore pid=83) INFO 12-29 07:24:53 [cache.py:7736] [memory_marks] _lend_to_step: 5927 to 5874 of 5927 slots in 14 ms, 4.33 GiB available
+2026-12-29T07:25:02.289125895Z (EngineCore pid=83) INFO 12-29 07:25:02 [cache.py:7707] [memory_marks] step of 3991 rows: PyTorch peak 10455 MiB, reserved at most 10836, afterwards 9894 in use and 10836 reserved; 5874 slots
+2026-12-29T07:25:03.016678439Z (EngineCore pid=83) INFO 12-29 07:25:03 [cache.py:7736] [memory_marks] _take_memory_back: 5874 to 5927 of 5927 slots in 33 ms, 3.86 GiB available
+2026-12-29T07:25:07.127715999Z (EngineCore pid=83) INFO 12-29 07:25:07 [cache.py:7713] [memory_marks] before a step of 4928 rows: 9894 MiB in use and 10022 reserved; 5927 slots, 3944 MiB available, 6 on this CPU's list
+2026-12-29T07:25:07.323262894Z (EngineCore pid=83) INFO 12-29 07:25:07 [cache.py:7736] [memory_marks] _release_memory: 5927 to 5364 of 5927 slots in 195 ms, 11.10 GiB available
+2026-12-29T07:25:07.892850122Z (EngineCore pid=83) INFO 12-29 07:25:07 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10570 MiB, reserved at most 10952, afterwards 10136 in use and 10952 reserved; 5364 slots
+2026-12-29T07:25:08.120199088Z (EngineCore pid=83) INFO 12-29 07:25:08 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10136 MiB in use and 10952 reserved; 5364 slots, 10100 MiB available, 15 on this CPU's list
+2026-12-29T07:25:09.053169469Z (EngineCore pid=83) INFO 12-29 07:25:09 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10644 MiB, reserved at most 10952, afterwards 10146 in use and 10952 reserved; 5364 slots
+2026-12-29T07:25:09.174049187Z (EngineCore pid=83) INFO 12-29 07:25:09 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10146 MiB in use and 10952 reserved; 5364 slots, 10102 MiB available, 16 on this CPU's list
+2026-12-29T07:25:10.322106604Z (EngineCore pid=83) INFO 12-29 07:25:10 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10653 MiB, reserved at most 10952, afterwards 10136 in use and 10952 reserved; 5364 slots
+2026-12-29T07:25:10.394264154Z (EngineCore pid=83) INFO 12-29 07:25:10 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10136 MiB in use and 10952 reserved; 5364 slots, 10105 MiB available, 15 on this CPU's list
+2026-12-29T07:25:11.470562324Z (EngineCore pid=83) INFO 12-29 07:25:11 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10644 MiB, reserved at most 10952, afterwards 10146 in use and 10952 reserved; 5364 slots
+2026-12-29T07:25:11.745083941Z (EngineCore pid=83) INFO 12-29 07:25:11 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10146 MiB in use and 10952 reserved; 5364 slots, 10111 MiB available, 15 on this CPU's list
+2026-12-29T07:25:12.755384902Z (EngineCore pid=83) INFO 12-29 07:25:12 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10653 MiB, reserved at most 10952, afterwards 10136 in use and 10952 reserved; 5364 slots
+2026-12-29T07:25:12.985352887Z (EngineCore pid=83) INFO 12-29 07:25:12 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10136 MiB in use and 10952 reserved; 5364 slots, 10113 MiB available, 15 on this CPU's list
+2026-12-29T07:25:13.987860391Z (EngineCore pid=83) INFO 12-29 07:25:13 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10644 MiB, reserved at most 10952, afterwards 10145 in use and 10952 reserved; 5364 slots
+2026-12-29T07:25:14.150385634Z (EngineCore pid=83) INFO 12-29 07:25:14 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10145 MiB in use and 10952 reserved; 5364 slots, 10116 MiB available, 14 on this CPU's list
+2026-12-29T07:25:15.144036593Z (EngineCore pid=83) INFO 12-29 07:25:15 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10652 MiB, reserved at most 10952, afterwards 10136 in use and 10952 reserved; 5364 slots
+2026-12-29T07:25:15.318819270Z (EngineCore pid=83) INFO 12-29 07:25:15 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10136 MiB in use and 10952 reserved; 5364 slots, 10117 MiB available, 14 on this CPU's list
+2026-12-29T07:25:17.707562673Z (EngineCore pid=83) INFO 12-29 07:25:17 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10402 MiB, reserved at most 10952, afterwards 9894 in use and 10952 reserved; 5364 slots
+2026-12-29T07:25:18.948400642Z (EngineCore pid=83) INFO 12-29 07:25:18 [cache.py:7736] [memory_marks] _take_memory_back: 5364 to 5927 of 5927 slots in 241 ms, 3.84 GiB available
+2026-12-29T07:25:23.591470650Z (EngineCore pid=83) INFO 12-29 07:25:23 [cache.py:7713] [memory_marks] before a step of 5428 rows: 9894 MiB in use and 10022 reserved; 5927 slots, 3892 MiB available, 9 on this CPU's list
+2026-12-29T07:25:23.771207190Z (EngineCore pid=83) INFO 12-29 07:25:23 [cache.py:7736] [memory_marks] _release_memory: 5927 to 5364 of 5927 slots in 179 ms, 10.77 GiB available
+2026-12-29T07:25:24.356150502Z (EngineCore pid=83) INFO 12-29 07:25:24 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10640 MiB, reserved at most 11042, afterwards 10161 in use and 11042 reserved; 5364 slots
+2026-12-29T07:25:24.598481041Z (EngineCore pid=83) INFO 12-29 07:25:24 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10161 MiB in use and 11042 reserved; 5364 slots, 9997 MiB available, 12 on this CPU's list
+2026-12-29T07:25:25.565423313Z (EngineCore pid=83) INFO 12-29 07:25:25 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10721 MiB, reserved at most 11042, afterwards 10173 in use and 11042 reserved; 5364 slots
+2026-12-29T07:25:25.789298077Z (EngineCore pid=83) INFO 12-29 07:25:25 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10173 MiB in use and 11042 reserved; 5364 slots, 9998 MiB available, 13 on this CPU's list
+2026-12-29T07:25:26.964706741Z (EngineCore pid=83) INFO 12-29 07:25:26 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10733 MiB, reserved at most 11042, afterwards 10162 in use and 11042 reserved; 5364 slots
+2026-12-29T07:25:27.222446148Z (EngineCore pid=83) INFO 12-29 07:25:27 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10162 MiB in use and 11042 reserved; 5364 slots, 10001 MiB available, 13 on this CPU's list
+2026-12-29T07:25:28.317475948Z (EngineCore pid=83) INFO 12-29 07:25:28 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10722 MiB, reserved at most 11042, afterwards 10173 in use and 11042 reserved; 5364 slots
+2026-12-29T07:25:28.527676705Z (EngineCore pid=83) INFO 12-29 07:25:28 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10173 MiB in use and 11042 reserved; 5364 slots, 10001 MiB available, 12 on this CPU's list
+2026-12-29T07:25:29.557828959Z (EngineCore pid=83) INFO 12-29 07:25:29 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10733 MiB, reserved at most 11042, afterwards 10162 in use and 11042 reserved; 5364 slots
+2026-12-29T07:25:29.815338206Z (EngineCore pid=83) INFO 12-29 07:25:29 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10162 MiB in use and 11042 reserved; 5364 slots, 10006 MiB available, 12 on this CPU's list
+2026-12-29T07:25:30.878340512Z (EngineCore pid=83) INFO 12-29 07:25:30 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10722 MiB, reserved at most 11042, afterwards 10172 in use and 11042 reserved; 5364 slots
+2026-12-29T07:25:30.994609023Z (EngineCore pid=83) INFO 12-29 07:25:30 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10172 MiB in use and 11042 reserved; 5364 slots, 10019 MiB available, 14 on this CPU's list
+2026-12-29T07:25:31.996023440Z (EngineCore pid=83) INFO 12-29 07:25:31 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10732 MiB, reserved at most 11042, afterwards 10161 in use and 11042 reserved; 5364 slots
+2026-12-29T07:25:32.201264910Z (EngineCore pid=83) INFO 12-29 07:25:32 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10161 MiB in use and 11042 reserved; 5364 slots, 10021 MiB available, 11 on this CPU's list
+2026-12-29T07:25:34.487875857Z (EngineCore pid=83) INFO 12-29 07:25:34 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10455 MiB, reserved at most 11042, afterwards 9894 in use and 11042 reserved; 5364 slots
+2026-12-29T07:25:35.744408758Z (EngineCore pid=83) INFO 12-29 07:25:35 [cache.py:7736] [memory_marks] _take_memory_back: 5364 to 5927 of 5927 slots in 243 ms, 3.85 GiB available
+2026-12-29T07:25:51.875189194Z (EngineCore pid=83) INFO 12-29 07:25:51 [cache.py:7713] [memory_marks] before a step of 1813 rows: 9894 MiB in use and 10038 reserved; 5927 slots, 3896 MiB available, 10 on this CPU's list
+2026-12-29T07:25:51.890203166Z (EngineCore pid=83) INFO 12-29 07:25:51 [cache.py:7736] [memory_marks] _lend_to_step: 5927 to 5874 of 5927 slots in 14 ms, 4.62 GiB available
+2026-12-29T07:26:00.248834199Z (EngineCore pid=83) INFO 12-29 07:26:00 [cache.py:7707] [memory_marks] step of 1813 rows: PyTorch peak 10204 MiB, reserved at most 10376, afterwards 9894 in use and 10376 reserved; 5874 slots
+2026-12-29T07:26:00.932003815Z (EngineCore pid=83) INFO 12-29 07:26:00 [cache.py:7736] [memory_marks] _take_memory_back: 5874 to 5927 of 5927 slots in 31 ms, 3.86 GiB available
+2026-12-29T07:26:04.189897570Z (EngineCore pid=83) INFO 12-29 07:26:04 [cache.py:7713] [memory_marks] before a step of 3991 rows: 9894 MiB in use and 10022 reserved; 5927 slots, 3907 MiB available, 4 on this CPU's list
+2026-12-29T07:26:04.204172088Z (EngineCore pid=83) INFO 12-29 07:26:04 [cache.py:7736] [memory_marks] _lend_to_step: 5927 to 5874 of 5927 slots in 14 ms, 4.18 GiB available
+2026-12-29T07:26:12.777335950Z (EngineCore pid=83) INFO 12-29 07:26:12 [cache.py:7707] [memory_marks] step of 3991 rows: PyTorch peak 10455 MiB, reserved at most 10836, afterwards 9894 in use and 10836 reserved; 5874 slots
+2026-12-29T07:26:13.341260628Z (EngineCore pid=83) INFO 12-29 07:26:13 [cache.py:7736] [memory_marks] _take_memory_back: 5874 to 5927 of 5927 slots in 32 ms, 3.84 GiB available
+2026-12-29T07:26:17.166826671Z (EngineCore pid=83) INFO 12-29 07:26:17 [cache.py:7713] [memory_marks] before a step of 4928 rows: 9894 MiB in use and 10022 reserved; 5927 slots, 3912 MiB available, 3 on this CPU's list
+2026-12-29T07:26:17.361767151Z (EngineCore pid=83) INFO 12-29 07:26:17 [cache.py:7736] [memory_marks] _release_memory: 5927 to 5364 of 5927 slots in 194 ms, 10.80 GiB available
+2026-12-29T07:26:17.928833952Z (EngineCore pid=83) INFO 12-29 07:26:17 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10570 MiB, reserved at most 10952, afterwards 10136 in use and 10952 reserved; 5364 slots
+2026-12-29T07:26:18.184644467Z (EngineCore pid=83) INFO 12-29 07:26:18 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10136 MiB in use and 10952 reserved; 5364 slots, 10123 MiB available, 7 on this CPU's list
+2026-12-29T07:26:19.107866721Z (EngineCore pid=83) INFO 12-29 07:26:19 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10644 MiB, reserved at most 10952, afterwards 10146 in use and 10952 reserved; 5364 slots
+2026-12-29T07:26:19.287279886Z (EngineCore pid=83) INFO 12-29 07:26:19 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10146 MiB in use and 10952 reserved; 5364 slots, 10123 MiB available, 6 on this CPU's list
+2026-12-29T07:26:20.424490426Z (EngineCore pid=83) INFO 12-29 07:26:20 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10653 MiB, reserved at most 10952, afterwards 10136 in use and 10952 reserved; 5364 slots
+2026-12-29T07:26:20.531370234Z (EngineCore pid=83) INFO 12-29 07:26:20 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10136 MiB in use and 10952 reserved; 5364 slots, 10104 MiB available, 7 on this CPU's list
+2026-12-29T07:26:21.605114184Z (EngineCore pid=83) INFO 12-29 07:26:21 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10644 MiB, reserved at most 10952, afterwards 10146 in use and 10952 reserved; 5364 slots
+2026-12-29T07:26:21.722051589Z (EngineCore pid=83) INFO 12-29 07:26:21 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10146 MiB in use and 10952 reserved; 5364 slots, 10106 MiB available, 7 on this CPU's list
+2026-12-29T07:26:22.723982198Z (EngineCore pid=83) INFO 12-29 07:26:22 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10653 MiB, reserved at most 10952, afterwards 10136 in use and 10952 reserved; 5364 slots
+2026-12-29T07:26:22.949207792Z (EngineCore pid=83) INFO 12-29 07:26:22 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10136 MiB in use and 10952 reserved; 5364 slots, 10107 MiB available, 6 on this CPU's list
+2026-12-29T07:26:23.964713208Z (EngineCore pid=83) INFO 12-29 07:26:23 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10644 MiB, reserved at most 10952, afterwards 10145 in use and 10952 reserved; 5364 slots
+2026-12-29T07:26:24.139814716Z (EngineCore pid=83) INFO 12-29 07:26:24 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10145 MiB in use and 10952 reserved; 5364 slots, 10076 MiB available, 2 on this CPU's list
+2026-12-29T07:26:25.118609542Z (EngineCore pid=83) INFO 12-29 07:26:25 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10652 MiB, reserved at most 10952, afterwards 10136 in use and 10952 reserved; 5364 slots
+2026-12-29T07:26:25.251426134Z (EngineCore pid=83) INFO 12-29 07:26:25 [cache.py:7713] [memory_marks] before a step of 4928 rows: 10136 MiB in use and 10952 reserved; 5364 slots, 10040 MiB available, 4 on this CPU's list
+2026-12-29T07:26:27.612020660Z (EngineCore pid=83) INFO 12-29 07:26:27 [cache.py:7707] [memory_marks] step of 4928 rows: PyTorch peak 10402 MiB, reserved at most 10952, afterwards 9894 in use and 10952 reserved; 5364 slots
+2026-12-29T07:26:28.576535736Z (EngineCore pid=83) INFO 12-29 07:26:28 [cache.py:7736] [memory_marks] _take_memory_back: 5364 to 5927 of 5927 slots in 242 ms, 3.78 GiB available
+2026-12-29T07:26:32.974690793Z (EngineCore pid=83) INFO 12-29 07:26:32 [cache.py:7713] [memory_marks] before a step of 5428 rows: 9894 MiB in use and 10022 reserved; 5927 slots, 3889 MiB available, 5 on this CPU's list
+2026-12-29T07:26:33.156938017Z (EngineCore pid=83) INFO 12-29 07:26:33 [cache.py:7736] [memory_marks] _release_memory: 5927 to 5364 of 5927 slots in 181 ms, 10.78 GiB available
+2026-12-29T07:26:33.723215603Z (EngineCore pid=83) INFO 12-29 07:26:33 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10640 MiB, reserved at most 11042, afterwards 10161 in use and 11042 reserved; 5364 slots
+2026-12-29T07:26:33.914425642Z (EngineCore pid=83) INFO 12-29 07:26:33 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10161 MiB in use and 11042 reserved; 5364 slots, 10009 MiB available, 7 on this CPU's list
+2026-12-29T07:26:34.899281209Z (EngineCore pid=83) INFO 12-29 07:26:34 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10721 MiB, reserved at most 11042, afterwards 10173 in use and 11042 reserved; 5364 slots
+2026-12-29T07:26:35.077480120Z (EngineCore pid=83) INFO 12-29 07:26:35 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10173 MiB in use and 11042 reserved; 5364 slots, 10010 MiB available, 8 on this CPU's list
+2026-12-29T07:26:36.242441826Z (EngineCore pid=83) INFO 12-29 07:26:36 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10733 MiB, reserved at most 11042, afterwards 10162 in use and 11042 reserved; 5364 slots
+2026-12-29T07:26:36.420488193Z (EngineCore pid=83) INFO 12-29 07:26:36 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10162 MiB in use and 11042 reserved; 5364 slots, 9975 MiB available, 5 on this CPU's list
+2026-12-29T07:26:37.511559057Z (EngineCore pid=83) INFO 12-29 07:26:37 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10722 MiB, reserved at most 11042, afterwards 10173 in use and 11042 reserved; 5364 slots
+2026-12-29T07:26:37.710865945Z (EngineCore pid=83) INFO 12-29 07:26:37 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10173 MiB in use and 11042 reserved; 5364 slots, 9974 MiB available, 3 on this CPU's list
+2026-12-29T07:26:38.727110032Z (EngineCore pid=83) INFO 12-29 07:26:38 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10733 MiB, reserved at most 11042, afterwards 10162 in use and 11042 reserved; 5364 slots
+2026-12-29T07:26:38.823876497Z (EngineCore pid=83) INFO 12-29 07:26:38 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10162 MiB in use and 11042 reserved; 5364 slots, 9989 MiB available, 4 on this CPU's list
+2026-12-29T07:26:39.876078455Z (EngineCore pid=83) INFO 12-29 07:26:39 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10722 MiB, reserved at most 11042, afterwards 10172 in use and 11042 reserved; 5364 slots
+2026-12-29T07:26:39.992891685Z (EngineCore pid=83) INFO 12-29 07:26:39 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10172 MiB in use and 11042 reserved; 5364 slots, 9992 MiB available, 4 on this CPU's list
+2026-12-29T07:26:40.972209998Z (EngineCore pid=83) INFO 12-29 07:26:40 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10732 MiB, reserved at most 11042, afterwards 10161 in use and 11042 reserved; 5364 slots
+2026-12-29T07:26:41.143813032Z (EngineCore pid=83) INFO 12-29 07:26:41 [cache.py:7713] [memory_marks] before a step of 5428 rows: 10161 MiB in use and 11042 reserved; 5364 slots, 10009 MiB available, 7 on this CPU's list
+2026-12-29T07:26:43.415823845Z (EngineCore pid=83) INFO 12-29 07:26:43 [cache.py:7707] [memory_marks] step of 5428 rows: PyTorch peak 10455 MiB, reserved at most 11042, afterwards 9894 in use and 11042 reserved; 5364 slots
+2026-12-29T07:26:44.421302400Z (EngineCore pid=83) INFO 12-29 07:26:44 [cache.py:7736] [memory_marks] _take_memory_back: 5364 to 5927 of 5927 slots in 241 ms, 3.80 GiB available

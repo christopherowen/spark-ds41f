@@ -1,0 +1,12 @@
+2026-12-29T07:45:18Z
+dgx1
+7.0.0-1027-nvidia-64k
+8f35944eaf3bca24b90db6fd96f935684684e87c
+8f35944eaf3bca24b90db6fd96f935684684e87c
+0
+start exit 1 at 07:47:54
+Traceback (most recent call last):
+  File "/home/swank/memory-round-two/repo/experiments/2026-12-29-memory-round-two/start_numbers.py", line 19, in <module>
+    begin, end = clock(sys.argv[3] if sys.argv[3:] and sys.argv[3] else stamps[0]), clock(ready[1] if ready else stamps[-1])
+                                                                        ~~~~~~^^^
+IndexError: list index out of range
