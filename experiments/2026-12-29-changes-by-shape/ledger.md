@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 208 in all. **As of 02:44 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 209 in all. **As of 02:45 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -12,12 +12,12 @@ Whoever pushes to a branch changes its line, or the script names it.
 |---|---:|
 | 1. In the candidate | 34 |
 | 2. Proven, on its way | 13 |
-| 3. Open | 77 |
+| 3. Open | 78 |
 | 4. Replaced | 26 |
 | 5. Did not work, or not taken | 17 |
 | 6. Combined, for tests only | 29 |
 | 7. Records or data only | 12 |
-| All | 208 |
+| All | 209 |
 
 ## Do not merge: unsafe memory code
 
@@ -159,7 +159,7 @@ sending every step of up to 60 rows over all positions (item 11 has the reason);
 
 ### Without a line in the overview
 
-Open changes that `README.md` in this folder does not list yet: `2026-12-28-attention-route`, `2026-12-28-one-spark-tile-starts`, `2026-12-29-counts-of-copies`, `2026-12-29-dead-expert-rows`, `2026-12-29-display-reserve-waits`, `2026-12-29-draft-price-on-proven`, `2026-12-29-idle-thread-error-on-proven`, `2026-12-29-idle-thread-off-the-ring`, `2026-12-29-index-scorer-for-candidate-91`, `2026-12-29-kernel-limits-for-candidate-91`, `2026-12-29-locked-host-memory-r16`, `2026-12-29-memory-of-many-lengths`, `2026-12-29-one-spark-decode-gains`, `2026-12-29-prepare-next-turn`, `2026-12-29-prompt-gaps-for-candidate-91`, `2026-12-29-prompt-gaps-on-victims`, `2026-12-29-prompt-victims-for-candidate-91`, `2026-12-29-proven-additions`, `2026-12-29-proven-next`, `2026-12-29-proven-second-tip`, `2026-12-29-reader-takes-over-all-reads-for-candidate-91`, `2026-12-29-remove-sparse-pool`, `2026-12-29-settings-buffers`, `2026-12-29-settings-buffers-for-candidate-91`, `2026-12-29-slots-before-scraps`, `2026-12-29-slots-before-scraps-on-freed-memory`.
+Open changes that `README.md` in this folder does not list yet: `2026-12-28-attention-route`, `2026-12-28-one-spark-tile-starts`, `2026-12-29-copied-text-ahead-for-candidate-91`, `2026-12-29-counts-of-copies`, `2026-12-29-dead-expert-rows`, `2026-12-29-display-reserve-waits`, `2026-12-29-draft-price-on-proven`, `2026-12-29-idle-thread-error-on-proven`, `2026-12-29-idle-thread-off-the-ring`, `2026-12-29-index-scorer-for-candidate-91`, `2026-12-29-kernel-limits-for-candidate-91`, `2026-12-29-locked-host-memory-r16`, `2026-12-29-memory-of-many-lengths`, `2026-12-29-one-spark-decode-gains`, `2026-12-29-prepare-next-turn`, `2026-12-29-prompt-gaps-for-candidate-91`, `2026-12-29-prompt-gaps-on-victims`, `2026-12-29-prompt-victims-for-candidate-91`, `2026-12-29-proven-additions`, `2026-12-29-proven-next`, `2026-12-29-proven-second-tip`, `2026-12-29-reader-takes-over-all-reads-for-candidate-91`, `2026-12-29-remove-sparse-pool`, `2026-12-29-settings-buffers`, `2026-12-29-settings-buffers-for-candidate-91`, `2026-12-29-slots-before-scraps`, `2026-12-29-slots-before-scraps-on-freed-memory`.
 
 ## 1. In the candidate
 
@@ -250,7 +250,7 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | Branch | Tip | State | What is known | Next step | When |
 |---|---|---|---|---|---|
 | `2026-12-28-attention-route` | `e7657ca7cef` | open | **do not merge: unsafe memory code (569d197ceb2 / 493b8aaeda6).** Take instead: `2026-12-29-attention-limits-for-candidate-91`. Kernels: at most 0.4 to 1 ms a step. No engine has run it. | In its clean form | See there |
-| `2026-12-28-copied-text-on-decode` | `bd8c19fcc55` | open | Experts of copied text are read ahead (`8192954d4fe`). Unit tests. By calculation about 8% while copying; no engine has run it. It has the idle-thread fault (F5) | A clean branch without the idle-thread fault, with unit tests, by 05:00 UTC; then two boots | 29 December, by 07:45 UTC, or the first one-Spark slot after 08:00 |
+| `2026-12-28-copied-text-on-decode` | `bd8c19fcc55` | open | Experts of copied text are read ahead (`8192954d4fe`). Unit tests. By calculation about 8% while copying; no engine has run it. It has the idle-thread fault (F5) | In its form for the candidate, `2026-12-29-copied-text-ahead-for-candidate-91` | See there |
 | `2026-12-28-copies-during-prompts` | `0149619ed2d` | open | Slots that the drive writes (`c1c081abcf3`). No engine has run it. | Item 1 of "Not to forget" | After the long-prompt window on dgx4, 29 December |
 | `2026-12-28-fix-draft-price` | `a63c35b9f47` | open | Fixed price of a draft row (`a63c35b9f47`). Replays and unit tests. | Arms `without` and `with` of the turn that `2026-12-28-draft-price-boots` and `2026-12-29-eviction-boots` share | Eight boots in one turn on dgx4, 29 December, over by 06:15 UTC |
 | `2026-12-28-fix-gpu-host-reads` | `baf63c64b72` | open | Locked host memory for SparkNet (`8e590b602fd`). Its image `exp-candidate-91-r15-locked` is built on dgx2 and tested on one node: 133 of SparkNet's tests and 16 of the package. No engine has run it | As `2026-12-29-locked-host-memory-r16` | 29 December, by 04:10 UTC |
@@ -278,6 +278,7 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-attention-limits-for-candidate-91` | `eed2b33bd10` | open | `a386d625901`. The clean form of `2026-12-29-attention-limits` and `2026-12-28-attention-route`, on the proven branch and the kernel limits. Kernels timed. No engine has run it. | `2026-12-29-kernel-limits-boots`, two boots of one Spark; three and four Sparks with the candidate's own boots | 29 December, by 03:12 UTC; the ring after 08:00 |
 | `2026-12-29-attention-pair` | `c3946b0503a` | open | **do not merge: unsafe memory code (569d197ceb2 / 493b8aaeda6).** Take instead: **clean branch missing** for `f44c0998005`, parked until the kernel limits are in the candidate. `f44c0998005`. The live rows choose the attention kernel. Unit tests passed, not timed | A clean branch on `2026-12-29-attention-limits-for-candidate-91`, then time it | Parked. Starts again once the kernel limits are in the candidate |
 | `2026-12-29-compile-process-memory` | `aefc8f2fe68` | open | `471c2f45789`. One GiB is counted for a compile process, so nine can run. | Arm `new` of `visit.sh` (`2026-12-29-memory-of-middle-prompts`): starts with an empty kernel cache | No date. One node, about 30 minutes |
+| `2026-12-29-copied-text-ahead-for-candidate-91` | `b639f27c13c` | open | `917f98738c9`. Experts of copied text are read ahead, in the form for the candidate, without `5aff3c52cf7`. By calculation about 8% while copying; nothing has run | Unit tests by 05:00 UTC, then two boots | 29 December, by 07:45 UTC, or the first one-Spark slot after 08:00 |
 | `2026-12-29-copy-length` | `23ceb0d4cad` | open | How long a copy may be (D3). Replays: with pair counts by row the length of a copy no longer costs later work. Client, step log and scripts are ready, no engine has run | Boots with 15, 20, 24 and 30, and one without copying | dgx4, 29 December, after about 06:10 UTC |
 | `2026-12-29-counts-of-copies` | `144b9460a3f` | open | `144b9460a3f`. The rows of copied text are counted apart. Replay: 3.1 to 3.6% fewer misses after copying. | Unit tests, then an arm of the boots of `2026-12-29-copy-length` | With those boots |
 | `2026-12-29-dead-expert-rows` | `b9aa3fdcc7c` | open | What padding rows cost in the expert kernels: with four Sparks 130.9 us for one row alone, 148.5 with five padding rows beside it, up to 0.7 ms a step by calculation. A measurement without a kernel change; nothing timed yet | Run `dead_rows.py` on one node | No time agreed |
