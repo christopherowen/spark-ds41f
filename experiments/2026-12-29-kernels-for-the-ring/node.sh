@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # node.sh dgx1|dgx2 HH:MM   my timings or tests on a node handed to me, until HH:MM UTC; everything under ~/kernel-timings, containers kernel-limits and small-kernel-limits
+# Started again, it goes on where it was cut: a step that ended with 0 is not repeated, and what a cut or failed step wrote is kept in out/cut-TIME.
 set -uo pipefail
 node=$1 end=$(date -u -d "$2" +%s) top=$HOME/kernel-timings
 export IMAGE=$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E 'exp-candidate-91-r(15-locked|12)$' | sort | tail -1)
@@ -25,11 +26,16 @@ for n in "${names[@]}"; do
 done
 out=$top/out; mkdir -p "$out"; tool=experiments/2026-12-28-kernel-limits-by-shape/tools/run.sh
 step() {  # step NAME MINUTES COMMAND...   in the checkout $at
-    local name=$1 most=$(($2 * 60)) left=$((end - $(date -u +%s) - 45)); shift 2
+    local name=$1 most=$(($2 * 60)) left=$((end - $(date -u +%s) - 45)) code; shift 2
+    [[ -e $out/$name.done ]] && { echo "$name: done before"; return; }
     ((left < 60)) && { echo "$(date -u +%T) $name: no time left"; return; }
     ((most > left)) && most=$left
+    if compgen -G "$out/$name.*" > /dev/null || [[ -d $out/$name ]]; then
+        local cut=$out/cut-$(date -u +%H%M%S); mkdir -p "$cut"; mv "$out/$name".* "$cut/" 2>/dev/null; [[ -d $out/$name ]] && mv "$out/$name" "$cut/"
+    fi
     echo "$(date -u +%T) $name (at most $most s)"
-    (cd "$top/$at" && timeout -k 10 "$most" "$@" >> "$out/$name.log" 2>&1); echo "$(date -u +%T) $name ended with $?"
+    (cd "$top/$at" && timeout -k 10 "$most" "$@" >> "$out/$name.log" 2>&1); code=$?; echo "$(date -u +%T) $name ended with $code"
+    ((code == 0)) && touch "$out/$name.done"
     docker rm -f kernel-limits small-kernel-limits > /dev/null 2>&1
 }
 export BASE_COMMIT=de15338cd45
@@ -50,7 +56,7 @@ dgx1)
     for ((i = 0; i < 40; i++)); do [[ -z $(docker ps -q) ]] && break; sleep 15; done
     [[ -z $(docker ps -q) ]] || { docker ps --format '{{.Names}} {{.Status}}'; echo "not alone, nothing timed"; exit 1; }
     at=dead-expert-rows; unset BASE_FILES
-    step dead-rows 25 experiments/2026-12-29-dead-expert-rows/session.sh "$out/dead";;
+    step dead-rows 25 experiments/2026-12-29-dead-expert-rows/session.sh "$out/dead-rows";;
 dgx2)
     export AB_BLOCKS=5
     at=output-projection-tiles; export BASE_FILES=gemm
