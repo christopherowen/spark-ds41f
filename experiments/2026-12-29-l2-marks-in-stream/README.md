@@ -23,7 +23,7 @@ for these lines only. The call for the whole cache stays in two places: after an
 | Where | When | What waits |
 |---|---|---|
 | mHC, `tilelang/mhc.py` | each entry with 512 rows and more, twice a layer | copies of experts to their slots (one and two Sparks); copies of saved conversations (all shapes) |
-| Experts, `tilelang/moe.py` | after 96-row tiles with the ticket kernel, only where all experts are in memory (three and four Sparks) | copies of saved conversations. Left as it is |
+| Experts, `tilelang/moe.py` | after 96-row tiles with the ticket kernel, in a layer whose experts are all in memory: every layer on three and four Sparks, on one and two Sparks only a layer that has nothing to read | copies of saved conversations; on one and two Sparks also what such a layer reads ahead for the next one, until its own experts' kernels are done. Left as it is |
 | `model/l2_prefetch.py` | once when a prompt step follows decode steps | the same, behind at most one decode step. Left as it is |
 
 **Decode steps never make the call:** they have fewer than 512 rows, and a captured graph never enters this path. On three and four Sparks the exchange between the nodes waits for the compute stream anyway, at a point
