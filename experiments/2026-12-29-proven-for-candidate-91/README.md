@@ -1,5 +1,9 @@
 # Proven changes, ready for candidate-91
 
+> **Before the first start of this tip: build a new image and run `bin/spark build prepare --lock`.** The freed memory adds vLLM patch 0061
+> (`experiments/2026-12-27-candidate-91/vllm-shared-vocabulary/`), and the package changes. An image of an earlier candidate does not have the patch, and the
+> start check refuses a package that is not the checkout's. The profile `tp1.json` has 5,781 slots, so the first start compiles all kernels again.
+
 This branch is the way from the experiments into the candidate. It starts at the candidate's tip and takes a change as soon as it is proven, one merge
 each, so that proven work does not wait for the rest. Every change also keeps its own branch and record (`exp/2026-12-29-changes-by-shape`).
 
@@ -26,10 +30,11 @@ each, so that proven work does not wait for the rest. Every change also keeps it
 | **No engine yet.** A prompt buffer that is dropped waits for the GPU before its memory goes; before, kernels that still used it stopped the engine with an illegal address | `3651ab80de7` | one Spark (`prefill_memory_slots`) | a test fails without it and passes with it | one boot of one Spark |
 | **No engine yet.** Vocabulary tables may lie in several blocks of the display's reserve, and only what does not fit goes to ordinary memory | `5e13a3d8015` | one, two and three Sparks (`display_carveout_weights`), on a node with a connected screen | on dgx1 with its real screen all three tables fit, before 442 MiB did not; a used screen changes no word of them and stays as it is; 399 unit tests | one boot of one Spark with the screen; two and three Sparks |
 | What a prompt evicts: experts of layers still to run stay. With it the expert pairs counted by row, with a memory of 8,192 rows, and the most common experts held | `8262b18c686`, `6a06432fe29`, `602feeb9b19`, `840ec68f5be`, merged as `2fe5b7949ad` | one Spark; two Sparks for prompts without a chunk plan | one Spark, one boot without against two with: first token 13 to 17% sooner at 1,500 to 4,000 tokens, decode level, 48 of 48 answers the same | a pair on this branch; four requests that copy were 5.2% slower with the pair counts in an earlier form; answers after prompts of 4,000 and 12,000 tokens 4 and 6% slower; two Sparks |
+| Memory that one Spark had wasted goes to 141 more expert slots: 5,781 instead of 5,640, 563 of them for prompts | `48d4f7a4829`, joined with the display's reserve as `f507af7bfe9` | one Spark; the shared row readers and the packed vocabulary act on other shapes too, the record (`2026-12-28-one-spark-gains`) names them commit by commit | on r16: one boot on dgx4 with an empty kernel cache, 11 answers equal, lowest free memory 3.60 GiB in the start and 3.81 while serving; 303 unit tests. Speed measured on the combined branch with 5,816 slots, not on this base: two boots each, +1.2 to +4.3%, 46 answers equal | speed on candidate-91 itself; a boot joined with the changes above; two, three and four Sparks |
 
 **State:** on candidate-91 r17 (`50d5ef3e3d9`). Hand a tip over only after the experts' list has run on it.
 
-**Next in line** (proof under way on 29 December): shared window blocks, freed memory for more slots, the draft price, the eviction rules, locked host memory for two and more Sparks.
+**Next in line** (proof under way on 29 December): shared window blocks, the draft price, the eviction rules, locked host memory for two and more Sparks.
 
 ## Cluster shapes
 
