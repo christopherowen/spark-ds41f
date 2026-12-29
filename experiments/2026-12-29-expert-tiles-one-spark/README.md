@@ -1,6 +1,6 @@
 # One Spark: taller expert tiles from fewer rows
 
-**Status: the kernels are faster by their own timing. In an engine on one Spark: answers equal, speed level (29 December 2026). Unit tests of this form: see Tests.**
+**Status: the kernels are faster by their own timing. In an engine on one Spark: answers equal, speed level (29 December 2026). Unit tests passed.**
 
 **One variable:** from how many rows a step on one Spark uses the 32-, 64- and 96-row expert tiles: 96, 192 and 1,280 instead of 1,024, 1,536 and 2,048.
 Base: `1e6f109fa1a`. This form does not contain `exp/2026-12-29-kernel-limits-for-candidate-91` and changes nothing on two and more Sparks. The kernels and the starts on one Spark are the ones of
@@ -41,7 +41,8 @@ caches cold, same bytes in every case. Per cent faster than the served tiles, fo
 
 ## Tests
 
-This form: not run yet.
+This form, `45bd6f129d8`, on dgx2 on 29 December in image `spark-ds41f:exp-candidate-91-r15-locked`: `test_deepseek_v41_tilelang_moe.py`, `test_tilelang_moe_column_strips.py`, `test_deepseek_v41_expert_slots.py` and
+`test_expert_pool_prefill_plan.py`, 218 passed, none failed or skipped. The tests hold the starts of two, three and four Sparks at the candidate's values.
 
 The form on the kernel limits: on dgx1 in image `spark-ds41f:exp-candidate-91-r12`, commit `bad3672fa96`: expert kernels, slots and column strips, 236 passed, 1 skipped, none failed. The same change on the
 combined one-Spark branch (`a6308e22605`): 759 passed, 1 skipped, none failed.
