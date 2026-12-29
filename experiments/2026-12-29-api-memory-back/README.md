@@ -18,7 +18,7 @@ One run each on dgx2, 29 December, 07:52 to 07:56 UTC: vLLM's API server without
 | 288,750 tokens | 1,010 | 974 | 316 | 36 |
 | 982,515 tokens, three times | 1,287 | **980** | 311 | **32** |
 | the same as a chat message | 1,347 | 1,018 | 245 | 35 |
-| three times eight texts of 230,000 to 290,000 tokens at once | 1,762 | 1,336 | 406 | 35 |
+| three times eight texts of 900,000 characters at once | 1,762 | 1,336 | 406 | 35 |
 
 - **Gain:** about 300 MiB in the server and about 280 on the lists after a text of a million tokens, about 430 and 370 after many long texts at once. With an engine on one Spark about 400 MiB more should be available after such a text, by calculation from the boot of round four. **Not measured with an engine.**
 - **Cost:** none that shows. A second connection asked for `/health` all the time and waited at most 6 ms in the second after an answer, 2 without the change; once 17 ms in an earlier run. Encoding took 1.29 to 1.38 s for a million tokens, 1.28 to 1.34 without: within the scatter of one run each.
