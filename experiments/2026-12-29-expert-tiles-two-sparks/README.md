@@ -66,7 +66,11 @@ The timing tool is on `exp/2026-12-28-kernel-limits-next`; the table ran at `ebe
 
 ## Tests
 
-TESTS
+On dgx1 in image `spark-ds41f:exp-candidate-91-r12`:
+
+- With the 64-row tiles from 768 rows (`53f0ebdcbd9`): expert kernels, slots, pool, router, prepared kernels and split steps, 797 passed, 1 skipped.
+- From 568 rows (`7ff2b194177`): column strips and slots 87 passed, 1 skipped; of the expert kernels' file 148 passed and 1 failed, a test that still named 768.
+- With that test corrected (`94477b870e1`): the expert kernels' file, 149 passed.
 
 ## Cluster shapes
 
