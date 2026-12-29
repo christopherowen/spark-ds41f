@@ -3641,6 +3641,7 @@ class SparkModelRunnerMixin:
             getattr(self, "_dead_row_cut", None),
             sample_hidden_states=sample_hidden_states,
             bos_hidden=bos_hidden,
+            input_ids=input_batch.input_ids,
         )
         return flags
 
