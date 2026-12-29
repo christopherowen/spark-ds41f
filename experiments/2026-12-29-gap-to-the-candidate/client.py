@@ -1,4 +1,4 @@
-"""usage: client.py URL PROMPTS.json OUT.json all|short|one|parts   One client for every build; it runs on the engine's node and sends each the same bytes.
+"""usage: client.py URL PROMPTS.json OUT.json all|short|one|parts|eight   One client for every build; it runs on the engine's node and sends each the same bytes.
 Every time is taken here: the first token is the first piece of text that arrives, decode counts from there. The engine's own counters are only noted.
 temperature 0, thinking off, one cache name per conversation, so nothing is reused between prompts.
 Special tokens are asked for in the text, so a start or end token inside an answer can be counted.
@@ -104,6 +104,9 @@ def group(name, conversations, tokens, whole=True, salt=None, **notes):
 
 user = lambda text: [dict(role="user", content=text)]
 threading.Thread(target=watch, daemon=True).start(); time.sleep(0.3)
+if MODE == "eight":  # for evictions.sh, after the counted requests
+    group("eight-code", [user(p) for p in P["eight_code"]], 256); group("eight-prose", [user(p) for p in P["eight_prose"]], 256)
+    res["ended"] = time.strftime("%FT%TZ", time.gmtime()); json.dump(res, open(OUT, "w"), indent=1); print("ok"); sys.exit()
 for p in P["warm"]:
     group("warm", [user(p)], 256)
 if MODE == "parts":  # which change does it: few groups, the same history in every build
