@@ -833,8 +833,9 @@ def test_victims_by_own_uses_are_the_same_in_c_and_python(requests: int):
         ahead = np.where(layer == 0, 0.5, 1.0)  # layer 1 runs, layer 0 is next
         keep = 100 / (ahead + 1 / chance)
         assert picked[0] == sorted(np.argsort(keep)[:5].tolist())
-        differs += sorted(np.argsort(by_count)[:5].tolist()) != picked[0]
-    assert differs > 20
+        alone = 100 / (ahead + np.maximum(32.05 / by_count, 1.0))
+        differs += picked[0] != sorted(np.argsort(alone)[:5].tolist())
+    assert differs > 100 if requests == 2 else differs == 0
 
 
 def test_a_step_counts_the_rows_that_run_not_the_drafts_its_budget_left_out(monkeypatch):
