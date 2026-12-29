@@ -333,6 +333,7 @@
     "packages/spark_ds41/tests/v1/worker/test_prompt_rows.py": "worker prompt-row save and restore for zero-layer exact prompt repeats",
     "packages/spark_ds41/tests/v1/worker/test_prompt_score_positions.py": "Prompt score position indexing and KV slot alignment",
     "packages/spark_ds41/tests/v1/worker/test_roce_cpu_affinity.py": "RoCE proxy, worker and EngineCore placement by L3 size (#1134, with #1008 partition; added by the series)",
+    "packages/spark_ds41/tests/v1/worker/test_settings_buffers.py": "sampling settings that kernels read from host memory, with two steps in flight and a late drafter",
     "packages/spark_ds41/tests/v1/worker/test_sparknet_roce_health.py": "placement of the SparkNet RoCE fail-stop health check around sync and async worker outputs",
     "packages/spark_ds41/tests/v1/worker/test_startup_rendezvous.py": "the startup rendezvous: liveness heartbeats, a stopped rank named",
     "packages/spark_ds41/tests/v1/worker/test_worker_and_cudagraph_seams.py": "GPU worker and CudaGraphManager seams: UMA free-memory accounting, allocator cache flushes, adaptive verification tail warmup, and full/breakable graph dispatch",

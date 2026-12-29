@@ -7,9 +7,9 @@ import torch
 
 from vllm.sampling_params import SamplingParams
 from vllm.utils.torch_utils import async_tensor_h2d
-from vllm.v1.worker.gpu.buffer_utils import UvaBackedTensor
 from spark_ds41.sampling import tilelang_thinking
 from vllm.v1.worker.gpu.states import RequestState
+from spark_ds41.sampling.step_buffers import UvaBackedTensor
 
 if TYPE_CHECKING:
     from vllm.config.reasoning import ReasoningConfig
