@@ -171,7 +171,11 @@ def test_fast_host_route_and_victim_select_bit_exact_with_python_path(
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_the_first_read_leaves_before_the_slots_are_chosen(tmp_path: Path, monkeypatch):
-    """A layer's order: first read, choice of the slots, the experts in memory, the rest."""
+    """A layer's order: first read, choice of the slots, the experts in memory, the rest.
+
+    The choice needs the pair weights, which are made just before it and raised for copied text.
+    The step's rows are counted for them behind the first kernels, in a prompt step behind the
+    last."""
     hidden, intermediate, topk = 256, 128, 2
     weights = _make_random_weights(12, hidden, intermediate, seed=6161)
     plan = dict(swiglu_limit=7.0, out_dtype=torch.bfloat16)
@@ -201,13 +205,23 @@ def test_the_first_read_leaves_before_the_slots_are_chosen(tmp_path: Path, monke
         for name in ("start_first_half", "pool_select_victims", "submit_pool_reads"):
             note(pool._mod, name)
         note(pool_plan, "run_routed")
-        read = ["start_first_half", "pool_select_victims", "submit_pool_reads"]
+        pairs = pool._mod.update_pair_gain
+
+        def noted_pairs(*args):
+            order.extend(name for name, on in zip(("weigh", "count"), args[-2:]) if on)
+            return pairs(*args)
+
+        monkeypatch.setattr(pool._mod, "update_pair_gain", noted_pairs)
+        monkeypatch.setattr(
+            pool, "hold_copied_text", lambda _, weigh=True: order.extend(["hold"] * weigh)
+        )
+        read = ["start_first_half", "weigh", "hold", "pool_select_victims", "submit_pool_reads"]
         x = linear.cast_mxfp8(torch.randn(2, hidden, dtype=torch.bfloat16, device="cuda"))
         share = torch.full((2, topk), 0.5, device="cuda")
         for routes, want in (
-            ([[0, 1], [2, 3]], ["run_routed"]),
-            ([[0, 8], [9, 3]], [*read, "run_routed", "run_routed"]),  # some are in memory
-            ([[10, 11], [11, 10]], [*read, "run_routed"]),  # none is
+            ([[0, 1], [2, 3]], ["run_routed", "weigh", "count", "hold"]),
+            ([[0, 8], [9, 3]], [*read, "run_routed", "count", "run_routed"]),  # some are in memory
+            ([[10, 11], [11, 10]], [*read, "count", "run_routed"]),  # none is
         ):
             ids = torch.tensor(routes, dtype=torch.int32, device="cuda")
             got, ref = (torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda") for _ in "ab")
@@ -217,6 +231,13 @@ def test_the_first_read_leaves_before_the_slots_are_chosen(tmp_path: Path, monke
             ref_plan.run(x, ids, share, ref_plan.prepare_weights(*weights), ref)
             torch.cuda.synchronize()
             assert torch.equal(got, ref)
+        order.clear()
+        ids = torch.arange(32, dtype=torch.int32, device="cuda").reshape(16, 2) % 12
+        x = linear.cast_mxfp8(torch.randn(16, hidden, dtype=torch.bfloat16, device="cuda"))
+        got = torch.empty(16, hidden, dtype=torch.bfloat16, device="cuda")
+        view.run(pool_plan, x, ids, torch.full((16, topk), 0.5, device="cuda"), got)
+        assert "run_routed" in order and order[-1] == "count"
+        assert order.count("count") == 1 and not {"weigh", "hold"} & set(order)
     finally:
         pool.close()
 

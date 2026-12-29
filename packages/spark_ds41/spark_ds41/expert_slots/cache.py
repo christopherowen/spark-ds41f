@@ -4532,7 +4532,15 @@ class GlobalExpertSlotPool:
         self.pair_seats = seats
         self.pair_ends = np.cumsum(rows, dtype=np.int32)
 
-    def update_pair_gain(self, view_id: int, ids: np.ndarray, *, weigh: bool = True) -> None:
+    def update_pair_gain(
+        self,
+        view_id: int,
+        ids: np.ndarray,
+        *,
+        weigh: bool = True,
+        count: bool = True,
+        weighed: bool = False,
+    ) -> None:
         """Weigh a layer's experts by how often they were used together with the
         experts ``ids`` ([rows, top-k], -1 for a dead row) of this decode step, then
         count the step's rows.
@@ -4544,7 +4552,13 @@ class GlobalExpertSlotPool:
         weighed one by one. Rows of rejected drafts count too: the same text routed
         them. A prompt step only counts (``weigh`` false), at most the last
         PAIR_PROMPT_ROWS rows of each request: its victims are chosen by another rule,
-        but the answer that follows is of the same text."""
+        but the answer that follows is of the same text.
+
+        Counting takes longer than weighing, and the layer's own victims do not need it.
+        A layer that has to choose them weighs first and counts (``count``) when its reads and
+        kernels are under way; the counts are its own, and it is weighed again only in the next
+        step, by the same thread. ``weighed`` says that the weights are this step's already: they
+        stay as they are, also where the copied text has raised them since."""
         if self.pair_gain is None:
             return
         v = self.views[view_id]
@@ -4564,7 +4578,8 @@ class GlobalExpertSlotPool:
         else:
             if n_rows < self.pair_ends[-1:].sum() and self.pair_ends.size > 1:
                 # A layer that runs some of the prompts' rows: whose is not known.
-                self.pair_gain[view_id].fill(1.0)  # no old weights
+                if not weighed:
+                    self.pair_gain[view_id].fill(1.0)  # no old weights
                 return
             # Rows past the last request's are padding.
             ends, seats = np.minimum(self.pair_ends, n_rows), self.pair_seats
@@ -4587,6 +4602,7 @@ class GlobalExpertSlotPool:
                 int(gain.ctypes.data),
                 int(v.pair_steps),
                 weigh,
+                count,
             )
             if weigh:
                 self._hold_prompt_experts(view_id)
@@ -4616,7 +4632,7 @@ class GlobalExpertSlotPool:
             gain[:] = total * (f32(1) / f32(weighed))
             self._hold_prompt_experts(view_id)
         start = 0
-        for end, seat in zip(ends, seats):
+        for end, seat in zip(ends, seats) if count else ():
             for row in ids[start if weigh else max(start, end - PAIR_PROMPT_ROWS) : end]:
                 cur = row[row >= 0]
                 cur = cur[np.sort(np.unique(cur, return_index=True)[1])]
@@ -6011,12 +6027,11 @@ class PooledLayerSlotView:
 
         if is_prefill:
             if not self.nowait_decode:
-                p.update_pair_gain(self.view_id, topk_np, weigh=False)
                 if p.runs_prompt:
                     p.count_prompt_rows(self.view_id, topk_np, routes)
                 p.hold_copied_text(self.view_id, weigh=False)
                 p.keep_copied_text(self.view_id, topk_np)
-            return self._run_prefill(
+            result = self._run_prefill(
                 plan,
                 x,
                 topk_ids,
@@ -6031,6 +6046,10 @@ class PooledLayerSlotView:
                 allow_banded=allow_banded,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
+            if not self.nowait_decode:
+                # Behind the layer's last kernels: the victims do not need it.
+                p.update_pair_gain(self.view_id, topk_np, weigh=False)
+            return result
         p.update_pair_gain(self.view_id, topk_np)
         p.hold_copied_text(self.view_id)
         p.keep_copied_text(self.view_id, topk_np)
@@ -6938,16 +6957,26 @@ class PooledLayerSlotView:
             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
         if n_misses > 0:
             self._start_first_read(miss_bytes)
-        if p.pair_gain is not None:
-            p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem].reshape(rows, topk))
-            p.hold_copied_text(self.view_id)
-        if n_misses > 0:
+            if p.pair_gain is not None:
+                ids = stage_host.numpy()[:n_elem].reshape(rows, topk)
+                p.update_pair_gain(self.view_id, ids, count=False)
+                p.hold_copied_text(self.view_id)
             raw_misses, miss_slots = self._read_missing(miss_bytes, hit_bytes, tick)
 
         def count_routes() -> None:
             """What the choice of the slots does not need. Runs when the layer's first
             read and first kernels are on their way, before the next layer's guesses."""
             routes = stage_host.numpy()[:n_elem]
+            if p.pair_gain is not None:
+                # Without a miss nothing was weighed yet: only later layers' victims need it.
+                p.update_pair_gain(
+                    self.view_id,
+                    routes.reshape(rows, topk),
+                    weigh=n_misses == 0,
+                    weighed=n_misses > 0,
+                )
+                if n_misses == 0:
+                    p.hold_copied_text(self.view_id)
             if p.counts_prompt:
                 p.count_prompt_experts(self.view_id, routes)
             p.keep_copied_text(self.view_id, routes.reshape(rows, topk))

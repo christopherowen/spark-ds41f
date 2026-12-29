@@ -575,8 +575,10 @@ def _routes(rng, rows: int) -> np.ndarray:
 def test_pair_gain_is_the_same_in_c_and_python():
     """Same weights and counts to the bit, for int32 and int64 routes, one to four
     requests, dead rows, padding, a step or a request without a live row, an unknown
-    expert and the halving of the counts when an expert has 4,096 uses."""
+    expert and the halving of the counts when an expert has 4,096 uses. The same again when a
+    step is weighed first and counted later."""
     c, py = _pair_pool(_load_native()), _pair_pool()
+    later = (_pair_pool(_load_native()), _pair_pool())
     rng = np.random.default_rng(5)
     counted = 0
     for step in range(1000):
@@ -595,11 +597,37 @@ def test_pair_gain_is_the_same_in_c_and_python():
             pool.set_step_requests(names, rows)
             pool.update_pair_gain(0, ids.astype(dtype), weigh=step % 7 > 0)
         np.testing.assert_array_equal(c.pair_gain, py.pair_gain)
-    a, b = c.views[0], py.views[0]
-    assert a.pair_steps == b.pair_steps < counted
-    np.testing.assert_array_equal(a.pair_counts, b.pair_counts)
-    np.testing.assert_array_equal(a.pair_uses, b.pair_uses)
-    np.testing.assert_array_equal(a.pair_past, b.pair_past)
+        for pool in later:
+            pool.set_step_requests(names, rows)
+            if step % 7 > 0:
+                pool.update_pair_gain(0, ids, count=False)
+                np.testing.assert_array_equal(pool.pair_gain, c.pair_gain)
+            pool.update_pair_gain(0, ids, weigh=False)
+            np.testing.assert_array_equal(pool.pair_gain, c.pair_gain)
+    a = c.views[0]
+    assert a.pair_steps < counted
+    for b in (pool.views[0] for pool in (py, *later)):
+        assert a.pair_steps == b.pair_steps
+        np.testing.assert_array_equal(a.pair_counts, b.pair_counts)
+        np.testing.assert_array_equal(a.pair_uses, b.pair_uses)
+        np.testing.assert_array_equal(a.pair_past, b.pair_past)
+
+
+def test_a_later_count_leaves_raised_weights_alone():
+    """Copied text raises weights between the weighing and the count. Also where a layer runs
+    some rows of several prompts, which are neither weighed nor counted."""
+    for native in (_load_native(), None):
+        pool = _pair_pool(native)
+        ids = _routes(np.random.default_rng(6), 8)
+        for rows in ([4, 4], [6, 6]):  # all rows of both requests, and some of them
+            pool.set_step_requests(["a", "b"], np.array(rows))
+            pool.update_pair_gain(0, ids, count=False)
+            pool.pair_gain[0, 5:9] *= 4.0
+            raised = pool.pair_gain.copy()
+            pool.update_pair_gain(0, ids, weigh=False, weighed=True)
+            np.testing.assert_array_equal(pool.pair_gain, raised)
+        pool.update_pair_gain(0, ids, weigh=False)  # a prompt step: no old weights
+        assert (pool.pair_gain[0] == 1.0).all()
 
 
 @pytest.mark.parametrize("in_c", [False, True])
