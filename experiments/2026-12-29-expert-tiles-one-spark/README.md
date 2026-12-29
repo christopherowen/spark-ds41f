@@ -37,7 +37,7 @@ caches cold, same bytes in every case. Per cent faster than the served tiles, fo
 
 ## Tests
 
-TESTS
+On dgx1 in image `spark-ds41f:exp-candidate-91-r12`, commit `bad3672fa96`: expert kernels, slots and column strips, 236 passed, 1 skipped, none failed.
 
 The same change on the combined one-Spark branch (`a6308e22605`): expert kernels, slots, prepared kernels and split steps, 759 passed, 1 skipped, none failed
 (`exp/2026-12-28-one-spark-tile-starts`, `runs/tests.txt` there).
