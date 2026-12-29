@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-91 r12's one-Spark profile for 64 KiB pages (5,640 slots), with the spark_ds41 that arm.sh unpacks. The file for saved conversations is 16 GiB, not 128, and the container has a name of its own.",
+  "notes": "candidate-91 r12's one-Spark profile for 64 KiB pages, with the spark_ds41 that arm.sh unpacks. 5,600 slots instead of 5,640, for all arms: on dgx1 the output head does not fit into the display memory, 0.5 GiB more than on dgx2, and with 5,640 the memory guard stopped the first boot at a prompt of 4,000 tokens. The file for saved conversations is 16 GiB, not 128, and the container has a name of its own.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1.json"
   },
@@ -30,6 +30,9 @@
     },
     "kv_offload": {
       "capacity_gb": 16
+    },
+    "expert_offload": {
+      "global_slots": 5600
     }
   }
 }
