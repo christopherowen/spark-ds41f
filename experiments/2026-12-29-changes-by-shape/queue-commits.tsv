@@ -1,41 +1,20 @@
-decode-gains	00551075fe3	-	Copy a decode layer's state before the step while the GPU computes the routes
-decode-gains	6f301d7ea5b	-	Test the marked wait
-decode-gains	9e6aa4fc667	-	Keep the experts of rejected drafts in memory
+decode-gains	5f0283e6fc9	-	Keep the experts of rejected drafts in memory
 decode-gains	a39217df363	-	Merge the earlier first read into the read-ahead
-decode-gains	c0cc62e8990	-	Start a decode layer's first read before its slots are chosen
 decode-gains	dddc9e78422	older	Keep the experts of rejected drafts
-prompt-victims	148876b9107	-	A prompt no longer evicts the experts of the layers it still has to run
-prompt-victims	8262b18c686	-	Prompt victims: weigh old uses in decode 0.002 instead of 0.012
-prompt-victims	9286f43aeb3	-	Prompt victims: take the layer's route counts instead of counting a single prompt's routes again
 pair-counts	437a4c190de	-	Count the rows that a step runs, not the drafts its budget left out
-pair-counts	51e9076626d	-	Hold the experts that most prompts use at a twelfth, not a thirty-second
-pair-counts	602feeb9b19	-	Let the pair counts remember 8,192 rows instead of 4,096
-pair-counts	6a06432fe29	-	Count expert pairs by row and request, not by step
-pair-counts	840ec68f5be	-	Hold the experts that most prompts use at 1/6 instead of 1/12
+pair-counts	6c20009f9ee	-	Count expert pairs by row and request, not by step
+pair-counts	b27d633fff2	-	Count the last rows of prompt steps in the expert pairs
 pair-counts	dc98f094a37	older	Hold the experts that most prompts use at a sixteenth, not a thirty-second
-pair-counts	ea7685055b6	-	Count the last rows of prompt steps in the expert pairs
-pair-counts	f929ebe81e6	-	Keep some weight on the experts that most prompts use
-even-misses	4da4aff709d	-	Spread a long prompt's missing experts evenly over the layers
 freed-memory	0e4e0063bbb	older	Keep the driver's images of the GPU programs in the file too
-freed-memory	1ab537fdf12	-	Give back the bytes that packing the vocabulary tables frees
-freed-memory	27133b55299	-	One Spark: memory only for the rows of the position tables that are in use
 freed-memory	2c5da2c34a7	older	Find a program's driver image by the allocation it lies in
-freed-memory	2dadb30a48f	-	One Spark: lend the row readers' host memory to the experts between long prompts
 freed-memory	3877255dde8	-	Keep the host's copies of loaded GPU programs in a file on one Spark
-freed-memory	40f518de502	-	Capture one set of secondary graphs on one Spark
-freed-memory	4b2632b97a7	-	Lock and register ordinary memory that kernels read: one helper
 freed-memory	544d87934f6	older	Report how much memory moving the program copies frees
 freed-memory	5f0cf60cd6d	older	Unregister a dropped position table's memory before its addresses are used again
-freed-memory	6e637dc0ed7	-	Share the row readers' buffers for large steps
-freed-memory	70555ff6287	-	Keep the drafter's token table in the display memory whenever it has room
 freed-memory	885e56d5ffc	older	Lock and register the host memory that kernels read on one Spark
 freed-memory	8df9bb5c2ee	older	Lend the row readers' host memory to the experts between long prompts
-freed-memory	c0f577cb541	-	Stage a large step's cache rows in the early buffers of the row reader
-freed-memory	c7d6a12c4d0	-	Share the row reader's buffers between its rings
 freed-memory	c9f141b72dd	older	Give the capture tests' runners a configuration
 freed-memory	d1ca3a6c492	older	Move the program copies before the graphs are captured, and the rest after
 freed-memory	d745fdb0a51	older	Lock every row of the position tables before the step that uses it
-freed-memory	da2a8f45df5	-	Read at most 16 KiB of rows at once, for a quarter of the buffers
 freed-memory	f09eb9dab87	older	Allow for the unwritten pages of a program's image in the test
 shared-window-blocks	05bdbbdad5d	older	Tests of the admission limit of shared window blocks
 shared-window-blocks	1f8d8483a62	older	Test a save that is under way when its blocks go
@@ -49,26 +28,18 @@ shared-window-blocks	e389757db99	-	Test a full context in the smallest pool with
 shared-window-blocks	ea1218474b7	-	Share the window blocks that only one layer at a time needs
 shared-window-blocks	ec5a6463ea2	-	Test the ends of four Sparks: nothing is read before the last one has saved
 shared-window-blocks	eca1c296bc8	-	Read an end from the drive that spares 16 rows
-memory-on-one-cpu	443f9e94ab8	-	Empty the lists also when all of them are long
 memory-on-one-cpu	a34616dabea	-	Merge candidate-91 r15 (ae5f6e51511) into the memory of the start
-memory-on-one-cpu	af6ae1f1084	-	Test the cores of a cluster's node with the variable that the recipe sets
 memory-on-one-cpu	da0dd964282	older	Merge the start's change; the helpers for the CPUs' lists live in cpu_lists.py
-memory-on-one-cpu	f640a1befcc	-	Bring free memory on the CPUs' lists back during the start
 prompt-gaps	a65149c3195	-	Less time between a prompt layer's routes and its expert kernels
 prompt-gaps	c23221df0a2	older	Count a prompt layer's routes once, start with the experts in memory, and launch before reading a few
 prompt-gaps	dc461b7ec17	-	Test a prompt step through the pool with both changes, and list the test for releases
 locked-host-memory	0c647fdd1da	-	Judge host memory by who mapped it, not only by its lock
 locked-host-memory	ffb8c28fac5	-	Lock the host memory that kernels read: record, held change and package test
-start-token-rows	74562f30d7f	-	Do not compute the row of a start token again
 many-prompt-lengths	6c2dd3f20a8	-	Measure a prompt step at the start where the start runs none
 many-prompt-lengths	77d677a29b8	-	Take the block after the start has measured its prompt steps, not before
 many-prompt-lengths	a3704f41146	-	Say when no prompt step was measured
 many-prompt-lengths	d63ddff56a0	-	Take the memory of prompt steps from one block, whatever their length
 prompt-scores-in-pieces	8a04d7281bc	-	Make prompt scores in pieces of 256 rows, so that longer prompts find the same memory
-display-reserve	5e13a3d8015	-	Wait for the GPU before a buffer in the display's reserve is unmapped
-display-reserve	60801177304	-	Record the display's reserve in pieces and the test with a screen
-display-reserve	75989dd1482	-	Keep one block of the display's reserve free for a picture
-display-reserve	a73fc663093	-	Place the vocabulary tables in several pieces of the display's reserve
 settings-buffers	2e53fde1ad9	older	Give all sampling settings the extra buffer through one class
 settings-buffers	72844e91805	-	Test that a late drafter reads the settings of its own step
 settings-buffers	91040fb8183	-	Give the sampling settings one buffer more than steps are in flight
@@ -131,25 +102,12 @@ hold-last-step	c6dd16df650	-	Keep the newer half of the slots only while steps a
 hold-last-step	d62773ca095	-	Hold of the step before: a layer's first run holds what this step has used
 pair-eviction-two	8fadd7c299a	-	Evict by expert pairs wherever experts live in slots, without a setting
 prompt-plan-two	79fbd19cd5a	-	Plan the slots of every long prompt, without a setting
-slots-in-gpu-memory	1fc90644672	-	Keep the expert slots in GPU memory on every shape
-slots-in-gpu-memory	4a164643dcb	-	Let the new test of moves make its pool without slot_memory, which is gone
-slots-in-gpu-memory	8ef009ec35a	-	Give the pool of a test the GPU, whose stream the pool now always asks for
-slots-in-gpu-memory	a1aa7372ee8	-	Test the layer method that is served, and name the variable's one reader
-slots-in-gpu-memory	b2f0913fb00	-	Size the expert slots by one key and drop the unused ways to size them
-slots-in-gpu-memory	f56dd19caed	-	Test a read without room only with staging, reads into slots are gone
-slot-count	b76f61c2829	-	Count the lent slots as without memory before it goes
-drop-buffers	b1d67e59724	-	Wait for the GPU before a dropped prompt buffer loses its memory
-tests-wait	4f74fddee2c	-	Wait for the GPU before a test lets go of memory that kernels read
 slots-before-scraps	43155a80aa5	-	Say at the start what the expert slots got
 slots-before-scraps	f19efef5793	-	Allocate the expert slots while the loader holds the small free pieces
 slots-before-scraps	f6c51fe52c4	-	Keep the slots' reserve beside its use, so that the branch merges with the other memory changes
 remove-sparse-pool	6c74dac48eb	-	Remove the pool of KV values shared by all conversations
-queues-of-a-test	d9f20f03f4d	-	End the queues of the test, whose watchdog ended the whole test process 30 s later
 last-chunk-two	1c05533e137	-	Merge the two-Spark prompt plan: one order of victims for its last chunk, and its reading ahead where the layers fit
 last-chunk-two	42804f6b4a7	-	Give a planned prompt's slots back layer by layer in its last chunk
-idle-reads	338894b2e36	-	Take back the landing of reads by the idle thread (5aff3c52cf7)
-idle-reads	5aff3c52cf7	-	Read the idle time's experts also after an answer that read ahead
-idle-reads	92b81d78147	-	Revert "Read the idle time's experts also after an answer that read ahead"
 idle-reads	9e62dfee5ad	-	Log an error once when the thread that reads in idle times ends
 two-pass-head	0128d535d71	older	Read the head's screening copy in two halves where one rank holds the whole head
 two-pass-head	2ef5d5e19ae	older	Hand the ratio of the halves to the decoder by address

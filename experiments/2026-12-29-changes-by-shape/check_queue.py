@@ -187,7 +187,7 @@ def main() -> int:
             tip = f"origin/exp/{row['branches'][0]}"
             if run("rev-parse", "-q", "--verify", tip).returncode:
                 continue  # check_next says that it is not on origin
-            held = set(run("log", "--format=%s", f"{CANDIDATE}..{tip}").stdout.splitlines())
+            held = set(run("log", *SINCE, "--format=%s", tip).stdout.splitlines())
             for commit, title in current.get(row["key"], []):
                 if title not in held and run("merge-base", "--is-ancestor", commit, tip).returncode:
                     faults.append(f"next, {row['key']}: {commit} is not on {row['branches'][0]}: {title}")
