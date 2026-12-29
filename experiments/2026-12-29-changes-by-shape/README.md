@@ -3,6 +3,7 @@
 Every change keeps its own branch, also after it went into a combined one, so that it can be judged for each cluster shape.
 This page says what each change needs, which shapes it acts on, where it was measured, and what is left to test on the others.
 
+- **Every branch, one line each:** [`ledger.md`](ledger.md) has the state, the next step and what must not be forgotten, also for the branches that are not listed here. [`check_ledger.py`](check_ledger.py) compares it with origin.
 - **Base:** candidate-91 r14 (`9f61dd05632`), unless a row says otherwise. Older branches start at r10, r12 or r13.
 - **Combined, for tests only:** `exp/2026-12-28-one-spark-safe-stack` (one Spark), `exp/2026-12-29-one-spark-test-build` (the same with everything still open), `exp/2026-12-28-candidate-91-fixes` (fixes for candidate-91).
 - **The way into the candidate:** `exp/2026-12-29-proven-for-candidate-91`. It sits on the candidate's tip and takes each change as soon as it is proven; its README has the rule and the list.
@@ -31,6 +32,8 @@ What decides whether a change can matter on a shape:
 | Kernels read host memory only when it is locked and registered | `2026-12-28-fix-gpu-host-reads` | `8e590b602fd` | r14 | two and more (SparkNet), nothing on one | kernels and unit tests on one node, same speed within 1%; no engine has run it, needs a new image | ring tests on four, the pair on two |
 | Staging memory of the KV offload from CUDA | `2026-12-28-kv-staging-memory` | `125755e1230` | r14 | all with KV on the drive | nothing | not needed so far: 5.5 million GPU copies from and to ordinary memory had no wrong word |
 | A next turn's rows see their whole window | `2026-12-29-fix-continued-turns` | `d529ffd7950` | candidate-91 fixes | all | kernel tests: 9 of 9 cases fail without it, none with it; two boots on one Spark are next | two to four: `turns.py` of `2026-12-29-prompt-against-decode` |
+| The two-phase load of saved conversations is removed, no served profile uses it | `2026-12-29-remove-two-phase-load` | `656a494623c` | r15 (`558a09558ce`) | all with KV on the drive; what is served stays the same | nothing, its record has no test result yet | its tests, 2 minutes; then a boot that loads a saved conversation after a restart |
+| Test: no kernel reads the second half of a missing expert before its wait | `2026-12-29-second-half-after-its-wait` | `74b9fd73223` | the proven branch | one, two; a test only | not run yet | two: the same test |
 
 ## Decode
 
@@ -58,6 +61,14 @@ What decides whether a change can matter on a shape:
 | Index of six rows over all positions | `2026-12-29-index-six-rows` | `dd400c54f34` | kernel limits by shape | all, with 1M context | kernels: 5 to 25 us a step; no boot | nothing of its own, goes with the attention boots |
 | Pace of the decode prefetch | `2026-12-28-prefetch-fill-rate` | `f673afb8e80` | r12 | all; about half of the lines are lost on every shape | one, two boots: level with one request, +0.9% with four, same answers | **four Sparks**, where the pace mattered before, then three |
 | Split attention kernel up to 24 rows | `2026-12-28-attention-route` | `e7657ca7cef` | the one-Spark gains | all (4 to 6 rows on one, 8 to 12 on two) | kernels: 0.4 to 1 ms a step at most; no engine has run it | boots on four, then three |
+| Experts are copied to their slots by a kernel, not by the copy engine | `2026-12-28-send-guesses-copy-kernel` | `fc0faffed7c` | an earlier form of the guesses, on r10 | one, two (needs slots in GPU memory) | one, one short screen: 20.111 tok/s against 20.019 | two boots with and two without; long prompts |
+| The shared expert starts before the routes are read | `2026-12-28-shared-expert-before-routes` | `5e473454b79` | r10 and a first form of the prefetch's pace | one, two (needs slots) | unit tests; at most 2 ms a step on one, calculated | one: has to move into the native reader's wait first, then boots; two: after that |
+| A middle pass in the output head | `2026-12-28-head-middle-pass` | `6265fcda949` | an earlier form of the two-pass head | one, which holds the whole head | nothing, never compiled; calculated: 2.7 MB read after the first pass instead of 10.3 | needs 512 fitted directions first |
+| The live rows decide which attention kernel does the work | `2026-12-29-attention-pair` | `f44c0998005` | attention limits | all: 9 to 12 rows on one, 19 to 24 on two, 25 to 48 on three, 33 to 48 on four | nothing, not compiled; calculated at best 0.28 ms a step on four with six prose requests, 0.32 on two with four | timing and unit tests, then boots on four and two |
+| Likely experts are read beside each step | `2026-12-29-reads-beside-steps` | `df987c886f5` | prompt victims | one (needs `pair_eviction`) | replays: with 16 a step, a step misses 3 to 8 fewer; the first step of a prompt 13 to 60 more | two: only with names of its own; first whether the two nodes may differ in a decode step |
+| Which experts and drafts the next step needs, known beforehand | `2026-12-29-know-the-next-step` | - (recording and replays only) | replays of `2026-12-28-better-draft-choice` | one, less on two | a recording on one; the fits run, no result yet | two: both nodes must decide from the same numbers |
+| `pair_eviction` is no setting any more, eviction by pairs is the only way | `2026-12-29-pair-eviction-only-way` | `8fadd7c299a` | wide steps by the answers' rule | one (as today), two (new there) | nothing yet | **two**: arms `all` and `no-pairs` of the two-Spark window |
+| The same together with the plan of every long prompt | `2026-12-29-expert-slots-one-way` | `79fbd19cd5a` and `8fadd7c299a` | the two branches | one, two | nothing yet | as the two |
 
 ## Long prompts
 
@@ -68,6 +79,13 @@ What decides whether a change can matter on a shape:
 | The next layer's missing experts are read during attention | `2026-12-29-read-ahead-in-attention` | `82992b43ad4` | even misses | one, from 8,192 rows | nothing yet; arithmetic: up to 1 s of 7.7 s a full chunk | two: nothing while its slots hold all experts of the 20 layers |
 | What a prompt evicts: the experts least likely to be read again | `2026-12-28-prompt-victims` | `8262b18c686` | weight 1/6 | one, two | replays on one: prompts of 1,400 to 3,600 rows miss 23 to 24% fewer experts before the first token; four boots under way | two: 23 to 47% fewer in a simulation with one Spark's routes, two boots |
 | Two Sparks keep the experts of the first 20 layers through a prompt | `2026-12-28-two-spark-prompt-plan` | `42804f6b4a7` | r12 | two (turns `prefill_next_use` on) | arithmetic only | **two Sparks**, its script is ready; for the last chunk use the order of `prompt-victims` with this plan's reading ahead (simulated: 964 waits against 994, and 60 misses a later step against 87) |
+| Slots that the drive writes itself, and more read ahead | `2026-12-28-copies-during-prompts` | `c1c081abcf3` | r10 with the 96-row kernels; on r13 with the next row in one commit: `9163505bc2c` on `2026-12-28-prompt-stack-r13` | one | nothing in an engine; calculated 1.3 to 1.5 s less of a 9.7 s chunk, before even misses | two: not looked at |
+| Two prompt chunks read a layer's experts once | `2026-12-28-two-chunks-a-layer` | `17f6ca4d443` | r10 with the 96-row kernels | one, while a prompt is alone | 110 unit tests, no engine | two: nothing while its slots hold all experts of the 20 layers |
+| Staging in huge pages | `2026-12-28-staging-in-huge-pages` | `bf2cd6c9bce`, take only this commit: it sits on the third step of `start-kernels-before-reads`, which was slower | r10 | one, two (slots in GPU memory) | one, a first form: 49 us of the CPU for 8 MiB of reads instead of 92 | its unit test, an engine run; two: the same |
+| Why copies finish late | `2026-12-29-late-copies` | - (a measurement, `pieces.patch`) | prompt gaps | one; two in the first chunk of a planned prompt | nothing yet | two: after the prompt plan, how much of the first chunk is waiting |
+| A layer's kernels start while the drive still reads ahead | `2026-12-29-prompt-gaps-with-read-ahead` | `cc6e192e166` | prompt gaps and the reading during attention | one | nothing yet, no record of its own | as the two it joins |
+| One rule for the last chunk of a planned prompt | `2026-12-29-last-chunk-two-sparks` | `1c05533e137` (a merge) | two-Spark prompt plan and prompt victims | two (needs the plan on) | simulated: 964 waits against 994, 60 misses a later step against 87 | **two**: prompts of 30,000, 60,000 and 120,000 tokens with and without |
+| `prefill_next_use` is no setting any more, every long prompt has a plan | `2026-12-29-prompt-plan-only-way` | `79fbd19cd5a` | wide steps by the answers' rule | one (as today), two (new there) | nothing yet | **two**: arms `all` and `no-plan` of the two-Spark window, at 40,000 and 100,000 tokens |
 
 ## Memory
 
@@ -80,6 +98,7 @@ What decides whether a change can matter on a shape:
 | The slot count is right again after a failed move | `2026-12-29-slot-count-of-a-failed-move` | `b76f61c2829` | candidate-91 fixes | one | unit tests | nothing while no other shape lends slots |
 | A dropped prompt buffer keeps its memory until the GPU is done | `2026-12-29-drop-buffers-when-idle` | `b1d67e59724` | candidate-91 fixes | one | unit tests, which reproduce the fault without it | nothing while no other shape lends slots |
 | Free memory on CPU lists comes back during the start | `2026-12-29-memory-on-one-cpu` | `fc2160b3216` | candidate-91 fixes | all | one, two boots with it, one without and two recorded ones: 0.55 to 1.0 GiB more free at the lowest point, a first start 62 s shorter, same answers | two to four: `start_memory.sh` before and after |
+| One GiB is counted for a compile process, not 1.5 | `2026-12-29-compile-process-memory` | `471c2f45789` | free memory during the start | one, two: the first start of a build | nothing yet; calculated nine processes instead of 5 or 6, about a minute less of 345 s | two: a start with an empty kernel cache |
 
 Parts of the freed memory by shape, each in commits of its own:
 
@@ -91,7 +110,7 @@ Parts of the freed memory by shape, each in commits of its own:
 Three and four Sparks have no expert slots. What is freed there can go to the KV cache: about 1.8 GiB a Spark on four, a tenth of the cache, once the two conditions are gone.
 It does not get there by itself, `kv_cache_memory_bytes` has a fixed size in every profile. All sizes for other shapes are arithmetic, nothing of this has run on more than one Spark.
 
-Branches that a later one replaced, or whose idea did not work, are not listed. Their records say why.
+Branches that a later one replaced, or whose idea did not work, are not listed. [`ledger.md`](ledger.md) names them, and their records say why.
 
 ## What to try first on other shapes
 
