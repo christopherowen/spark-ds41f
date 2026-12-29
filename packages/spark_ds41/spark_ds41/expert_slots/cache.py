@@ -448,6 +448,15 @@ def alloc_device_aligned(
     return raw[:nbytes].view(dtype).view(shape)
 
 
+def _processes_memory() -> int:
+    """The memory of this process and of the API server, which started it, without shared pages."""
+    kib = 0
+    for pid in ("self", os.getppid()):
+        with contextlib.suppress(OSError), open(f"/proc/{pid}/status") as lines:
+            kib += sum(int(line.split()[1]) for line in lines if line.startswith("RssAnon"))
+    return kib << 10
+
+
 def _mem_available_bytes() -> int:
     with open("/proc/meminfo") as meminfo:
         return next(
@@ -2521,6 +2530,10 @@ SHORT_PROMPTS_KEEP = 620 << 20
 COUNT_TAKES = 480 << 20
 # - The rest: both processes grow between two long prompts, and pages wait on the CPUs' lists.
 MEMORY_MARGIN = 440 << 20
+# And until it has happened, what both processes grow by after the start: the API server keeps
+# 270 MiB of its first long count, the engine 120 of its first prompts, and both take some to get
+# ready.
+PROCESSES_GROW = 440 << 20
 
 
 def memory_beside_slots(guard_bytes: int) -> int:
@@ -2536,6 +2549,7 @@ class GlobalExpertSlotPool:
     _active_pool: GlobalExpertSlotPool | None = None
     # From ``finalize_allocation`` until the start's own steps are over (``resume_first_fill``).
     starting = False
+    _processes_grow_to = 0  # bytes
     # [layer, expert] weight on the use count when a decode step picks victims, or
     # ``None`` to go by the use count alone. See ``update_pair_gain``.
     pair_gain: np.ndarray | None = None
@@ -2896,7 +2910,9 @@ class GlobalExpertSlotPool:
 
         The first request ends it for good: its experts are the better guess from then on.
         """
-        self.starting = False
+        if self.starting:
+            self.starting = False
+            self._processes_grow_to = _processes_memory() + PROCESSES_GROW
         first_fill = getattr(self, "_first_fill", None)
         if first_fill is not None and first_fill.is_alive():
             return  # nothing paused it
@@ -4106,8 +4122,10 @@ class GlobalExpertSlotPool:
                 map_after()
 
     def _slots_that_fit(self, cpu: int) -> int:
-        """How many slots can have memory while ``memory_to_leave`` stays available."""
+        """How many slots can have memory while ``memory_to_leave`` stays available, also after
+        the processes have grown."""
         arrays = self._mapped_arrays
+        leave = self.memory_to_leave + max(0, self._processes_grow_to - _processes_memory())
 
         def need(slots: int) -> int:
             return sum(a.missing_bytes(a.nbytes // self.total_slots * slots) for a in arrays)
@@ -4118,7 +4136,7 @@ class GlobalExpertSlotPool:
                 _mem_available_bytes()
                 + cpu_list_bytes(cpu)
                 + prompt_memory.mapped_tail_bytes()
-                - self.memory_to_leave
+                - leave
             )
             slots = range(self.mapped_slots + 1, self.total_slots + 1)
             return self.mapped_slots + bisect.bisect_right(slots, room + more, key=need)
