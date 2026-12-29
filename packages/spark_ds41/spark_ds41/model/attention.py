@@ -160,10 +160,8 @@ class _Cache(nn.Module, AttentionLayerBase):
         return MLAAttentionSpec(**common)
 
     def get_kv_cache_config(self, config):
-        from vllm.v1.core.single_type_kv_cache_manager import (
-            FullAttentionManager,
-            SlidingWindowManager,
-        )
+        from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
+
         common = dict(
             block_size=self.block_size,
             num_kv_heads=1,
@@ -187,17 +185,25 @@ class _Cache(nn.Module, AttentionLayerBase):
                 boundary is not None and layer_id >= boundary
             )
             spec = MLAAttentionSpec(**common)
-            if not bounded_replay:
-                return SlidingWindowManager.layer_config(
-                    spec, sliding_window=self.window
-                )
             from spark_ds41.model.ced_cache import CEDWindowManager
+            from spark_ds41.model.shared_window import SharedWindowManager
+
+            # The shared blocks of a prompt chunk are counted once, among the layers
+            # before the decoder.
+            layers = boundary or config.model_config.hf_text_config.num_hidden_layers
+            sharing = dict(
+                sliding_window=self.window,
+                layer_share=1 / layers if not self.draft and layer_id < layers else 0.0,
+                resume_interval=config.cache_config.prefix_cache_retention_interval,
+            )
+            if not bounded_replay:
+                return SharedWindowManager.layer_config(spec, **sharing)
 
             # The scheduler shares a single prefix limit across decoder and
             # draft groups. Leave enough prompt for the longest replay.
             return CEDWindowManager.layer_config(
                 spec,
-                sliding_window=self.window,
+                **sharing,
                 extra_retained_tokens=int(self.draft),
                 bounded_replay=True,
                 replay_tokens=ced.PromptReplay.from_vllm_config(config).prefix_reserve,

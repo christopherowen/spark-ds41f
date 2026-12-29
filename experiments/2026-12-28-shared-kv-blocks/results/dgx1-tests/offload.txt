@@ -1,0 +1,41 @@
+........................................................................ [  4%]
+.s...................................................................... [  8%]
+........................................................................ [ 12%]
+........................................................................ [ 16%]
+........................................................................ [ 20%]
+........................................................................ [ 24%]
+........................................................................ [ 28%]
+........................................................................ [ 32%]
+........................................................................ [ 36%]
+........................................................................ [ 40%]
+........................................................................ [ 44%]
+........................................................................ [ 48%]
+........................................................................ [ 52%]
+........................................................................ [ 56%]
+........................................................................ [ 60%]
+........................................................................ [ 65%]
+........................................................................ [ 69%]
+........................................................................ [ 73%]
+........................................................................ [ 77%]
+........................................................................ [ 81%]
+........................................................................ [ 85%]
+........................................................................ [ 89%]
+........................................................................ [ 93%]
+........................................................................ [ 97%]
+............................................                             [100%]
+=============================== warnings summary ===============================
+tests/v1/core/test_kv_cache_ds41_seams.py: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+tests/v1/core/test_kv_cache_ds41_seams.py: 7 warnings
+tests/v1/core/test_prefix_cache_retention_probe.py: 49 warnings
+  /usr/local/lib/python3.14/dist-packages/transformers/configuration_utils.py:732: FutureWarning: `rope_scaling` is deprecated and will be removed in a future version. Set `rope_parameters` instead, with `rope_type` and `rope_theta` included.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+5.98s call     tests/v1/core/test_kv_cache_ds41_seams.py::test_swa_capacity_bounds_blocks_held_under_async_chunked_prefill
+1.86s call     tests/v1/core/test_kv_cache_ds41_seams.py::test_v41_full_context_packs_shared_global_cache_without_page_inflation[None]
+1.41s call     tests/v1/worker/test_kv_block_zeroer.py::test_attention_blocks_are_zeroed
+1771 passed, 1 skipped, 70 warnings in 21.23s
