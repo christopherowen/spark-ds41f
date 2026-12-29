@@ -262,7 +262,7 @@ The log does not say whose rows are whose. `split.py` works it out: a request ha
 
 ### h) Tried and closed
 
-- **More slots for the layers whose experts come back soon after they left** (`layers`): -0.1 to -0.6% in all twelve settings, one request.
+- **More slots for the layers whose experts come back soon after they left** (`layers`): -0.1 to -0.6% in all twelve settings, one request. (`layers-4-no-window.txt`, four requests, -0.3 to -1.4%: the step number stood still there, so every expert that came back counted, however long it had been away.)
 - **A token's own past** (`token_names.py`): the first six names from the rows that the same token had before hold 61% of a row's experts in layer 0, 45% in layers 1 to 3 and 27 to 35% above. They are mostly in memory already: with the look-ahead they add one point of the missing ones.
 - **The first layers, in waiting time** (`first`): of a step of 108.6 ms, layers 0 to 3 wait 1.07, 1.59, 1.45 and 1.32 ms for the drive, the other 36 layers 50 ms. True names at the start of the step +2.0%, 4 ms before it +2.9%, 20 ms before it +4.1%. A token's own past, 4 ms before:
   +0.05% at best, +0.2% if the drafts are known 2 ms before.
@@ -274,6 +274,48 @@ The log does not say whose rows are whose. `split.py` works it out: a request ha
 | names two layers ahead as well, from a chance of 0.3 | +0.97% | 608, as today |
 | pair weights that rest on about ten steps | +0.74% | 648 |
 | both | +1.72% | 648 |
+
+### j) Which drafts are right, told partway through the step (`verdict`, one request)
+
+A what-if: at a layer the step learns of each draft whether it is right, correctly in the given share of the drafts, and drops the rows from the first wrong one on. `cut` is the chance from which a draft is made.
+
+| told at layer | judged correctly | today's drafts (0.3, up to 5) | more drafts (0.1, up to 7) |
+| --- | --- | --- | --- |
+| never | | 0 | -4.5% |
+| 0 | all | +6.8% | +10.7% |
+| 10 | all | +4.7% | +5.9% |
+| 20 | all | +2.9% | +2.0% |
+| 10 | 95% | +1.9% (0.2, up to 5: +2.6%) | +2.3% |
+| 20 | 95% | 0.0% | |
+| 10 | 90% | -1.1% | |
+
+So the verdict has to be nearly always right and come in the first half. A run ahead to the end on the experts in memory takes about 1.9 ms a layer, and a step leaves the GPU free for about 38 ms: it does not end by layer 10. The recorder of
+`2026-12-29-names-while-a-layer-waits` measures how well such a run judges, and its time.
+
+### k) The drafts that are not verified, run behind the step (`wave`, one request): closed
+
+The next step's true names would give +5.4% from layer 0 and +11.6% from layer 20 on. Running the drafts after the verified ones behind the step, on the experts in memory: +0.4% (one draft) and +0.8% (seven) if only right drafts ran, -0.05 to -0.7% with the drafts as they are.
+
+### l) Counts carried into the next turn (`other.py turns`, several requests)
+
+No recording has real second turns; the second half of an answer stands for one. Experts read, against today's rule:
+
+| | 5,869 slots | another group between | 10,240 slots | another group between |
+| --- | --- | --- | --- | --- |
+| own uses, the new rows only | -0.5% | -0.5% | -0.3% | +0.9% |
+| own uses, counts and rows carried | -4.1% | -2.0% | -1.1% | +0.7% |
+
+To be decided on a recording with real turns. The loss in the last column is mostly in the prompts of four code questions (71 experts today, 82).
+
+### m) Smaller experts on the drive (`packed`, 5,640 slots, one request)
+
+| smaller by | delay for each expert | decode |
+| --- | --- | --- |
+| 7.5% | 0 / 0.05 / 0.1 / 0.2 ms | +5.5 / +4.5 / +3.8 / +2.2% |
+| 8.6% | 0.2 / 0.3 ms | +3.0 / +1.7% |
+| 4.6% | 0.1 ms | +1.75% |
+
+The delay is the expert's, not the GPU's: what unpacking takes from running kernels is not in it.
 
 ## Commands
 
