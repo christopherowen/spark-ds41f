@@ -6,6 +6,7 @@
 read ahead. If that is better on both shapes that have slots, it has to be the only way. So this change removes the setting, and with it long prompts without a plan.
 
 - **Base commit:** `f015b1dd696` (`exp/2026-12-29-wide-steps-by-answer-rule`): the eviction rules and the prompts' order come first.
+- **With the other setting:** `exp/2026-12-29-pair-eviction-only-way` changes neighbouring lines. `exp/2026-12-29-expert-slots-one-way` is both, merged; its code is the sum of the two and nothing else.
 - **Where it acts:** wherever experts live in slots, which is on one and two Sparks. For one Spark nothing changes.
 
 ## What goes and what stays
