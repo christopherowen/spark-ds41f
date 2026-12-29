@@ -206,6 +206,17 @@ When it has: merge the candidate's tip into this branch, nothing else. The two f
 **Arms.** `dgx-ring-before.json` and `dgx-ring-fill.json` are the candidate's `tp4-dev.json` with the two prefetch files mounted, the image's own (`before/`) or this branch's. Nothing else differs. `tools/node.sh ring` on `dgx1`
 runs the tests on the head first, then before, fill, fill, before. `ring-suite.json`: answers, the engine grid, 240 s each with one and with four requests, prefill at 32K. About 20 minutes a boot, 85 in all.
 
+**Shared with the kernels' boots** (agreed on 29 December, before any boot, if the ring's holders keep to it). `ring.sh` of `exp/2026-12-29-kernels-for-the-ring` mounts the whole `spark_ds41` of a commit and runs the same `ring-suite.json`,
+so one pair of base boots serves both comparisons: six boots, about two hours. The arm of this change is `fbcfb3ada0e`, the base `ac488f6223c`. Their packages differ in the two prefetch files and their test, nothing else, and the
+base's two files are those in `before/`.
+
+- Order: fill, base, kernels, kernels, base, fill. Every arm then has the same mean place in the series, so that a slow drift over two hours does not count as a gain or a loss of one arm. With both fill boots at the end it would.
+- The start's line `code:` has to name package `dde281b492e1` for fill and `449a6f22c489` for base.
+- The prefetch's tests run once before the series, with the new fill and with the old one, on any node: `tools/tests.sh`. If the first fails, or the second passes, the fill boots are left out.
+- What the two changes do together is not measured by this. The kernels' branch changes the projection that reads the prefetched weights (`wo.py`).
+
+`tools/node.sh ring` remains for a visit of its own.
+
 **Rule.** Decode after the first token with one request, with four, and the grid's steps by rows are judged each for itself. A gain or a loss is a kind in which both boots of an arm are on one side of both boots of the other.
 - The answers at temperature 0 must be the same, else the change does not go in.
 - A gain in one kind and a loss in none: it goes in for the ring.
