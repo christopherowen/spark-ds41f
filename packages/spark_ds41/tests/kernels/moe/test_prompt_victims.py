@@ -152,7 +152,7 @@ def test_the_model_names_the_rows_of_a_prompt_step(monkeypatch):
 
     calls = []
     pool = SimpleNamespace(
-        pause_first_fill=lambda: None, memory_slots=0,
+        pause_first_fill=lambda: None, memory_slots=0, copied=None,
         set_step_requests=lambda *a: None,
         start_prompt=lambda *a, answering: calls.append((*a, answering)),
     )
