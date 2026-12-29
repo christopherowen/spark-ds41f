@@ -2,6 +2,7 @@
 # boot.sh DIRECTORY END   One boot of one Spark, about 22 minutes: the read-ahead with the L2 marks taken off inside the stream. END (HHMM, UTC): nothing runs after it.
 #   first the recorded prompts of 400 to 138,000 tokens, as in the common boot (2026-12-29-window-blocks-and-freed-memory), then ahead.py: the same prompts with the
 #   variants of variants.patch in one engine. layers.py reads the log.
+#   SET=more: the other variants and prompts of ahead.py, without the recorded prompts, about 19 minutes.
 #   PACKAGE=COMMIT: the package of that commit as it is, without variants.patch, and only the recorded prompts, about 8 minutes. For pairs with and without a change.
 # Runs in a checkout of its own at ~/read-ahead/repo, and only while the holder in ~/spark-hold.json names $HOLDER and no container runs. It touches no
 # container but its own and does not write the hold. Needs the r12 image, one Spark's packed Engram files and 30 GiB of free disk.
@@ -37,9 +38,11 @@ for n in 1 2; do  # the first start of new kernels compiles them beside the load
 done
 if [[ -n $ready ]]; then
     say "ready. $(grep -h -m1 '^ *code:' "$out"/start-*.txt | tail -1)"
-    ( cd $work/client && timeout $(( $(left) > 90 ? $(left) - 60 : 10 )) python3 client.py $url "$out/client.json" mid,long,longer ) > "$out/client.txt" 2>&1
-    say "recorded prompts: $(tail -2 "$out/client.txt" | xargs)"
-    say "answers against the recorded ones: $(python3 $work/client/same.py "$out/recorded.json" "$out/client.json")"
+    if [[ -z ${SET:-} ]]; then
+        ( cd $work/client && timeout $(( $(left) > 90 ? $(left) - 60 : 10 )) python3 client.py $url "$out/client.json" mid,long,longer ) > "$out/client.txt" 2>&1
+        say "recorded prompts: $(tail -2 "$out/client.txt" | xargs)"
+        say "answers against the recorded ones: $(python3 $work/client/same.py "$out/recorded.json" "$out/client.json")"
+    fi
     if [[ -z ${PACKAGE:-} ]] && (( $(left) > 180 )); then
         ( cd $work/client && timeout $(( $(left) - 40 )) python3 ahead.py $url $name "$out/ahead.json" $(( $(left) - 60 )) ) 2>&1 | tee "$out/ahead.txt"
     fi
