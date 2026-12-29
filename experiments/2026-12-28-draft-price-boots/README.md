@@ -137,6 +137,43 @@ These replays, unlike those above, count pairs of experts by row, as the stack d
 **What the boots do not show.** After a long prompt beside running answers `held` also holds the prompt's last chunk. In replays of prompts of 30,000 and 120,000 tokens the
 next 24 decode steps then miss 3% more experts. Prompts alone are the same. The next branch, `exp/2026-12-29-one-eviction-rule`, ends the hold at a prompt's step.
 
+## Does one more draft pay? (written at 03:08 UTC on 29 December, before the first boot)
+
+**The rule:** checking one more draft pays as long as its expected tokens, divided by the time it adds, beat the average rate.
+
+**Where 0.38 comes from** (`76e761076a0`, 26 December): from step time against rows, with the reads of every row counted in full. That was about 16 missing experts a row, 7.6 + 16 x 1.12 = 25 ms, on a fixed part of about 60 ms.
+But a draft that is right only brings its reads forward: the next step would have needed the same experts. An extra row therefore costs less than an average one.
+
+**One request in the replay** (`replay/last.py`; 26 recorded answers, 5,380 slots for the model, step time 47.4 ms + 7.6 a row + 1.12 a missing expert + 0.47 a layer without one). "Last right" is the share of steps in which the last
+draft checked was right.
+
+| | rows a step | tokens a step | missing experts a step | last right | tok/s | tok/s with 0.6 of the reads |
+|---|---:|---:|---:|---:|---:|---:|
+| prose, 0.38 | 2.30 | 1.963 | 36.9 | 0.66 | 16.97 | 19.80 |
+| prose, 0.24 | 2.55 | 2.059 | 39.4 | 0.58 | 17.17 | 20.13 |
+| **prose, 0.20** | **2.72** | **2.127** | **41.1** | **0.53** | **17.30** | **20.35** |
+| prose, 0.17 | 2.81 | 2.149 | 41.8 | 0.50 | 17.30 | 20.37 |
+| prose, 0.14 | 2.94 | 2.186 | 42.9 | 0.47 | 17.31 | 20.42 |
+| prose, 0.10 | 3.16 | 2.235 | 44.5 | 0.39 | 17.26 | 20.40 |
+| prose, 0.06 | 3.45 | 2.279 | 46.4 | 0.30 | 17.05 | 20.20 |
+| code, 0.38 | 3.89 | 3.463 | 70.1 | 0.77 | 21.55 | 26.78 |
+| code, 0.24 | 4.18 | 3.624 | 74.5 | 0.71 | 21.65 | 27.04 |
+| **code, 0.20** | **4.34** | **3.705** | **76.8** | **0.68** | **21.68** | **27.14** |
+| code, 0.17 | 4.43 | 3.740 | 78.0 | 0.65 | 21.64 | 27.12 |
+| code, 0.14 | 4.57 | 3.785 | 79.7 | 0.62 | 21.56 | 27.06 |
+| code, 0.10 | 4.78 | 3.848 | 82.5 | 0.56 | 21.36 | 26.88 |
+| code, 0.06 | 5.08 | 3.962 | 86.2 | 0.51 | 21.28 | 26.86 |
+
+The old rule, which starts at 0.38 and fits while it runs, gives 2.31 rows in prose and 3.66 in code, 16.96 and 21.30 tok/s.
+
+- **From 0.38 to 0.20 pays.** In prose 0.42 rows more a step bring 0.164 tokens and miss 4.2 experts, 10 an extra row instead of 16. That is about 21 tokens for each second added, against 17 on average.
+- **From 0.20 to 0.10 does not:** 0.44 rows more bring 0.108 tokens, about 15 tokens for each second added.
+- **Fewer missing experts, as in today's stack, make more drafts worth it, but hardly move the best price.** With 0.6 of the reads prose is best at 0.14, by 0.3% over 0.20, and code at 0.20. Between 0.14 and 0.24 everything
+  lies within 1.5% in prose and 0.4% in code. So no third setting is named from the replay.
+- **Expected in the boots with one request**, `with` against `without`: rows from 2.3 to 2.7 in prose and from 3.7 to 4.3 in code, last right from 0.66 to 0.53 and from 0.78 to 0.68, +2% to +3%.
+
+**What the boots add:** each step's drafts and how many were right (`journal.json`, two answers a boot, not timed). If the last draft is right more often than this table says, a lower price is worth a boot; if less often, a higher one.
+
 ## Rules, set before the boots
 
 `check.py` applies them. Order: without, held, with, with, held, without, the same read backwards, so that a steady drift of the node counts alike for all.
