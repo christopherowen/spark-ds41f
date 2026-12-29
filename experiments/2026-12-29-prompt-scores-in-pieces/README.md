@@ -39,8 +39,14 @@ IMAGE=spark-ds41f:exp-candidate-91-r12 experiments/2026-12-28-one-spark-gains/te
 experiments/2026-12-29-prompt-scores-in-pieces/boot.sh HOLDER      # one boot on one Spark, about 10 minutes
 ```
 
-`client.py` sends the prompts of `freed-1` in the same order, then its three prompts with scores, then 14 more of 100 to 789 tokens. `compare.py` tells
-which answers and scores are equal and what the prompts with scores took.
+`client.py` sends the prompts of `freed-1` in the same order (without its short questions for speed), then its three prompts with scores, then 14 more of 100 to
+789 tokens. `compare.py` tells which answers and scores are equal and what the prompts with scores took.
+
+**The boot answers a second question.** In the first boot of the base (`results/joined-1.json`) a prompt of 41,227 tokens took 22.3 s to its first token; two earlier
+boots needed 19.9 and 20.2 s. There a prompt of 138,000 tokens that contains the same text had gone before, here it was the first long one. It also
+read more from the drive before the first token: 207 GB against 187 and 188. So the client sends it as the first long prompt, again after the 138,000 tokens, and then another
+text of about that length. If the first is slow and the second is not, the order explains it; the third tells whether the known text or any long prompt
+before it is what helps.
 
 ## Results
 

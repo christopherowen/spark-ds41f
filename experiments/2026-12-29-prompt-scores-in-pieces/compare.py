@@ -27,3 +27,5 @@ for name, rows in (("before", before), ("after", after)):
     for group in ("scores", "scores-rising"):
         got = taken(rows, group)
         if got: print(f"{name}, {group}: {got[2]} prompts, available plus lists {got[0]:.2f} -> {got[1]:.2f} GiB ({got[1] - got[0]:+.2f})")
+for r in after:
+    if r["group"].startswith(("41K", "138K")): print(f"{r['group']}: {r['prompt']} tokens, first token after {r['first_s']} s, {r['tok_s']} tok/s, answer {r['sha']}")
