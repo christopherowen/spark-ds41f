@@ -16,7 +16,7 @@ mkdir -p "$out" cache/engine cache/cold cache/kv
 git archive "$version:packages/spark_ds41" spark_ds41 | tar -x -C cache/engine && mkdir cache/engine/vllm || exit 1
 docker run --rm --network none --entrypoint tar spark-ds41f:exp-candidate-91-r12 -C /opt/spark-ds41f/candidate/vllm -c vllm/tokenizers tests/tokenizers_ | tar -x -C cache/engine/vllm || exit 1
 patch -s -p1 -d cache/engine/vllm < experiments/2026-12-27-candidate-91/vllm-shared-vocabulary/0061-*.patch || exit 1
-[[ $name == old-1 ]] || python3 $here/marks.py cache/engine/spark_ds41/expert_slots/cache.py || exit 1  # the same lines in the log of every arm; old-1 runs exactly the commit
+[[ $name == old-1 ]] || { python3 $here/marks.py cache/engine/spark_ds41/expert_slots/cache.py && python3 $round/moves.py cache/engine/spark_ds41/expert_slots/cache.py; } || exit 1  # the same lines in the log of every arm; old-1 runs exactly the commit
 for _ in {1..60}; do (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )) && break; sleep 2; done
 { date -u +%FT%TZ; hostname; uname -r; git rev-parse HEAD "$version"; cat /proc/sys/vm/percpu_pagelist_high_fraction; } > "$out/summary.txt"
 python3 $here/watch.py "$out/lists.jsonl" 30 0.1 & watch=$!
@@ -41,7 +41,8 @@ elif [[ $code == 0 ]]; then
     sudo -n rm -rf cache/client; mkdir cache/client && git archive $texts docs | tar -x -C cache/client
     git show $clients:experiments/2026-12-28-memory-for-experts/client.py > cache/client/client.py; git show $clients:experiments/2026-12-28-one-spark-gains/same.py > cache/client/same.py
     git show $clients:experiments/2026-12-28-one-spark-gains/results/stack/base-2/client.json > "$out/recorded.json"
-    ( cd cache/client && timeout 480 python3 client.py http://127.0.0.1:8000 "$out/speed.json" straight,four ) > "$out/speed.txt" 2>&1 || code=1
+    groups=straight,four; [[ $name == *-2 ]] && groups=straight,four,long  # a prompt of 41,400 tokens: do the lent slots come back?
+    ( cd cache/client && timeout 540 python3 client.py http://127.0.0.1:8000 "$out/speed.json" $groups ) > "$out/speed.txt" 2>&1 || code=1
     tail -1 "$out/speed.txt" | tee -a "$out/summary.txt"; python3 cache/client/same.py "$out/recorded.json" "$out/speed.json" | tee -a "$out/summary.txt"
     timeout 300 python3 $round/while_answering.py http://127.0.0.1:8000 cache/client "$out/beside.json" 2>&1 | tee "$out/beside.txt" >> "$out/summary.txt" || code=1
     [[ $name == *-2 ]] && timeout 240 python3 experiments/2026-12-29-window-blocks-and-freed-memory/lengths.py http://127.0.0.1:8000 cache/client > "$out/lengths.txt" 2>&1

@@ -35,4 +35,5 @@ done
 python3 experiments/2026-12-29-memory-of-middle-prompts/table.py $out | tee $out/table.txt
 python3 experiments/2026-12-29-proven-for-candidate-91/speeds.py $(ls $out/{old,new}-{1,2}/speed.json 2> /dev/null) | tee $out/speeds.txt
 tail -n +1 $out/*/beside.txt $out/*-2/lengths.txt
+grep -hE '_release_memory|_take_memory_back|stay without memory' $out/*-2/engine.log | cut -c1-260
 echo "$(date -u +%T) all done"

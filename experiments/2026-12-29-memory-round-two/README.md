@@ -39,6 +39,9 @@ tightest point should stay about the same.
 or if its longest gap grows by more than 0.1 s, or if the first token of those prompts comes more than 2% later. Then the slots should lend only when no answer runs, or keep the memory longer
 when prompts follow one another.
 
+**The lent slots after a long prompt.** The second start of each arm also runs the recorded prompt of 41,400 tokens. `moves.py` writes to the log how many slots lose and get their memory, and when. With the
+joined rule the slots that fit must be back after four small steps, and the rest within 16 steps of the memory being there. In the common boot all 563 stayed away for up to 107 s.
+
 ## The visit
 
 `visit.sh` boots `old-1 new-1 new-2 old-2`, about 65 minutes, so that a stop half way leaves one pair; the first two are first starts with an empty kernel cache. The first start of an arm runs
