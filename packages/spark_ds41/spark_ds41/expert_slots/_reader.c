@@ -3540,7 +3540,9 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
  * A request's weight of e is the product over the request's n experts f of (that
  * ratio)^(1/4), with PAIR_SMOOTH added to both sides so that a rarely seen f says little,
  * and the exponent times PAIR_EXPERTS / n above PAIR_EXPERTS experts. gain[e] is the
- * mean over the step's requests. log2 is read from the float's bits (linear between
+ * mean over the step's requests, each counted once for every row it has: a request that
+ * copies 16 tokens a step uses more experts in its next step than an answer that runs
+ * three rows. log2 is read from the float's bits (linear between
  * powers of two) and summed as integers. The Python fallback gives the same bits if the
  * compiler does not fuse a product and a sum (checked: GCC 13.3 on aarch64 with the
  * flags of _native.py). Called once per layer and step, after routing and before the
@@ -3612,7 +3614,7 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     if (weigh) {
         float lift[1024];
         float total[1024] = {0};
-        int weighed = 0;
+        int weighed_rows = 0;
         const float scaled_steps = 16.0f * (float)(steps + 1);
         for (int e = 0; e < width; e++) {
             lift[e] = scaled_steps / (float)(uses[e] + 1);
@@ -3621,8 +3623,10 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
             uint8_t cur[1024] = {0};
             int32_t sum[1024] = {0};
             int n_cur = 0;
+            const int start = r > 0 ? ends[r - 1] : 0;
+            const float rows = (float)(ends[r] - start);
             const size_t stop = (size_t)ends[r] * (size_t)topk;
-            for (size_t i = r > 0 ? (size_t)ends[r - 1] * (size_t)topk : 0; i < stop; i++) {
+            for (size_t i = (size_t)start * (size_t)topk; i < stop; i++) {
                 const int f = pair_id(ids, is_int64, i, n_experts);
                 if (f < 0 || cur[f]) continue;
                 cur[f] = 1u;
@@ -3638,7 +3642,7 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
                 }
             }
             if (n_cur == 0) continue;
-            weighed++;
+            weighed_rows += ends[r] - start;
             /* 1/4 of the sum, less above PAIR_EXPERTS experts: 8192 per power of two. */
             const int32_t share =
                 PAIR_EXPERTS * 1024 / (n_cur > PAIR_EXPERTS ? n_cur : PAIR_EXPERTS);
@@ -3649,14 +3653,13 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
                 const int32_t bits = 0x3F800000 + log2_gain * 1024;
                 float weight;
                 memcpy(&weight, &bits, sizeof(weight));
-                total[e] += weight;
+                total[e] += weight * rows;
             }
         }
-        if (weighed == 0) {
+        if (weighed_rows == 0) {
             return PyLong_FromLong(steps);
         }
-        const float per_request = 1.0f / (float)weighed;
-        for (int e = 0; e < width; e++) gain[e] = total[e] * per_request;
+        for (int e = 0; e < width; e++) gain[e] = total[e] / (float)weighed_rows;
     }
 
     int request = 0;

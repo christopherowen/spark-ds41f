@@ -4391,8 +4391,8 @@ class GlobalExpertSlotPool:
         of another text then goes before one that is as warm and usually runs
         together with the current experts. Each row is counted with the rows shortly
         before it in its request, whatever the step's size, and a step's requests are
-        weighed one by one. Rows of rejected drafts count too: the same text routed
-        them. A prompt step only counts (``weigh`` false), at most the last
+        weighed one by one, each by its number of rows. Rows of rejected drafts count too:
+        the same text routed them. A prompt step only counts (``weigh`` false), at most the last
         PAIR_PROMPT_ROWS rows of each request: its victims are chosen by another rule,
         but the answer that follows is of the same text."""
         if self.pair_gain is None:
@@ -4445,13 +4445,13 @@ class GlobalExpertSlotPool:
         f32 = np.float32
         ids = np.where((ids >= 0) & (ids < v.num_experts), ids, -1)
         lift = f32(16 * (v.pair_steps + 1)) / (v.pair_uses + 1).astype(f32)
-        total, weighed, start = np.zeros(width, dtype=f32), 0, 0
+        total, weighed_rows, start = np.zeros(width, dtype=f32), 0, 0
         for end in ends if weigh else ():
-            cur = np.unique(ids[start:end])
+            cur, rows = np.unique(ids[start:end]), int(end - start)
             cur, start = cur[cur >= 0], end
             if cur.size == 0:
                 continue
-            weighed += 1
+            weighed_rows += rows
             seen = v.pair_counts[cur].astype(f32) * lift + f32(128)
             chance = f32(16 * (PAIR_ROWS_BACK + 1))
             expected = v.pair_uses[cur].astype(f32) * chance + f32(128)
@@ -4459,11 +4459,11 @@ class GlobalExpertSlotPool:
             share = 12 * 1024 // max(cur.size, 12)
             log2_gain = (diff >> 10).sum(axis=0, dtype=np.int64) * share >> 12
             log2_gain = np.clip(log2_gain, -20 * 8192, 20 * 8192)
-            total += (0x3F800000 + log2_gain * 1024).astype(np.int32).view(f32)
+            total += (0x3F800000 + log2_gain * 1024).astype(np.int32).view(f32) * f32(rows)
         if weigh:
-            if weighed == 0:
+            if weighed_rows == 0:
                 return
-            gain[:] = total * (f32(1) / f32(weighed))
+            gain[:] = total / f32(weighed_rows)
             self._hold_prompt_experts(view_id)
         start = 0
         for end, seat in zip(ends, seats):
