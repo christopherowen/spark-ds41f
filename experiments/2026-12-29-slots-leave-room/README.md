@@ -97,11 +97,12 @@ Boot `new-2`, commit `6eddce88119`: the line, with the slots still back in the m
 | 1,046,941 tokens | 3.12 | 5,856 after it |
 | Six short prompts | 3.04 | 5,856 |
 | **Count after them** | **2.73** | 5,856 |
-| 460 to 1,500 tokens, three prompts | 2.82 | 5,856 |
+| 366, 1,023 and 1,360 tokens | 2.82 | 5,856 |
 
 - After long prompts the line does what it was calculated for: 2.65 GiB was expected in the worst order, 2.73 measured. 40 slots stayed without memory after the first long prompt (22 expected) and 71 after the full
   context (62 expected).
 - The rest of the order (prompts up to 138,000 tokens, then 25 rising lengths) did not run: the node was needed for the candidate, and the engine was stopped at 08:05.
+- All 21 answers and prompt scores are the same as in the boots before on `dgx3`.
 - Unit tests of `6eddce88119`: 525 passed. Two starts compiled all kernels with a screen connected: 7.8 GiB at the lowest while compiling, with four to five processes at 1 GiB each.
 
 ## Tests
