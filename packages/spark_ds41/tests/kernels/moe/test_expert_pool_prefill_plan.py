@@ -499,6 +499,29 @@ def test_after_the_first_chunk_only_what_the_prompt_uses_is_read_ahead(
     assert set(experts[np.argsort(-order)][:8].tolist()) == set(range(12, 20))
 
 
+@pytest.mark.parametrize(
+    "planned,rows,budget",
+    [(True, 32767, 128), (True, 32768, 192), (True, 32816, 192), (False, 32768, 128)],
+)
+def test_only_full_planned_chunks_raise_the_read_budget(monkeypatch, planned, rows, budget):
+    pool, _ = _reading_pool()
+    pool.plan_prefill("a", 2 if planned else 0, 40000, alone=True)
+    pool._next_view = 1
+    pool.whole_layers = 4
+    # Give the unplanned path enough spare slots to reach its cap.
+    pool.slot_probationary = np.ones(256, dtype=bool)
+    pool.slot_owner_layer = np.full(256, -1, dtype=np.int32)
+    pool.slot_ready_np = np.ones(256, dtype=np.uint8)
+    active = {0, 4, 8}
+
+    def observe(view, n, *, budget, protected_slots):
+        assert view is pool.views[1] and n == rows and protected_slots == active
+        return budget
+
+    monkeypatch.setattr(pool, "read_ahead", observe)
+    assert pool.prefetch_next_target_hotlist_for_prefill(0, rows=rows, protected_slots=active) == budget
+
+
 def test_what_is_read_ahead_takes_no_slot_that_is_still_in_use(monkeypatch):
     """Layer 0 has just started its last wave, in slots 0, 4 and 8. Reading ahead for layer 1
     leaves those alone, and layer 1's own."""
@@ -555,7 +578,7 @@ def _wide_layers(tmp_path: Path, layers: int, experts: int, topk: int):
 def test_the_answers_do_not_depend_on_what_is_read_ahead(
     tmp_path: Path, planned: int, monkeypatch: pytest.MonkeyPatch
 ):
-    """Chunks that use nearly all of 384 experts a layer, in slots for 225, with 0, 60 or 128
+    """Chunks that use nearly all of 384 experts a layer, in slots for 225, with 0, 60, 128 or 192
     of the next layer's read ahead. The layer finds none of them, a part or all in its slots;
     the reader has metadata staging for 16, so more than 64 of them are taken over unstarted."""
     from spark_ds41.expert_slots import cache
@@ -644,6 +667,11 @@ def test_the_answers_do_not_depend_on_what_is_read_ahead(
     assert 0 < few < many
     if planned:
         assert taken_over > 64
+        # Exercise the production cap on the reduced-size GPU fixture. Check all
+        # waves, ownership and the following decode with the same references.
+        monkeypatch.setattr(cache, "FULL_CHUNK_ROWS", rows)
+        wide, _, _ = serve(cache.READ_AHEAD_EXPERTS)
+        assert wide > 0
 
 
 class _Noted:

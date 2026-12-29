@@ -2507,6 +2507,10 @@ class ExpertDiskCache:
 # So many of a prompt's next layer's missing experts are read while the GPU computes its
 # attention, at most. In 180 ms, the attention of 32K tokens, the drive reads about 125.
 READ_AHEAD_EXPERTS = 128
+# During a full encoder chunk, the following layers reuse the pool across chunks.
+# Allow a longer queue only there. An unplanned or short chunk keeps its old cap.
+FULL_CHUNK_ROWS = 32_768
+FULL_CHUNK_READ_AHEAD_EXPERTS = 192
 # A prompt's first chunk of so many rows uses 9 of 10 missing experts, whichever they are. In a
 # smaller or a later one an expert is read ahead when the chunks before say that its chance is
 # this or more: where the slots hold all that a prompt uses, only the rest is missing by then.
@@ -4433,9 +4437,10 @@ class GlobalExpertSlotPool:
         With a plan for the prompt, read ahead by the plan instead. A chunk of many ``rows``
         reads ahead as much as those slots hold."""
         if self.prefill_layers > 0:
+            budget = FULL_CHUNK_READ_AHEAD_EXPERTS if rows >= FULL_CHUNK_ROWS else READ_AHEAD_EXPERTS
             return self.read_ahead(
                 self.views[self._next_view], rows,
-                budget=READ_AHEAD_EXPERTS, protected_slots=protected_slots,
+                budget=budget, protected_slots=protected_slots,
             )
         if self._reader is None or self._mod is None or self._w2_pending:
             return 0
