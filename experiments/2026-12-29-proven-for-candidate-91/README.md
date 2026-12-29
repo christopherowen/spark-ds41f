@@ -5,7 +5,8 @@
 > 1. **Build a new image and run `bin/spark build prepare --lock`.** The package changes against r18 (shared window blocks, sampling settings, the expert reader, prompt steps), and the start
 >    check refuses an image whose package is not the checkout's. vLLM and its patches stay as in r18.
 > 2. **One Spark's profile `tp1.json` changes with it: 5,869 slots instead of 5,781 and `kv_cache_memory_bytes` 1,148,313,600 instead of 2,751,463,424.** The window blocks give one Spark nothing
->    without these two numbers. The first start then compiles all kernels again, because the slot count is part of them: ready in 113 s on dgx1, where the programs compiled for earlier builds were still in the cache. With a truly empty cache expect about six minutes (345 s for the kernels on dgx4).
+>    without these two numbers. The first start then compiles all kernels again, because the slot count is part of them: about seven minutes with a truly empty cache. Measured on dgx4 with `84301477269`:
+>    first try, ready in 423 s, 344 of them compiling, lowest memory available 4.54 GiB (4.89 with the free memory on the CPUs' lists), guard 3 GiB. On dgx1 it took 113 s, very probably because programs compiled for earlier builds were still in the cache, and 4.14 GiB were the lowest. Not shown: an empty cache together with a connected screen, as on dgx1.
 >    A site that keeps its own copy of this profile has to change both numbers there too.
 > 3. **The same profile has `adaptive_verification_row_cost` 0.2 instead of 0.38.** The engine refuses 0.38 on one Spark, so a site's own copy of the profile, or a boot file with the old number, has to change it too.
 
