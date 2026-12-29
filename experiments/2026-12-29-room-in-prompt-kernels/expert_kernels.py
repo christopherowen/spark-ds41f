@@ -20,15 +20,16 @@ from spark_ds41.tilelang.linear import cast_mxfp8
 from vllm.config import VllmConfig, set_current_vllm_config
 
 D, INTER = "cuda", 2304
-ROWS = {"panels": (8192, 32816), "copy": (2048, 8192, 32816), "whole": (2048, 8192, 32816), "agree": (2048, 2048, 2048, 3072, 4096, 6144, 8192)}
+ROWS = {"panels": (8192, 32816), "copy": (2048, 8192, 32816), "whole": (2048, 8192, 32816), "agree": (600, 1024, 1300, 1535, 1536, 1800, 2047, 2048, 2048, 2048, 2049, 3072, 4096, 6144, 8192)}
 PANELS = (2, 3, 4, 6, 12)
 
 
-def make_plan():
+def make_plan(everything):
     plan = moe.MoeExpertsV41Plan(EXPERTS, TOPK, HIDDEN, INTER, swiglu_limit=10.0, idx_dtypes=(torch.int64,), num_slots=EXPERTS, narrow_codes=True, slot_map=True, world_size=1)
     used = {k: v for k, v in plan.kernels().items() if k.startswith(("prefill_", "tall_"))}
     dispatches = tuple(plan.tall_dispatch.values())
-    plan.kernels, plan._dispatches = lambda: used, lambda: dispatches
+    if not everything:
+        plan.kernels, plan._dispatches = lambda: used, lambda: dispatches
     plan.declare_kernels()
     return plan, used
 
@@ -57,6 +58,11 @@ def agree(plan, tokens, ids, routed, weights, space, shared, slot_of, out, layer
         "two waves": lambda: layer(2, False),
         "run": lambda: plan.run(tokens, ids, routed, weights, out, **rest),
     }
+    if not plan._uses_column_strips(note["rows"]):
+        del ways["one wave"], ways["two waves"]
+    if not plan.can_run_l2_ticket_direct(note["rows"]):
+        return print(note["rows"], "no tickets", flush=True)
+    print(note["rows"], "rows,", plan.tile_height(note["rows"]), "a tile, strips:", plan._uses_column_strips(note["rows"]))
     bits = {}
     for name, way in ways.items():
         for n in range(3):
@@ -66,6 +72,7 @@ def agree(plan, tokens, ids, routed, weights, space, shared, slot_of, out, layer
             torch.cuda.synchronize()
             bits[name, n] = out.view(torch.int16).clone()
     first = bits["tickets", 0]
+    print(note["rows"], "one wave, two waves and run:", "the same bytes" if len({hash(b.cpu().numpy().tobytes()) for (name, n), b in bits.items() if name != "tickets"}) == 1 else "differ among themselves")
     for (name, n), got in bits.items():
         rows = (got != first).any(1).nonzero().flatten()
         text = "the same bytes"
@@ -83,7 +90,7 @@ def main():
     ab.HOST_US, ab.PAIRS = 2000, 4
     gen = torch.Generator(device=D).manual_seed(29)
     with set_current_vllm_config(VllmConfig()):
-        plan, used = make_plan()
+        plan, used = make_plan(mode == "agree")
         weights = plan.prepare_weights(*weights_of(INTER, gen))
         torch.cuda.empty_cache()
         slot_of = torch.arange(EXPERTS, dtype=torch.int32, device=D)
@@ -96,7 +103,7 @@ def main():
             print(sources(kernels), fit(kernels), flush=True)
         popularity = torch.randn(EXPERTS, device=D, generator=gen)
         for rows in [int(r) for r in sys.argv[2:]] or ROWS[mode]:
-            assert plan.tile_height(rows) == 96 and plan._uses_column_strips(rows)
+            assert mode == "agree" or plan.tile_height(rows) == 96 and plan._uses_column_strips(rows)
             noise = -torch.log(-torch.log(torch.rand(rows, EXPERTS, device=D, generator=gen).clamp(1e-20, 1 - 1e-7)))
             ids = (popularity + noise).topk(TOPK, -1).indices
             del noise
@@ -125,7 +132,7 @@ def main():
                 for w in range(waves):
                     wave = torch.where(ids % waves == w, ids, -1)
                     into = Copied(plan, buffers[-1], strips, torch.where(wave >= 0, routes, -1)) if copied else strips
-                    last, layout = plan.run_stripped_scatter(tokens, wave, routed, weights, into, None, workspace=space, expert_to_slot=slot_of)
+                    last, layout = plan.run_stripped_scatter(tokens, wave, routed, weights, into, _scatter_valid_routes_bf16, workspace=space, expert_to_slot=slot_of)
                     if copied:
                         into.copy(plan.num_strips - 1)
                 for s in range(plan.num_strips):
