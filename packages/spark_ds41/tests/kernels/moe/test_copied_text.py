@@ -250,6 +250,8 @@ def test_steps_that_run_as_prompts_leave_the_weights_alone():
     not weigh the experts anew, so a weight raised in each of them would end at infinity."""
     pool = object.__new__(GlobalExpertSlotPool)
     pool._n_target_views = LAYERS
+    slots = np.zeros(384, dtype=np.int32)
+    pool.views = [SimpleNamespace(expert_to_slot_np=slots)] * LAYERS
     pool.pair_gain = np.ones((LAYERS, 384), dtype=np.float32)
     prompt = _routes(100)
 
