@@ -1,0 +1,20 @@
+{
+  "notes": "Candidate 91 r18's tp1 profile and image with this checkout's spark_ds41, in a container and with a KV folder of its own. For a recording, not for timing.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "container": {
+      "name": "names-while-a-layer-waits",
+      "mounts": [
+        ["{home}/projects/spark-ds41f/cache", "/cache", "rw"],
+        ["{checkout}/cache/kv", "/cache/ds41_kv_nvme", "rw"],
+        ["{checkout}/cache/engine/spark_ds41", "/usr/local/lib/python3.14/dist-packages/spark_ds41", "ro"],
+        ["{checkout}/cache/names-ahead", "/cache/names-ahead", "rw"]
+      ]
+    },
+    "kv_offload": {"capacity_gb": 16},
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {"path": "{home}/projects/names-while-a-layer-waits"}
+  }
+}

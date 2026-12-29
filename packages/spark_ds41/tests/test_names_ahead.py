@@ -327,6 +327,15 @@ def test_checksums_see_one_byte_and_an_exchange(monkeypatch):
     assert (was == names_ahead.checksums(span, device)).all()
 
 
+@pytest.mark.skipif(not names_ahead.MODE, reason="the recorder is not switched on")
+def test_switched_on():
+    import spark_ds41.expert_slots.cache  # noqa: F401  the engine's own imports, with the recorder in them
+    import spark_ds41.tilelang.moe_experts  # noqa: F401
+    from vllm.compilation.breakable_cudagraph import BreakableCUDAGraphCapture
+
+    assert BreakableCUDAGraphCapture.replay is names_ahead.replay
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_real_captures(recorder, monkeypatch):
     """The same through real graphs: the live memory comes from the allocator, two captures share a pool."""
