@@ -1,0 +1,38 @@
+{
+  "notes": "candidate-91 r12's one-Spark profile for 64 KiB pages, with the spark_ds41 that arm.sh unpacks. 5,600 slots instead of 5,640, for all arms: on dgx1 the output head does not fit into the display memory, 0.5 GiB more than on dgx2, and with 5,640 the memory guard stopped the first boot at a prompt of 4,000 tokens. The file for saved conversations is 16 GiB, not 128, and the container has a name of its own.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {
+      "path": "{home}/projects/prompt-victims"
+    },
+    "container": {
+      "name": "spark-ds41f-prompt-victims",
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/prompt-victims-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/prompt-victims/engine",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    },
+    "expert_offload": {
+      "global_slots": 5600
+    }
+  }
+}
