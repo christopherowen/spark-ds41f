@@ -18,6 +18,18 @@ Shape: one Spark with 64 KiB pages, 5,869 expert slots, 563 of them for prompts,
 5. **The prompt of 41,227 tokens** as the first long one after the start and again at the end, after 138,000 tokens. It took 22.3 s in one boot and 19.6 to 20.2 s in three.
 6. The recorded answers, the scores of `freed-1` and the answer to the full context again, and the recorded next turns to the bit.
 
+## Before the boot: what a tokenizer leaves behind
+
+`tokenizer_keeps.py` tokenizes 3.4 million characters (1,073,213 tokens) in a process of its own, without an engine. `results/tokenizer-keeps.txt`, on an x86-64 machine
+with 4 KiB pages:
+
+- The process has 117 MiB before, up to 590 while it works, and **keeps about 250 MiB more than before** when the result is gone. Doing it again adds next to nothing.
+- `malloc_trim(0)` gives all but 26 MiB back in 30 to 40 ms. So nothing holds this memory: glibc keeps freed memory for later use.
+- glibc has several such pools, two with the profile's `MALLOC_ARENA_MAX=2`, and the server tokenizes in several threads. Two pools would be about 0.5 GiB, near the
+  0.6 GiB that went in the boot of the window blocks. **That it is the API server there is not shown yet;** the boot decides.
+
+If it is, the server can call `malloc_trim` after a very long prompt. That is a change of its own and not in this boot.
+
 ## Commands
 
 On a node whose hold names HOLDER, from a checkout at `~/one-spark-gains/repo`, about 24 minutes:
