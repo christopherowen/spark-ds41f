@@ -149,7 +149,7 @@ The decode rate behind the two long prompts and the first token of four code req
 
 - **Between the two boots without the change, 16 of 114 answers differ.** Between the second one and the two boots with the change, 1 and 2 of 114. So the difference does not come from this change.
 - **The odd case is the same in all four boots, with and without the change.** The next turn of 6,063 tokens gets answer A when it goes on from 6,050 cached tokens (`base-2`, `shared-1`) and answer B from 6,048 (`base-1`,
-  `shared-2`, and `shared-1` the second time). From where it goes on depends on whether the answer's last draft had been accepted, which differs from boot to boot.
+  `shared-2`, and `shared-1` the second time). 6,050 is the answer's end and 6,048 the block boundary before it; which of them is found differs from boot to boot.
 - **The same next turn a second time**, after a prompt that pushes it out: 12 of 22 the same in `base-1`, 22 of 22 in `base-2`, 21 and 22 of 22 with the change. The one of `shared-1` is the odd case.
 - **What was written before the runs, and what came:** `shared-1` and `shared-2` were to give the same answers, all 22. One did not, and its cached tokens were not the same both times (6,050 and 6,048), which had not been
   expected. `base-2` was to show the same kind of difference as `base-1` and showed none: it had no full prompt, so its chats never left the memory and nothing was computed again. That fits the cause but is not the check that was announced.
