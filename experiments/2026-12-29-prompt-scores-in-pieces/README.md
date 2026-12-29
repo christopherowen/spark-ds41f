@@ -1,6 +1,6 @@
 # Prompt scores in pieces of 256 rows
 
-**Status: written; unit tests and one boot to come.**
+**Status: unit tests pass; one boot to come.**
 
 Base: `9aada036532` (`exp/2026-12-29-proven-next-with-freed-memory`). Branch: `exp/2026-12-29-prompt-scores-in-pieces`. One variable: how many prompt
 rows have their logits in memory at a time when a request asks for scores (`prompt_logprobs`): 256 instead of 1,024.
@@ -44,7 +44,13 @@ which answers and scores are equal and what the prompts with scores took.
 
 ## Results
 
-None yet.
+**Unit tests** (`dgx4`, 29 December 2026, 02:48 UTC, `8a04d7281bc`, r12 image): 56 passed, none failed.
+
+- 256 and 1,024 rows at a time give the same bits for prompts of 255 to 2,048 rows, as log-probabilities and as raw logits.
+- After 14 prompts of 100 to 789 rows PyTorch keeps less than a third of what it kept with 1,024 rows, and less than 379 MiB. The most in use at once is
+  below 152 MiB; with 1,024 rows it was at least 389.
+
+**In the engine:** not run yet.
 
 ## Cluster shapes
 
