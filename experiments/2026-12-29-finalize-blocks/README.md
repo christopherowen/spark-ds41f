@@ -1,6 +1,6 @@
 # Short pieces of a prompt: the finalize kernel leaves room for six blocks
 
-**Status: built on 29 December 2026, unit tests not run yet, no boot.** Base commit: `09ae09fccde` (`exp/2026-12-29-proven-next`). **One variable:** the number of blocks an SM that `mhc_finalize_prefill` leaves registers for, in pieces of 128 to 207 rows.
+**Status: built on 29 December 2026 and merged into `exp/2026-12-29-kernels-for-the-ring`, where its unit tests passed. No boot yet.** Base commit: `09ae09fccde` (`exp/2026-12-29-proven-next`). **One variable:** the number of blocks an SM that `mhc_finalize_prefill` leaves registers for, in pieces of 128 to 207 rows.
 
 ## Change
 
@@ -16,7 +16,7 @@ keep the first build.
 ## Test
 
 `test_short_pieces_of_a_prompt_bound_their_blocks`: at 128, 200, 207, 208, 300, 612 and 640 rows, which build each piece takes, and the same bytes in every output with and without the bound. `test_declared_calls_are_the_forwards` and the
-other tests of the file as before.
+other tests of the file as before. Run on the joined branch at `3ab9465d114` (dgx2, image r12): the whole file passed, and so did the launch-order check on it. This branch alone was not run.
 
 ## Cluster shapes
 
