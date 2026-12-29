@@ -10000,6 +10000,18 @@ class MoeExpertsV41Plan:
             )
         return dispatch, layout
 
+    def routes_offset(self, rows: int, idx_dtype=torch.int64) -> int:
+        """Where the result rows of ``run_stripped_scatter`` or ``run_routed``, one a route,
+        can begin in a step's scratch. Tiles that write them in place leave the plan's own
+        output unused, which is the last part of its scratch: they begin there. Otherwise
+        they begin behind it."""
+        spans, end = _spans(self.workspace_specs(rows, idx_dtype))
+        in_place = (
+            self._uses_column_strips(rows)
+            and self._dispatch_for(rows, idx_dtype).route_output
+        )
+        return spans[-1][0] if in_place else end
+
     def run_stripped_scatter(
         self,
         x: MXFP8Rows,

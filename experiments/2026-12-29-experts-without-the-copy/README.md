@@ -1,6 +1,7 @@
 # The experts' result rows of a prompt are written in place
 
-Status: written, not run yet: neither the tests nor an engine. Base: `09ae09fccde` (`exp/2026-12-29-proven-next`).
+**Status: tested and timed alone on 29 December 2026, no engine yet.** 63 unit tests passed, among them equal bits in two and three waves and the order of launches; a layer in two waves loses 2.5% of its time at 2,048 rows, 9.5% at
+8,192 and 13% at 32,816 to the copy that is now gone. Next: one boot on one Spark, together with the read-ahead for the next chunk. Base: `09ae09fccde` (`exp/2026-12-29-proven-next`).
 
 **One variable:** in a prompt step from 2,048 rows on, whose layer reads experts, the down kernel writes into the buffer that the join reads. Before, it wrote into a buffer of its own and a second
 kernel, `copy_valid_routes`, copied every row onto the same row number of the other buffer. There is no switch.
@@ -66,6 +67,24 @@ In `tests/kernels/moe/test_tilelang_moe_column_strips.py`, one Spark's sizes wit
 The copy path of 64-row tiles stays covered by `test_multi_wave_run_stripped_scatter_no_overwrite_and_tall_512_agreement`, and `test_tall_tiles_give_the_same_bits_from_slots` compares 96-row tiles in
 place with 64-row tiles through the copy.
 
+**Run:** dgx1, 29 December, 05:59 UTC, on `8bc2c100624` (`exp/2026-12-29-room-in-prompt-kernels`, this branch with the timing tools): 63 passed. The plugin saw 123 kernels launched, 112 of them chained, 18 inputs written by the kernel just
+before, and no violation. Output: `runs/tests.txt`.
+
+## The copy, timed
+
+One layer of one Spark in two waves with its join, the checkpoint's experts, all experts in memory, no drive. dgx2, 29 December, 05:48 UTC, one run, each time the kernels as they are now against the same with the copy put back (`expert_kernels.py copy` in
+`2026-12-29-room-in-prompt-kernels`). Both strips and the output had the same bytes.
+
+| Rows | Now, ms | With the copy, ms | Slower with the copy | Now against itself |
+|---:|---:|---:|---|---|
+| 2,048 | 30.4 | 31.2 | 2.5% [+2.4, +3.0] | -0.1% [-1.2, +1.2] |
+| 8,192 | 43.5 | 47.8 | 9.5% [+8.2, +10.2] | +0.5% [-0.1, +1.2] |
+| 32,816 | 116.4 | 134.1 | 13.2% [-14.9, +13.6] | -0.1% [-0.2, -0.0] |
+
+The first range at 32,816 rows starts at -14.9% because at least one of the five blocks of pairs went the other way; a repeat is not done.
+
+At a full chunk the two copies of a wave take 8.9 ms here. In the trace of the 120,000-token prompt they took 5.7 ms a wave (1.56 s for 272 waves). Why they were shorter there was not looked at.
+
 ## The memory this frees: a change of its own, not here
 
 The plan's own output buffer is unused on this path: 32,816 x 6 x 2,560 x 2 bytes = 961 MiB. It does not become slots by itself. `prefill_scratch_bytes` adds the plan's whole scratch and the
@@ -81,7 +100,7 @@ strips, and `borrow_scratch` lends as many slots as that takes. What a change ne
 
 ## Boot
 
-Not done. It is worth most on top of the read-ahead for the next chunk, because then the drive holds the passes up less.
+Not done; its unit tests, the condition for it, have passed. It is worth most on top of the read-ahead for the next chunk, because then the drive holds the passes up less.
 
 ## Cluster shapes
 
