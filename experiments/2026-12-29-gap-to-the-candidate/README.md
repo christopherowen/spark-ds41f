@@ -10,7 +10,8 @@ the measure of whether finished work arrives in the candidate; it is measured ag
 | Name | Build | Profile |
 |---|---|---|
 | `best` | the one-Spark test build 2, `exp/2026-12-29-one-spark-test-build-2`, r12 image, its package and two tokenizer files mounted | its own: 5,904 slots, 563 for prompts, KV 1148313600 |
-| `r16` | candidate-91 r16: r12 image, package of `3e4970b73d0` mounted. Between r12 and r16 the lock differs only in the digest of `spark_ds41` | its own `tp1.json` |
+| `line1` | what the candidate becomes: `537981faad1` on `exp/2026-12-29-proven-for-candidate-91`, r12 image, its package mounted | its own `tp1.json`: 5,640 slots |
+| `r16` | candidate-91 r16: r12 image, package of `3e4970b73d0` mounted. Between r12 and r16 the lock differs only in the digest of `spark_ds41` | its own `tp1.json`; a single boot, if time is left |
 
 ## Commands
 
@@ -22,13 +23,14 @@ export HOLD=... W=$HOME/gap END=2026-12-29T07:30:00Z
 python3 -m venv $W/venv && $W/venv/bin/pip install tokenizers==0.23.3
 $W/venv/bin/python3 cut.py prompts-raw.json CHECKPOINT/tokenizer.json $W/prompts.json
 ./build.sh best COMMIT tokenizer 5904 563 1148313600
-./build.sh r16 3e4970b73d0
-./run.sh best-1 r16-1 r16-2 best-2      # about 27 minutes an arm; run NAME-0 first where kernels changed
-$W/venv/bin/python3 compare.py $W/out CHECKPOINT/tokenizer.json best r16
-python3 steps.py $W/out best r16
+./build.sh line1 537981faad1
+ln -s $PWD/after.sh $W/after-best-2.sh; ln -s $PWD/after.sh $W/after-line1-2.sh      # optional: what a long prompt does with drive, GPU and slots
+./run.sh best-1 line1-0 line1-1 best-2 line1-2      # about 23 minutes an arm; NAME-0 where kernels changed
+$W/venv/bin/python3 compare.py $W/out CHECKPOINT/tokenizer.json best line1
+python3 steps.py $W/out best line1
 ```
 
-For the next revision: `./build.sh r17 COMMIT`, two arms of `r17`, and the same two last lines. `build.sh` refuses an image whose other sources are not those of the
+For the next revision: `./build.sh NAME COMMIT`, two arms of it, and the same two last lines. `build.sh` refuses an image whose other sources are not those of the
 commit's lock. The answers' texts and hashes are in `out/ARM/client.json`.
 
 **Requests** (`client.py`): temperature 0, thinking off, three seconds without a request before each group. Six short prompts after the start; 8 prose and 8 code requests alone;
