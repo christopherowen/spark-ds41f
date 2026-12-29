@@ -39,21 +39,6 @@ def _parse_bool(value: Any, default: bool = False) -> bool:
     return default
 
 
-def _parse_slots(value: Any, default: int = 0) -> int:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int):
-        return value
-    raw = str(value).strip().lower()
-    if not raw:
-        return default
-    if raw == "auto":
-        return -1
-    return int(raw)
-
-
 def _current_vllm_config_or_none() -> Any:
     try:
         from vllm.config import get_current_vllm_config_or_none
@@ -390,7 +375,6 @@ class ExpertOffloadConfig:
     """How much of the experts a one- or two-Spark deployment holds in memory. The rest
     are read from its SSD, into one pool that all layers share."""
 
-    slots: int = 0
     global_slots: int = 0
     cache_dir: str | None = None
     prefill_protect_rows: int = 24
@@ -409,16 +393,18 @@ class ExpertOffloadConfig:
 
     @property
     def enabled(self) -> bool:
-        return self.slots != 0
+        return self.global_slots > 0
 
 
 def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
+    global_slots = int(cfg.get("global_slots") or 0)
+    if global_slots <= 0:
+        raise ValueError("expert_offload needs global_slots, the experts to hold in memory")
     cache_dir_raw = cfg.get("cache_dir")
     protect_rows = cfg.get("prefill_protect_rows")
     raw_dspark_slots = int(cfg.get("dspark_slots", 0) or 0)
     return ExpertOffloadConfig(
-        slots=_parse_slots(cfg.get("slots"), 0),
-        global_slots=int(cfg.get("global_slots", 0) or 0),
+        global_slots=global_slots,
         cache_dir=str(cache_dir_raw).strip() if cache_dir_raw else None,
         prefill_protect_rows=24 if protect_rows is None else int(protect_rows),
         offload_dspark=_parse_bool(cfg.get("offload_dspark"), False),
@@ -441,12 +427,10 @@ def get_expert_offload_config(vllm_config: Any = None) -> ExpertOffloadConfig:
 
 
 def configure_expert_offload(vllm_config: Any) -> ExpertOffloadConfig:
-    """Resolve the process's expert offload, and tell vLLM's ``Mxfp4MoEMethod``, which
-    reads the slot count from the environment."""
+    """Resolve the process's expert offload."""
     global _CONFIGURED_EXPERT_OFFLOAD
     cfg = get_expert_offload_config(vllm_config)
     _CONFIGURED_EXPERT_OFFLOAD = cfg if cfg.enabled else None
-    os.environ["VLLM_DS41_EXPERT_SLOTS"] = str(cfg.slots)
     return cfg
 
 

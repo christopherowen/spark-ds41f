@@ -1644,12 +1644,11 @@ def plan_layer_slot_budgets(
     total_slot_budget: int,
     min_slots_per_layer: int = 64,
     max_slots_per_layer: int = 384,
-    dynamic_slots_per_layer: int = 48,
     *,
     temperature: float | None = None,
-) -> list[tuple[int, int]]:
+) -> list[int]:
     """Distribute ``total_slot_budget`` across MoE layers proportionally to each
-    layer's routing Shannon entropy, returning ``[(num_slots_l, static_slots_l), ...]``."""
+    layer's routing Shannon entropy."""
     num_layers = len(layer_biases)
     if num_layers == 0:
         return []
@@ -1744,63 +1743,7 @@ def plan_layer_slot_budgets(
                 floors[i] -= 1
                 deficit += 1
 
-    result: list[tuple[int, int]] = []
-    for slots in floors:
-        dyn = min(max(0, int(dynamic_slots_per_layer)), slots)
-        static = max(0, slots - dyn)
-        result.append((int(slots), int(static)))
-    return result
-
-
-def _read_proc_memavailable_bytes() -> int:
-    try:
-        with open("/proc/meminfo", encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    parts = line.split()
-                    return int(parts[1]) * 1024
-    except OSError:
-        pass
-    try:
-        page_size = int(os.sysconf("SC_PAGE_SIZE"))
-        phys_pages = int(os.sysconf("SC_PHYS_PAGES"))
-        if page_size > 0 and phys_pages > 0:
-            return page_size * phys_pages
-    except (ValueError, OSError, AttributeError):
-        pass
-    return 120 * (1 << 30)
-
-
-def compute_uma_slot_budget(
-    num_layers: int = 40,
-    expert_bytes: int = 9_134_080,
-    non_routed_bytes: int = 0,
-    kv_reserve_bytes: int = 0,
-    system_reserve_bytes: int = 8 * (1 << 30),
-    available_bytes: int | None = None,
-    *,
-    min_slots: int = 64,
-    max_slots: int = 384,
-) -> int:
-    """Compute a safe per-layer resident MoE slot budget from Linux ``MemAvailable``
-    on integrated-memory (UMA) hosts after subtracting system, KV, and non-routed
-    weight reserves."""
-    if num_layers <= 0 or expert_bytes <= 0:
-        raise ValueError(
-            f"num_layers ({num_layers}) and expert_bytes ({expert_bytes}) must be positive"
-        )
-    avail = (
-        int(available_bytes)
-        if available_bytes is not None
-        else _read_proc_memavailable_bytes()
-    )
-    usable = max(
-        0,
-        avail - int(system_reserve_bytes) - int(kv_reserve_bytes) - int(non_routed_bytes),
-    )
-    per_layer_bytes = usable // int(num_layers)
-    raw_slots = per_layer_bytes // int(expert_bytes)
-    return int(max(min_slots, min(max_slots, raw_slots)))
+    return [int(slots) for slots in floors]
 
 
 class RouterLookaheadPredictor:
@@ -4882,8 +4825,6 @@ class PooledLayerSlotView:
         self.pack_path = Path(pack_path)
         self.num_experts = int(meta.num_experts)
         self.num_slots = int(pool.total_slots)
-        self.static_slots = 0
-        self.dynamic_slots = int(pool.total_slots)
         self.device = pool.device
         self.nowait_decode = bool(nowait_decode)
         self._disk_ready_event = disk_ready_event
