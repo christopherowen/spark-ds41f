@@ -1267,3 +1267,126 @@ def test_ced_boundary_local_rows_match_full_rank_order_entry(mhc, world, tokens)
                 _assert_bytes_equal(
                     getattr(local[5], field)[:valid], getattr(full[5], field)[expected]
                 )
+
+
+_ROWS = mhc_module._L2_CHUNK_ROWS
+
+
+class _CacheCalls:
+    """Stands in for the CUDA runtime in mhc.py. It keeps which lines of the scratch
+    slab are marked as persisting: those that a kernel touched under such a window and
+    none has touched since under a normal one."""
+
+    def __init__(self, fail_at=None):
+        self.window, self.marked, self.launches = None, set(), []
+        self.resets, self.fail_at = 0, fail_at
+
+    def cudaStreamSetAttribute(self, stream, attribute, value):
+        window = value._obj.accessPolicyWindow
+        self.window = window.hitProp if window.num_bytes else None
+        return 0
+
+    def cudaCtxResetPersistingL2Cache(self):
+        self.resets += 1
+        self.marked.clear()
+        return 0
+
+    def launch(self, name, P):
+        if self.fail_at == len(self.launches):
+            raise RuntimeError("launch failed")
+        self.launches.append((name, P.shape[0]))
+        lines = set(range(P.shape[0]))
+        if self.window == mhc_module._L2_PERSISTING:
+            self.marked |= lines
+        elif self.window == mhc_module._L2_NORMAL:
+            self.marked -= lines
+
+
+def _record_cache_calls(monkeypatch, fail_at=None):
+    calls = _CacheCalls(fail_at)
+    monkeypatch.setattr(mhc_module, "_get_cudart", lambda: calls)
+    monkeypatch.setattr(mhc_module, "_ensure_l2_persist_limit", lambda dev: True)
+    monkeypatch.setitem(mhc_module._L2_PERSIST_SCOPE_DEPTH, 0, 1)
+    monkeypatch.setattr(
+        mhc_module,
+        "_project_chunk",
+        lambda *_: lambda *args: calls.launch("project", args[7]),
+    )
+    monkeypatch.setattr(
+        mhc_module,
+        "_finalize_prefill",
+        lambda *_: lambda *args: calls.launch("finalize", args[0]),
+    )
+    return calls
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [_ROWS, _ROWS + 1, 2 * _ROWS - 1, 2 * _ROWS, 5 * _ROWS, 5 * _ROWS + 100],
+)
+def test_prefill_entry_leaves_no_line_marked(mhc, monkeypatch, tokens):
+    """The kernels themselves take the marks off the L2 cache, whatever the rows leave
+    for the last chunk, and all chunks before the last whole one keep theirs."""
+    inputs = _inputs(tokens, seed=tokens)
+    calls = _record_cache_calls(monkeypatch)
+    residual, fn, scale, base, weight, incoming = inputs
+    mhc.pre(residual, fn, scale, base, weight, incoming)
+    assert len(calls.launches) == 2 * -(-tokens // _ROWS)
+    assert not calls.marked and calls.window is None
+    assert calls.resets == 0
+
+
+@pytest.mark.parametrize("fail_at", [0, 1, 3, 5])
+def test_prefill_entry_takes_marks_off_after_an_error(mhc, monkeypatch, fail_at):
+    residual, fn, scale, base, weight, incoming = _inputs(3 * _ROWS, seed=11)
+    calls = _record_cache_calls(monkeypatch, fail_at)
+    with pytest.raises(RuntimeError, match="launch failed"):
+        mhc.pre(residual, fn, scale, base, weight, incoming)
+    assert not calls.marked and calls.window is None
+
+
+@pytest.mark.parametrize("tokens", [8, _ROWS - 1])
+def test_entries_below_a_chunk_mark_nothing(mhc, monkeypatch, tokens):
+    inputs = _inputs(tokens, seed=tokens)
+    calls = _record_cache_calls(monkeypatch)
+    # Below 128 rows the entry has other kernels, which the recorder does not replace.
+    residual, fn, scale, base, weight, incoming = inputs
+    mhc.pre(residual, fn, scale, base, weight, incoming)
+    assert not calls.marked and calls.window is None and calls.resets == 0
+
+
+@pytest.mark.parametrize("tokens", [_ROWS, 3 * _ROWS + 100])
+def test_prefill_entry_bits_do_not_depend_on_the_cache_window(mhc, monkeypatch, tokens):
+    residual, fn, scale, base, weight, incoming = _inputs(tokens, seed=12)
+    with mhc_module.l2_persist_scope(torch.device(DEVICE)):
+        windowed = mhc.pre(residual, fn, scale, base, weight, incoming)
+    monkeypatch.setattr(mhc_module, "_ensure_l2_persist_limit", lambda dev: False)
+    plain = mhc.pre(residual, fn, scale, base, weight, incoming)
+    _assert_same_entry(windowed, plain, tokens)
+
+
+def test_prefill_entry_does_not_hold_up_other_streams(mhc):
+    """A copy that another stream gets after the entry is done while the kernels queued
+    before the entry still run. Expert reads during a prompt's attention need that."""
+    residual, fn, scale, base, weight, incoming = _inputs(2 * _ROWS, seed=13)
+    device = torch.device(DEVICE)
+    busy = torch.randn(8192, 8192, device=device)
+    product = torch.empty_like(busy)
+    source = torch.ones(1 << 20, dtype=torch.uint8).pin_memory()
+    target = torch.empty(1 << 20, dtype=torch.uint8, device=device)
+    side = torch.cuda.Stream(device)
+    torch.matmul(busy, busy, out=product)
+    with mhc_module.l2_persist_scope(device):
+        mhc.pre(residual, fn, scale, base, weight, incoming)
+        torch.cuda.synchronize(device)
+        for _ in range(20):
+            torch.matmul(busy, busy, out=product)
+        mhc.pre(residual, fn, scale, base, weight, incoming)
+        end = torch.cuda.current_stream(device).record_event()
+        with torch.cuda.stream(side):
+            target.copy_(source, non_blocking=True)
+            copied = side.record_event()
+        copied.synchronize()
+        assert not end.query(), "the copy waited for the compute stream"
+        torch.cuda.synchronize(device)
+    assert torch.equal(target.cpu(), source)

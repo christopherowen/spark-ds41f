@@ -1,0 +1,59 @@
+{
+  "notes": "One Spark in the r12 image, with this checkout's spark_ds41 and the measurement patch of this folder, the two tokenizer files of vLLM patch 0061, and the slots of the common boot (2026-12-29-window-blocks-and-freed-memory). For boot.sh.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {
+      "path": "{home}/read-ahead/repo"
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    },
+    "container": {
+      "name": "spark-ds41f-ahead",
+      "image": "spark-ds41f:exp-candidate-91-r12",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "b5f4d98f11700a98ce3287dffe555a24a4287c893696b30d379add7b9f6ea7c4",
+        "local.spark-ds41f.vllm.tree": "61694c53d044b9605394ff9f247eabb2a3bc55aa",
+        "local.spark-ds41f.vllm.patch-head": "7c879988ab981412dbab7c0bc4cb167dba9db762"
+      },
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/read-ahead/kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{home}/read-ahead/arm/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ],
+        [
+          "{home}/read-ahead/arm/vllm/vllm/tokenizers/hf.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/tokenizers/hf.py",
+          "ro"
+        ],
+        [
+          "{home}/read-ahead/arm/vllm/vllm/tokenizers/deepseek_v41.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/tokenizers/deepseek_v41.py",
+          "ro"
+        ]
+      ]
+    },
+    "upstreams_config": "experiments/2026-12-28-one-spark-gains/r12.lock.json",
+    "sizing": {
+      "kv_cache_memory_bytes": 1148313600
+    },
+    "expert_offload": {
+      "global_slots": 5869,
+      "prefill_memory_slots": 563
+    }
+  }
+}
