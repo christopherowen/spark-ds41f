@@ -536,7 +536,7 @@ def test_kernels_start_before_more_reads_while_the_drive_is_busy(
     monkeypatch.setattr(cache, "READ_AHEAD_ANY_ROWS", rows)
     monkeypatch.setattr(cache, "READ_AHEAD_EXPERTS", ahead)
     monkeypatch.setattr(cache, "SPLIT_MIN_ROWS", rows)
-    _, plan, meta, _, packs = _wide_layers(tmp_path, 2, experts, topk)
+    _, plan, meta, _, packs = _wide_layers(tmp_path, 3, experts, topk)  # a plan leaves one out
     gen = torch.Generator(device="cuda").manual_seed(9601)
     x = linear.cast_mxfp8(torch.randn(rows, 256, generator=gen, device="cuda").bfloat16())
     weights = torch.softmax(torch.randn(rows, topk, generator=gen, device="cuda"), dim=-1)
@@ -551,7 +551,6 @@ def test_kernels_start_before_more_reads_while_the_drive_is_busy(
         views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
         pool.finalize_allocation()
         views[1].preload_experts_from_disk(list(range(200)))
-        pool.wait_all_pending()
         pool._mod = _Noted(pool._mod, notes)
         for name in ("run_routed", "run_stripped_scatter"):
             def launch(*args, _run=getattr(plan, name), **kwargs):
@@ -560,6 +559,7 @@ def test_kernels_start_before_more_reads_while_the_drive_is_busy(
 
             monkeypatch.setattr(plan, name, launch)
         pool.plan_prefill("a", 2, 40000, alone=True)
+        assert pool.prefill_layers == 2
         pool.prefill_use[:] = 50.0
         pool._next_view = 1
         reads = pool.prefetch_next_target_hotlist_for_prefill(0, rows=rows)
