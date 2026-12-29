@@ -20,10 +20,7 @@ from spark_ds41.tilelang import linear
 from spark_ds41.tilelang.moe import MoeExpertsV41Plan
 from tests.kernels.moe.test_expert_pool_fast_decode import _make_random_weights
 
-pytestmark = [
-    pytest.mark.usefixtures("slot_memory"),
-    pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
-]
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 HIDDEN, INTERMEDIATE, TOPK, EXPERTS, SLOTS = 256, 128, 2, 12, 8
 

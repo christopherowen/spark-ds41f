@@ -87,8 +87,6 @@ def test_full_additional_config_schema_resolution() -> None:
     assert eo.enabled is True
     assert eo.slots == 240
     assert eo.global_slots == 10120
-    assert eo.slot_memory == "device"
-    assert cluster_features.ExpertOffloadConfig().slot_memory == "pinned"
     assert eo.cache_dir == "/cache/ds41_expert_slots"
     assert eo.prefill_protect_rows == 24
     assert eo.offload_dspark is False
@@ -129,6 +127,8 @@ def test_a_former_setting_may_only_name_the_path_that_is_left() -> None:
     other = NS(additional_config={"ced": {"prefix_extend": False}})
     with pytest.raises(ValueError, match="ced.prefix_extend is False"):
         refuse(other)
+    with pytest.raises(ValueError, match="expert_offload.slot_memory is 'pinned'"):
+        refuse(NS(additional_config={"expert_offload": {"slot_memory": "pinned"}}))
     with pytest.raises(ValueError, match="ced.prefix_extend is False"):
         cluster_features.configure_cluster_features(other)
 

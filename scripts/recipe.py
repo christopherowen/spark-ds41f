@@ -1368,10 +1368,6 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
         if val not in ("pinned", "device"):
             raise SystemExit(f"expert_offload.slot_memory must be 'pinned' or 'device', got {val!r}")
         out["slot_memory"] = val
-    if out.get("prefill_scratch_in_slots") and out.get("slot_memory") != "device":
-        raise SystemExit("expert_offload.prefill_scratch_in_slots needs slot_memory 'device'")
-    if out.get("prefill_memory_slots") and out.get("slot_memory") != "device":
-        raise SystemExit("expert_offload.prefill_memory_slots needs slot_memory 'device'")
     if "hotlist" in offload:
         val = offload["hotlist"]
         if val is not None:

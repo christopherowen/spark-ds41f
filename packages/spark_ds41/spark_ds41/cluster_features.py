@@ -93,6 +93,7 @@ _SETTLED: dict[str, Any] = {
     "expert_offload.lookahead_cap": 2,
     "expert_offload.lookahead_topk": 4,
     "expert_offload.lru_window_frac": 0.5,
+    "expert_offload.slot_memory": "device",
     "l2_prefetch.enabled": True,
     "l2_prefetch.grid": 4,
     "scheduler.idle_burst_coalesce_ms": 20,
@@ -387,12 +388,7 @@ def get_sparse_kv_pool_config(vllm_config: Any = None) -> SparseKVPoolConfig:
 @dataclass(frozen=True, slots=True)
 class ExpertOffloadConfig:
     """How much of the experts a one- or two-Spark deployment holds in memory. The rest
-    are read from its SSD, into one pool that all layers share.
-
-    ``slot_memory`` is the kind of memory that holds the pool: ``"device"`` (GPU memory,
-    faster to compute from, but each read needs a copy) or ``"pinned"`` (the SSD writes to
-    it directly). It is a setting of the shape: which is faster depends on how many of the
-    experts fit."""
+    are read from its SSD, into one pool that all layers share."""
 
     slots: int = 0
     global_slots: int = 0
@@ -400,17 +396,15 @@ class ExpertOffloadConfig:
     prefill_protect_rows: int = 24
     offload_dspark: bool = False
     dspark_slots: int = 48
-    slot_memory: str = "pinned"
     # Evict with the counts of which experts run together. Off until it is tested with the engine.
     pair_eviction: bool = False
     # Give a long prompt's slots to the layers its next chunks run, and read ahead for them.
     prefill_next_use: bool = False
     # Keep a long prompt's scratch in the memory of the last slots, which hold experts
-    # otherwise. Needs ``slot_memory`` ``"device"``.
+    # otherwise.
     prefill_scratch_in_slots: bool = False
     # How many of ``global_slots`` have memory only between long prompts, which need it for
-    # their hidden states and for the buffers of ``prompt_memory``. Needs ``slot_memory``
-    # ``"device"``.
+    # their hidden states and for the buffers of ``prompt_memory``.
     prefill_memory_slots: int = 0
 
     @property
@@ -429,7 +423,6 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         prefill_protect_rows=24 if protect_rows is None else int(protect_rows),
         offload_dspark=_parse_bool(cfg.get("offload_dspark"), False),
         dspark_slots=max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48,
-        slot_memory=str(cfg.get("slot_memory", "pinned")),
         pair_eviction=_parse_bool(cfg.get("pair_eviction"), False),
         prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),
         prefill_scratch_in_slots=_parse_bool(cfg.get("prefill_scratch_in_slots"), False),
