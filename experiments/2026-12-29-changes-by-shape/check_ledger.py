@@ -3,7 +3,8 @@
 
 It names branches without a line or with two, lines whose branch is gone or whose tip has changed, and branches
 called "in the candidate" that have code outside it. A commit whose patch is in the candidate under another id counts
-as in it. Run it anywhere in a clone; it fetches the commits it needs and changes no branch.
+as in it. It also names branches with `class MappedTable` in their packages whose line does not carry MARK, and the
+reverse. Run it anywhere in a clone; it fetches the commits it needs and changes no branch.
 """
 
 import re
@@ -14,6 +15,7 @@ from pathlib import Path
 CANDIDATE = "2026-12-27-candidate-91"
 FIRST_DAY = "2026-12-26"  # every later branch needs a line too
 CODE = ["--", "packages", "patches"]
+MARK = "do not merge: unsafe memory code (569d197ceb2 / 493b8aaeda6)"  # GPU kernels read a table from a file
 LINE = re.compile(r"^\| `(2\d{3}-\d\d-\d\d-[^`]+)` \| (?:`([0-9a-f]{7,40})`|this page) \| ([^|]+) \|")
 
 
@@ -38,13 +40,14 @@ def main() -> None:
         if name >= FIRST_DAY:
             tips[name] = commit
 
-    lines = {}
+    lines, marked = {}, {}
     for text in Path(__file__).with_name("ledger.md").read_text().splitlines():
         if match := LINE.match(text):
             name, tip, state = match[1], match[2], match[3].strip()
             if name in lines:
                 print(f"two lines: {name}")
             lines[name] = (tip, state)
+            marked[name] = MARK in text
 
     for name in sorted(tips.keys() - lines.keys()):
         print(f"no line: {name} {tips[name][:11]}")
@@ -56,7 +59,13 @@ def main() -> None:
             print(f"tip changed: {name} {tip} -> {tips[name][:11]} ({lines[name][1]})")
 
     merged = [name for name in sorted(tips.keys() & lines.keys()) if lines[name][1] == "in the candidate"]
-    git("fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", *(f"refs/heads/exp/{name}" for name in {*merged, CANDIDATE}))
+    git("fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", *(f"refs/heads/exp/{name}" for name in tips))
+    for name, tip in sorted(tips.items()):
+        unsafe = subprocess.run(["git", "grep", "-q", "class MappedTable", tip, "--", "packages"]).returncode == 0
+        if unsafe and not marked.get(name):
+            print(f"unsafe memory code without the mark: {name}")
+        if marked.get(name) and not unsafe:
+            print(f"marked, but without the unsafe memory code: {name}")
     candidate = tips[CANDIDATE]
     for name in merged:
         outside = patch_ids(f"{candidate}..{tips[name]}")
