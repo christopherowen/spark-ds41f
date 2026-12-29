@@ -1,7 +1,7 @@
 # One Spark: read the experts of copied text ahead
 
 - **Date:** 2026-12-28, on the proven branch since 2026-12-29
-- **Status:** open; no measured boot has run with it. It was in the combined test builds of 28 and 29 December, where nothing says what it does alone
+- **Status:** open; no boot has measured it alone. The combined test builds and the stack of 28 and 29 December (`exp/2026-12-28-one-spark-safe-stack`) contain it in every arm, so they do not show what it does
 - **Branch:** `exp/2026-12-29-copied-text-ahead-for-candidate-91`, from `47ea3ae06b1` (`exp/2026-12-29-proven-next`). Compare it with that commit
 - **Change:** `078a99576d2`, merged as `5a8836eb3c0`: `expert_slots/copied_text.py`, its calls in `expert_slots/cache.py`, and one note each in `model/model_state.py`
   and `sampling/copy_drafts.py`. The merge brings nothing else, the commit's parent was already in the branch. `078a99576d2` is the last form of `fb42429453e`.
