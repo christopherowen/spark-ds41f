@@ -106,7 +106,7 @@ hold-last-step	c0c41aece75	-	Hold the experts of the step before, however many t
 hold-last-step	c6dd16df650	-	Keep the newer half of the slots only while steps are narrow
 hold-last-step	d62773ca095	-	Hold of the step before: a layer's first run holds what this step has used
 idle-thread-error	9e62dfee5ad	-	Log an error once when the thread that reads in idle times ends
-pair-eviction-two	8fadd7c299a	-	Evict by expert pairs wherever experts live in slots, without a setting
+pair-eviction-two	8fadd7c299a	older	Evict by expert pairs wherever experts live in slots, without a setting
 pair-counts-after-launch	0ff5431ae5a	-	Count the pairs of a step behind the layer's launch
 pair-counts-after-launch	d15a2567887	-	Expert reader: version 15, update_pair_gain has one argument more
 prompt-plan-two	263b46c2805	-	Plan the slots of every long prompt, without a setting (79fbd19cd5a on round four)
@@ -256,6 +256,7 @@ two-pass-layer	9efb14c779b	-	Leave a batch of padding rows to the plain path, an
 shared-expert-first	5e473454b79	older	Compute the shared expert while the host reads a decode layer's routes
 shared-expert-first	8b226fd98b3	-	Start a layer's shared expert before the host has the routes
 dispatch-before-wait	200604b7b3a	-	Launch a decode layer's first half before the host has the routes
+dispatch-before-wait	26336d968a7	-	Early first half: the tests warm the kernels up and pass the shared expert as the model does
 dispatch-before-wait	60cb860f864	-	Split the expert kernels of a small step into two halves
 dispatch-before-wait	6f75fbb45cc	-	Expert reader: declare the landing flag outside the released section
 dispatch-before-wait	95e81081699	-	Take the first split back: a smaller one follows on the newer base
