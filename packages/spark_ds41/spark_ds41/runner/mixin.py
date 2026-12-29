@@ -223,18 +223,6 @@ class SparkModelRunnerMixin:
             def _wrapped_execute_model(
                 self, scheduler_output: SchedulerOutput, *args: Any, **kwargs: Any
             ):
-                from spark_ds41.kv_offload.worker import SparkNVMeOffloadingWorker
-
-                kv_worker = SparkNVMeOffloadingWorker.get_active_worker()
-                if kv_worker is not None and kv_worker.has_pending_selective_recall:
-                    finished = getattr(scheduler_output, "finished_req_ids", None) or ()
-                    preempted = (
-                        getattr(scheduler_output, "preempted_req_ids", None) or ()
-                    )
-                    if finished or preempted:
-                        kv_worker.cancel_selective_recall(
-                            (*finished, *preempted)
-                        )
                 restored = getattr(scheduler_output, "restored_prompt_row", None)
                 if isinstance(
                     getattr(self, "speculator", None), DFlashSpeculator
@@ -252,8 +240,6 @@ class SparkModelRunnerMixin:
                 kept = getattr(scheduler_output, "kept_prompt_rows", None)
                 if kept:
                     SparkModelRunnerMixin._spark_keep_prompt_rows(self, kept)
-                if kv_worker is not None and kv_worker.has_pending_selective_recall:
-                    kv_worker.pump_background_cold_slabs()
                 return out
 
             _wrapped_execute_model._spark_wrapped = True  # type: ignore[attr-defined]

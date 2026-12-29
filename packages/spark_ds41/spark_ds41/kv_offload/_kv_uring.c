@@ -59,10 +59,6 @@
 #define TRAILER_FLAG_CRC32 1u
 #define COTENANT_MAX_WRITE_EXTENT_BYTES (1024u * 1024u)
 
-#define KV_SEG_MODE_FULL 0
-#define KV_SEG_MODE_PACKED_2SEG 1
-#define KV_SEG_MODE_SCATTER_2SEG 2
-
 typedef struct __attribute__((packed)) {
     uint64_t magic;
     uint64_t boot_epoch;
@@ -93,11 +89,6 @@ typedef struct kv_job {
     int32_t *slot_ids;
     uint64_t *generations;
     uint64_t *key_hashes;
-    int seg_mode;
-    size_t seg0_off;
-    size_t seg0_len;
-    size_t seg1_off;
-    size_t seg1_len;
     cudaEvent_t ready_event;
     bool has_ready_event;
     uint64_t start_ns;
@@ -584,65 +575,19 @@ static inline void compute_store_limits(
     *max_run_slabs_out = max_run;
 }
 
-static inline bool job_block_size_valid(
-    const kv_uring_engine_t *eng,
-    const kv_job_t *job,
-    uint64_t sz
-) {
-    if (job->seg_mode == KV_SEG_MODE_FULL) {
-        return sz == (uint64_t)eng->payload_bytes;
-    }
-    size_t min_span = job->seg0_off + job->seg0_len;
-    if (job->seg1_len > 0u) {
-        size_t end1 = job->seg1_off + job->seg1_len;
-        if (end1 > min_span) {
-            min_span = end1;
-        }
-    }
-    return sz >= (uint64_t)min_span;
-}
-
 static inline bool stage_store_slab_d2h(
     kv_uring_engine_t *eng,
     const kv_job_t *job,
     size_t j,
     char *dst
 ) {
-    if (job->seg_mode == KV_SEG_MODE_FULL) {
-        return cudaMemcpyAsync(
-                   dst,
-                   (const void *)(uintptr_t)job->ptrs[j],
-                   eng->payload_bytes,
-                   cudaMemcpyDeviceToHost,
-                   eng->copy_stream
-               ) == cudaSuccess;
-    }
-    if (job->seg_mode == KV_SEG_MODE_PACKED_2SEG) {
-        if (job->seg0_len > 0u) {
-            if (cudaMemcpyAsync(
-                    dst,
-                    (const void *)(uintptr_t)(job->ptrs[j] + (uint64_t)job->seg0_off),
-                    job->seg0_len,
-                    cudaMemcpyDeviceToHost,
-                    eng->copy_stream
-                ) != cudaSuccess) {
-                return false;
-            }
-        }
-        if (job->seg1_len > 0u) {
-            if (cudaMemcpyAsync(
-                    dst + job->seg0_len,
-                    (const void *)(uintptr_t)(job->ptrs[j] + (uint64_t)job->seg1_off),
-                    job->seg1_len,
-                    cudaMemcpyDeviceToHost,
-                    eng->copy_stream
-                ) != cudaSuccess) {
-                return false;
-            }
-        }
-        return true;
-    }
-    return false;
+    return cudaMemcpyAsync(
+               dst,
+               (const void *)(uintptr_t)job->ptrs[j],
+               eng->payload_bytes,
+               cudaMemcpyDeviceToHost,
+               eng->copy_stream
+           ) == cudaSuccess;
 }
 
 static inline bool stage_load_slab_h2d(
@@ -652,72 +597,17 @@ static inline bool stage_load_slab_h2d(
     const char *buf,
     uint64_t *bytes_out
 ) {
-    if (job->seg_mode == KV_SEG_MODE_FULL) {
-        if (cudaMemcpyAsync(
-                (void *)(uintptr_t)job->ptrs[j],
-                buf,
-                eng->payload_bytes,
-                cudaMemcpyHostToDevice,
-                eng->copy_stream
-            ) != cudaSuccess) {
-            return false;
-        }
-        *bytes_out += (uint64_t)eng->payload_bytes;
-        return true;
+    if (cudaMemcpyAsync(
+            (void *)(uintptr_t)job->ptrs[j],
+            buf,
+            eng->payload_bytes,
+            cudaMemcpyHostToDevice,
+            eng->copy_stream
+        ) != cudaSuccess) {
+        return false;
     }
-    if (job->seg_mode == KV_SEG_MODE_PACKED_2SEG) {
-        if (job->seg0_len > 0u) {
-            if (cudaMemcpyAsync(
-                    (void *)(uintptr_t)(job->ptrs[j] + (uint64_t)job->seg0_off),
-                    buf,
-                    job->seg0_len,
-                    cudaMemcpyHostToDevice,
-                    eng->copy_stream
-                ) != cudaSuccess) {
-                return false;
-            }
-        }
-        if (job->seg1_len > 0u) {
-            if (cudaMemcpyAsync(
-                    (void *)(uintptr_t)(job->ptrs[j] + (uint64_t)job->seg1_off),
-                    buf + job->seg0_len,
-                    job->seg1_len,
-                    cudaMemcpyHostToDevice,
-                    eng->copy_stream
-                ) != cudaSuccess) {
-                return false;
-            }
-        }
-        *bytes_out += (uint64_t)(job->seg0_len + job->seg1_len);
-        return true;
-    }
-    if (job->seg_mode == KV_SEG_MODE_SCATTER_2SEG) {
-        if (job->seg0_len > 0u) {
-            if (cudaMemcpyAsync(
-                    (void *)(uintptr_t)(job->ptrs[j] + (uint64_t)job->seg0_off),
-                    buf + job->seg0_off,
-                    job->seg0_len,
-                    cudaMemcpyHostToDevice,
-                    eng->copy_stream
-                ) != cudaSuccess) {
-                return false;
-            }
-        }
-        if (job->seg1_len > 0u) {
-            if (cudaMemcpyAsync(
-                    (void *)(uintptr_t)(job->ptrs[j] + (uint64_t)job->seg1_off),
-                    buf + job->seg1_off,
-                    job->seg1_len,
-                    cudaMemcpyHostToDevice,
-                    eng->copy_stream
-                ) != cudaSuccess) {
-                return false;
-            }
-        }
-        *bytes_out += (uint64_t)(job->seg0_len + job->seg1_len);
-        return true;
-    }
-    return false;
+    *bytes_out += (uint64_t)eng->payload_bytes;
+    return true;
 }
 
 static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *bytes_out) {
@@ -778,7 +668,7 @@ static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *b
             size_t staged = 0;
             for (size_t k = 0; k < want; k++) {
                 size_t j = next_d2h;
-                if (!job_block_size_valid(eng, job, job->sizes[j]) ||
+                if (job->sizes[j] != (uint64_t)eng->payload_bytes ||
                     job->slot_ids[j] < 0 ||
                     (size_t)job->slot_ids[j] >= eng->num_slots) {
                     ok = false;
@@ -1103,7 +993,7 @@ static bool execute_load_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *by
          * (bslab, disk slot_id) runs inside a single bounce buffer slot. */
         unsigned newly_queued = 0;
         while (ok && next_submit < job->count && inflight < max_inflight && free_top > 0) {
-            if (!job_block_size_valid(eng, job, job->sizes[next_submit]) ||
+            if (job->sizes[next_submit] != (uint64_t)eng->payload_bytes ||
                 job->slot_ids[next_submit] < 0 ||
                 (size_t)job->slot_ids[next_submit] >= eng->num_slots) {
                 ok = false;
@@ -1126,7 +1016,7 @@ static bool execute_load_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *by
                 size_t cand_j = next_submit + (size_t)run;
                 if (cand_bslab != bslab0 + (size_t)run ||
                     (unsigned)(cand_bslab / eng->slabs_per_bounce) != bslot0 ||
-                    !job_block_size_valid(eng, job, job->sizes[cand_j]) ||
+                    job->sizes[cand_j] != (uint64_t)eng->payload_bytes ||
                     job->slot_ids[cand_j] != slot0 + (int32_t)run ||
                     job->slot_ids[cand_j] < 0 ||
                     (size_t)job->slot_ids[cand_j] >= eng->num_slots) {
@@ -1602,12 +1492,10 @@ static PyObject *py_submit_job(PyObject *self, PyObject *args) {
     Py_buffer ptrs_buf, sizes_buf, slots_buf, gens_buf, hashes_buf;
     int expedited = 0;
     unsigned long long cuda_stream_handle = 0;
-    int seg_mode = KV_SEG_MODE_FULL;
-    unsigned long long seg0_off = 0, seg0_len = 0, seg1_off = 0, seg1_len = 0;
 
     if (!PyArg_ParseTuple(
             args,
-            "OLpy*y*y*y*y*pK|iKKKK",
+            "OLpy*y*y*y*y*pK",
             &cap,
             &job_id,
             &is_store,
@@ -1617,12 +1505,7 @@ static PyObject *py_submit_job(PyObject *self, PyObject *args) {
             &gens_buf,
             &hashes_buf,
             &expedited,
-            &cuda_stream_handle,
-            &seg_mode,
-            &seg0_off,
-            &seg0_len,
-            &seg1_off,
-            &seg1_len
+            &cuda_stream_handle
         )) {
         return NULL;
     }
@@ -1661,31 +1544,6 @@ static PyObject *py_submit_job(PyObject *self, PyObject *args) {
         return NULL;
     }
 
-    bool seg_valid = false;
-    if (seg_mode == KV_SEG_MODE_FULL) {
-        seg_valid = (seg0_off == 0ULL && seg0_len == 0ULL &&
-                     seg1_off == 0ULL && seg1_len == 0ULL);
-    } else if (seg_mode == KV_SEG_MODE_PACKED_2SEG) {
-        seg_valid = (seg0_len <= eng->payload_bytes &&
-                     seg1_len == eng->payload_bytes - (size_t)seg0_len);
-    } else if (seg_mode == KV_SEG_MODE_SCATTER_2SEG) {
-        seg_valid = (is_store == 0 &&
-                     (seg0_len > 0ULL || seg1_len > 0ULL) &&
-                     seg0_off <= eng->payload_bytes &&
-                     seg0_len <= eng->payload_bytes - (size_t)seg0_off &&
-                     seg1_off <= eng->payload_bytes &&
-                     seg1_len <= eng->payload_bytes - (size_t)seg1_off);
-    }
-    if (!seg_valid) {
-        PyBuffer_Release(&ptrs_buf);
-        PyBuffer_Release(&sizes_buf);
-        PyBuffer_Release(&slots_buf);
-        PyBuffer_Release(&gens_buf);
-        PyBuffer_Release(&hashes_buf);
-        PyErr_SetString(PyExc_ValueError, "invalid segment mode or sub-range bounds in submit_job");
-        return NULL;
-    }
-
     kv_job_t *job = calloc(1, sizeof(*job));
     if (job) job->done = calloc(1, sizeof(*job->done));
     if (!job || !job->done) {
@@ -1701,11 +1559,6 @@ static PyObject *py_submit_job(PyObject *self, PyObject *args) {
     job->is_store = is_store != 0;
     job->expedited = expedited != 0;
     job->count = count;
-    job->seg_mode = seg_mode;
-    job->seg0_off = (size_t)seg0_off;
-    job->seg0_len = (size_t)seg0_len;
-    job->seg1_off = (size_t)seg1_off;
-    job->seg1_len = (size_t)seg1_len;
     job->start_ns = monotonic_ns();
 
     if (count > 0) {
@@ -2005,10 +1858,7 @@ static struct PyModuleDef module_def = {
 PyMODINIT_FUNC PyInit__kv_uring_engine(void) {
     PyObject *m = PyModule_Create(&module_def);
     if (!m) return NULL;
-    if (PyModule_AddIntConstant(m, "ABI_VERSION", ABI_VERSION) < 0 ||
-        PyModule_AddIntConstant(m, "SEG_MODE_FULL", KV_SEG_MODE_FULL) < 0 ||
-        PyModule_AddIntConstant(m, "SEG_MODE_PACKED_2SEG", KV_SEG_MODE_PACKED_2SEG) < 0 ||
-        PyModule_AddIntConstant(m, "SEG_MODE_SCATTER_2SEG", KV_SEG_MODE_SCATTER_2SEG) < 0) {
+    if (PyModule_AddIntConstant(m, "ABI_VERSION", ABI_VERSION) < 0) {
         Py_DECREF(m);
         return NULL;
     }
