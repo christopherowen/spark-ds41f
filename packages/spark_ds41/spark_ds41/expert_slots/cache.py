@@ -84,11 +84,11 @@ PAIR_ROWS_BACK = 12
 PAIR_HALVE_ROWS = 8192
 PAIR_HALVE_USES = 4096
 PAIR_TOPK_MAX = 16
-# While several requests run, an expert counts by each one's own uses of it: halved every 16 of its
+# While several requests run, an expert counts by each one's own uses of it: halved every 24 of its
 # rows, times that request's weights of the experts, times OWN_WEIGHT, and summed over the requests.
 # One count for all texts, times the mean of their weights, takes one text's uses with another
 # text's pairs.
-OWN_KEEP = 0.9576032806985737  # 2 ** (-1 / 16)
+OWN_KEEP = 0.9715319411536059  # 2 ** (-1 / 24)
 OWN_WEIGHT = 0.5
 # An expert that at least this share of the recent prompt steps used has no smaller weight than
 # this in an answer: another text's experts go first, but the next prompt still finds most of its own.

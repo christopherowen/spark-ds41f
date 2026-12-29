@@ -3528,7 +3528,7 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
  * counts[f][e] grows by at most PAIR_ROWS_BACK + 1 in a row that uses e, so it stays below
  * 65,536 if uses[e] stays below PAIR_HALVE_USES, which halves them too.
  *
- * own[seat][e] is how often a request's own rows used e, halved every 16 of its rows. need[e]
+ * own[seat][e] is how often a request's own rows used e, halved every 24 of its rows. need[e]
  * is OWN_WEIGHT * own[seat][e] * the request's weight of e, summed over the step's requests:
  * the uses that the eviction goes by while several run. Written with one request too, and
  * left alone by a step without a live row. */
@@ -3543,7 +3543,7 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
 #define PAIR_PROMPT_ROWS 256
 #define PAIR_MAX_LOG2 (20 * 8192)
 /* As in cache.py, which says what they are for. */
-#define OWN_KEEP 0.9576032806985737f
+#define OWN_KEEP 0.9715319411536059f
 #define OWN_WEIGHT 0.5f
 
 static inline int32_t float_bits(float x) {

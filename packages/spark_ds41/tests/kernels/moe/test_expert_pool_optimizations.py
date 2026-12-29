@@ -747,7 +747,7 @@ def test_a_request_that_takes_a_seat_starts_without_rows_before_it():
 
 @pytest.mark.parametrize("in_c", [False, True])
 def test_several_requests_go_by_their_own_uses(in_c: bool):
-    """Each request's uses, halved every 16 of its rows, times its own weights, summed. One
+    """Each request's uses, halved every 24 of its rows, times its own weights, summed. One
     alone goes by the use count, but its uses are counted for the step that a second joins."""
     rng = np.random.default_rng(6)
     text = {"a": _routes(rng, 160) % 8, "b": 8 + _routes(rng, 160) % 8}
@@ -760,7 +760,7 @@ def test_several_requests_go_by_their_own_uses(in_c: bool):
         weights = []
         for one, n, name in zip(ids, rows, now):  # what each would weigh alone, before it counts
             alone = copy.deepcopy(pool.views[0]) if pool.views[0].pair_counts is not None else None
-            past[name] = past[name] * 0.5 ** (n / 16) + np.bincount(one.ravel(), minlength=32)
+            past[name] = past[name] * 0.5 ** (n / 24) + np.bincount(one.ravel(), minlength=32)
             if alone is not None:
                 other = _pair_pool()
                 other.views[0], other.pair_ends = alone, np.array([n], np.int32)
