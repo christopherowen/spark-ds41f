@@ -3,6 +3,8 @@
 - **Date:** 2026-12-28
 - **Status:** open; no engine has run with it
 - **Base commit:** `51e9076626d` (`exp/2026-12-28-pair-counts-on-decode`)
+  `8192954d4fe` is that base with this change alone. The tip of the branch also has the four later changes of the base's branch, up to `148876b9107`: compare the
+  tip with `148876b9107`, never with `51e9076626d`.
 - **Change:** `6bd9c48b8fd`: `expert_slots/copied_text.py`, its calls in `expert_slots/cache.py`, and one note each in `model/model_state.py`
   and `sampling/copy_drafts.py`.
 
@@ -22,6 +24,20 @@ names and about 10% with only the names that are right at least half of the time
 - They go out after the guesses for the next layer, which are needed sooner, and do not take the guesses' places.
 - Names that prove right less than half of the time, by layer and by how many rows name them, are not read.
 - Four requests that copy at once take the path for prompts, where nothing is read ahead. Only their routes are kept.
+
+## Cluster shapes
+
+- **Acts on:** one Spark. It needs expert slots, `pair_eviction` and copy drafts. Without `pair_eviction` it does nothing: the experts named by the copied text are kept
+  through the pair weights.
+- **Measured on:** no shape yet. The figures above are from recordings of one Spark.
+- **To test on two Sparks:** they have expert slots, but their profiles have `pair_eviction` off. They would need
+  1. `pair_eviction: true` in `expert_offload` of the profile, tested alone first (`experiments/2026-12-28-pair-counts-by-row`, its section on shapes);
+  2. a check that the drafter hands the sources of its copies to the slots on both ranks. The routes are the same on both. If only one knew the sources, only that one
+     would read ahead: the answers stay the same, but the step waits for the slower rank;
+  3. boots without, with, with, without, with one request that copies a file.
+
+  There is less to gain there. In a simulation with 10,240 slots, without pair weights, a step of one copying request misses 30 experts instead of 207.
+- **On three and four Sparks:** nothing to test, all experts are in memory.
 
 ## What counts as a gain
 

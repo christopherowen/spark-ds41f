@@ -3546,15 +3546,20 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
  * flags of _native.py). Called once per layer and step, after routing and before the
  * eviction; a prompt step (weigh = 0) only counts, at most the last PAIR_PROMPT_ROWS rows
  * of each request, because it picks its victims by another rule. The arrays' length is a multiple of PAIR_BLOCK, so that -O2 vectorizes
- * the inner loops. A count grows by at most PAIR_ROWS_BACK + 1 a row, so the halving
- * keeps it below 65,536. */
+ * the inner loops.
+ *
+ * All counts are halved after PAIR_HALVE_ROWS rows, so that old texts fade, but not while
+ * one long answer or copy is written: the pairs of the texts before it are needed again.
+ * counts[f][e] grows by at most PAIR_ROWS_BACK + 1 in a row that uses e, so it stays below
+ * 65,536 if uses[e] stays below PAIR_HALVE_USES, which halves them too. */
 #define PAIR_BLOCK 16
 #define PAIR_ROWS_BACK 12
 #define PAIR_TOPK_MAX 16
 #define PAIR_CHANCE (16.0f * (PAIR_ROWS_BACK + 1))
 #define PAIR_SMOOTH 128.0f
 #define PAIR_EXPERTS 12
-#define PAIR_HALVE_ROWS 4096
+#define PAIR_HALVE_ROWS 8192
+#define PAIR_HALVE_USES 4096
 #define PAIR_PROMPT_ROWS 256
 #define PAIR_MAX_LOG2 (20 * 8192)
 
@@ -3672,10 +3677,12 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
         if (n_row == 0) continue;
         for (int k = n_row; k < topk; k++) row_ids[k] = -1;
         int16_t *before = past + (size_t)seats[request] * past_ids;
+        int most_uses = 0;
         for (int k = 0; k < n_row; k++) {
             uint16_t *row = counts + (size_t)row_ids[k] * (size_t)width;
             for (int j = 0; j < n_row; j++) row[row_ids[j]]++;
-            uses[row_ids[k]]++;
+            const int n_uses = ++uses[row_ids[k]];
+            if (n_uses > most_uses) most_uses = n_uses;
         }
         for (size_t k = 0; k < past_ids; k++) {
             if (before[k] < 0) continue;
@@ -3684,7 +3691,7 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
         }
         memmove(before, before + topk, (past_ids - (size_t)topk) * sizeof(*before));
         memcpy(before + past_ids - topk, row_ids, (size_t)topk * sizeof(*before));
-        if (++steps >= PAIR_HALVE_ROWS) {
+        if (++steps >= PAIR_HALVE_ROWS || most_uses >= PAIR_HALVE_USES) {
             steps /= 2;
             for (int e = 0; e < width; e++) uses[e] /= 2;
             for (size_t k = 0; k < (size_t)width * (size_t)width; k++) counts[k] /= 2u;
