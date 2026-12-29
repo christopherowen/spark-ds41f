@@ -622,7 +622,7 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
         FusedMoEParallelConfig,
         RoutingMethodType,
     )
-    from vllm.model_executor.layers.quantization.mxfp4 import Mxfp4MoEMethod
+    from spark_ds41.model.quant_config import SparkMxfp4MoEMethod
 
     num_experts = 16
     num_slots = 12
@@ -675,7 +675,7 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
     )
     draft_layer = torch.nn.Module()
     draft_layer.layer_name = "model.layers.40.ffn.experts.routed_experts"
-    draft_qm = Mxfp4MoEMethod(moe_cfg)
+    draft_qm = SparkMxfp4MoEMethod.create(moe_cfg)
     with torch.device("cuda"):
         draft_qm.create_weights(
             draft_layer,
@@ -725,7 +725,7 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
             "background_write": True,
         }
 
-        slot_qm = Mxfp4MoEMethod(moe_cfg)
+        slot_qm = SparkMxfp4MoEMethod.create(moe_cfg)
         slot_layer.quant_method = slot_qm
         with torch.device("cuda"):
             slot_qm.create_weights(
@@ -768,7 +768,7 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
         ref_layer.expert_map = None
         ref_layer._expert_routing_tables = lambda: None
         ref_layer.e_score_correction_bias = None
-        ref_qm = Mxfp4MoEMethod(moe_cfg)
+        ref_qm = SparkMxfp4MoEMethod.create(moe_cfg)
         ref_layer.quant_method = ref_qm
         with torch.device("cuda"):
             ref_qm.create_weights(

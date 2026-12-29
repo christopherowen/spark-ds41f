@@ -25,7 +25,7 @@ What else used slots in host memory:
 ## Commit 2: leftovers
 
 - **`expert_offload.slots`** (108 for one Spark, 240 for two) was the number of slots a layer, from before all layers shared one pool. Every profile sets `global_slots`, which is what counts; `slots` only said that the offload was on. Now `global_slots` says it, and an `expert_offload` block without it is refused. The recipe still accepts and writes `slots` for older images.
-- **`VLLM_DS41_EXPERT_SLOTS`** was set from it, and nothing read it.
+- **`VLLM_DS41_EXPERT_SLOTS`** was set from it. Its one reader is a second copy, in vLLM's own `mxfp4.py` (patch 0004), of the choice which layers keep their experts in slots. Our `SparkMxfp4MoEMethod` makes that choice first and calls vLLM's only for a layer that has no slots, where the copy decides the same with and without the variable. One test used the copy directly; it now tests ours, which is served. The copy itself, and the name in `envs.py` (patches 0001 and 0051), can go with the next image that is built.
 - **A slot count worked out from the free memory** (`compute_uma_slot_budget`), which the recipe refuses to ask for.
 - **The split of a layer's slots into fixed and changing ones**, which was always "none fixed".
 
