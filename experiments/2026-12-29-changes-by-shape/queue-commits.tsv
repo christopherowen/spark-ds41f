@@ -32,39 +32,25 @@ api-memory-back	4c70c3a0ef2	-	Free memory of the server's CPUs goes on through a
 api-memory-back	97c7ce02dc0	-	The API server gives its memory back after a long request
 api-memory-back	bacc4ed1c3d	-	API server's memory: measure with the container's CPUs known, and free the test's pieces where the C library keeps them
 shared-window-blocks	05bdbbdad5d	older	Tests of the admission limit of shared window blocks
+shared-window-blocks	1d9098d2dd7	-	Keep the ends of finished conversations on the drive
 shared-window-blocks	1f8d8483a62	older	Test a save that is under way when its blocks go
-shared-window-blocks	7c5b8fb938d	-	Allow the rows a next turn computes again
 shared-window-blocks	8935bfc2422	older	Test, describe and simulate the shared window blocks on their own
-shared-window-blocks	a297fa10f55	older	Give the stand-in engine of the shared window blocks the real rule for continued turns
 shared-window-blocks	c85cd94e76f	older	Test saves that are under way when their blocks go
-shared-window-blocks	c91d1c24333	-	Keep the ends of finished conversations on the drive
-shared-window-blocks	ccae1396575	-	Give the stand-in engine of the shared window blocks the real rule for continued turns (tests of a297fa10f55)
-shared-window-blocks	e389757db99	-	Test a full context in the smallest pool with the chunks of one to four Sparks
-shared-window-blocks	ea1218474b7	-	Share the window blocks that only one layer at a time needs
-shared-window-blocks	ec5a6463ea2	-	Test the ends of four Sparks: nothing is read before the last one has saved
-shared-window-blocks	eca1c296bc8	-	Read an end from the drive that spares 16 rows
+shared-window-blocks	d4404da5d4d	-	Share the window blocks that only one layer at a time needs
 memory-on-one-cpu	a34616dabea	-	Merge candidate-91 r15 (ae5f6e51511) into the memory of the start
 memory-on-one-cpu	da0dd964282	older	Merge the start's change; the helpers for the CPUs' lists live in cpu_lists.py
-prompt-gaps	a65149c3195	-	Less time between a prompt layer's routes and its expert kernels
-prompt-gaps	c23221df0a2	older	Count a prompt layer's routes once, start with the experts in memory, and launch before reading a few
-prompt-gaps	dc461b7ec17	-	Test a prompt step through the pool with both changes, and list the test for releases
-locked-host-memory	0c647fdd1da	-	Judge host memory by who mapped it, not only by its lock
-locked-host-memory	ffb8c28fac5	-	Lock the host memory that kernels read: record, held change and package test
 many-prompt-lengths	6c2dd3f20a8	-	Measure a prompt step at the start where the start runs none
 many-prompt-lengths	77d677a29b8	-	Take the block after the start has measured its prompt steps, not before
 many-prompt-lengths	a3704f41146	-	Say when no prompt step was measured
 many-prompt-lengths	d63ddff56a0	-	Take the memory of prompt steps from one block, whatever their length
-prompt-scores-in-pieces	8a04d7281bc	-	Make prompt scores in pieces of 256 rows, so that longer prompts find the same memory
 display-reserve	783a9566fd2	older	Wait for the GPU before a buffer in the display's reserve is unmapped
 settings-buffers	2e53fde1ad9	older	Give all sampling settings the extra buffer through one class
-settings-buffers	72844e91805	-	Test that a late drafter reads the settings of its own step
 settings-buffers	91040fb8183	-	Give the sampling settings one buffer more than steps are in flight
 reader-takes-all	82992b43ad4	-	Reader: a layer takes over any number of queued reads
 kernel-limits	0d6b5252b0d	-	Kernel tests: name the case that needs a quiet GPU; timing tool copies checkpoint pages first
 kernel-limits	0dccee8ac67	-	mhc_finalize reads its row before the first store
 kernel-limits	1a474afcd07	-	Free the weights' registers in the prefill finalize kernel; leave the engram gate as it was
 kernel-limits	1fcba30b209	-	Experts with a slot map: 32-row tiles from 256 rows and 64-row ones from 1,024; driver to time the starts
-kernel-limits	2e2010fee5d	-	Test the scorer with block maxima on decode steps against the reference
 kernel-limits	2f47a569938	-	Index scorer as timed and tested: without the longer chunks for many rows
 kernel-limits	34435844725	-	The norm with its cast and the route copy read before they store
 kernel-limits	3474b662da9	older	Merge exp/2026-12-28-kernel-limits-by-shape into the one-Spark gains: its expert tiles below 2,048 rows, the 96-row ones above
@@ -92,8 +78,7 @@ kernel-limits	d4c894a7bed	-	Give steps that are split over the Sparks the one-bi
 kernel-limits	d6beb8a1c92	-	Padding rows of the drafter's head and the 8-bit decode tiles are zeros without a read; drivers to time both
 kernel-limits	f6de2f2bbb6	-	Rotations of the index query are read before the multiply; a list of loops that read and store in turn
 kernel-limits	fc121cb62b2	-	Index scorers: padding rows no longer decide how a group reads its keys; chunks sized by the text; timing tools with a control
-index-all-positions	6df629fb3a5	-	Score the index over all positions in every decode step
-index-all-positions	97aca91a64e	-	Index scorers: dead rows no longer decide how a group reads, and the text sets the chunks
+index-all-positions	2e2010fee5d	-	Test the scorer with block maxima on decode steps against the reference
 dead-expert-rows	15cfe9117b6	-	Revert "Merge exp/2026-12-29-dead-expert-rows: last on purpose, goes in only if its timing on a node holds"
 dead-expert-rows	4870ebc3d8e	-	Revert "Merge exp/2026-12-29-dead-expert-rows: with a slot map every slab keeps a block of its own"
 dead-expert-rows	b3978749a04	-	The second expert kernel reads the number of used tiles before its wait
@@ -109,9 +94,6 @@ small-kernel-limits	cdee45025ef	-	Prompt pieces of 128 to 207 rows: the finalize
 output-projection-tiles	37373598944	-	Output projection of a split prompt: 64-row tiles up to 192 rows
 prompt-expert-tiles	3ff8df641e6	-	Let a prompt alone take its expert tiles in strips on four Sparks
 prompt-expert-tiles	ad7a08df45a	-	Strips into the send slot: plain names for the kernel's constants
-memory-tests	a6f6a8832c8	-	Name what failed in the skip, and test that a loss on a quiet node still fails
-memory-tests	e5db10e087c	-	Skip a comparison of the node's free memory that another container broke, with the reason
-expert-tiles-one-spark	45bd6f129d8	-	One Spark: taller expert tiles from 96, 192 and 1,280 rows, without the other kernel limits
 expert-tiles-one-spark	87fd83fc3e1	older	Name the tile heights of the test's 64 experts
 expert-tiles-one-spark	a6308e22605	older	One Spark: taller expert tiles from 96, 192 and 1,280 rows
 expert-tiles-two-sparks	49d99f4af1c	-	Name the 568-row start in the other test of the tile heights
@@ -126,28 +108,20 @@ attention-more-rows	caf320271ed	-	Split attention without copies: two and three 
 index-scorer	77e4e1ee75d	older	Record the survey, the timings and why restrict is not allowed on chained kernels; no source change
 index-scorer	b40975f301b	-	Index scorer: four blocks an SM for groups of four rows too
 draft-price	3478da81d6a	older	Merge the fixed price of a drafted row on one Spark (a63c35b9f47)
-draft-price	590d3bfbd3e	-	Tests of the draft price: the slot setting's name on this branch
-draft-price	5c38cdf9a92	-	Give a drafted row a fixed price where the experts come from the drive
-draft-price	7b8794e3f0b	-	Time a step of the draft budget only when nothing came before the next
-draft-price	a63c35b9f47	-	Refuse the former fit's starting price on one Spark, and price "auto" slots too
 draft-price-eight-requests	3842619191f	-	For one measurement: round six with the former draft price
 draft-price-eight-requests	4d82e9333e9	-	Take the price itself back too: the fit of step times from 0.38, in the package and the profile
 draft-price-eight-requests	db04b99189e	-	Name the experts' switch as round four does
 hold-last-step	14f628b43bd	-	Hold of the step before: a layer's first run holds what this step has used
 hold-last-step	db852127452	-	Hold the experts of the step before, however many they are
-idle-thread-error	9e62dfee5ad	-	Log an error once when the thread that reads in idle times ends
 pair-eviction-two	8fadd7c299a	older	Evict by expert pairs wherever experts live in slots, without a setting
 pair-counts-after-launch	0ff5431ae5a	-	Count the pairs of a step behind the layer's launch
 pair-counts-after-launch	9a99713388c	-	Merge exp/2026-12-29-pair-counts-after-launch (7e24ce8cc8f): count the pairs behind the launch, with round six's copied text
 pair-counts-after-launch	a1ae6fab348	older	Time from a layer's routes to its first kernel, for the boots only
 pair-counts-after-launch	d15a2567887	-	Expert reader: version 15, update_pair_gain has one argument more
-prompt-plan-two	263b46c2805	-	Plan the slots of every long prompt, without a setting (79fbd19cd5a on round four)
 prompt-plan-two	79fbd19cd5a	older	Plan the slots of every long prompt, without a setting
 slots-before-scraps	43155a80aa5	-	Say at the start what the expert slots got
 slots-before-scraps	f19efef5793	-	Allocate the expert slots while the loader holds the small free pieces
 slots-before-scraps	f6c51fe52c4	-	Keep the slots' reserve beside its use, so that the branch merges with the other memory changes
-lent-slots-back	c1ec049de0b	-	Bring the memory on other CPUs' lists back when the lent slots need it
-remove-sparse-pool	6c74dac48eb	-	Remove the pool of KV values shared by all conversations
 last-chunk-two	1c05533e137	-	Merge the two-Spark prompt plan: one order of victims for its last chunk, and its reading ahead where the layers fit
 last-chunk-two	42804f6b4a7	-	Give a planned prompt's slots back layer by layer in its last chunk
 two-pass-head	0128d535d71	older	Read the head's screening copy in two halves where one rank holds the whole head
@@ -157,7 +131,6 @@ two-pass-head	43cc108a1cf	older	Compare one candidate with four on the captured 
 two-pass-head	448c4303e11	older	Score drafts from the upper halves (kernel and benchmark, not used yet)
 two-pass-head	52820df0c5d	older	Ask the head for one candidate a row where nothing reads more
 two-pass-head	6265fcda949	older	Test the first pass's scores before the next kernel writes over them
-two-pass-head	664da6df478	-	Do not read the products of the directions as constant memory
 two-pass-head	71b001ca403	older	Test limit of the second half from the real head
 two-pass-head	72808f6bc9f	older	Score drafts from the head's upper halves on one Spark, without a second 4-bit copy
 two-pass-head	7577fe590ac	older	Leave the cut column out of the score test
@@ -171,7 +144,6 @@ two-pass-head	ba9d33ac5d8	older	Time the two-pass head alone: the drafter keeps 
 two-pass-head	bf652a05363	older	One register buffer in the second pass
 two-pass-head	d5afb8552b7	older	Test the two halves, with rows built at the bound
 two-pass-head	d7bb5d70cd9	older	Test the drafter on the upper halves without a row no served head has
-two-pass-head	d8be36a2ec8	-	Read the whole head's screening copy in two halves, and ask for one candidate a row
 two-pass-head	da6c77b688d	older	Judge the tables' tightness by the mean
 two-pass-head	dd4cd81f26d	older	Decode 16 columns a load again, and test the first pass's scores themselves
 two-pass-head	e1e52baa460	older	Read both halves at once for wide and best-four steps; study where the directions can come from
@@ -198,6 +170,7 @@ slots-leave-room	2039206d7da	-	Slots leave room: count for the growth of both pr
 slots-leave-room	3e539f9470c	-	Slots leave room: the pool itself knows when the start is over
 slots-leave-room	6eddce88119	-	Slots leave room: the start's own steps leave the last slots without memory
 slots-leave-room	d5cdd5943d1	-	The slots leave what others may take without asking: the guard's limit, short prompts, a long count and a margin
+slots-leave-room	ee62ea0cd2e	-	Slots leave room: results of the second boot, and what the growth consists of
 tiles-in-bands	84322d1cd59	-	Three and four Sparks: split steps up to 768 rows go in bands
 tiles-in-bands	bacaee0f126	-	Bands of split steps: the test's own tile heights again
 mma-throughput	101393b6d39	-	Sparse attention: the directive in the decode kernels' two entry functions too; the check looks for every winner
@@ -256,9 +229,7 @@ reads-beside-steps	e377bf09193	-	Count the named experts that were read and used
 copied-text-ahead	4aa3d14f09b	older	Copied text: keep routes by slices
 copied-text-ahead	4e1dc16ef97	older	Copied text: read only the names that prove right
 copied-text-ahead	7716b217f37	older	Copied text: a test with names that are seldom right
-copied-text-ahead	917f98738c9	-	Copied text: leave the pair weights alone in steps that run as prompts
 copied-text-ahead	933baa606a0	older	Move the reading ahead of copied text to a branch of its own
-copied-text-ahead	e3510ed5b65	-	Copied text ahead: the test of a prompt's rows has a pool without copied text
 copied-text-ahead	fb42429453e	-	Name the experts of copied text from where it was first, and read them ahead
 copied-text-by-time	1f291b6143a	-	Copied text: count the names of a layer faster
 copied-text-by-time	b97718b390e	-	Copied text: a test's pool has slots too
@@ -271,6 +242,7 @@ read-ahead	61bdcb287e7	-	Read-ahead: the plan of its last test leaves a layer ou
 read-ahead	b416f866c0b	-	Read-ahead: its tests without the second kind of slots
 read-ahead	cc6e192e166	older	While the drive is still reading ahead, a layer's kernels start before its other reads are asked for
 read-ahead	dfcbe53620f	-	Read ahead with 96 MiB in flight, like a layer's own reads
+old-ways-gone	0a701b0e62b	-	Remove the sink's second way to a greedy step's alternates
 prompt-without-copy	9e52ba41d1b	-	Prompt experts in place: a last wave of one route, and what the order rests on
 prompt-without-copy	bd785031b33	-	Prompt experts: the down kernel writes its rows in place, without a copy
 prompt-scratch-once	0d8b724cafa	-	A prompt step's scratch holds the experts' result rows once
@@ -325,8 +297,6 @@ attention-pair	b89ac706fe8	-	Attention: let the live rows decide how the keys ar
 attention-pair	bd2cd67c129	-	Route index selection by whole requests, and let a decode attention block take several segments
 attention-kernel-pairs	3764fa45d8a	-	Pass the scanning kernel of an attention pair its own arguments when it is launched by name
 attention-kernel-pairs	fbef59fc571	-	Launch a pair of attention kernels where the live rows decide which is faster, instead of several segments a block
-second-half-test	74b9fd73223	-	Test that no kernel reads the second half of a missing expert before its wait
-second-half-test	a5f6c038630	-	Move uint16 weights as int16, which roll can
 learned-draft-price	1bfe5ebf7b7	-	Price drafts in steps with long copies by a fit of their own
 learned-draft-price	5bf38fdb312	-	Start the price of a copied row at its own measured value
 learned-draft-price	63408c3302a	-	Price of a copied row: keep the price only, without a boot
