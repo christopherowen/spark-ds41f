@@ -227,7 +227,7 @@ def test_the_pool_is_replaced_only_when_memory_shrinks_it(compile_in_process):
     # Short of memory, a check reads it twice, before and after reclaiming it. The first
     # two checks each start 18 kernels on 9 workers; more memory than the pool was made
     # for leaves it alone, and less replaces it.
-    pools = compile_in_process(100, 22.0, 22.0, 23.0, 23.0, 14.0, 14.0)
+    pools = compile_in_process(100, 17.0, 17.0, 18.0, 18.0, 12.0, 12.0)
     assert [(p.workers, p.max_tasks_per_child) for p in pools] == [(9, 32), (4, 32)]
     assert [p.tasks for p in pools] == [36, 64]
 
@@ -241,7 +241,7 @@ def test_memory_on_the_lists_of_the_cpus_counts_for_the_pool(
     monkeypatch.setattr(cpu_lists, "empty_cpu_lists", lambda: emptied.append(True))
     # 1.5 GiB waits on the lists before the pool starts, 2 GiB at the third check, where
     # nine workers would be too many. The second check finds enough and leaves the lists.
-    (pool,) = compile_in_process(100, 20.0, 21.5, 23.0, 23.0, 19.5, 21.5, 22.0)
+    (pool,) = compile_in_process(100, 16.0, 17.5, 18.0, 18.0, 15.5, 17.5, 18.0)
     assert (pool.workers, pool.tasks, len(emptied)) == (9, 100, 2)
 
 
