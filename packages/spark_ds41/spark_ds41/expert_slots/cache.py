@@ -85,6 +85,7 @@ PAIR_ROWS_BACK = 12
 PAIR_HALVE_ROWS = 8192
 PAIR_HALVE_USES = 4096
 PAIR_TOPK_MAX = 16
+PAIR_EXPERTS_MAX = 1024
 # While several requests run, an expert also counts by each one's own uses of it: halved every 24 of
 # its rows, times that request's weights of the experts, summed over the requests. The use count is
 # over all texts, and times the mean of their weights it takes one text's uses with another text's
@@ -2510,9 +2511,9 @@ class GlobalExpertSlotPool:
     on unified-memory SM121 (GB10)."""
 
     _active_pool: GlobalExpertSlotPool | None = None
-    # [layer, expert] weight on the use count when a decode step picks victims, or
-    # ``None`` to go by the use count alone. See ``update_pair_gain``.
-    pair_gain: np.ndarray | None = None
+    # [layer, expert] weight on the use count when a decode step picks victims. See
+    # ``update_pair_gain``.
+    pair_gain: np.ndarray
     # The step's requests: where each one's rows end, and its seat in every layer's
     # ``pair_past``. ``None`` before the first step: all rows are one request's.
     pair_ends: np.ndarray | None = None
@@ -2570,7 +2571,6 @@ class GlobalExpertSlotPool:
         meta_staging_slots: int = 64,
         lookahead_cap: int = 2,
         lru_window_frac: float = 0.5,
-        pair_eviction: bool = False,
         prefill_scratch_in_slots: bool = False,
         prefill_memory_slots: int = 0,
     ) -> None:
@@ -2648,11 +2648,13 @@ class GlobalExpertSlotPool:
         self.layer_min_floor = np.zeros(128, dtype=np.int32)
         self._nowait_view_mask = np.zeros(128, dtype=np.bool_)
         pair_width = _align_up(meta_template.num_experts, 16)
-        if pair_eviction and pair_width <= 1024:  # the limit of update_pair_gain in C
-            self.pair_gain = np.ones(
-                (self.layer_slot_count.size, pair_width), dtype=np.float32
+        if pair_width > PAIR_EXPERTS_MAX:
+            raise ValueError(
+                f"{meta_template.num_experts} experts a layer: the pair counts have room for "
+                f"{PAIR_EXPERTS_MAX}"
             )
-            self.own_need = np.full_like(self.pair_gain, -1.0)
+        self.pair_gain = np.ones((self.layer_slot_count.size, pair_width), dtype=np.float32)
+        self.own_need = np.full_like(self.pair_gain, -1.0)
         self._pair_seat_of: dict[str, int] = {}  # by request, the latest used last
         self._seat_rows = np.zeros(PAIR_SEATS)  # how many rows the request in a seat has had
         # Long prompts (plan_prefill): how often each layer's experts were used per chunk,
@@ -2920,9 +2922,8 @@ class GlobalExpertSlotPool:
         used[ids[ids >= 0]] = 1.0
         row += (used - row) / IDLE_PROMPT_STEPS
         self._prompt_steps[view_id] += 1
-        if self.pair_gain is not None:
-            shares = self.prompt_shares(view_id, least=2)
-            self._prompt_held[view_id] = np.flatnonzero(shares >= PROMPT_HELD_SHARE)
+        shares = self.prompt_shares(view_id, least=2)
+        self._prompt_held[view_id] = np.flatnonzero(shares >= PROMPT_HELD_SHARE)
 
     def prompt_shares(self, view_id: int, least: int = IDLE_PROMPT_STEPS // 2) -> np.ndarray:
         """The share of the recent prompt steps that used each expert of the layer. All zero
@@ -3255,13 +3256,12 @@ class GlobalExpertSlotPool:
             arr = np.zeros(new_cap, dtype=dt)
             arr[: old.size] = old
             setattr(self, attr, arr)
-        if self.pair_gain is not None:
-            gain = np.ones((new_cap, self.pair_gain.shape[1]), dtype=np.float32)
-            gain[: self.pair_gain.shape[0]] = self.pair_gain
-            self.pair_gain = gain
-            need = np.full_like(gain, -1.0)
-            need[: self.own_need.shape[0]] = self.own_need
-            self.own_need = need
+        gain = np.ones((new_cap, self.pair_gain.shape[1]), dtype=np.float32)
+        gain[: self.pair_gain.shape[0]] = self.pair_gain
+        self.pair_gain = gain
+        need = np.full_like(gain, -1.0)
+        need[: self.own_need.shape[0]] = self.own_need
+        self.own_need = need
         use = np.zeros((new_cap, self.prefill_use.shape[1]), dtype=np.float32)
         use[: self.prefill_use.shape[0]] = self.prefill_use
         self.prefill_use = use
@@ -4361,7 +4361,7 @@ class GlobalExpertSlotPool:
 
     def note_copy_sources(self, slots, lengths, chosen, slot_of) -> None:
         """After the drafter: see ``CopiedText.note_sources``."""
-        if self.pair_gain is None or not self._n_target_views:
+        if not self._n_target_views:
             return
         if self.copied is None:
             self.copied = CopiedText(self._n_target_views)
@@ -4437,8 +4437,6 @@ class GlobalExpertSlotPool:
         drafts the GPU hands out may end a request a row or two earlier or later, which
         made no difference to the misses in a replay. No requests: the step's rows are
         not counted, as in the warm-up."""
-        if self.pair_gain is None:
-            return
         seat_of = self._pair_seat_of
         if not any(req_id in seat_of for req_id in req_ids):
             self.pair_gain.fill(1.0)  # the weights of texts that have ended
@@ -4494,13 +4492,11 @@ class GlobalExpertSlotPool:
 
         A step that weighs also counts each request's own uses (OWN_KEEP) and weighs them
         into ``own_need``, with one request too, so that a second one finds the first one's."""
-        if self.pair_gain is None:
-            return
         v = self.views[view_id]
         width = int(self.pair_gain.shape[1])
         n_rows, topk = ids.shape
-        if v.num_experts > width or topk > PAIR_TOPK_MAX:
-            return
+        if topk > PAIR_TOPK_MAX:
+            raise ValueError(f"{topk} experts a row: the pair counts have room for {PAIR_TOPK_MAX}")
         if v.pair_counts is None:
             v.pair_counts = np.zeros((width, width), dtype=np.uint16)
             v.pair_uses = np.zeros(width, dtype=np.int32)
@@ -4614,7 +4610,7 @@ class GlobalExpertSlotPool:
     def _pair_args(self, is_prefill: bool) -> tuple[int, ...]:
         """The last arguments of ``pool_select_victims``. Taken anew for every call,
         because the table moves when the pool grows."""
-        if self.pair_gain is None or is_prefill:
+        if is_prefill:
             return ()
         return (
             int(self.slot_owner_expert.ctypes.data),
@@ -4785,10 +4781,9 @@ class GlobalExpertSlotPool:
                 )
                 ms_ev = max(1.0, float(self.max_score))
                 s_vals = np.maximum(self.slot_score[cand_idx].astype(np.float64), 0.0)
-                if self.pair_gain is not None and not is_prefill:
+                if not is_prefill:
                     exps_ev = self.slot_owner_expert[cand_idx]
                     known = (owners >= 0) & (exps_ev >= 0)
-                    known &= exps_ev < self.pair_gain.shape[1]
                     gains = self.pair_gain[owners[known], exps_ev[known]].astype(np.float64)
                     shared = (s_vals[known] + 0.05) * gains - 0.05
                     if self._goes_by_own_uses():
@@ -4979,6 +4974,11 @@ class PooledLayerSlotView:
         self.meta = meta
         self.pack_path = Path(pack_path)
         self.num_experts = int(meta.num_experts)
+        if self.num_experts > pool.pair_gain.shape[1]:
+            raise ValueError(
+                f"a layer of {self.num_experts} experts in a pool for layers of at most "
+                f"{pool.pair_gain.shape[1]}"
+            )
         self.num_slots = int(pool.total_slots)
         self.device = pool.device
         self.nowait_decode = bool(nowait_decode)
@@ -6920,26 +6920,24 @@ class PooledLayerSlotView:
             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
         if n_misses > 0:
             self._start_first_read(miss_bytes)
-            if p.pair_gain is not None:
-                ids = stage_host.numpy()[:n_elem].reshape(rows, topk)
-                p.update_pair_gain(self.view_id, ids, count=False)
-                p.hold_copied_text(self.view_id)
+            ids = stage_host.numpy()[:n_elem].reshape(rows, topk)
+            p.update_pair_gain(self.view_id, ids, count=False)
+            p.hold_copied_text(self.view_id)
             raw_misses, miss_slots = self._read_missing(miss_bytes, hit_bytes, tick)
 
         def count_routes() -> None:
             """What the choice of the slots does not need. Runs when the layer's first
             read and first kernels are on their way, before the next layer's guesses."""
             routes = stage_host.numpy()[:n_elem]
-            if p.pair_gain is not None:
-                # Without a miss nothing was weighed yet: only later layers' victims need it.
-                p.update_pair_gain(
-                    self.view_id,
-                    routes.reshape(rows, topk),
-                    weigh=n_misses == 0,
-                    weighed=n_misses > 0,
-                )
-                if n_misses == 0:
-                    p.hold_copied_text(self.view_id)
+            # Without a miss nothing was weighed yet: only later layers' victims need it.
+            p.update_pair_gain(
+                self.view_id,
+                routes.reshape(rows, topk),
+                weigh=n_misses == 0,
+                weighed=n_misses > 0,
+            )
+            if n_misses == 0:
+                p.hold_copied_text(self.view_id)
             if p.counts_prompt:
                 p.count_prompt_experts(self.view_id, routes)
             p.keep_copied_text(self.view_id, routes.reshape(rows, topk))

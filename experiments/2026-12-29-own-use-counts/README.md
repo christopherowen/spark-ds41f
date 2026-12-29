@@ -1,7 +1,7 @@
 # Several requests: each one's own use counts help to choose the experts that leave memory
 
 - **Status:** built, unit tests written. They have not run on this base yet, and no boot.
-- **Base:** `9a99713388c` (`exp/2026-12-29-pair-counts-on-round-six`: rounds four to six of the proven changes, and the pair counts behind the launch)
+- **Base:** `7d9c84a3869` (`exp/2026-12-29-pair-eviction-for-candidate-91`: the pair weights as the only way, on round seven), on the branch `exp/2026-12-29-own-uses-on-pair-eviction`. The same change on `9a99713388c`, without that one, is `exp/2026-12-29-own-uses-on-round-six`.
 - **One change:** while a step runs two or more requests, an expert's value for the choice of victims also comes from each request's own uses of it, the more the longer the request runs. One way, no switch, no setting.
 - **Nothing is fitted offline**, and no answer changes: only which experts stay in memory. The numbers 24, 0.5 and 192 were chosen in replays.
 - `exp/2026-12-29-own-use-counts` has the first form, which held what most prompts use. It lost on a second recording (below).
@@ -57,14 +57,19 @@ The scripts and outputs are in `2026-12-29-know-the-next-step` on its own branch
 
 Halving every 12, 24 and 48 rows were tried too. The -8.5% for copies is one kind of group in one boot, and there copied text was not read ahead.
 
-**Checked on the other recording** (`gains.py fade`, 68 answers of about 95 tokens to prompts of about 20, four at a time, a new one enters when one ends; 5,869 slots): this form was not chosen there.
+**Checked on the other recording** (`gains.py fade`, 68 answers of about 95 tokens to prompts of about 20; 5,869 slots; `runs/replays/fade-4.txt`, `fade-2.txt`, `fade-together-4.txt`): this form was not chosen there. Decode, experts read before the first token, and the
+time of a whole question with its prompt:
 
-| | decode | experts before the first token | whole question |
-| --- | --- | --- | --- |
-| today | | 400 | |
-| own uses alone | +5.2% | 526 | -1.6% |
-| fades, 96 rows | +1.0% | 407 | +0.5% |
-| **fades, 192 rows** | **+0.7%** | **404** | **+0.4%** |
+| | today | own uses alone | fades, 96 rows | **fades, 192 rows** |
+| --- | --- | --- | --- | --- |
+| four at a time, a new one enters when one ends | 400 | +5.2%, 526, -1.6% | +1.0%, 407, +0.5% | **+0.7%, 404, +0.4%** |
+| four that start together | 325 | +7.8%, 395, +2.2% | +0.9%, 329, +0.5% | **+0.7%, 328, +0.4%** |
+| two at a time | 446 | +3.1%, 543, -0.6% | +0.4%, 451, +0.2% | **+0.2%, 448, +0.1%** |
+
+Everywhere the decode and the whole question gain and the first token has 2 to 4 experts more to read, about 1% (3 to 6 ms at 1.44 ms for each).
+
+**What a prompt found in memory from an earlier turn** does not run, so it is not among the rows, and a request that goes on after a long conversation starts with the use count again. Counted from the answer's rows alone, the recorded boot gives -1.8% cost for groups of several
+with a prompt left out of the rows and 96 rows, -0.8% with 192, against -2.9% with the prompt's rows in (`runs/replays/other-cached.txt`). So such a turn gains less and loses nothing.
 
 **The first form failed that check the other way round.** On the 68 answers own uses with a hold for what 90% of the prompts used gave +1.5% decode and fewer experts before the first token. On the recorded boot it read 13% more experts in the answers of four questions, since long prompts
 use nearly every expert, and own uses alone lost there on short questions.
