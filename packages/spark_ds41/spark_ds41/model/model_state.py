@@ -686,6 +686,13 @@ class DeepseekV41ModelState(DefaultModelState):
             tokens_left,
             alone=len(self.__dict__.get("_live_requests", ())) == 1,
         )
+        if getattr(pool, "trace_reuse", False) and batch.num_reqs == 1:
+            if batch.req_ids[0] in self.__dict__.get("_live_requests", ()):
+                pool.observe_reuse(
+                    int(batch.num_computed_prefill_tokens_np[0]),
+                    int(batch.num_scheduled_tokens[0]),
+                    bool(batch.has_prefill),
+                )
 
     def stage_full_cudagraph_attn(self, input_batch: InputBatch) -> None:
         state = self.ced_state

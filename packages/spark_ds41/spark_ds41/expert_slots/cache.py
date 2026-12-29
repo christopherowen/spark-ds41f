@@ -2740,6 +2740,9 @@ class GlobalExpertSlotPool:
         self._ahead_view: int = -1
         self.whole_layers: int = 0  # how many of the first layers run every row of a prompt
         self.ahead_reads: int = 0
+        self.trace_reuse = os.getenv("SPARK_TRACE_PROMPT_REUSE") == "1"
+        self._encoder_routes: dict[int, tuple[int, str]] | None = None
+        self._observed_steps = 0
         self._free_slots: list[int] = list(range(self.mapped_slots - 1, -1, -1))
         self.bg_inflight_map: dict[tuple[int, int], int] = {}
         self.bg_slot_to_key: dict[int, tuple[int, int]] = {}
@@ -3866,6 +3869,32 @@ class GlobalExpertSlotPool:
             self.prefill_layers, self._plan_request = int(layers), request
         else:
             self.prefill_layers, self._plan_request = 0, None
+
+    def observe_reuse(self, start: int, rows: int, prompt: bool) -> None:
+        """Snapshot at a step boundary. Only the single-stream diagnostic enables this.
+
+        Report the preceding chunk's routes with the next step's counters, so that
+        the forward pass needs no synchronization to close a measurement.
+        """
+        self._observed_steps = 0 if prompt else self._observed_steps + 1
+        record = {
+            "start": start, "rows": rows, "prompt": prompt,
+            "decode": self._observed_steps, "layers": self.prefill_layers,
+            "mapped": int(self.mapped_slots), "lent": int(self.lent_slots),
+            "ahead": int(self.ahead_reads), "previous": self._encoder_routes,
+        }
+        self._encoder_routes = None
+        if prompt and rows >= 1024:
+            record["stride"] = int(self.meta.expert_stride)
+            record["resident"] = [
+                np.packbits(v.expert_to_slot_np[:v.num_experts] >= 0, bitorder="little").tobytes().hex()
+                for v in self.views[:self.whole_layers]
+            ]
+            self._encoder_routes = {}
+        if prompt or self._observed_steps <= 25 or self._observed_steps % 8 == 1:
+            record["counters"] = self.timing_summary()
+            record["ns"] = time.perf_counter_ns()
+            print("PROMPT_REUSE " + json.dumps(record, separators=(",", ":")), flush=True)
 
     def start_chunk(self, request: str, start: int) -> None:
         """Tell the pool whose rows a prompt step runs, and from which token of the prompt on."""
@@ -6097,6 +6126,10 @@ class PooledLayerSlotView:
         t_host0 = time.perf_counter_ns()
         routes = _count_routes(topk_np, self.num_experts)[1:]
         uniq = np.flatnonzero(routes).astype(topk_np.dtype)
+        if (getattr(p, "_encoder_routes", None) is not None
+                and not self.nowait_decode and self.view_id < p.whole_layers):
+            mask = np.packbits(routes[:self.num_experts] > 0, bitorder="little").tobytes().hex()
+            p._encoder_routes[self.view_id] = (int(rows), mask)
         if p.counts_prompt and not self.nowait_decode:
             p.count_prompt_experts(self.view_id, uniq)
         if is_prefill and not self.nowait_decode and p.lends_scratch(rows):
