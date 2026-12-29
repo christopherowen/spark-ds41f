@@ -28,6 +28,45 @@ I expect the first. `2026-12-28-copies-during-prompts` found copies at 10 to 12 
 If the cause is found and goes, the drive can deliver up to 40 GB in the attention of a steady chunk, and the chunk reads 53. Then the GPU's waits for experts, about 1 s of 7.7, can go, if what is read ahead is
 right: the 14 a layer were right in 280 of 280, for 100 a layer that is unknown.
 
+## Counted before the run: is a guess needed, and where would the experts go
+
+**Share of a layer's 384 experts that a chunk uses**, layers 0 to 19. Source text: recorded chunks, only the sum over the layers (`2026-12-26-expert-read-options/runs/traces/*.chunks.txt`). Mixed, prose and
+code: recorded answers put together (`usage.py`, `runs/usage.txt`), which reach only 6,630 rows; mean and smallest layer. More rows never use fewer experts.
+
+| Rows | Source text, mean | Mixed | Prose | Code |
+|---:|---:|---:|---:|---:|
+| 2,040 to 2,125 | 81.7% | 87.9%, 304 | 78.9%, 259 | 79.6%, 249 |
+| 3,060 to 4,000 | not recorded | 93.5%, 337 | 85.1%, 283 | 83.6%, 268 |
+| 6,630 | not recorded | 95.9%, 351 | | |
+| 9,752 to 14,056 | 88.1 to 91.6% | | | |
+| 16,392 | 90.1 to 93.6% | | | |
+| 26,144 to 28,714 | 93.5 to 94.9% | | | |
+| 32,776 | 94.7 to 95.5% | | | |
+
+Not recorded: prose or mixed text at 32K rows, and the single layers of source text at any size.
+
+**What counts is how many of the absent experts are needed.** The marks have that for each layer of source text (`2026-12-28-prompt-gaps/runs/marks-gaps`, layers 1 to 18, taking that no layer loses experts
+between the start of the chunk and its turn):
+
+| Chunk | Needed of the absent | Lowest and highest layer | Read a layer |
+|---|---:|---:|---:|
+| steady, 32,768 rows, four chunks | 93 to 94% | 83 and 98% | 147 to 149 |
+| last, 4,000 rows | 81% | 61% and about all | 128 |
+
+So in a steady chunk of source text no guess is needed: reading all absent experts is right about 93 times in 100, and the most used first should do better.
+
+**Slots.** With a plan, layers 20 to 39 hold none in a steady chunk, and 304 more are lent to the scratch: neither has any to give. None are needed. The reads for layer L+1 start when the last wave of layer L has its
+experts. Layer L then holds what it used, about 150 more than its share of 230, and the GPU has finished with all but its last wave. Those go, as today for the 14.
+
+**How many.** An attention of 182 ms is worth 128 experts of the drive, the kernels of the experts in memory another 89. A layer needs about 149, so 60 read ahead would do for a steady chunk, and 128 keep the
+drive busy through all of attention. What limits it is the staging: 192 MiB is 11 experts and has to empty about 12 times in an attention. If it cannot, 60 take 1 GiB of staging and 128 take 2.1. That memory is
+worth 60 and 128 slots, 1.1 and 2.3% of all, and costs about 56 and 120 more reads in a steady chunk, 0.08 and 0.17 s of the drive.
+
+**Order.** Whole experts, the most used first, and no wait for the rest when attention ends: what has not arrived is the layer's next wave.
+
+**What it can bring at most, calculated:** 1 s of a steady chunk of 7.7. In the first chunk a layer reads 223 to 242 and the drive could bring 198 beside attention and the kernels in memory: up to about 3 s of 10 to
+10.5. In a prompt of one chunk of 27,600 tokens its attention, 2.8 s of 15.3. In the last chunk of 4,000 rows attention is 23 ms a layer, 16 experts, so next to nothing: there only fewer reads help.
+
 ## Measurement
 
 `pieces.patch` notes for every piece when its read is sent, when it has arrived, when its copy is issued, when the GPU has finished it, and when the CPU sees that, and how long each CUDA call held the CPU.
@@ -36,3 +75,9 @@ right: the 14 a layer were right in 280 of 280, for 100 a layer that is unknown.
 ```bash
 experiments/2026-12-29-late-copies/boot.sh pieces-1     # on a dgx node whose hold names this work
 ```
+
+## Cluster shapes
+
+- **Acts on:** shapes whose experts go through slots and staging: one Spark, and two Sparks in the first chunk of a planned prompt and in prompts without a plan. Three and four Sparks hold all experts.
+- **Measured on:** nothing yet.
+- **To test on two Sparks:** after the prompt plan, how much of the first chunk is waiting. A slot holds half an expert there, so 192 MiB of staging are 22.
