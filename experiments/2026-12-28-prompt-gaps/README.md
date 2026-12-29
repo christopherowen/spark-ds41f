@@ -171,6 +171,15 @@ there. Here it is deleted: `routes` holds the same counts.
 - `tests/test_undefined_names.py` lists the names that functions of the serving package read and nobody defines. It needs neither a GPU nor the image and takes under a second, so it runs before every push
   with the rest of `tests/`, and it finds this kind of fault also in lines that no test runs.
 
+**Run** on dgx1, 2026-12-29 02:50 to 02:53 UTC, image `spark-ds41f:exp-candidate-91-r12`, no engine (`runs/unit-on-victims.txt`):
+
+| | This merge | Git's own merge |
+|---|---|---|
+| `test_prompt_victims.py` | 15 passed | 11 passed, 4 failed: the four cases of the new test |
+| `tests/test_undefined_names.py` | passed | failed: `valid_flat in run` |
+
+The longer list, every test of the experts' kernels, was stopped after 12 minutes to free the node. No test had failed until then, and it gives no result for this branch.
+
 ## Cluster shapes
 
 - **Acts on:** step 1 on every shape whose experts go through slots, one and two Sparks, in every prompt step. Steps 2 and 3 only while a long prompt's plan runs (`prefill_next_use`) and a rank has 16,384 rows
