@@ -34,6 +34,29 @@ The recipe's lines and `get_memory_guard_bytes` are those of `exp/2026-12-29-cac
 
 No output can change: only how many experts stay in memory.
 
+### During the start, the slots take nothing back
+
+The first boot on `dgx1`, whose screen is connected, did not come up (29 December, 07:45:18 to 07:47:52 UTC, commit `8f35944eaf3`, `results/dgx1/new-1`):
+
+| Time | What | Available, GiB |
+|---|---|---:|
+| 07:46:39 | lowest while 391 kernels were compiled, four to five processes | 7.80 |
+| 07:47:41 | the warm-up has begun, 5,364 slots have memory | 11.09 |
+| 07:47:42 | the warm-up's fourth small step gives all 5,927 slots their memory | 3.83 |
+| 07:47:44 | the rest of the warm-up | 3.38 |
+| 07:47:45 | the host's copies of the GPU programs have moved to a file | 4.30 |
+| 07:47:49 | the graphs are captured | 3.45 |
+| 07:47:51 | the engine and the API server get ready | 2.96 |
+
+During a start the guard's limit is `host.startup_memguard_gib`, 3 GiB, not 2. So it ended the start, 39 MiB below. The pool took the memory back in the middle of the start, before the rest of the
+start had taken its own. Without a screen the same start kept 3.79 GiB (`dgx3`). With the 3 GiB of before it would have ended the same way.
+
+The pool now knows its start: `starting` is true from `finalize_allocation` until `resume_first_fill`, which the worker calls when "the start's own steps are over". Until then the last slots stay without
+memory; they get it in the fourth small step after it, which takes 0.25 s once per start.
+
+A first form of this repair (`6eddce88119`) asked whether the step's requests were registered. That is true for the warm-up's mixed steps as well, which bring requests of their own, so nothing changed: boot
+`new-2` came up with 3.43 GiB at the lowest. Its unit test had made the same assumption. `3e539f9470c` has the form above.
+
 ## Expected, written before the boot (29 December, 07:15 UTC)
 
 - **Lowest available memory** in the worst order: about 2.65 GiB (3.5, less 0.05 for the return itself, 0.33 and 0.47). With 25 lengths of short prompts before it, about 2.4.
