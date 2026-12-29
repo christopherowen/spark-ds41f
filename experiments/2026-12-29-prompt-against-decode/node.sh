@@ -37,9 +37,14 @@ tests() {  # tests NAME COMMIT PYTEST_ARGUMENTS...
 }
 
 boot() {  # boot NAME COMMIT
-    local dir=$out/$1; mkdir -p "$dir"; unpack "$2" $work/arm; sudo -n rm -f $work/kv/kv_slots.bin
-    until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
-    bin/spark --cluster-config $here/boot.local.json cluster start --apply --replace --change-shape --unqualified-shape > "$dir/start.txt" 2>&1 || { docker logs $name > "$dir/engine.log" 2>&1; stop "$1 did not start, see $1/"; }
+    local dir=$out/$1 n; mkdir -p "$dir"; unpack "$2" $work/arm; sudo -n rm -f $work/kv/kv_slots.bin
+    for n in 1 2; do  # the first start of new kernels compiles them beside the loaded model, and the memory guard may stop it
+        until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
+        bin/spark --cluster-config $here/boot.local.json cluster start --apply --replace --change-shape --unqualified-shape > "$dir/start-$n.txt" 2>&1 && break
+        docker logs --timestamps $name > "$dir/engine-start-$n.log" 2>&1
+        say "$1: start $n failed ($(grep -m1 ERROR "$dir/start-$n.txt" | cut -c1-200))"
+        [[ $n == 1 ]] || stop "$1 did not start, see $1/"
+    done
     timeout 1200 python3 $here/turns.py http://127.0.0.1:8000 "$dir/turns.json" > "$dir/turns.txt" 2>&1
     say "$1, spark_ds41 of $(git log -1 --format=%h "$2"): exit $?, $(tail -1 "$dir/turns.txt")"
     [[ -d $work/sonar ]] && (cd $work/sonar && timeout 400 python3 -c 'import json; from sonar import determinism as d
