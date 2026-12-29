@@ -21,8 +21,8 @@ gets less than 4 KiB smaller stays as it is.
 | whole file of layer 20, one zero | 7.66% |
 
 These include rounding every piece up to 4 KiB. One set of tables for all layers did as well as
-one per layer or per expert. For the drive that means about 175 GB beside the 190 GB of prepared
-files, calculated from layer 20. The time to pack all layers has not been measured.
+one per layer or per expert. For the drive that means about 260 GB beside the 282 GB (44 files) of
+prepared files, calculated from layer 20. The time to pack all layers has not been measured.
 
 A CRC-32 of each expert is in the file, and packing unpacks and compares every expert. Reading
 does not check the CRC. A damaged piece gives wrong weights, as it does in a prepared file; the
