@@ -1,6 +1,6 @@
 # Decode steps score the index over all positions
 
-**Status: kernels timed on dgx1 on 29 December 2026; unit tests and an engine are missing.**
+**Status: kernels timed on dgx1 and unit tests passed on dgx2 on 29 December 2026; an engine is missing.**
 
 **Base:** `exp/2026-12-29-proven-next` (`df10fa6e96d`). The branch has two commits of code. The first repairs both scorers where padding rows ended the shared reads; it is the part of
 `exp/2026-12-29-kernel-limits-for-candidate-91` that concerns the index, and nothing else of that branch is here. The second is the variable. The scorer and the selection over all positions are, to the byte, the ones that were timed.
@@ -78,7 +78,10 @@ there); the selections, from which these tables are made, were not.
 ## Tests
 
 New in `test_deepseek_v41_tilelang.py`: steps of one to sixteen requests, with dead rows, an idle request, copied text and a text of 100 positions select the same by either way, row by row, in both widths; and the
-scratch reserved for the largest launch holds every smaller one. Not run yet.
+scratch reserved for the largest launch holds every smaller one. The repairs have a test of their own: decode steps of several requests against the reference arithmetic, for the scorer with block maxima.
+
+On dgx2 on 29 December in image `spark-ds41f:exp-candidate-91-r15-locked`, commit `3611e51ad76`, all index tests of `test_deepseek_v41_tilelang.py` and `test_deepseek_v41_candidate_blocks.py`: 101 passed, 1 skipped (the check with Compute
+Sanitizer, which the image does not have), none failed.
 
 ## Cluster shapes
 
