@@ -1233,7 +1233,9 @@ def sparse_mla_fwd_v41(
             )
             slots = T.alloc_shared([slot_count], T.int32)
             if use_smla4_qk:
-                T.import_source(_SMLA_4W_QK_HEADER + MMA_THROUGHPUT_HEADER)
+                T.import_source(
+                    _SMLA_4W_QK_HEADER + (MMA_THROUGHPUT_HEADER if throughput else "")
+                )
                 red_max_sh = T.alloc_shared([block_H, 20], accum_dtype)
                 red_sum_sh = T.alloc_shared([3, block_H], accum_dtype)
             elif throughput:
