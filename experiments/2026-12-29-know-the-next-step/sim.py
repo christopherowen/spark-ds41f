@@ -166,8 +166,9 @@ RATE *= float(os.environ.get("DRIVE", 1)); LAT /= float(os.environ.get("DRIVE", 
 RES = RES * float(os.environ.get("STEP", 1)); ROW *= float(os.environ.get("STEP", 1))  # a step with every expert in memory: 95 ms on r10; STEP and DRIVE bring it to a newer build's figures
 N13, N2, S13, S2 = 12, 6, 11.33 / 12, 5.67 / 6
 EFF = np.array([1, .35, .6, .735, .89, .94, .975] + [1] * 18)
-FREE, BUSY13, BUSY2, CLOCK, MIB, NFLY, IDLE = range(7)  # the drive's state; from 8 on the ends of the named pieces with the drive
-def new_drive(): d = np.zeros(8 + 64); d[:3] = -1e9; return d
+FREE, BUSY13, BUSY2, CLOCK, MIB, NFLY, IDLE, UNPACK = range(8)  # the drive's state; from 8 on the ends of the named pieces with the drive; the last: SIZE
+SIZE = 72  # what an expert takes on the drive, as a share of today's bytes; UNPACK: ms from the arrival of its last piece to its use, beside the other reads
+def new_drive(size=1.0, unpack=0.0): d = np.zeros(8 + 64 + 1); d[:3] = -1e9; d[SIZE] = size; d[UNPACK] = unpack; return d
 # a slot's read: pieces sent, when matrices 1 and 3 are there, when all is there, 1 while it waits in the queue, 2 once sent and not used yet, else 0
 def new_reads(slots): r = np.zeros((slots, 4)); r[:, 0] = N13 + N2; r[:, 1:3] = -1e9; return r
 NEAR, FAR, NEXT = 0.0, 1.0, 2.0  # who named it: the running look-ahead, the names for this step, those for the step that comes
@@ -175,14 +176,14 @@ STAT = ("ms", "missing", "waits", "in time", "named", "late", "rows", "dropped")
 
 @J
 def issue(d, now, size):
-    d[IDLE] += max(0.0, now - max(d[FREE], d[CLOCK])); d[FREE] = max(d[FREE], now + LAT) + size / RATE; d[MIB] += size; return d[FREE]
+    d[IDLE] += max(0.0, now - max(d[FREE], d[CLOCK])); size *= d[SIZE]; d[FREE] = max(d[FREE], now + LAT) + size / RATE; d[MIB] += size; return d[FREE]
 
 @J
 def pump(d, rd, queue, nq, now, until, window):
     """Sends named pieces from ``now`` on until ``until``. queue: [slot, key, who], the smallest key first."""
     t = max(now, d[BUSY13])
     if t > until: return nq
-    fly = d[8:]; cur = -1
+    fly = d[8:SIZE]; cur = -1
     while nq > 0:
         n = 0
         for i in range(int(d[NFLY])):
@@ -196,11 +197,11 @@ def pump(d, rd, queue, nq, now, until, window):
                 for i in range(1, nq):
                     if queue[i, 1] < queue[cur, 1]: cur = i
             s = int(queue[cur, 0]); k = int(rd[s, 0]); size = S13 if k < N13 else S2
-            if t >= d[BUSY2]: d[FREE] = max(d[FREE], t + GLAT) + size / (RATE * EFF[window]); d[MIB] += size; f = d[FREE]
+            if t >= d[BUSY2]: size *= d[SIZE]; d[FREE] = max(d[FREE], t + GLAT) + size / (RATE * EFF[window]); d[MIB] += size; f = d[FREE]
             else: f = issue(d, t, size)
             fly[n] = f; d[NFLY] = n + 1; k += 1; rd[s, 0] = k
-            if k == N13: rd[s, 1] = f; cur = -1
-            elif k == N13 + N2: rd[s, 2] = f; rd[s, 3] = 2; nq -= 1; queue[cur] = queue[nq]; cur = -1
+            if k == N13: rd[s, 1] = f + d[UNPACK]; cur = -1
+            elif k == N13 + N2: rd[s, 2] = f + d[UNPACK]; rd[s, 3] = 2; nq -= 1; queue[cur] = queue[nq]; cur = -1
             continue
         if nxt > until or nxt <= t: return nq
         t = nxt
@@ -331,9 +332,9 @@ def step(pool, d, rd, queue, nq, routes, until, near_e, near_p, far_e, far_p, ne
         while i < nq:  # names for this layer that were wrong
             if ol[int(queue[i, 0])] == l and queue[i, 2] < NEXT: nq = drop(pool, rd, queue, nq, i); stat[7] += 1
             else: i += 1
-        for k in range(need13): f13 = max(f13, issue(d, cpu, S13))
+        for k in range(need13): f13 = max(f13, issue(d, cpu, S13) + d[UNPACK])
         if need13: d[BUSY13] = d[FREE]
-        for k in range(need2): f2 = max(f2, issue(d, cpu, S2))
+        for k in range(need2): f2 = max(f2, issue(d, cpu, S2) + d[UNPACK])
         if need2: d[BUSY2] = d[FREE]
         busy_slots(rd, queue, nq, t, prot)
         for e in range(E):
