@@ -183,6 +183,9 @@ eviction-rules	7977e573cb9	-	Hold what running answers used last while a prompt 
 eviction-rules	cc15e2b1063	-	Average the pair weights of a step's requests by their rows
 eviction-rules	def5463e147	-	Let wide steps of answers evict by the answers' rule
 eviction-rules	f5f3920c39e	-	Prompt victims' test of the answers' latest step: name the route counts
+names-while-waiting	72ea1ecf776	-	Record which experts a run on what is in memory names for the next layers
+names-while-waiting	9a84dc705da	-	Names while a layer waits: the run, its questions and the analysis
+names-while-waiting	a1cb1a72fca	-	Names while a layer waits: also what the drive does in each step
 copies-apart	144b9460a3f	-	Count the rows of copied text apart from the rest
 reads-beside-steps	0c244dc7016	-	Read likely experts for the steps to come while nothing else waits for the drive
 reads-beside-steps	df987c886f5	-	Named experts do not push out what prompts use often
@@ -207,6 +210,7 @@ long-last-chunk	19f558d5065	-	Long last chunk: pause after every layer while ano
 long-last-chunk	4988913df57	-	Long last chunk: test sizes in which nothing but a rest can join
 long-last-chunk	4a184cfdb15	-	Long last chunk: count the shared window blocks, and size the KV pool for usual chunks
 long-last-chunk	8f2c6fd5523	-	The last whole chunk of a prompt takes the rest along
+long-last-chunk	d3e5af51cab	-	Long last chunk: the engine works out the budget and the memory from the shape
 two-chunks	01d6fcc567e	-	Give a long last chunk's memory back to the experts after layer 20
 two-chunks	13fae9fdf88	-	Shrink the prompt buffers before the chunk that follows a long one
 two-chunks	17f6ca4d443	-	Test: wait for the GPU before memory goes
