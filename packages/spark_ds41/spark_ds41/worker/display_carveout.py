@@ -564,6 +564,7 @@ class _Carveout:
         self._closed = True
         cuda = _cuda()
         if getattr(self, "_mapped", False) and getattr(self, "pointer", None) and self.pointer.value:
+            torch.cuda.synchronize(self.device_index)  # no kernel may still use it
             cuda.cuMemUnmap(self.pointer, ctypes.c_size_t(self.nbytes))
             self._mapped = False
         if getattr(self, "pointer", None) and self.pointer.value:
