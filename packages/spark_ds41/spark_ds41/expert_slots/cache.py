@@ -47,7 +47,7 @@ import torch
 import torch.nn.functional as F
 
 from spark_ds41 import prompt_memory
-from spark_ds41.cpu_lists import cpu_list_bytes, on_one_cpu
+from spark_ds41.cpu_lists import cpu_list_bytes, empty_cpu_lists, on_one_cpu
 
 from . import _native
 
@@ -4033,9 +4033,14 @@ class GlobalExpertSlotPool:
                 sum(array.tail_bytes for array in self._mapped_arrays)
                 - prompt_memory.mapped_tail_bytes()
             )
-            # What was just freed waits for this CPU, and the slots take it first. The other
-            # CPUs' lists would not help at once, and the memory guard does not count them.
+            # What was just freed waits for this CPU, and the slots take it first. What waits
+            # on the other CPUs' lists has to come back to the shared free memory before it
+            # helps, or before the memory guard counts it: some 50 ms, so only if it decides.
             available = _mem_available_bytes() + cpu_list_bytes(cpu)
+            missing = MEMORY_BACK_MIN_AVAILABLE + need - available
+            if 0 < missing <= cpu_list_bytes() - cpu_list_bytes(cpu):
+                empty_cpu_lists()
+                available = _mem_available_bytes() + cpu_list_bytes(cpu)
             if available - need < MEMORY_BACK_MIN_AVAILABLE:
                 logger.warning(
                     "%d expert slots stay without memory: %.2f GiB is available and they need %.2f "
