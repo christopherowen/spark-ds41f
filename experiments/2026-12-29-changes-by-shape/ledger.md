@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 215 in all. **As of 02:56 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 216 in all. **As of 02:57 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -15,9 +15,9 @@ Whoever pushes to a branch changes its line, or the script names it.
 | 3. Open | 81 |
 | 4. Replaced | 27 |
 | 5. Did not work, or not taken | 19 |
-| 6. Combined, for tests only | 29 |
+| 6. Combined, for tests only | 30 |
 | 7. Records or data only | 12 |
-| All | 215 |
+| All | 216 |
 
 ## Do not merge: unsafe memory code
 
@@ -279,10 +279,10 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-attention-limits-for-candidate-91` | `eed2b33bd10` | open | `a386d625901`. The clean form of `2026-12-29-attention-limits` and `2026-12-28-attention-route`, on the proven branch and the kernel limits. Kernels timed. No engine has run it. | `2026-12-29-kernel-limits-boots`, two boots of one Spark; three and four Sparks with the candidate's own boots | 29 December, by 03:12 UTC; the ring after 08:00 |
 | `2026-12-29-attention-pair` | `c3946b0503a` | open | **do not merge: unsafe memory code (569d197ceb2 / 493b8aaeda6).** Take instead: **clean branch missing** for `f44c0998005`, parked until the kernel limits are in the candidate. `f44c0998005`. The live rows choose the attention kernel. Unit tests passed, not timed | A clean branch on `2026-12-29-attention-limits-for-candidate-91`, then time it | Parked. Starts again once the kernel limits are in the candidate |
 | `2026-12-29-compile-process-memory` | `aefc8f2fe68` | open | `471c2f45789`. One GiB is counted for a compile process, so nine can run. | Arm `new` of `visit.sh` (`2026-12-29-memory-of-middle-prompts`): starts with an empty kernel cache | No date. One node, about 30 minutes |
-| `2026-12-29-copied-text-ahead-for-candidate-91` | `b639f27c13c` | open | `917f98738c9`. Experts of copied text are read ahead, in the form for the candidate, with `5aff3c52cf7` taken back and F11 repaired. Expected: 0 to 5% with one copying request, level with four. Nothing has run | Unit tests on dgx1 from about 03:05 UTC, then two boots with it and two without | 29 December, the first free one-Spark slot after 08:00 UTC |
+| `2026-12-29-copied-text-ahead-for-candidate-91` | `e3510ed5b65` | open | `917f98738c9`. Experts of copied text are read ahead, in the form for the candidate, with `5aff3c52cf7` taken back and F11 repaired. Expected: 0 to 5% with one copying request, level with four. Nothing has run | Unit tests on dgx1 from about 03:05 UTC, then two boots with it and two without | 29 December, the first free one-Spark slot after 08:00 UTC |
 | `2026-12-29-copy-length` | `23ceb0d4cad` | open | How long a copy may be (D3). Replays: with pair counts by row the length of a copy no longer costs later work. Client, step log and scripts are ready, no engine has run | Boots with 15, 20, 24 and 30, and one without copying | dgx4, 29 December, after about 06:10 UTC |
 | `2026-12-29-counts-of-copies` | `144b9460a3f` | open | `144b9460a3f`. The rows of copied text are counted apart. Replay: 3.1 to 3.6% fewer misses after copying. | Unit tests, then an arm of the boots of `2026-12-29-copy-length` | With those boots |
-| `2026-12-29-dead-expert-rows` | `b9aa3fdcc7c` | open | What padding rows cost in the expert kernels: with four Sparks 130.9 us for one row alone, 148.5 with five padding rows beside it, up to 0.7 ms a step by calculation. A measurement without a kernel change; nothing timed yet | Run `dead_rows.py` on one node | No time agreed |
+| `2026-12-29-dead-expert-rows` | `fe0b7f3c7d3` | open | What padding rows cost in the expert kernels: with four Sparks 130.9 us for one row alone, 148.5 with five padding rows beside it, up to 0.7 ms a step by calculation. A measurement without a kernel change; nothing timed yet | Run `dead_rows.py` on one node | No time agreed |
 | `2026-12-29-display-reserve-in-pieces` | `3645d57d730` | open | `a73fc663093`, `75989dd1482`, `5e13a3d8015`. The vocabulary tables may lie in several pieces of the memory reserved for the display (F3). On dgx1 with its real screen all tables fit, before 442 MiB did not. No word of the tables changed in 19 comparisons while the screen was used. An engine started with it on dgx1: 0.51 GiB less ordinary memory | In `2026-12-29-proven-for-candidate-91`; to arrive in the candidate | Handed over at 02:47 UTC on 29 December |
 | `2026-12-29-display-reserve-waits` | `783a9566fd2` | open | `783a9566fd2`. The wait before a buffer in the display's reserve goes, alone. The branch above has it too | Goes in with `2026-12-29-display-reserve-in-pieces` | With that branch |
 | `2026-12-29-draft-price-on-proven` | `eec1ae8fff9` | open | `3478da81d6a`, `eec1ae8fff9`. The fixed draft price and the hold of the step before, on the proven branch. Its parts are booted in the turn of eight boots | The turn of eight boots | Eight boots in one turn on dgx4, 29 December, over by 06:15 UTC |
@@ -295,7 +295,7 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-idle-thread-error-on-proven` | `9e62dfee5ad` | open | `9e62dfee5ad`. Only that log line, on the proven branch. Its test has not run | Its test | No time agreed |
 | `2026-12-29-idle-thread-off-the-ring` | `6b3af52e8ad` | open | `338894b2e36` takes `5aff3c52cf7` back, whose idle thread ended in four of four boots; `6b3af52e8ad` logs such an end. Its test has not run | Its test; merge it wherever `5aff3c52cf7` is | Now |
 | `2026-12-29-index-all-positions-for-candidate-91` | `7522e3425d2` | open | `ce14be5467d`. Decode steps of up to 96 rows score the index over all positions. Timed on dgx1: with four requests at 256K 1.39 ms a step instead of 2.66. By calculation 0.3 to 0.5% of a step on one Spark, 1.2 to 2.6% on four. It has the kernel limits in it | Its unit tests on dgx2, then an engine | No time agreed |
-| `2026-12-29-index-request-groups` | `f6dbbdcba80` | open | Groups of the index scorer that begin with each request. As a route slower than all positions, so not for merging; its way of finding a request's rows would repair the one slower case, two copying requests of 24 rows at 256K. `test_block_scorer_on_decode_steps` is only on this branch and on `2026-12-29-index-scorer`: it has to go along, prompt chunks from 97 rows on still use that scorer | Its grouping in the scorer of all positions, not written | Parked |
+| `2026-12-29-index-request-groups` | `f6dbbdcba80` | open | Groups of the index scorer that begin with each request. As a route slower than all positions, so not for merging; its way of finding a request's rows would repair the one slower case, two copying requests of 24 rows at 256K. | Its grouping in the scorer of all positions, not written | Parked |
 | `2026-12-29-kernel-limits-for-candidate-91` | `2e2010fee5d` | open | `62dfc80dcac`. The kernel limits by shape on the proven branch, conflicts resolved. A test build with them started once on dgx3. The merge itself has not run | `2026-12-29-kernel-limits-boots`, two boots of one Spark; three and four Sparks with the candidate's own boots | 29 December, by 03:12 UTC; the ring after 08:00 |
 | `2026-12-29-know-the-next-step` | `74b527be275` | open | Which experts and drafts the next step needs. Replays: own use counts for each request +7.3% with four requests, nothing fitted; names from the next layer's attention +2.6 to +3.7% with one, hit rates assumed; fitted guesses +1.3% with one, +12.4% with four. No code | Build the own use counts on the proven branch | First of the parked ones to build |
 | `2026-12-29-last-chunk-two-sparks` | `1c05533e137` | open | Joins `2026-12-28-two-spark-prompt-plan` and `2026-12-28-prompt-victims` with one rule for the last chunk (`1c05533e137`). Simulated. | Unit tests, then prompts of 30,000, 60,000 and 120,000 tokens with and without | After the two-Spark window, if the plan holds there |
@@ -303,7 +303,7 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-locked-host-memory-r16` | `c79dd26f9b1` | open | `c3c21eca498`: `2026-12-28-fix-gpu-host-reads` merged with r17. No engine has run it | Two boots of the two-Spark window | 29 December, by 04:10 UTC |
 | `2026-12-29-memory-of-many-lengths` | `4753ab7e234` | open | `d63ddff56a0`. The memory of prompt steps comes from one block, whatever their length (F2). Replay: 0.55 GiB kept instead of 9.8. **On one Spark not needed:** there the memory falls by 0.83 GiB at most and then stays, and the block costs 0.7 GiB. Two Sparks are still to be measured | Two Sparks: the measurement at the end of boot `base-2`. One Spark: parked | 29 December, by 05:00 UTC |
 | `2026-12-29-memory-of-middle-prompts` | `257ccd3ae77` | open | `d7755114d2d`. Unit tests passed. | `visit.sh`: `2026-12-29-memory-changes-on-proven` against the proven branch | No date. One node, about 30 minutes |
-| `2026-12-29-memory-tests-beside-others` | `e5db10e087c` | open | `e5db10e087c`. A test of the node's free memory is left out when another container has changed that memory, and says so. Tests only | Onto the proven branch | No time agreed |
+| `2026-12-29-memory-tests-beside-others` | `6866c5b113e` | open | `e5db10e087c`. A test of the node's free memory is left out when another container has changed that memory, and says so. Tests only | Onto the proven branch | No time agreed |
 | `2026-12-29-middle-prompts-on-proven` | `4b09c4f4151` | open | `4b09c4f4151`. The memory of middle prompts (`2026-12-29-memory-of-middle-prompts`) on the proven changes and the freed memory. Not run | Its unit tests, then a boot | No time agreed |
 | `2026-12-29-one-eviction-rule` | `1e68e7e569d` | open | `4114a289bc9`. Replays. Not compiled yet. | Arm `whole` of the eviction boots. The last commit `4114a289bc9` came after them and needs its own look | Eight boots in one turn on dgx4, 29 December, over by 06:15 UTC |
 | `2026-12-29-pair-eviction-only-way` | `47a3fb6cf0d` | open | `8fadd7c299a`. Takes the setting `pair_eviction` out and evicts by pairs wherever experts live in slots. Written. No test, no boot. | Arms `all` and `no-pairs`; then a merge with the candidate, with which it conflicts | Two-Spark window, dgx1 and dgx2, 29 December, about 03:15 to 07:30 UTC |
@@ -389,7 +389,7 @@ With the number from its own record. A D number points to "Dropped without a kno
 | `2026-12-28-slots-after-dense-weights` | `90d46dc9553` | did not work | Kernels up to 1.3 ms a step faster, engine 20.42 tok/s between 20.17 and 20.46 without. Cause not known: D10 |
 | `2026-12-28-slots-in-the-fast-half` | `0a88f17af2d` | did not work | The first form of `2026-12-28-slots-after-dense-weights`, same result |
 | `2026-12-28-sorted-memory-one-spark` | `8e37c38fb2b` | did not work | +0.06%, within +-0.16 |
-| `2026-12-29-index-scorer` | `d0e9ba4f919` | did not work | Four blocks an SM instead of five would act only on prompt chunks of 97 to 128 rows now, and there they are level. The three repairs (`97aca91a64e`) are on `2026-12-29-kernel-limits-for-candidate-91`. **Not there: its test `test_block_scorer_on_decode_steps`** |
+| `2026-12-29-index-scorer` | `d0e9ba4f919` | did not work | Four blocks an SM instead of five would act only on prompt chunks of 97 to 128 rows now, and there they are level. The three repairs (`97aca91a64e`) and their test (`2e2010fee5d`) are on `2026-12-29-kernel-limits-for-candidate-91` |
 | `2026-12-29-index-scorer-for-candidate-91` | `fa910c681db` | did not work | As `2026-12-29-index-scorer`, merged on the kernel limits. Do not merge |
 
 ## 6. Combined, for tests only
@@ -420,12 +420,13 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-one-spark-test-build` | `f9426257f90` | combined | Everything of both days for one Spark. For speed tests only: the finished repairs of continued turns and start tokens are on the proven branch, not here |
 | `2026-12-29-one-spark-test-build-2` | `445c3f4be4d` | combined | The one-Spark test build without `5aff3c52cf7` and with `16c1ccecd16`. For speed tests only |
 | `2026-12-29-prompt-changes-on-r15` | `fe2deb02e8a` | combined | Even misses, read-ahead, prompt gaps and two chunks on r15 with `16c1ccecd16`. Not tested |
+| `2026-12-29-proven-next-window-blocks` | `b443c3e75bc` | combined | The next round of the proven branch with the shared window blocks, for the one boot on dgx4 by 07:20 UTC on 29 December. No result yet |
 | `2026-12-29-proven-next-with-freed-memory` | `5476c4f6747` | combined | The next form of the proven branch with the freed memory. Not run. It needs a new image (vLLM patch 0061) and `bin/spark build prepare --lock` before its first start |
 | `2026-12-29-second-boot` | `47002bbedac` | combined | The second tip of the proven branch, the display's reserve and the prompt victims. Booted on dgx1 on 29 December; what is handed over serves the same code |
 | `2026-12-29-second-tip-with-display-reserve` | `f81a60cdd0b` | combined | The second tip of the proven branch with the display's reserve in pieces |
 | `2026-12-29-slots-before-scraps-boot` | `d73c1ac646a` | combined | One boot of the slots before the small free pieces against the freed memory alone. No result yet |
 | `2026-12-29-two-phase-load-window-blocks` | `93724436503` | combined | The removed two-phase load merged with the shared window blocks, conflicts resolved (`93724436503`). 376 tests passed |
-| `2026-12-29-two-spark-test-build` | `b0ab937117d` | combined | Everything for two Sparks, with the script for the boots, a dry run on one machine, and prompt chunks of 32K tokens for the time after them (D2) |
+| `2026-12-29-two-spark-test-build` | `780f1deab05` | combined | Everything for two Sparks, with the script for the boots, a dry run on one machine, and prompt chunks of 32K tokens for the time after them (D2) |
 | `2026-12-29-window-blocks-and-freed-memory` | `b719b273628` | combined | The shared window blocks with the freed memory and the proven changes, for one boot. No result yet |
 
 ## 7. Records or data only
