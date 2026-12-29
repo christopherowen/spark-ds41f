@@ -136,7 +136,7 @@ In earlier pairs of starts the scatter was up to 0.6%, while copying 0.3%. So on
 | `render_docs.py --check` | OK |
 | Repository tests, 1,392 | OK, two skipped; the test that failed on `ccfd78ff9b5` is repaired here |
 | Each merge of round six against its branch | adds exactly the branch's change |
-| The release's list of tests, `release_tests.py check` on vLLM with all 61 patches (the lock's tree `367cb56e4213`) | our two new test files are named since `e7e50411a50`. One file is left, from r18: `tests/tokenizers_/test_hf.py`, changed by vLLM patch 0061. Its line waits on `fix/2026-12-29-tokenizer-test-in-the-release-list` (`8974238f6ab`) until the test has passed once in the image |
+| The release's list of tests | complete. Our two new test files and `tests/tokenizers_/test_hf.py`, which r18's vLLM patch 0061 changes, are named now; the last one passed in the image first (11 passed, 1 skipped, dgx2). `release_tests.py check` on vLLM with all 61 patches (the lock's tree `367cb56e4213`): 0 problems in 349 test files (`5c39ca465ea`, on `storage`) |
 | Starts on one Spark | above |
 | Copied text's 14 test files, dgx4, image r12, 06:47 to 06:51 UTC | 223 passed |
 | Tests of the head, the start on four Sparks | to come |
