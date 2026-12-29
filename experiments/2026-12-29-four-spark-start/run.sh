@@ -35,7 +35,7 @@ finish() {
 }
 every 'mkdir -p ~/four-spark-start; cd ~/projects/spark-ds41f; { git symbolic-ref -q --short HEAD || git rev-parse HEAD; } > ~/four-spark-start/found; cat ~/four-spark-start/found' | tee -a "$out/summary.txt"
 trap finish EXIT
-git fetch -q origin exp/2026-12-29-four-spark-start && git checkout -q --detach "$commit" || { say "no commit $commit"; exit 1; }
+git fetch -q origin "$commit" && git checkout -q --detach "$commit" || { say "no commit $commit"; exit 1; }
 timeout 240 bin/spark --cluster-config $profile cluster sync --apply --revision "$commit" > "$out/sync.txt" 2>&1 || { tail -5 "$out/sync.txt"; say "the sync failed"; exit 1; }
 for host in "${hosts[@]:1}"; do scp -q -o BatchMode=yes $work/over.tar "$host:four-spark-start/over.tar" & done; wait
 every 'cd ~/projects/spark-ds41f && sudo -n rm -rf cache/four-spark-start && mkdir -p cache/four-spark-start/kv && tar -x -C cache/four-spark-start -f ~/four-spark-start/over.tar && sha256sum ~/four-spark-start/over.tar | cut -c1-16
