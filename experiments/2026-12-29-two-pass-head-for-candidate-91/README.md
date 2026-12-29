@@ -1,6 +1,6 @@
 # The head in two halves of 4 bits, for candidate-91
 
-**State: on round five, unit tests and boots open.** What has to happen before it goes into a candidate is at the end.
+**State: in round six (`8705c124767`), unit tests passed there, served on four Sparks.** What has to happen before it goes into a candidate is at the end.
 
 - **Base:** `306854ebea5`, round five of the proven changes (`exp/2026-12-29-prompt-plan-for-candidate-91`). This branch, `exp/2026-12-29-two-pass-head-on-round-five`, has only the head's own commits. They were written on `47ea3ae06b1` and are kept there as
   `exp/2026-12-29-two-pass-head-for-candidate-91`, which also carries the locked host memory. The files that the change touches are the same on both, because rounds four and five touch none of them.
@@ -94,6 +94,11 @@ experiments/2026-12-29-two-pass-head-for-candidate-91/tests.sh OUTDIR IMAGE     
 | `one` | `v1/worker/test_gpu_sink.py`, `test_gpu_shard_grammar.py`, `test_gpu_sampler_extensions.py`, `test_dead_rows.py`, `test_display_carveout.py`, `gpu/test_greedy_verification.py`, `test_lite.py` | one candidate a row, relaxed acceptance, the place of the tables |
 
 On the old base (`52820df0c5d`) the tests of the halves and of one candidate a row passed: 210 passed, 3 skipped, 36 subtests.
+
+**On round six, `8705c124767`, 29 December, image r12:** `rule` 10 passed (2:10); `head` 160 passed and 1 failed (13:18); `one` 245 passed, 3 skipped, 36 subtests (6:45). The failed case, `test_reader_waits_for_its_producer[True-eager]`, is the control of its test: a kernel that reads too early on
+purpose has to be caught, and it never ran beside its producer. Three other test containers shared the GPU at that time; the file alone passed on another node, 15 of 15. So `test_deepseek_v41_tilelang_pdl.py` needs the GPU to itself. No kernel of the engine read too early: 464 launched, 0 violations.
+
+**On four Sparks** the same commit served on 29 December (`2026-12-29-four-spark-start` on `exp/2026-12-29-four-spark-start-six`): all answers as recorded, at temperature 0 and, sampled with a fixed seed, the same when repeated. One start, no timed comparison.
 
 ## Before it goes into a candidate
 
