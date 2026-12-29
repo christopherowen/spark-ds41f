@@ -14,6 +14,7 @@ from spark_ds41.expert_slots import _native
 from spark_ds41.expert_slots.cache import (
     ExpertPackMeta,
     GlobalExpertSlotPool,
+    PooledLayerSlotView,
     RouterLookaheadPredictor,
     pack_layer_experts,
 )
@@ -497,8 +498,7 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
     return pool
 
 
-@pytest.mark.parametrize("pair_eviction", [True, False])
-def test_eviction_keeps_the_experts_that_run_together(pair_eviction: bool):
+def test_eviction_keeps_the_experts_that_run_together():
     """One text uses experts 0..7, another 8..15 and a little more. When the first
     comes back with experts 0 and 1, its other experts stay and the second text's go.
     By the use count alone it is the other way round."""
@@ -513,10 +513,8 @@ def test_eviction_keeps_the_experts_that_run_together(pair_eviction: bool):
     assert (pool.pair_gain[1] == 1.0).all()
 
     pool.slot_score[:8], pool.slot_score[8:] = 4.0, 5.0
-    if not pair_eviction:
-        pool.pair_gain = None
     _, victims = pool.allocate_slots(1, range(8), stream_synced=True, tick=2)
-    assert sorted(victims) == list(range(8, 16) if pair_eviction else range(8))
+    assert sorted(victims) == list(range(8, 16))
 
 
 def _load_native():
@@ -528,43 +526,30 @@ def _load_native():
         pytest.skip(str(exc))
 
 
-@pytest.mark.parametrize("in_c", [False, True])
-def test_eviction_when_a_layer_is_wider_than_the_weights(in_c: bool):
-    """Layer 0 has more experts than the table of weights is wide. The ones outside it go
-    by their use count alone, not by the next layer's weights."""
-    pool = _pair_pool(_load_native() if in_c else None)
-    wide = pool.views[0]
-    wide.num_experts = 40
-    wide.expert_scores = np.zeros(40, dtype=np.float32)
-    wide.expert_to_slot_np = np.full(40, -1, dtype=np.int32)
-    wide.expert_to_slot_np[24:] = np.arange(16)
-    pool.slot_owner_expert[:] = np.arange(24, 40)  # the table has 32 columns
-    pool.slot_score[:8], pool.slot_score[8:] = 5.0, 1.0
-    pool.pair_gain[1] = 100.0
-    if in_c:
-        role = np.zeros((3, 16 * 4096), dtype=np.uint8)
-        piece = np.zeros(1 << 20, dtype=np.uint8)
-        tiles, codes, base = (int(row.ctypes.data) for row in role)
-        fields = (tiles, 4096, codes, 0, 0, 0, base, 4096, 4096)
-        pool._reader = pool._mod.open_pool_reader(
-            16, *fields, *fields, int(role.ctypes.data), int(pool.slot_ready_np.ctypes.data),
-            16, int(piece.ctypes.data), 1, 0,  # meta staging slots; tile staging, no copy stream
-        )
-
-    pool.update_pair_gain(0, np.array([[30, 39]]))
-    assert wide.pair_counts is None and (pool.pair_gain[0] == 1.0).all()
-    _, victims = pool.allocate_slots(1, range(8), stream_synced=True, tick=2)
-    assert sorted(victims) == list(range(8, 16))
-
-
-@pytest.mark.parametrize("experts, width", [(20, 32), (1024, 1024), (1025, None)])
-def test_pair_eviction_is_off_beyond_1024_experts(experts: int, width: int | None):
-    meta = SimpleNamespace(num_experts=experts)
-    pool = GlobalExpertSlotPool(
-        meta, total_slots=16, device="cpu", allocate_on_init=False, defer_allocation=True,
-        pair_eviction=True,
+def _cpu_pool(experts: int) -> GlobalExpertSlotPool:
+    return GlobalExpertSlotPool(
+        SimpleNamespace(num_experts=experts), total_slots=16, device="cpu",
+        allocate_on_init=False, defer_allocation=True,
     )
-    assert (None if pool.pair_gain is None else pool.pair_gain.shape[1]) == width
+
+
+@pytest.mark.parametrize("experts, width", [(20, 32), (384, 384), (1024, 1024)])
+def test_every_pool_weighs_experts_by_pairs(experts: int, width: int):
+    pool = _cpu_pool(experts)
+    assert pool.pair_gain.shape[1] == width and (pool.pair_gain == 1.0).all()
+
+
+def test_more_experts_than_the_pair_counts_hold_are_refused():
+    """There is no second way to choose victims, so a model beyond the limits does not start."""
+    with pytest.raises(ValueError, match="1025 experts a layer"):
+        _cpu_pool(1025)
+    pool = _cpu_pool(20)
+    with pytest.raises(ValueError, match="a layer of 33 experts"):
+        PooledLayerSlotView(
+            pool=pool, view_id=0, meta=SimpleNamespace(num_experts=33), pack_path="layer.bin"
+        )
+    with pytest.raises(ValueError, match="17 experts a row"):
+        _pair_pool().update_pair_gain(0, np.zeros((1, 17), dtype=np.int64))
 
 
 def _routes(rng, rows: int) -> np.ndarray:

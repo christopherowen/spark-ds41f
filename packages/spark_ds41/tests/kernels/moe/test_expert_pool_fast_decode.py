@@ -186,7 +186,7 @@ def test_the_first_read_leaves_before_the_slots_are_chosen(tmp_path: Path, monke
     pool_plan.declare_kernels()
     meta = ExpertPackMeta.from_plan(pool_plan)
     pack = pack_layer_experts(tmp_path / "layer.bin", meta, *pool_plan.prepare_weights(*weights))
-    pool = GlobalExpertSlotPool(meta, total_slots=8, prefill_protect_rows=8, pair_eviction=True)
+    pool = GlobalExpertSlotPool(meta, total_slots=8, prefill_protect_rows=8)
     try:
         view = pool.register_layer(meta=meta, pack_path=pack)
         view.preload_experts_from_disk(range(8))
@@ -769,7 +769,7 @@ def test_phase_aware_circular_layer_distance_eviction_c_and_python_match(
 
     def _run_choice(fast_host: bool) -> tuple[list[int], list[int], list[int]]:
         pool = GlobalExpertSlotPool(
-            meta, total_slots=total_slots, lru_window_frac=0.0, pair_eviction=True
+            meta, total_slots=total_slots, lru_window_frac=0.0
         )
         try:
             pool.fast_host_route = fast_host
