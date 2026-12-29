@@ -121,6 +121,7 @@ EARLY_PARAMETERS: dict[str, set[str]] = {
         "weight",
     },
     "compress_gather_partial_state": {"counts", "positions", "starts", "table"},
+    "gemm_packed_bf16_partials": {"exception_entries", "row_offsets"},
     "indexer_mxfp4_quantize": {"CosSin", "Positions", "Slots", "Weight"},
     "mhc_finalize": {"base", "scale", "weight"},
     "moe_combine": {"RoutePos", "Weights"},
@@ -157,6 +158,7 @@ EARLY_PARAMETERS: dict[str, set[str]] = {
     },
     "rope": {"cos_sin", "positions"},
     "sparse_mla": {"CosSin", "Positions", "Sinks"},
+    "norm_forward_and_per_token_cast_kernel": {"weight"},
 }
 WAIT = "cudaGridDependencySynchronize()"
 TRIGGER = "cudaTriggerProgrammaticLaunchCompletion()"

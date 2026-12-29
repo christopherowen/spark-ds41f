@@ -75,11 +75,11 @@ _CHUNK = 512
 # under multi-layer cold-L2 (8 rows on TP3 target, 11 on TP4, 16 on TP6 / TP3 drafter).
 LATE_TRIGGER_WAVES = 28
 TALL_PREFILL_ROWS = 512
-# With a slot map the 32-row tiles start later, at 16 routes an expert (1,024 rows for
-# V4.1's 384 experts at top-6), and the 64-row ones at 24. The 96-row tiles are level with
-# those at 1,536 rows and faster from here on. One Spark's wider experts have their own
-# starts: SLOT_WIDE_MID_ROWS, SLOT_WIDE_PREFILL_ROWS and, for the 96-row tiles, 1,280 rows,
-# from where they are never slower than the 64-row ones.
+# With a slot map the 32-row tiles start later, at 8 routes an expert (512 rows for V4.1's
+# 384 experts at top-6), and the 64-row ones at 16. The 96-row tiles are level with those at
+# 1,536 rows and faster from here on. One Spark's wider experts have their own starts:
+# SLOT_WIDE_MID_ROWS, SLOT_WIDE_PREFILL_ROWS and, for the 96-row tiles, 1,280 rows, from
+# where they are never slower than the 64-row ones.
 TALL_SLOT_PREFILL_ROWS = 2048
 TALL_SLOT_WIDE_PREFILL_ROWS = 1280
 TALL_BLOCK_M = 96
@@ -105,11 +105,13 @@ def _column_strip_width(
 # = 568-row prefill encoder layers L0..19).
 DECODE_1BIT_MAX_ROWS = 768
 # With a slot map the 32-row and 64-row tiles start at 96 and 192 rows for one Spark's
-# 2,304-wide experts, above its decode and draft steps. A 16-row tile reads an expert again for
-# every 16 routes to it, and text routes unevenly: timed with the experts of recorded answers
-# (experiments/2026-12-29-expert-tiles-one-spark).
+# 2,304-wide experts, above its decode and draft steps, and at 8 and 16 routes an expert for the
+# narrower ones of two. A 16-row tile reads an expert again for every 16 routes to it, and text
+# routes unevenly: timed with the experts of recorded answers
+# (experiments/2026-12-29-expert-tiles-one-spark and 2026-12-28-kernel-limits-by-shape).
 SLOT_WIDE_INTER = 2048
 SLOT_WIDE_MID_ROWS, SLOT_WIDE_PREFILL_ROWS = 96, 192
+SLOT_MID_ROUTES, SLOT_PREFILL_ROUTES = 8, 16
 # GB10 exposes 18 MiB max persisting L2 out of 24 MiB, with a hard L2
 # way-partition cliff at >=14 MiB on concurrent prefill GEMMs/mHC; 12 MiB matches
 # mhc.l2_persist_scope so both share one persisting carve-out with zero per-layer
@@ -7993,14 +7995,14 @@ class MoeExpertsV41Plan:
             and _ws_gate_up_block_n(2 * intermediate) > 0
             and block_M in (32, 48, 64, 96)
         )
+        slot_tiles = self.slot_map and self.narrow_codes and block_M != decode_block_M
         wide_slots = self.slot_map and intermediate >= SLOT_WIDE_INTER
-        wide_slot_tiles = (
-            wide_slots and self.narrow_codes and block_M != decode_block_M
-        )
+        wide_slot_tiles = wide_slots and slot_tiles
         mid_min_routes = (
             min(decode_block_M * num_experts, _CHUNK + 1)
             if use_ws_mid
-            else decode_block_M * num_experts
+            else min(decode_block_M, SLOT_MID_ROUTES if slot_tiles else decode_block_M)
+            * num_experts
         )
         if wide_slot_tiles:
             mid_min_routes = min(mid_min_routes, SLOT_WIDE_MID_ROWS * topk)
@@ -8010,9 +8012,11 @@ class MoeExpertsV41Plan:
             if (self.narrow_codes and prefill_block_M > block_M)
             else block_M
         )
+        if slot_tiles and prefill_block_M > block_M:
+            prefill_routes_per_expert = min(prefill_routes_per_expert, SLOT_PREFILL_ROUTES)
         self.decode_1bit_max_rows = (
             min(DECODE_1BIT_MAX_ROWS, (mid_min_routes - 1) // topk)
-            if wide_slot_tiles
+            if slot_tiles
             else DECODE_1BIT_MAX_ROWS
         )
         self.prefill_min_routes = prefill_routes_per_expert * num_experts
@@ -8778,7 +8782,7 @@ class MoeExpertsV41Plan:
         """The tile height of a call of ``rows`` tokens: 96-row ``tall_`` tiles from
         ``self.tall_min_rows`` (512; with a slot map 1,280 on one Spark, 2,048 on two) when enabled,
         ``prefill_block_M`` once ``rows * topk >= self.prefill_min_routes`` (1,536 tokens for V4.1's
-        384 experts at top-6; 192 on one Spark),
+        384 experts at top-6; 192 on one Spark, 1,024 on two),
         ``block_M`` once ``rows * topk >= self.mid_min_routes`` (86 tokens for V4.1's
         warp-specialized 32-row W1/W3, else ``decode_block_M * num_experts``), else
         ``decode_block_M``."""

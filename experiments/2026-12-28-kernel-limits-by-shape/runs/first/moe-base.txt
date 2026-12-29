@@ -1,0 +1,20 @@
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_a_split_step_gets_the_one_bit_kernels[1152-2-411]
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_a_split_step_gets_the_one_bit_kernels[1152-2-768]
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_a_split_step_gets_the_one_bit_kernels[768-3-411]
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_a_split_step_gets_the_one_bit_kernels[768-3-768]
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_a_split_step_gets_the_one_bit_kernels[576-4-411]
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_a_split_step_gets_the_one_bit_kernels[576-4-768]
+6 failed, 18 passed, 131 deselected, 9 warnings in 48.52s
+sed: couldn't edit /dev/null: not a regular file
+header has the row function: False
+0 102 before wrong rows 138 [102, 103, 104, 105, 106, 107] [356, 357, 358] nan 7 columns 5120
+0 102 after wrong rows 138 [102, 103, 104, 105, 106, 107] [356, 357, 358] nan 7 columns 5120
+102 205 before wrong rows 411 [0, 1, 2, 3, 4, 5] [408, 409, 410] nan 0 columns 5120
+102 205 after wrong rows 411 [0, 1, 2, 3, 4, 5] [408, 409, 410] nan 0 columns 5120
+308 411 before wrong rows 411 [0, 1, 2, 3, 4, 5] [408, 409, 410] nan 308 columns 5120
+308 411 after wrong rows 411 [0, 1, 2, 3, 4, 5] [408, 409, 410] nan 117 columns 5120

@@ -7179,6 +7179,8 @@ def drafter_mxfp4_lm_head_kernel(
             if e < a_segments:
                 r = e // (block_K // 16)
                 g = e % (block_K // 16)
+                # Rows past M are zeros without a read. Reading the last row for each of
+                # them puts all SMs on one L2 line.
                 T.ptx_cp_async(
                     T.access_ptr(A_sh[s, r, g * 16], "w", 16),
                     T.access_ptr(
@@ -7187,6 +7189,7 @@ def drafter_mxfp4_lm_head_kernel(
                         16,
                     ),
                     16,
+                    predicate=by * block_M + r < M,
                 )
         for c in T.unroll(sfa_copies):
             i = c * threads + tx
@@ -7195,6 +7198,7 @@ def drafter_mxfp4_lm_head_kernel(
                     T.access_ptr(SFA_sh[s, i, 0], "w", 1),
                     T.access_ptr(SFA[T.min(by * block_M + i, M - 1), ko], "r", 1),
                     1,
+                    predicate=by * block_M + i < M,
                 )
         for c in T.unroll(sfb_copies):
             v = c * threads + tx
@@ -7292,6 +7296,7 @@ def drafter_mxfp4_lm_head_pp256_kernel(
 
     @T.macro
     def load_a(A, SFA, A_sh, SFA_sh, row0, ko, buf, tx):
+        # Rows past M are zeros without a read, as in drafter_mxfp4_lm_head_kernel.
         for c in T.unroll(a_copies):
             e = c * threads + tx
             if e < a_segments:
@@ -7301,12 +7306,14 @@ def drafter_mxfp4_lm_head_pp256_kernel(
                     T.access_ptr(A_sh[buf, r, g * 16], "w", 16),
                     T.access_ptr(A[T.min(row0 + r, M - 1), ko * block_K + g * 16], "r", 16),
                     16,
+                    predicate=row0 + r < M,
                 )
         if tx < sub_M:
             T.ptx_cp_async(
                 T.access_ptr(SFA_sh[buf, tx, 0], "w", 1),
                 T.access_ptr(SFA[T.min(row0 + tx, M - 1), ko], "r", 1),
                 1,
+                predicate=row0 + tx < M,
             )
         T.ptx_commit_group()
 

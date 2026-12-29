@@ -1,0 +1,265 @@
+2026-12-28 19:33:28  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:33  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:36  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:36  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:38  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:38  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:39  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:40  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:42  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:44  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:44  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:45  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:45  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:47  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:47  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:48  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:48  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:49  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:50  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:51  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:51  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:52  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:33:53  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:33:54  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+projection=query sparks=1 size=32768x1280 rows=6 chosen=tile16 control          same  cold   198.53 >   198.72 us   -0.1% [-0.4, +0.7]  warm   184.22 >   184.04 us   +1.0% [-5.3, +6.5]
+projection=query sparks=1 size=32768x1280 rows=6 chosen=tile16 tile32           same  cold   198.82 >   197.64 us   +0.7% [+0.2, +0.9]  warm   182.67 >   181.68 us   +0.5% [+0.2, +0.8]
+projection=query sparks=1 size=32768x1280 rows=12 chosen=tile16 control          same  cold   198.27 >   198.19 us   +0.1% [-0.3, +0.3]  warm   181.19 >   181.16 us   +0.1% [-0.6, +0.3]
+projection=query sparks=1 size=32768x1280 rows=12 chosen=tile16 tile32           same  cold   198.75 >   197.79 us   +0.5% [+0.1, +0.6]  warm   181.73 >   180.31 us   +0.8% [+0.4, +1.0]
+projection=query sparks=1 size=32768x1280 rows=24 chosen=tile32 control          same  cold   200.32 >   200.50 us   -0.2% [-0.3, +0.6]  warm   180.31 >   180.65 us   -0.2% [-1.3, +0.2]
+projection=query sparks=1 size=32768x1280 rows=24 chosen=tile32 tile16           same  cold   200.34 >   379.56 us  -47.2% [-47.4, -46.8]  warm   180.26 >   353.74 us  -49.1% [-49.4, -48.9]
+projection=query sparks=1 size=32768x1280 rows=36 chosen=tile48 control          same  cold   205.39 >   205.68 us   -0.1% [-0.5, +3.1]  warm   181.51 >   183.19 us   -0.1% [-11.7, +3.2]
+projection=query sparks=1 size=32768x1280 rows=36 chosen=tile48 tile32           same  cold   205.23 >   380.95 us  -46.3% [-46.5, -46.0]  warm   180.42 >   353.25 us  -49.0% [-49.2, -48.5]
+projection=query sparks=1 size=32768x1280 rows=36 chosen=tile48 tile64           same  cold   205.06 >   206.08 us   -0.5% [-0.8, -0.0]  warm   190.28 >   196.86 us   -2.2% [-15.7, +5.5]
+projection=query sparks=1 size=32768x1280 rows=36 chosen=tile48 narrow64         same  cold   232.40 >   226.42 us   +1.8% [-1.1, +7.6]  warm   197.09 >   189.54 us   +3.4% [-2.8, +8.7]
+projection=query sparks=1 size=32768x1280 rows=48 chosen=tile48 control          same  cold   209.27 >   209.34 us   -0.1% [-0.7, +0.4]  warm   181.43 >   181.37 us   -0.1% [-0.3, +0.8]
+projection=query sparks=1 size=32768x1280 rows=48 chosen=tile48 tile32           same  cold   220.83 >   395.05 us  -44.9% [-45.7, -41.4]  warm   182.54 >   356.10 us  -48.7% [-50.4, -48.5]
+projection=query sparks=1 size=32768x1280 rows=48 chosen=tile48 tile64           same  cold   209.27 >   209.33 us   -0.0% [-0.4, +0.3]  warm   180.65 >   184.31 us   -1.9% [-2.5, -1.9]
+projection=query sparks=1 size=32768x1280 rows=48 chosen=tile48 narrow64         same  cold   208.64 >   208.06 us   +0.3% [-0.1, +0.8]  warm   181.73 >   180.44 us   +0.4% [-2.8, +2.3]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 control          same  cold   214.54 >   214.15 us   +0.2% [-0.4, +5.7]  warm   187.41 >   187.15 us   +0.1% [-0.9, +4.2]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 tile32           same  cold   213.89 >   389.03 us  -45.0% [-45.1, -45.0]  warm   186.86 >   357.46 us  -47.8% [-48.0, -47.4]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 tile48           same  cold   213.63 >   389.64 us  -45.1% [-45.3, -45.1]  warm   186.76 >   355.50 us  -47.5% [-47.6, -47.0]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 narrow64         same  cold   214.31 >   213.79 us   -0.2% [-5.1, +0.5]  warm   187.22 >   184.09 us   +1.8% [-4.9, +5.6]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 prefill          same  cold   214.68 >   221.20 us   -3.1% [-7.0, -0.2]  warm   187.36 >   204.74 us   -8.6% [-8.8, -8.2]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 k64_sw0          same  cold   214.62 >   225.99 us   -4.9% [-5.4, -4.8]  warm   188.10 >   209.63 us  -10.4% [-10.6, -9.8]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 k64_sw4          same  cold   214.18 >   225.79 us   -5.2% [-5.4, -4.7]  warm   187.03 >   209.02 us  -10.5% [-11.0, -9.1]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 k64_sw8          same  cold   213.71 >   225.51 us   -5.2% [-5.5, -4.5]  warm   187.29 >   209.29 us  -10.1% [-11.0, -7.2]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 k64_sw16         same  cold   213.80 >   225.80 us   -5.2% [-8.4, -5.1]  warm   186.93 >   209.13 us  -10.7% [-10.9, -10.4]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 k128_sw0         same  cold   213.76 >   219.58 us   -2.7% [-2.8, -2.6]  warm   186.57 >   202.40 us   -7.6% [-8.3, -7.4]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 k128_sw4         same  cold   213.91 >   219.74 us   -2.7% [-3.1, -2.1]  warm   186.66 >   202.67 us   -8.0% [-8.2, -7.4]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 k128_sw8         same  cold   213.74 >   220.01 us   -2.8% [-3.3, -2.4]  warm   187.06 >   202.89 us   -7.8% [-8.4, -7.5]
+projection=query sparks=1 size=32768x1280 rows=64 chosen=tile64 k128_sw16        same  cold   213.87 >   219.82 us   -2.7% [-3.2, -2.2]  warm   186.88 >   203.09 us   -8.0% [-8.4, -7.7]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill control          same  cold   234.00 >   233.69 us   +0.1% [-1.0, +0.5]  warm   211.54 >   211.60 us   -0.1% [-0.4, +0.4]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill tile32           same  cold   234.00 >   576.58 us  -59.4% [-59.6, -55.5]  warm   211.73 >   527.56 us  -59.9% [-60.0, -59.7]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill tile48           same  cold   233.88 >   399.72 us  -41.5% [-41.6, -41.5]  warm   211.39 >   354.25 us  -40.3% [-40.7, -39.9]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill tile64           same  cold   233.65 >   403.41 us  -42.0% [-42.2, -42.0]  warm   211.42 >   360.79 us  -41.3% [-41.5, -41.0]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill narrow64         same  cold   233.88 >   399.01 us  -41.4% [-41.5, -41.2]  warm   211.57 >   353.95 us  -40.2% [-40.5, -40.0]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill k64_sw0          same  cold   234.23 >   239.68 us   -1.9% [-7.8, +5.8]  warm   211.48 >   215.43 us   -1.8% [-2.1, -1.4]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill k64_sw4          same  cold   233.88 >   238.69 us   -2.1% [-2.5, -1.7]  warm   211.60 >   215.55 us   -1.8% [-2.4, -1.3]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill k64_sw8          same  cold   234.51 >   239.82 us   -2.0% [-5.4, -1.5]  warm   211.51 >   215.61 us   -2.0% [-2.1, -1.7]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill k64_sw16         same  cold   233.74 >   238.89 us   -2.1% [-2.8, -1.8]  warm   211.52 >   215.36 us   -1.7% [-2.5, -1.3]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill k128_sw0         same  cold   234.00 >   232.85 us   +0.5% [+0.2, +0.9]  warm   211.49 >   209.16 us   +1.0% [+0.7, +1.4]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill k128_sw4         same  cold   233.86 >   232.78 us   +0.3% [+0.2, +0.8]  warm   211.78 >   209.65 us   +1.0% [+0.8, +1.3]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill k128_sw8         same  cold   234.02 >   233.08 us   +0.4% [+0.1, +1.0]  warm   212.19 >   209.82 us   +1.2% [+0.9, +2.5]
+projection=query sparks=1 size=32768x1280 rows=80 chosen=prefill k128_sw16        same  cold   257.22 >   250.99 us   -1.2% [-5.0, +31.5]  warm   231.93 >   224.28 us   +3.6% [+0.6, +7.6]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill control          same  cold   239.31 >   239.55 us   +0.1% [-0.6, +3.0]  warm   217.04 >   216.81 us   +0.1% [-0.2, +0.6]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill tile32           same  cold   240.04 >   583.93 us  -58.9% [-60.8, -58.4]  warm   217.01 >   544.46 us  -60.2% [-60.3, -60.0]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill tile48           same  cold   239.16 >   406.57 us  -41.2% [-41.3, -40.9]  warm   216.78 >   368.59 us  -41.1% [-41.3, -38.2]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill tile64           same  cold   240.16 >   408.80 us  -41.2% [-43.8, -34.1]  warm   216.78 >   371.55 us  -41.7% [-42.1, -41.5]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill narrow64         same  cold   239.37 >   405.17 us  -41.0% [-41.1, -40.4]  warm   216.76 >   367.79 us  -41.0% [-41.3, -36.8]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill k64_sw0          same  cold   239.08 >   243.13 us   -1.7% [-1.9, -1.4]  warm   216.90 >   219.99 us   -1.3% [-1.8, +2.6]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill k64_sw4          same  cold   238.84 >   243.48 us   -1.9% [-2.0, -1.6]  warm   216.78 >   220.43 us   -1.6% [-2.3, -1.3]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill k64_sw8          same  cold   238.83 >   243.36 us   -1.9% [-2.2, -1.4]  warm   217.07 >   220.53 us   -1.8% [-1.8, +1.0]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill k64_sw16         same  cold   239.38 >   243.16 us   -1.5% [-1.7, -1.3]  warm   216.46 >   219.95 us   -1.7% [-2.1, -1.0]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill k128_sw0         same  cold   239.09 >   237.62 us   +0.6% [+0.5, +0.9]  warm   216.83 >   213.92 us   +1.4% [+0.9, +1.8]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill k128_sw4         same  cold   239.11 >   237.73 us   +0.5% [+0.2, +1.3]  warm   216.81 >   214.23 us   +1.3% [+1.1, +1.4]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill k128_sw8         same  cold   239.25 >   238.38 us   +0.2% [+0.1, +1.1]  warm   216.94 >   214.19 us   +1.4% [+0.4, +1.8]
+projection=query sparks=1 size=32768x1280 rows=96 chosen=prefill k128_sw16        same  cold   238.82 >   237.59 us   +0.6% [+0.2, +0.7]  warm   216.29 >   213.94 us   +1.2% [+0.6, +1.6]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill control          same  cold   248.51 >   249.26 us   -0.2% [-0.6, -0.1]  warm   229.17 >   228.89 us   +0.1% [-0.2, +0.4]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill tile32           same  cold   248.89 >   769.42 us  -67.6% [-67.8, -67.5]  warm   229.06 >   738.20 us  -69.0% [-69.1, -68.9]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill tile48           same  cold   248.52 >   593.22 us  -58.1% [-58.3, -57.9]  warm   229.13 >   561.57 us  -59.2% [-59.3, -57.8]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill tile64           same  cold   248.50 >   418.72 us  -40.6% [-40.7, -40.6]  warm   228.94 >   389.33 us  -41.2% [-41.3, -41.0]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill narrow64         same  cold   248.68 >   414.74 us  -40.0% [-40.1, -39.8]  warm   228.86 >   385.83 us  -40.6% [-40.8, -36.9]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill k64_sw0          same  cold   248.76 >   252.88 us   -1.6% [-2.0, -1.4]  warm   228.93 >   232.36 us   -1.5% [-1.8, -1.1]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill k64_sw4          same  cold   249.08 >   253.00 us   -1.6% [-1.7, -1.2]  warm   228.98 >   232.70 us   -1.7% [-1.9, -1.2]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill k64_sw8          same  cold   249.03 >   252.97 us   -1.6% [-1.7, -1.2]  warm   228.80 >   232.79 us   -1.7% [-2.0, -1.6]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill k64_sw16         same  cold   248.76 >   253.09 us   -1.8% [-2.0, -1.2]  warm   228.76 >   232.20 us   -1.5% [-1.9, -1.2]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill k128_sw0         same  cold   249.02 >   248.16 us   +0.4% [-0.1, +0.7]  warm   228.89 >   226.83 us   +1.0% [+0.8, +1.4]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill k128_sw4         same  cold   249.18 >   248.07 us   +0.5% [-0.0, +0.9]  warm   228.93 >   227.14 us   +0.8% [+0.6, +1.0]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill k128_sw8         same  cold   248.79 >   248.37 us   +0.2% [-0.1, +0.4]  warm   229.04 >   226.87 us   +0.8% [-1.4, +1.2]
+projection=query sparks=1 size=32768x1280 rows=128 chosen=prefill k128_sw16        same  cold   249.07 >   248.54 us   +0.2% [-0.4, +0.8]  warm   229.37 >   227.49 us   +1.0% [-1.2, +4.7]
+projection=query sparks=1 size=32768x1280 rows=200 chosen=prefill control          same  cold   268.43 >   268.39 us   +0.1% [-1.3, +12.4]  warm   251.64 >   251.50 us   -0.2% [-8.3, +9.5]
+projection=query sparks=1 size=32768x1280 rows=200 chosen=prefill k64_sw0          same  cold   267.80 >   462.15 us  -42.1% [-42.2, -41.8]  warm   250.25 >   439.40 us  -43.1% [-43.2, -42.9]
+projection=query sparks=1 size=32768x1280 rows=200 chosen=prefill k64_sw4          same  cold   267.62 >   271.65 us   -1.6% [-1.9, -1.1]  warm   250.28 >   253.20 us   -1.4% [-8.2, -1.0]
+projection=query sparks=1 size=32768x1280 rows=200 chosen=prefill k64_sw8          same  cold   267.62 >   271.26 us   -1.4% [-1.6, -1.1]  warm   250.32 >   253.09 us   -1.1% [-1.3, -0.7]
+projection=query sparks=1 size=32768x1280 rows=200 chosen=prefill k64_sw16         same  cold   268.07 >   272.54 us   -1.4% [-1.8, +7.2]  warm   250.07 >   253.06 us   -1.3% [-1.5, -0.8]
+projection=query sparks=1 size=32768x1280 rows=200 chosen=prefill k128_sw0         same  cold   274.35 >   452.11 us  -40.6% [-41.2, -25.1]  warm   250.33 >   428.67 us  -41.6% [-41.8, -41.5]
+projection=query sparks=1 size=32768x1280 rows=200 chosen=prefill k128_sw4         same  cold   267.60 >   267.11 us   +0.2% [-0.5, +0.7]  warm   250.70 >   248.76 us   +0.9% [-3.4, +9.4]
+projection=query sparks=1 size=32768x1280 rows=200 chosen=prefill k128_sw8         same  cold   268.02 >   267.65 us   +0.1% [-0.3, +0.8]  warm   250.21 >   249.23 us   -1.3% [-5.4, +0.8]
+projection=query sparks=1 size=32768x1280 rows=200 chosen=prefill k128_sw16        same  cold   267.53 >   267.82 us   -0.1% [-0.4, +0.4]  warm   250.32 >   248.61 us   +0.6% [+0.2, +1.6]
+projection=query sparks=1 size=32768x1280 rows=512 chosen=prefill control          same  cold   402.61 >   406.03 us   -1.0% [-15.3, -0.3]  warm   389.46 >   389.66 us   -0.0% [-1.2, +0.2]
+projection=query sparks=1 size=32768x1280 rows=512 chosen=prefill k64_sw0          same  cold   422.59 >   958.02 us  -56.8% [-58.2, -51.8]  warm   391.20 >   909.42 us  -57.0% [-57.4, -56.7]
+projection=query sparks=1 size=32768x1280 rows=512 chosen=prefill k64_sw4          same  cold   402.35 >   400.49 us   +0.6% [-0.4, +1.2]  warm   409.48 >   390.77 us   +1.7% [+1.5, +24.6]
+projection=query sparks=1 size=32768x1280 rows=512 chosen=prefill k64_sw8          same  cold   405.78 >   406.03 us   +0.5% [+0.0, +1.9]  warm   391.01 >   385.57 us   +1.4% [-3.6, +29.0]
+projection=query sparks=1 size=32768x1280 rows=512 chosen=prefill k64_sw16         same  cold   404.24 >   401.85 us   +0.5% [+0.0, +0.9]  warm   390.23 >   384.01 us   +1.4% [+0.5, +2.8]
+projection=query sparks=1 size=32768x1280 rows=512 chosen=prefill k128_sw0         same  cold   441.27 >   907.90 us  -50.4% [-55.8, -41.5]  warm   397.72 >   892.91 us  -55.9% [-56.6, -43.5]
+projection=query sparks=1 size=32768x1280 rows=512 chosen=prefill k128_sw4         same  cold   402.95 >   413.14 us   -2.6% [-3.3, -1.4]  warm   418.09 >   420.04 us   -2.0% [-13.5, +13.2]
+projection=query sparks=1 size=32768x1280 rows=512 chosen=prefill k128_sw8         same  cold   403.65 >   414.11 us   -2.4% [-3.0, -2.2]  warm   390.66 >   401.08 us   -2.6% [-2.8, -2.4]
+projection=query sparks=1 size=32768x1280 rows=512 chosen=prefill k128_sw16        same  cold   404.49 >   425.23 us   -3.1% [-14.9, -2.8]  warm   389.89 >   400.05 us   -2.4% [-3.7, -1.6]
+projection=query sparks=1 size=32768x1280 rows=2048 chosen=prefill control          same  cold  1749.61 >  1799.91 us   -1.7% [-12.7, +8.4]  warm  1559.26 >  1507.70 us   +3.2% [-0.9, +13.9]
+projection=query sparks=1 size=32768x1280 rows=2048 chosen=prefill k64_sw0          same  cold  1632.38 >  3699.32 us  -56.0% [-57.9, -54.1]  warm  1553.28 >  3607.56 us  -56.9% [-57.8, -51.2]
+projection=query sparks=1 size=32768x1280 rows=2048 chosen=prefill k64_sw4          same  cold  1556.35 >  1540.43 us   +1.8% [-1.8, +7.0]  warm  1525.32 >  1483.81 us   +1.7% [-3.9, +11.4]
+projection=query sparks=1 size=32768x1280 rows=2048 chosen=prefill k64_sw8          same  cold  1661.85 >  1888.40 us  -12.1% [-20.2, +8.7]  warm  1533.03 >  1533.43 us   -0.6% [-2.4, +9.0]
+projection=query sparks=1 size=32768x1280 rows=2048 chosen=prefill k64_sw16         same  cold  1546.13 >  1669.45 us   -7.4% [-10.6, -3.7]  warm  1533.23 >  1658.18 us   -7.5% [-8.6, -0.9]
+projection=query sparks=1 size=32768x1280 rows=2048 chosen=prefill k128_sw0         same  cold  1538.44 >  3576.24 us  -57.2% [-58.5, -53.5]  warm  1521.85 >  3566.58 us  -57.8% [-58.8, -55.9]
+projection=query sparks=1 size=32768x1280 rows=2048 chosen=prefill k128_sw4         same  cold  1591.07 >  1629.25 us   -5.3% [-17.2, +17.7]  warm  1561.53 >  1566.69 us   -2.1% [-4.3, +9.1]
+projection=query sparks=1 size=32768x1280 rows=2048 chosen=prefill k128_sw8         same  cold  1549.84 >  1613.35 us   -3.1% [-7.8, -0.7]  warm  1489.00 >  1566.12 us   -6.3% [-12.8, +0.0]
+projection=query sparks=1 size=32768x1280 rows=2048 chosen=prefill k128_sw16        same  cold  1581.30 >  1778.89 us  -14.2% [-17.0, +3.9]  warm  1507.80 >  1733.96 us  -12.4% [-14.2, -11.7]
+projection=query sparks=1 size=32768x1280 rows=8192 chosen=prefill control          same  cold  6004.20 >  5953.35 us   +0.5% [-5.6, +6.8]  warm  6006.08 >  6039.03 us   -0.4% [-2.2, +0.5]
+projection=query sparks=1 size=32768x1280 rows=8192 chosen=prefill k64_sw0          same  cold  6283.49 > 14985.16 us  -57.6% [-59.5, -56.9]  warm  6078.75 > 14831.14 us  -58.9% [-59.1, -57.5]
+projection=query sparks=1 size=32768x1280 rows=8192 chosen=prefill k64_sw4          same  cold  6131.77 >  5990.26 us   +0.8% [-4.9, +8.1]  warm  6149.97 >  5868.72 us   +4.7% [+1.1, +7.7]
+projection=query sparks=1 size=32768x1280 rows=8192 chosen=prefill k64_sw8          same  cold  6040.36 >  6188.75 us   -2.1% [-7.8, -0.9]  warm  6039.68 >  6164.66 us   -2.3% [-4.5, -1.3]
+projection=query sparks=1 size=32768x1280 rows=8192 chosen=prefill k64_sw16         same  cold  5992.45 >  6579.91 us   -9.0% [-13.4, -7.6]  warm  5989.69 >  6409.69 us   -6.7% [-7.2, -5.5]
+projection=query sparks=1 size=32768x1280 rows=8192 chosen=prefill k128_sw0         same  cold  6418.98 > 14373.25 us  -55.3% [-56.4, -54.4]  warm  5999.23 > 14340.35 us  -58.2% [-58.5, -56.4]
+projection=query sparks=1 size=32768x1280 rows=8192 chosen=prefill k128_sw4         same  cold  6247.59 >  6173.63 us   +2.9% [-8.7, +4.4]  warm  5970.06 >  6132.76 us   -2.8% [-3.5, +1.3]
+projection=query sparks=1 size=32768x1280 rows=8192 chosen=prefill k128_sw8         same  cold  6802.83 >  7399.74 us   -7.4% [-12.8, -1.9]  warm  6162.50 >  6204.77 us   +0.5% [-3.2, +3.5]
+projection=query sparks=1 size=32768x1280 rows=8192 chosen=prefill k128_sw16        same  cold  5975.38 >  6718.52 us  -10.9% [-12.1, -4.8]  warm  5969.03 >  6724.23 us  -11.0% [-14.3, -10.5]
+2026-12-28 19:34:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:15  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:15  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:18  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:18  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:28  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:29  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:33  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:33  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:36  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:36  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:37  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:37  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:38  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 19:34:39  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 19:34:40  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+projection=output sparks=1 size=5120x8192 rows=6 chosen=tile16 control          same  cold   199.25 >   198.35 us   +0.2% [-0.1, +6.1]  warm   184.95 >   185.54 us   -0.3% [-0.7, +0.2]
+projection=output sparks=1 size=5120x8192 rows=6 chosen=tile16 tile32           same  cold   197.88 >   195.66 us   +1.2% [+0.8, +1.9]  warm   185.06 >   185.27 us   +0.1% [-0.4, +5.3]
+projection=output sparks=1 size=5120x8192 rows=12 chosen=tile16 control          same  cold   199.40 >   199.31 us   +0.1% [-0.3, +0.2]  warm   184.35 >   184.45 us   +0.0% [-0.5, +0.5]
+projection=output sparks=1 size=5120x8192 rows=12 chosen=tile16 tile32           same  cold   199.27 >   197.94 us   +0.7% [+0.3, +1.0]  warm   184.80 >   184.20 us   +0.2% [+0.1, +0.6]
+projection=output sparks=1 size=5120x8192 rows=24 chosen=tile32 control          same  cold   200.40 >   200.58 us   -0.2% [-4.5, +0.3]  warm   183.59 >   184.01 us   -0.2% [-0.5, +7.8]
+projection=output sparks=1 size=5120x8192 rows=24 chosen=tile32 tile16           same  cold   206.00 >   395.54 us  -47.1% [-47.8, -47.0]  warm   204.17 >   386.44 us  -47.3% [-50.6, -41.8]
+projection=output sparks=1 size=5120x8192 rows=36 chosen=tile48 control          same  cold   203.79 >   203.97 us   +0.5% [-0.4, +5.8]  warm   182.88 >   182.90 us   -0.3% [-5.5, +6.5]
+projection=output sparks=1 size=5120x8192 rows=36 chosen=tile48 tile32           same  cold   203.64 >   380.69 us  -46.5% [-46.6, -46.3]  warm   182.46 >   360.73 us  -49.4% [-49.8, -49.2]
+projection=output sparks=1 size=5120x8192 rows=36 chosen=tile48 tile64           same  cold   203.57 >   198.23 us   +2.7% [+2.2, +3.1]  warm   183.81 >   183.28 us   +0.2% [-4.4, +7.3]
+projection=output sparks=1 size=5120x8192 rows=48 chosen=tile48 control          same  cold   205.53 >   204.85 us   +0.5% [-0.2, +0.6]  warm   182.38 >   182.16 us   +0.1% [-0.5, +1.0]
+projection=output sparks=1 size=5120x8192 rows=48 chosen=tile48 tile32           same  cold   205.12 >   382.11 us  -46.4% [-46.5, -46.1]  warm   182.32 >   360.19 us  -49.4% [-49.6, -47.7]
+projection=output sparks=1 size=5120x8192 rows=48 chosen=tile48 tile64           same  cold   205.38 >   199.27 us   +3.0% [+2.5, +4.0]  warm   182.79 >   182.68 us   -0.0% [-0.4, +9.7]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 control          same  cold   203.19 >   203.41 us   -0.5% [-10.5, +0.2]  warm   188.27 >   185.61 us   +0.2% [-6.7, +15.3]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 tile32           same  cold   203.26 >   383.25 us  -47.0% [-47.2, -46.9]  warm   184.46 >   361.50 us  -48.9% [-49.2, -48.8]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 tile48           same  cold   204.06 >   389.51 us  -47.8% [-48.1, -40.2]  warm   184.42 >   362.64 us  -49.1% [-49.3, -49.0]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 tile96           same  cold   203.40 >   208.21 us   -2.5% [-5.9, +14.0]  warm   184.93 >   185.97 us   -0.9% [-1.0, +0.3]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 prefill          same  cold   203.09 >   208.23 us   -2.5% [-2.8, -1.9]  warm   184.76 >   188.53 us   -2.0% [-2.5, -1.5]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 k64_sw0          same  cold   204.02 >   214.80 us   -4.9% [-5.8, +4.7]  warm   184.64 >   193.98 us   -4.8% [-5.3, -4.3]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 k64_sw4          same  cold   203.29 >   214.29 us   -5.1% [-5.9, -4.7]  warm   184.54 >   194.05 us   -4.9% [-5.2, -4.6]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 k64_sw8          same  cold   203.09 >   214.44 us   -5.2% [-5.8, -4.8]  warm   184.88 >   194.67 us   -5.0% [-5.5, -4.7]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 k64_sw16         same  cold   203.04 >   214.47 us   -5.4% [-5.8, -5.1]  warm   184.91 >   194.21 us   -4.7% [-5.4, -4.5]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 k128_sw0         same  cold   203.40 >   210.50 us   -3.3% [-4.1, -2.8]  warm   184.40 >   189.63 us   -2.8% [-3.4, -2.4]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 k128_sw4         same  cold   203.29 >   211.19 us   -3.7% [-4.1, -3.3]  warm   184.71 >   189.35 us   -2.5% [-2.6, -2.1]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 k128_sw8         same  cold   203.37 >   210.95 us   -3.6% [-4.0, -3.2]  warm   184.69 >   189.98 us   -2.9% [-3.5, -2.4]
+projection=output sparks=1 size=5120x8192 rows=64 chosen=tile64 k128_sw16        same  cold   203.09 >   211.15 us   -3.8% [-4.2, -3.4]  warm   184.65 >   190.30 us   -3.0% [-3.2, -2.6]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 control          same  cold   212.98 >   213.46 us   -0.1% [-17.3, +0.3]  warm   189.35 >   189.43 us   +0.0% [-0.6, +7.4]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 tile32           same  cold   212.97 >   562.31 us  -62.1% [-63.3, -60.9]  warm   189.18 >   538.42 us  -64.8% [-65.2, -64.7]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 tile48           same  cold   212.38 >   390.48 us  -45.6% [-46.0, -45.3]  warm   189.01 >   364.50 us  -48.1% [-48.4, -47.9]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 tile64           same  cold   212.48 >   383.35 us  -44.5% [-44.7, -44.4]  warm   209.21 >   379.15 us  -44.8% [-47.6, -41.6]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 tile128          same  cold   251.60 >   328.41 us  -24.4% [-26.2, -7.8]  warm   197.12 >   194.25 us   +1.4% [-9.2, +10.6]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 prefill          same  cold   213.27 >   210.68 us   +1.0% [-0.4, +1.9]  warm   189.99 >   192.30 us   -1.1% [-1.6, +5.0]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 k64_sw0          same  cold   212.55 >   216.68 us   -1.9% [-2.5, -1.3]  warm   189.57 >   197.71 us   -4.3% [-4.9, -3.0]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 k64_sw4          same  cold   213.45 >   216.93 us   -1.7% [-2.3, -1.2]  warm   190.42 >   198.83 us   -4.3% [-4.8, +6.3]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 k64_sw8          same  cold   212.34 >   216.64 us   -2.1% [-2.5, -1.1]  warm   188.64 >   198.16 us   -4.7% [-5.1, -4.3]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 k64_sw16         same  cold   212.91 >   216.63 us   -1.7% [-2.1, -1.5]  warm   189.29 >   198.02 us   -4.3% [-4.7, +12.4]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 k128_sw0         same  cold   213.65 >   213.74 us   -0.1% [-2.6, +9.0]  warm   189.24 >   191.56 us   -1.2% [-1.7, -0.5]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 k128_sw4         same  cold   212.40 >   212.97 us   -0.6% [-0.8, +0.7]  warm   189.27 >   192.67 us   -2.0% [-2.4, -1.1]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 k128_sw8         same  cold   212.65 >   213.18 us   -0.2% [-0.6, +0.2]  warm   188.89 >   191.80 us   -1.7% [-2.1, -0.6]
+projection=output sparks=1 size=5120x8192 rows=80 chosen=tile96 k128_sw16        same  cold   212.88 >   213.12 us   -0.1% [-0.7, +0.3]  warm   188.95 >   192.15 us   -1.7% [-2.0, -0.6]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 control          same  cold   229.04 >   228.21 us   +0.8% [-1.1, +2.0]  warm   194.72 >   194.48 us   -0.0% [-0.3, +1.4]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 tile32           same  cold   217.99 >   561.62 us  -61.2% [-61.5, -61.0]  warm   194.21 >   537.22 us  -63.8% [-64.0, -63.5]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 tile48           same  cold   218.20 >   393.17 us  -44.5% [-44.8, -44.3]  warm   194.42 >   367.55 us  -47.0% [-47.3, -42.3]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 tile64           same  cold   218.50 >   385.84 us  -43.4% [-43.6, -42.9]  warm   194.33 >   363.66 us  -46.6% [-46.8, -46.3]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 tile128          same  cold   218.10 >   293.18 us  -25.5% [-26.0, -24.9]  warm   194.34 >   184.73 us   +5.2% [+4.8, +5.9]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 prefill          same  cold   218.56 >   212.27 us   +3.0% [+2.5, +3.4]  warm   194.39 >   193.68 us   +0.3% [-0.2, +0.8]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 k64_sw0          same  cold   217.76 >   219.26 us   -0.7% [-1.3, +0.0]  warm   194.75 >   200.77 us   -2.5% [-3.9, +12.7]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 k64_sw4          same  cold   218.25 >   219.88 us   -0.8% [-1.0, -0.6]  warm   194.62 >   201.26 us   -3.3% [-4.3, -2.9]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 k64_sw8          same  cold   217.37 >   219.89 us   -1.1% [-1.6, +3.1]  warm   193.87 >   200.90 us   -3.4% [-3.9, -3.2]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 k64_sw16         same  cold   218.69 >   219.54 us   -0.5% [-0.8, +0.2]  warm   193.78 >   200.92 us   -3.7% [-3.9, -3.3]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 k128_sw0         same  cold   218.42 >   216.36 us   +0.9% [+0.5, +1.6]  warm   194.39 >   197.48 us   -1.7% [-1.9, -0.8]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 k128_sw4         same  cold   218.10 >   216.34 us   +0.8% [+0.4, +1.1]  warm   194.99 >   198.07 us   -1.5% [-2.1, +18.6]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 k128_sw8         same  cold   217.86 >   216.13 us   +0.7% [+0.1, +1.5]  warm   193.97 >   197.97 us   -2.0% [-2.8, -1.1]
+projection=output sparks=1 size=5120x8192 rows=96 chosen=tile96 k128_sw16        same  cold   218.02 >   216.06 us   +1.0% [+0.6, +1.3]  warm   194.21 >   198.29 us   -1.9% [-2.6, -1.9]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 control          same  cold   307.69 >   305.60 us   +0.4% [-1.2, +19.4]  warm   186.03 >   186.02 us   +0.0% [-10.0, +0.4]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 tile32           same  cold   306.87 >   747.79 us  -59.1% [-59.5, -54.4]  warm   185.69 >   709.39 us  -73.8% [-73.9, -73.7]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 tile48           same  cold   304.27 >   572.98 us  -47.0% [-47.5, -46.4]  warm   186.09 >   536.31 us  -65.3% [-65.5, -65.1]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 tile64           same  cold   304.61 >   394.63 us  -22.8% [-22.9, -22.4]  warm   185.69 >   366.89 us  -49.4% [-49.6, -49.3]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 tile96           same  cold   305.77 >   337.82 us   -8.9% [-13.2, -7.2]  warm   186.48 >   267.58 us  -30.8% [-35.3, -18.6]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 prefill          same  cold   309.70 >   226.13 us  +36.3% [+33.3, +68.7]  warm   187.08 >   198.81 us   -5.3% [-6.7, +7.5]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 k64_sw0          same  cold   304.77 >   232.89 us  +30.6% [+29.8, +31.7]  warm   185.76 >   204.50 us   -9.2% [-9.6, -8.8]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 k64_sw4          same  cold   304.63 >   233.33 us  +30.6% [+28.8, +31.2]  warm   185.74 >   205.01 us   -9.3% [-9.7, -8.8]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 k64_sw8          same  cold   305.46 >   232.80 us  +31.3% [+29.7, +32.7]  warm   185.65 >   205.34 us   -9.6% [-10.0, -9.0]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 k64_sw16         same  cold   304.97 >   232.98 us  +30.9% [+30.4, +31.3]  warm   185.90 >   205.76 us   -9.6% [-10.2, -4.6]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 k128_sw0         same  cold   305.92 >   228.34 us  +33.8% [+33.0, +34.2]  warm   185.90 >   201.31 us   -7.8% [-8.0, -7.2]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 k128_sw4         same  cold   305.28 >   228.37 us  +33.7% [+32.8, +34.4]  warm   185.78 >   201.46 us   -7.8% [-8.3, -6.9]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 k128_sw8         same  cold   306.08 >   228.85 us  +33.6% [+32.6, +34.5]  warm   185.85 >   201.53 us   -7.9% [-8.2, -6.9]
+projection=output sparks=1 size=5120x8192 rows=128 chosen=tile128 k128_sw16        same  cold   306.30 >   228.28 us  +33.9% [+33.4, +34.9]  warm   185.64 >   201.26 us   -7.7% [-8.6, -7.4]
+projection=output sparks=1 size=5120x8192 rows=200 chosen=prefill control          same  cold   240.91 >   241.44 us   -0.2% [-0.5, +0.2]  warm   207.17 >   206.94 us   -0.1% [-3.4, +6.8]
+projection=output sparks=1 size=5120x8192 rows=200 chosen=prefill k64_sw0          same  cold   240.92 >   384.74 us  -37.1% [-38.5, -30.8]  warm   207.86 >   349.66 us  -40.5% [-41.0, -38.7]
+projection=output sparks=1 size=5120x8192 rows=200 chosen=prefill k64_sw4          same  cold   241.94 >   254.80 us   -5.3% [-14.2, -4.5]  warm   207.91 >   219.06 us   -5.4% [-17.7, -0.8]
+projection=output sparks=1 size=5120x8192 rows=200 chosen=prefill k64_sw8          same  cold   241.73 >   254.97 us   -5.4% [-10.9, -4.7]  warm   206.36 >   219.02 us   -6.0% [-18.3, -4.7]
+projection=output sparks=1 size=5120x8192 rows=200 chosen=prefill k64_sw16         same  cold   241.84 >   254.56 us   -5.1% [-5.8, +1.8]  warm   215.62 >   231.36 us   -8.2% [-17.1, -5.3]
+projection=output sparks=1 size=5120x8192 rows=200 chosen=prefill k128_sw0         same  cold   291.06 >   414.20 us  -29.2% [-36.4, -21.4]  warm   226.40 >   354.60 us  -36.1% [-39.6, -33.3]
+projection=output sparks=1 size=5120x8192 rows=200 chosen=prefill k128_sw4         same  cold   241.14 >   247.48 us   -2.6% [-2.7, -1.9]  warm   208.13 >   210.66 us   -1.0% [-5.2, +15.1]
+projection=output sparks=1 size=5120x8192 rows=200 chosen=prefill k128_sw8         same  cold   241.40 >   247.60 us   -2.4% [-3.4, -2.1]  warm   207.64 >   209.71 us   -1.0% [-1.5, -0.6]
+projection=output sparks=1 size=5120x8192 rows=200 chosen=prefill k128_sw16        same  cold   241.46 >   247.15 us   -2.3% [-3.0, -1.9]  warm   207.43 >   209.52 us   -1.0% [-1.3, -0.7]
+projection=output sparks=1 size=5120x8192 rows=512 chosen=prefill control          same  cold   346.57 >   356.23 us   -4.0% [-7.9, +0.5]  warm   324.26 >   332.60 us   -3.5% [-9.8, -0.2]
+projection=output sparks=1 size=5120x8192 rows=512 chosen=prefill k64_sw0          same  cold   345.80 >   738.97 us  -52.2% [-53.7, -49.5]  warm   317.16 >   685.20 us  -53.8% [-53.9, -38.6]
+projection=output sparks=1 size=5120x8192 rows=512 chosen=prefill k64_sw4          same  cold   348.20 >   350.55 us   -1.0% [-8.7, -0.4]  warm   322.55 >   306.45 us   +3.9% [-10.4, +10.0]
+projection=output sparks=1 size=5120x8192 rows=512 chosen=prefill k64_sw8          same  cold   348.81 >   372.67 us   -2.4% [-18.2, -0.8]  warm   316.96 >   306.07 us   +3.6% [+3.3, +4.3]
+projection=output sparks=1 size=5120x8192 rows=512 chosen=prefill k64_sw16         same  cold   346.81 >   349.97 us   -1.0% [-1.3, +0.2]  warm   318.53 >   306.29 us   +3.9% [-13.0, +4.0]
+projection=output sparks=1 size=5120x8192 rows=512 chosen=prefill k128_sw0         same  cold   346.66 >   717.95 us  -51.2% [-52.0, -49.0]  warm   317.62 >   665.42 us  -52.3% [-52.6, -52.0]
+projection=output sparks=1 size=5120x8192 rows=512 chosen=prefill k128_sw4         same  cold   346.73 >   356.90 us   -2.8% [-3.1, -2.5]  warm   317.84 >   325.94 us   -2.0% [-26.9, +2.8]
+projection=output sparks=1 size=5120x8192 rows=512 chosen=prefill k128_sw8         same  cold   347.15 >   357.31 us   -2.9% [-3.9, -1.6]  warm   317.32 >   325.68 us   -2.4% [-2.8, -1.9]
+projection=output sparks=1 size=5120x8192 rows=512 chosen=prefill k128_sw16        same  cold   360.70 >   358.68 us   -2.8% [-11.4, +22.5]  warm   319.40 >   327.76 us   -2.8% [-19.4, -2.4]
+projection=output sparks=1 size=5120x8192 rows=2048 chosen=prefill control          same  cold  1156.15 >  1120.46 us   +0.1% [-0.3, +20.1]  warm  1071.59 >  1089.21 us   +0.1% [-9.8, +15.8]
+projection=output sparks=1 size=5120x8192 rows=2048 chosen=prefill k64_sw0          same  cold  1175.93 >  2775.05 us  -58.0% [-59.7, -52.4]  warm  1069.46 >  2791.35 us  -61.9% [-64.3, -60.3]
+projection=output sparks=1 size=5120x8192 rows=2048 chosen=prefill k64_sw4          same  cold  1118.10 >  1105.79 us   +1.1% [+1.1, +1.2]  warm  1095.74 >  1039.18 us   +3.2% [+2.5, +29.6]
+projection=output sparks=1 size=5120x8192 rows=2048 chosen=prefill k64_sw8          same  cold  1114.98 >  1126.82 us   +0.1% [-16.1, +3.4]  warm  1109.41 >  1032.60 us   +4.7% [-3.2, +12.5]
+projection=output sparks=1 size=5120x8192 rows=2048 chosen=prefill k64_sw16         same  cold  1132.20 >  1224.74 us   -8.6% [-16.9, -5.3]  warm  1068.08 >  1081.65 us   -1.3% [-5.2, -0.7]
+projection=output sparks=1 size=5120x8192 rows=2048 chosen=prefill k128_sw0         same  cold  1131.92 >  2688.46 us  -58.5% [-59.5, -51.6]  warm  1103.73 >  2614.54 us  -58.5% [-60.1, -47.3]
+projection=output sparks=1 size=5120x8192 rows=2048 chosen=prefill k128_sw4         same  cold  1117.60 >  1182.93 us   -5.6% [-5.7, -5.0]  warm  1068.14 >  1233.93 us  -14.6% [-21.1, -10.8]
+projection=output sparks=1 size=5120x8192 rows=2048 chosen=prefill k128_sw8         same  cold  1117.72 >  1172.54 us   -4.6% [-5.0, -4.3]  warm  1068.22 >  1124.09 us   -4.9% [-5.1, +11.8]
+projection=output sparks=1 size=5120x8192 rows=2048 chosen=prefill k128_sw16        same  cold  1117.59 >  1251.34 us   -9.2% [-13.6, +4.1]  warm  1068.20 >  1150.84 us   -7.1% [-7.3, +2.4]
+projection=output sparks=1 size=5120x8192 rows=8192 chosen=prefill control          same  cold  4127.61 >  4135.34 us   -0.3% [-9.3, +0.2]  warm  4077.98 >  4080.95 us   -0.1% [-0.1, +10.8]
+projection=output sparks=1 size=5120x8192 rows=8192 chosen=prefill k64_sw0          same  cold  4394.26 > 10998.15 us  -59.3% [-62.7, -58.5]  warm  4181.26 > 10989.66 us  -61.4% [-62.5, -60.2]
+projection=output sparks=1 size=5120x8192 rows=8192 chosen=prefill k64_sw4          same  cold  4121.16 >  4162.42 us   -2.6% [-8.0, +2.8]  warm  4081.36 >  4026.74 us   +3.8% [-4.3, +6.2]
+projection=output sparks=1 size=5120x8192 rows=8192 chosen=prefill k64_sw8          same  cold  4230.74 >  3932.53 us   +5.3% [+4.4, +16.1]  warm  4094.64 >  3871.93 us   +5.7% [+0.2, +15.3]
+projection=output sparks=1 size=5120x8192 rows=8192 chosen=prefill k64_sw16         same  cold  4277.93 >  4352.07 us   -0.2% [-5.0, +5.3]  warm  4137.26 >  4281.41 us   -3.0% [-4.5, +4.6]
+projection=output sparks=1 size=5120x8192 rows=8192 chosen=prefill k128_sw0         same  cold  4276.99 > 10451.34 us  -58.5% [-61.8, -56.5]  warm  4108.02 > 10835.04 us  -61.7% [-62.6, -58.9]
+projection=output sparks=1 size=5120x8192 rows=8192 chosen=prefill k128_sw4         same  cold  4314.25 >  4392.29 us   -1.2% [-6.7, +4.0]  warm  4082.09 >  4336.62 us   -5.9% [-9.7, -5.7]
+projection=output sparks=1 size=5120x8192 rows=8192 chosen=prefill k128_sw8         same  cold  4124.33 >  4411.24 us   -6.5% [-6.7, -6.3]  warm  4080.96 >  4366.67 us   -6.5% [-6.8, -2.5]
+projection=output sparks=1 size=5120x8192 rows=8192 chosen=prefill k128_sw16        same  cold  4136.31 >  4703.74 us  -12.3% [-12.3, -3.0]  warm  4078.93 >  4653.24 us  -12.4% [-12.5, -12.1]
+/usr/lib/python3.14/multiprocessing/resource_tracker.py:475: UserWarning: resource_tracker: There appear to be 1 leaked semaphore objects to clean up at shutdown: {'/mp-kaoxfk0u'}
+  warnings.warn(

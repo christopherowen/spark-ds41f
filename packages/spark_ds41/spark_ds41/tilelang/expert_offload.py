@@ -56,9 +56,25 @@ def copy_valid_routes_kernel(dtype: str = "bfloat16"):
             pos = route_pos[r]
             if pos >= 0:
                 if aligned != 0:
-                    for col in T.serial(tx * vec, hidden, 256 * vec):
-                        piece = T.ldg128(y_src[pos, col])
-                        T.stg128(y_dst[r, col], piece)
+                    # Four vectors are read before the first is stored: a load after a store
+                    # waits for L2 behind the load before that store.
+                    step = 256 * vec
+                    for col in T.serial(tx * vec, hidden, 4 * step):
+                        piece0 = T.ldg128(y_src[pos, col])
+                        piece1 = T.ldg128(y_src[pos, col + step], pred=col + step < hidden)
+                        piece2 = T.ldg128(
+                            y_src[pos, col + 2 * step], pred=col + 2 * step < hidden
+                        )
+                        piece3 = T.ldg128(
+                            y_src[pos, col + 3 * step], pred=col + 3 * step < hidden
+                        )
+                        T.stg128(y_dst[r, col], piece0)
+                        if col + step < hidden:
+                            T.stg128(y_dst[r, col + step], piece1)
+                        if col + 2 * step < hidden:
+                            T.stg128(y_dst[r, col + 2 * step], piece2)
+                        if col + 3 * step < hidden:
+                            T.stg128(y_dst[r, col + 3 * step], piece3)
                 else:
                     for col in T.serial(tx, hidden, 256):
                         y_dst[r, col] = y_src[pos, col]
@@ -121,11 +137,18 @@ def router_lookahead_topk_kernel(logits_dtype: str, top_k: int):
                     if (cand_v > best_v) | ((cand_v == best_v) & (cand_i < best_i)):
                         best_v = cand_v
                         best_i = cand_i
+                # Within a warp the best goes through registers, without a barrier a stage.
+                for stride in (16, 8, 4, 2, 1):
+                    lane_v = T.shfl_xor(best_v, stride)
+                    lane_i = T.shfl_xor(best_i, stride)
+                    if (lane_v > best_v) | ((lane_v == best_v) & (lane_i < best_i)):
+                        best_v = lane_v
+                        best_i = lane_i
                 s_val[tx] = best_v
                 s_idx[tx] = best_i
                 T.sync_threads()
 
-                for stride in (128, 64, 32, 16, 8, 4, 2, 1):
+                for stride in (128, 64, 32):
                     if tx < stride:
                         ov = s_val[tx + stride]
                         oi = s_idx[tx + stride]

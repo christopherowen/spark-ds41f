@@ -2595,20 +2595,24 @@ class SparseMlaV41Plan:
             # measured 0-ULP crossover schedules keep c1/c2 decode (M=6..16 on
             # TP4/TP3) on split-K decode across topk=512..4096 while handing wide
             # ranks (TP1 64H, TP2 32H) off to single-wave compact 16H extend.
+            # Up to five segments the limits come from the rows a
+            # decode step launches, 6 a request, of which 1 to 6 are live: each is the
+            # highest count where decode wins or ties at every number of live rows
+            # (experiments/2026-12-28-kernel-limits-by-shape).
             if segments <= 1:
                 decode_max_rows = 0
             elif heads in (8, 16) and head_blocks == 1:
                 # Eight heads run padded in the same 16-head block.
-                base = 12 if segments <= 9 else (16 if segments <= 24 else 20)
+                base = 24 if segments <= 5 else 12 if segments <= 9 else 16 if segments <= 24 else 20
                 decode_max_rows = max(1, round(base * sms / 48))
             elif heads == 24 and head_blocks == 1:
-                base = 9 if segments <= 5 else 12
+                base = 24 if segments <= 5 else 12
                 decode_max_rows = max(1, round(base * sms / 48))
             elif use_extend_compact and heads == 32:
-                base = 8 if segments <= 5 else (10 if segments <= 12 else 12)
+                base = 12 if segments <= 5 else (10 if segments <= 12 else 12)
                 decode_max_rows = max(1, round(base * sms / 48))
             elif use_extend_compact and heads == 64:
-                base = 4 if segments <= 5 else (5 if segments <= 12 else 6)
+                base = 6 if segments <= 5 else (5 if segments <= 12 else 6)
                 decode_max_rows = max(1, round(base * sms / 48))
             elif use_extend_compact:
                 decode_max_rows = (
@@ -2625,7 +2629,8 @@ class SparseMlaV41Plan:
             if segments <= 1 or not split_block_H or tp3_single_block:
                 split_max_rows = 0
             elif use_extend_compact:
-                split_max_rows = decode_max_rows
+                # Up to five segments the 32-head blocks win from 6 rows on.
+                split_max_rows = min(decode_max_rows, 4) if segments <= 5 else decode_max_rows
             elif heads == 32 and split_block_H == 16:
                 split_max_rows = tilelang.cdiv(
                     4 * sms, segments * tilelang.cdiv(heads, split_block_H)

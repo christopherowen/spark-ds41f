@@ -1,0 +1,30 @@
+layers.2.attn.compressor.wgate.weight                            512 x 5120  outside   1368  a row   2.67 max    8  one of 8 shards max   4, 29% with any
+layers.8.attn.compressor.wgate.weight                            512 x 5120  outside   1035  a row   2.02 max    6  one of 8 shards max   3, 23% with any
+layers.14.attn.compressor.wgate.weight                           512 x 5120  outside   2128  a row   4.16 max    9  one of 8 shards max   5, 35% with any
+layers.14.attn.compressor.wgate.weight                           512 x 5120  outside   2128  a row   4.16 max    9  one of 8 shards max   5, 35% with any
+layers.attn.compressor.wgate.weight: 3 tensors, outside 4531, most in a row 9, most in a row and shard 5
+
+layers.2.attn.compressor.wkv.weight                              512 x 5120  outside    339  a row   0.66 max    6  one of 8 shards max   2, 8% with any
+layers.8.attn.compressor.wkv.weight                              512 x 5120  outside    353  a row   0.69 max    9  one of 8 shards max   4, 8% with any
+layers.14.attn.compressor.wkv.weight                             512 x 5120  outside    365  a row   0.71 max    9  one of 8 shards max   3, 8% with any
+layers.20.attn.compressor.wkv.weight                             512 x 5120  outside    496  a row   0.97 max   59  one of 8 shards max  11, 9% with any
+layers.attn.compressor.wkv.weight: 4 tensors, outside 1553, most in a row 59, most in a row and shard 11
+
+layers.2.attn.indexer.weights_proj.weight                         32 x 5120  outside     46  a row   1.44 max    4  one of 8 shards max   2, 17% with any
+layers.8.attn.indexer.weights_proj.weight                         32 x 5120  outside     51  a row   1.59 max    5  one of 8 shards max   3, 18% with any
+layers.14.attn.indexer.weights_proj.weight                        32 x 5120  outside     60  a row   1.88 max    5  one of 8 shards max   2, 21% with any
+layers.36.attn.indexer.weights_proj.weight                        32 x 5120  outside     56  a row   1.75 max    8  one of 8 shards max   3, 19% with any
+layers.attn.indexer.weights_proj.weight: 8 tensors, outside 398, most in a row 8, most in a row and shard 3
+
+layers.0.ffn.gate.weight                                         384 x 5120  outside    430  a row   1.12 max   18  one of 8 shards max   4, 12% with any
+layers.1.ffn.gate.weight                                         384 x 5120  outside    592  a row   1.54 max   29  one of 8 shards max   6, 16% with any
+layers.2.ffn.gate.weight                                         384 x 5120  outside    416  a row   1.08 max    5  one of 8 shards max   3, 13% with any
+layers.39.ffn.gate.weight                                        384 x 5120  outside    694  a row   1.81 max   40  one of 8 shards max   7, 20% with any
+layers.ffn.gate.weight: 40 tensors, outside 17809, most in a row 48, most in a row and shard 9
+
+mtp.0.ffn.gate.weight                                            128 x 5120  outside    103  a row   0.80 max    4  one of 8 shards max   2, 10% with any
+mtp.1.ffn.gate.weight                                            128 x 5120  outside    124  a row   0.97 max    4  one of 8 shards max   3, 12% with any
+mtp.2.ffn.gate.weight                                            128 x 5120  outside    153  a row   1.20 max    5  one of 8 shards max   2, 14% with any
+mtp.2.ffn.gate.weight                                            128 x 5120  outside    153  a row   1.20 max    5  one of 8 shards max   2, 14% with any
+mtp.ffn.gate.weight: 3 tensors, outside 380, most in a row 5, most in a row and shard 3
+
