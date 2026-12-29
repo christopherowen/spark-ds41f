@@ -17,13 +17,13 @@ They are booted together, because each alone is within the spread of two boots a
 
 ## Run
 
-On a node with 64 KiB pages, the image `spark-ds41f:exp-candidate-91-r12` and one Spark's Engram rows, in `~/projects/draft-price`, under the hold of its holder:
+On dgx4, directly after the six boots of `2026-12-28-draft-price-boots` and under the same hold. The script waits for their end, and starts nothing if one of their tests or boots failed:
 
-    git fetch origin exp/2026-12-29-eviction-boots && git checkout --detach FETCH_HEAD
-    experiments/2026-12-29-eviction-boots/turn.sh ~/eviction-out "$HOLDER"
+    B=origin/exp/2026-12-29-eviction-boots; git show $B:experiments/2026-12-29-eviction-boots/start-dgx4.sh | ssh dgx4 'cat > ~/one-spark-work/eviction-start.sh'
+    ssh dgx4 "nohup bash ~/one-spark-work/eviction-start.sh $(git rev-parse $B) > ~/eviction-turn.txt 2>&1 < /dev/null &"
 
-The unit tests come first; if one fails, nothing boots. Then `held-1 whole-1 whole-2 held-2`, about 21 minutes each, 90 minutes in all. Two boots (`whole-1 whole-2`) after the draft price boots on the same node are the
-short form, 45 minutes: their groups up to `eight` can then be read against that run's `held` boots, but `copy-eight` and `beside` have no counterpart.
+`turn.sh` runs the unit tests first; if one fails, nothing boots. Then `held-1 whole-1 whole-2 held-2`, about 21 minutes each, 90 minutes in all, over by 07:30 UTC. Elsewhere `turn.sh OUTDIR HOLDER`
+does the same on any node with 64 KiB pages, the image `spark-ds41f:exp-candidate-91-r12`, one Spark's Engram rows and this checkout in `~/projects/draft-price`.
 
 The client is the one of the draft price boots, with two groups after it, so that everything before stays comparable: `copy-eight`, and `beside`, a prompt of about 26,000 tokens that comes while two
 answers run, twice.
