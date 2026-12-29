@@ -292,6 +292,17 @@ A what-if: at a layer the step learns of each draft whether it is right, correct
 So the verdict has to be nearly always right and come in the first half. A run ahead to the end on the experts in memory takes about 1.9 ms a layer, and a step leaves the GPU free for about 38 ms: it does not end by layer 10. The recorder of
 `2026-12-29-names-while-a-layer-waits` measures how well such a run judges, and its time.
 
+**Some drafts need no verdict** (`sure.py`; steps as the engine makes them, a row counts if its draft and all before it are right). By the drafter's own confidence alone, with a scale and a shift by place fitted offline on other prompts:
+
+| rows with a chance of | share of all rows | right | share of the wrong rows |
+| --- | --- | --- | --- |
+| 0.98 and more | 22% (prose 13%, code 30%) | 99.9% | 0.1% |
+| 0.90 and more | 37% (28%, 45%) | 98.2% | 2.5% |
+| 0.80 and more | 48% (38%, 57%) | 95.3% | 8.3% |
+| below 0.80 | 53% | 53% | 92% |
+
+How the request's last drafts did adds nothing to that: AUC of a row 0.8354 with it, 0.8362 without.
+
 ### k) The drafts that are not verified, run behind the step (`wave`, one request): closed
 
 The next step's true names would give +5.4% from layer 0 and +11.6% from layer 20 on. Running the drafts after the verified ones behind the step, on the experts in memory: +0.4% (one draft) and +0.8% (seven) if only right drafts ran, -0.05 to -0.7% with the drafts as they are.
@@ -307,13 +318,13 @@ No recording has real second turns; the second half of an answer stands for one.
 
 To be decided on a recording with real turns. The loss in the last column is mostly in the prompts of four code questions (71 experts today, 82).
 
-### m) Smaller experts on the drive (`packed`, 5,640 slots, one request)
+### m) Smaller experts on the drive (`packed`, 5,640 slots)
 
-| smaller by | delay for each expert | decode |
-| --- | --- | --- |
-| 7.5% | 0 / 0.05 / 0.1 / 0.2 ms | +5.5 / +4.5 / +3.8 / +2.2% |
-| 8.6% | 0.2 / 0.3 ms | +3.0 / +1.7% |
-| 4.6% | 0.1 ms | +1.75% |
+| smaller by | delay for each expert | one request | four requests |
+| --- | --- | --- | --- |
+| 7.5% | 0 / 0.05 / 0.1 / 0.2 ms | +5.5 / +4.5 / +3.8 / +2.2% | +7.7 / +7.5 / +7.3 / +6.8% |
+| 8.6% | 0.2 / 0.3 ms | +3.0 / +1.7% | +8.0 / +7.6% |
+| 4.6% | 0.1 ms | +1.75% | +4.2% |
 
 The delay is the expert's, not the GPU's: what unpacking takes from running kernels is not in it.
 
