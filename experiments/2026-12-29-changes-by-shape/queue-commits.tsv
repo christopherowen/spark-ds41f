@@ -67,6 +67,7 @@ display-reserve	a73fc663093	-	Place the vocabulary tables in several pieces of t
 settings-buffers	2e53fde1ad9	-	Give all sampling settings the extra buffer through one class
 settings-buffers	72844e91805	-	Test that a late drafter reads the settings of its own step
 settings-buffers	91040fb8183	-	Give the sampling settings one buffer more than steps are in flight
+reader-takes-all	82992b43ad4	-	Reader: a layer takes over any number of queued reads
 kernel-limits	0dccee8ac67	-	mhc_finalize reads its row before the first store
 kernel-limits	1a474afcd07	-	Free the weights' registers in the prefill finalize kernel; leave the engram gate as it was
 kernel-limits	1fcba30b209	-	Experts with a slot map: 32-row tiles from 256 rows and 64-row ones from 1,024; driver to time the starts
@@ -198,7 +199,6 @@ copied-text-ahead	933baa606a0	-	Move the reading ahead of copied text to a branc
 copied-text-ahead	fb42429453e	-	Name the experts of copied text from where it was first, and read them ahead
 read-ahead	62e0600e4c9	-	Test of a planned prompt: waits and reads each have their limit
 read-ahead	71a67cec136	-	Read ahead with 96 MiB in flight, like a layer's own reads
-read-ahead	82992b43ad4	-	Reader: a layer takes over any number of queued reads
 read-ahead	c21e170eaec	-	Read a prompt's next layer's experts during its attention, and go on without the late ones
 read-ahead	cc6e192e166	-	While the drive is still reading ahead, a layer's kernels start before its other reads are asked for
 two-chunks	01d6fcc567e	-	Give a long last chunk's memory back to the experts after layer 20
