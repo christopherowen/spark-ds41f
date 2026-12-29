@@ -17,7 +17,10 @@ def _group(layer, *, draft=False):
         compress_ratios=[0, 0] + [2] * 18 + [1] * 20,
         kv_source_layer_ids=[2, 8, 14, 20],
     )
-    config = SimpleNamespace(model_config=SimpleNamespace(hf_config=hf))
+    config = SimpleNamespace(
+        model_config=SimpleNamespace(hf_config=hf),
+        cache_config=SimpleNamespace(prefix_cache_retention_interval=1024),
+    )
     cache = SimpleNamespace(
         kind="swa",
         block_size=128,

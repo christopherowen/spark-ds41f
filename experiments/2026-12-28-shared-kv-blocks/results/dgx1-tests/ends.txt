@@ -1,0 +1,12 @@
+.......................................................................  [100%]
+=============================== warnings summary ===============================
+../../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+2.35s call     tests/v1/core/test_saved_ends.py::test_random_conversations_read_only_their_own_history
+1.02s call     tests/v1/core/test_saved_ends.py::test_the_next_turn_needs_nothing_of_the_last_tokens_row
+0.39s call     tests/v1/core/test_ced_prefix_window.py::test_same_replay_budget_reaches_mixed_prefill_and_cache
+71 passed, 14 warnings in 9.05s
