@@ -257,6 +257,7 @@
     "packages/spark_ds41/tests/test_cpu_lists.py": "Free memory on the CPUs' own lists: reading it and bringing it back to the shared free memory",
     "packages/spark_ds41/tests/test_custom_op_fill_defaults.py": "the env_override fill-defaults patch every custom op runs under",
     "packages/spark_ds41/tests/test_engram_publish_priority.py": "Foreground Engram step priority over background prefetches and per-table GPU sync isolation (#1531)",
+    "packages/spark_ds41/tests/test_engram_wide_decode_cache.py": "Explicit is_prefill Engram row-cache retention on >64-token multi-stream decode steps (#1512)",
     "packages/spark_ds41/tests/test_expert_guess.py": "guesses of the next layer's experts: their chances (C, no GPU) and the corrected router scores (GPU)",
     "packages/spark_ds41/tests/test_host_memory_for_kernels.py": "host memory that kernels read is locked or allocated by CUDA, not only registered",
     "packages/spark_ds41/tests/test_lite.py": "lite model selector policy, BaseServing request authentication, reasoning/sampling defaults, KV block-hash isolation, decode MoE tail-expert pruning, and guarded near-tie greedy verification",

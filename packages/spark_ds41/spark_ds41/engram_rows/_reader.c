@@ -58,7 +58,7 @@ static void system_error(failure_t *failure, const char *operation) {
 #include "_row_plan.h"
 
 #define READER_CAPSULE "vllm.engram_rows.reader"
-#define ABI_VERSION 9
+#define ABI_VERSION 10
 
 /* Control block: 32-bit words in mapped host memory, one 64-byte line per writer. */
 #define CTRL_IDS_SEQ 0      /* the GPU stream: the step whose row IDs are on the host */
@@ -92,6 +92,8 @@ typedef struct {
     bool has_unknown; /* some lookup needs the GPU's ID */
     bool is_prefetch; /* warm the user-space row cache without publishing a GPU step */
     bool is_trim;     /* give the memory that only large steps use back */
+    bool has_is_prefill; /* caller explicitly specified decode vs prefill */
+    bool is_prefill;     /* explicit prefill flag when has_is_prefill is true */
 } step_t;
 
 typedef struct {
@@ -150,9 +152,12 @@ static void control_store(reader_t *reader, int word, uint32_t value) {
 /* Urgent foreground steps queued across all readers: background prefetches yield to them. */
 static volatile uint32_t g_urgent_steps = 0u;
 
+static inline bool foreground_waiting(void) {
+    return __atomic_load_n(&g_urgent_steps, __ATOMIC_ACQUIRE) > 0u;
+}
+
 static inline bool prefetch_should_yield(const reader_t *reader) {
-    return reader->plan.is_prefetch &&
-           __atomic_load_n(&g_urgent_steps, __ATOMIC_ACQUIRE) > 0u;
+    return reader->plan.is_prefetch && foreground_waiting();
 }
 
 static void ple_error(reader_t *reader, const char *operation, int error) {
@@ -349,7 +354,7 @@ static void ple_uring_run_single(reader_t *reader) {
         if (!reader->plan.failure.message[0] && !reader->poisoned &&
             next < reader->plan.job_count) {
             if (prefetch_should_yield(reader)) {
-                reader->prefetch_yielded = true;
+                __atomic_store_n(&reader->prefetch_yielded, true, __ATOMIC_RELAXED);
                 next = reader->plan.job_count;
             } else {
                 prepared += ple_prepare_wave(reader, free_count, &next);
@@ -658,7 +663,7 @@ static void ple_lane_run(ple_lane_t *lane) {
         prepared += continued;
         if (!lane->failure.message[0] && next < end) {
             if (prefetch_should_yield(reader)) {
-                reader->prefetch_yielded = true;
+                __atomic_store_n(&reader->prefetch_yielded, true, __ATOMIC_RELAXED);
                 next = end;
             } else {
                 size_t left = end - next;
@@ -1196,14 +1201,16 @@ static void serve(reader_t *reader, step_t step) {
     failure_t failure = {{0}};
     if (step.is_prefetch) {
         reader->prefetched_count = 0;
-        reader->prefetch_yielded = false;
-        if (!prefetch_should_yield(reader) && step.early && reader->plan.cache_sets &&
+        reader->plan.has_explicit_is_prefill = false;
+        reader->plan.explicit_is_prefill = false;
+        __atomic_store_n(&reader->prefetch_yielded, false, __ATOMIC_RELAXED);
+        if (!foreground_waiting() && step.early && reader->plan.cache_sets &&
             reader->prefetched_early && take_early(reader, step.count)) {
             reader->plan.is_prefetch = true;
             failure = read_rows_into(reader, (const char *)step.early, step.count, false,
                                      reader->early_weights, reader->early_scales, true);
             reader->plan.is_prefetch = false;
-            if (reader->prefetch_yielded) {
+            if (__atomic_load_n(&reader->prefetch_yielded, __ATOMIC_RELAXED)) {
                 reader->plan.miss_count = 0;
                 reader->plan.has_staged_misses = false;
             } else if (!failure.message[0] && !reader->poisoned) {
@@ -1222,7 +1229,7 @@ static void serve(reader_t *reader, step_t step) {
             }
             (void)drop_plan_page_cache(reader);
         } else {
-            reader->prefetch_yielded = true;
+            __atomic_store_n(&reader->prefetch_yielded, true, __ATOMIC_RELAXED);
         }
         /* No step waits for a prefetch. While the reader still works, a failed one is only a
          * miss: forget its rows, and the step that needs them reads them itself (and fails
@@ -1252,6 +1259,8 @@ static void serve(reader_t *reader, step_t step) {
         return;
     }
     reader->plan.job_count = 0;
+    reader->plan.has_explicit_is_prefill = step.has_is_prefill;
+    reader->plan.explicit_is_prefill = step.is_prefill;
     control_store(reader, CTRL_PHASE_SEQ, step.sequence);
     uint64_t early_count = 0, fadvise_early = 0;
     double consumed_wait = 0.0, early_read = 0.0;
@@ -1918,8 +1927,9 @@ static PyObject *py_submit(PyObject *self, PyObject *args) {
     unsigned int sequence, count;
     double wait;
     int has_unknown_arg = -1;
-    if (!PyArg_ParseTuple(args, "OIId|Oi", &capsule, &sequence, &count, &wait, &early_object,
-                          &has_unknown_arg))
+    int is_prefill_arg = -1;
+    if (!PyArg_ParseTuple(args, "OIId|Oii", &capsule, &sequence, &count, &wait, &early_object,
+                          &has_unknown_arg, &is_prefill_arg))
         return NULL;
     reader_t *reader = get_reader(capsule);
     if (!reader) return NULL;
@@ -1981,7 +1991,10 @@ static PyObject *py_submit(PyObject *self, PyObject *args) {
         }
         if (!problem) {
             __atomic_store_n(&reader->started, true, __ATOMIC_RELAXED);
-            queue.fg_jobs[queue.fg_tail % QUEUE] = (job_t){reader, {sequence, count, early, has_unknown, false, false}};
+            queue.fg_jobs[queue.fg_tail % QUEUE] = (job_t){
+                reader,
+                {sequence, count, early, has_unknown, false, false, is_prefill_arg >= 0, is_prefill_arg > 0}
+            };
             early = NULL;
             queue.fg_tail++;
             __atomic_add_fetch(&g_urgent_steps, 1u, __ATOMIC_RELEASE);
@@ -2005,7 +2018,7 @@ static PyObject *py_trim(PyObject *self, PyObject *capsule) {
     if (!reader) return NULL;
     pthread_mutex_lock(&queue.mutex);
     if (queue.started && queue.bg_tail - queue.bg_head < QUEUE) {
-        queue.bg_jobs[queue.bg_tail % QUEUE] = (job_t){reader, {0, 0, NULL, false, false, true}};
+        queue.bg_jobs[queue.bg_tail % QUEUE] = (job_t){reader, {0, 0, NULL, false, false, true, false, false}};
         queue.bg_tail++;
         reader->pending++;
         pthread_cond_signal(&queue.wake);
@@ -2066,7 +2079,10 @@ static PyObject *py_prefetch(PyObject *self, PyObject *args) {
         }
         if (!problem) {
             __atomic_store_n(&reader->started, true, __ATOMIC_RELAXED);
-            queue.bg_jobs[queue.bg_tail % QUEUE] = (job_t){reader, {0, (uint32_t)total, early, false, true, false}};
+            queue.bg_jobs[queue.bg_tail % QUEUE] = (job_t){
+                reader,
+                {0, (uint32_t)total, early, false, true, false, false, false}
+            };
             early = NULL;
             queue.bg_tail++;
             reader->pending++;

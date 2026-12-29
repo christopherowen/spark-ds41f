@@ -271,8 +271,22 @@ ENGRAM_PACKED_DIR = os.environ.get("SPARK_DS41F_ENGRAM_PACKED_DIR", "/cache/spar
 # Rows of each on-disk table a rank keeps in host memory. The default stands for "as
 # many as memory allows" (``_engram_row_cache_rows``); any other number is used as is.
 _DEFAULT_ROW_CACHE_ROWS = 262_144
-ENGRAM_ROW_CACHE_ROWS: int = int(
-    os.environ.get("SPARK_DS41F_ENGRAM_CACHE_ROWS", _DEFAULT_ROW_CACHE_ROWS)
+
+
+def _parse_row_cache_rows(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    if not stripped or stripped.lower() == "auto":
+        return None
+    rows = int(stripped)
+    if rows < 0:
+        raise ValueError(f"SPARK_DS41F_ENGRAM_CACHE_ROWS must be >= 0, got {rows}")
+    return rows
+
+
+ENGRAM_ROW_CACHE_ROWS: int | None = _parse_row_cache_rows(
+    os.environ.get("SPARK_DS41F_ENGRAM_CACHE_ROWS")
 )
 _ROW_CACHE_SIZES = (262_144, 524_288, 1_048_576, 2_097_152, 4_194_304)
 # A cached row's weights, scales, tag and use counters (engram_rows/_row_plan.h).
@@ -348,7 +362,7 @@ def _auto_row_cache_rows() -> int:
 
 
 def _engram_row_cache_rows() -> int:
-    if ENGRAM_ROW_CACHE_ROWS != _DEFAULT_ROW_CACHE_ROWS:
+    if ENGRAM_ROW_CACHE_ROWS is not None:
         return ENGRAM_ROW_CACHE_ROWS
     return _auto_row_cache_rows()
 
@@ -1053,7 +1067,7 @@ class ParallelEngramEmbedding(nn.Module):
         self.hashes = hashes
         self.num_tokens = num_tokens
 
-    def stage_rows(self, tokens, stream, early=None):
+    def stage_rows(self, tokens, stream, early=None, *, is_prefill: bool | None = None):
         """Queue a step's rows: hand the reader the row IDs of its ``tokens`` tokens
         (``hashes``, with the live token count in ``num_tokens``, both written before
         on ``stream``) and the IDs the host hashed (``early`` [tokens, 24] int64 on the
@@ -1061,7 +1075,12 @@ class ParallelEngramEmbedding(nn.Module):
         rows."""
         if torch.cuda.is_current_stream_capturing():
             raise RuntimeError("Disk Engram staging must run outside compile/capture")
-        self.disk_rows.stage(stream, self.hashes, tokens * 24, early)
+        if is_prefill is None:
+            self.disk_rows.stage(stream, self.hashes, tokens * 24, early)
+        else:
+            self.disk_rows.stage(
+                stream, self.hashes, tokens * 24, early, is_prefill=is_prefill
+            )
 
     def stage_no_rows(self):
         """A dummy step: the gather writes zeros and waits for nothing."""
@@ -1333,12 +1352,17 @@ class Engram(nn.Module):
         ):
             self.wkv.gather_sp_shards()
 
-    def stage_rows(self, tokens, stream, early=None):
+    _supports_is_prefill = True
+
+    def stage_rows(self, tokens, stream, early=None, *, is_prefill: bool | None = None):
         """Queue the disk rows of this step's ``tokens`` tokens (their row IDs in
         ``embed_tokens.hashes``; ``early``: the IDs the host hashed); the forward
         gathers them."""
         self.invalidate_disk_output()
-        self.embed_tokens.stage_rows(tokens, stream, early)
+        if is_prefill is None:
+            self.embed_tokens.stage_rows(tokens, stream, early)
+        else:
+            self.embed_tokens.stage_rows(tokens, stream, early, is_prefill=is_prefill)
         self._disk_prepared_tokens = tokens
         self._disk_prepared = True
 
