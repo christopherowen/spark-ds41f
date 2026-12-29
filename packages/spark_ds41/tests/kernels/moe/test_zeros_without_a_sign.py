@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 
+from spark_ds41.expert_slots import packed
 from spark_ds41.expert_slots.cache import ExpertPackMeta, GlobalExpertSlotPool, pack_layer_experts
 
 SNAPSHOT = Path(os.environ.get("DS41F_SNAPSHOT", "/none"))
@@ -33,7 +35,7 @@ def plan():
 
     plan = moe.MoeExpertsV41Plan(
         EXPERTS, TOPK, HIDDEN, INTER, swiglu_limit=10.0, out_dtype=torch.float32,
-        num_slots=2 * EXPERTS, slot_map=True, world_size=1,
+        num_slots=3 * EXPERTS, slot_map=True, world_size=1,
     )
     plan.declare_kernels()
     return plan
@@ -73,7 +75,7 @@ def _rows(count: int, seed: int) -> torch.Tensor:
     x = torch.randn(count, HIDDEN, device="cuda", generator=gen) * torch.rand(count, 1, device="cuda", generator=gen).mul(6).sub(4).exp2()
     x[1::5] = torch.where(torch.rand_like(x[1::5]) < 0.9, 0.0, x[1::5])
     x[3::5] = 0.0
-    single = torch.arange(3, count, 10, device="cuda")
+    single = torch.arange(3, max(count, 4), 10, device="cuda") % count
     x[single, (single * 37) % HIDDEN] = torch.where(single % 20 == 3, 1.0, -1.0)
     return x.to(torch.bfloat16)
 
@@ -91,7 +93,11 @@ def test_an_expert_needs_no_sign_on_its_zeros(layer: str, plan, tmp_path: Path):
         pack_layer_experts(tmp_path / f"{name}.bin", meta, *plan.prepare_weights(a, s13, b, s2))
         for name, a, b in (("as-it-is", w13, w2), ("without", n13, n2))
     ]
-    pool = GlobalExpertSlotPool(meta, total_slots=2 * EXPERTS, half_life_steps=32.0, prefill_protect_rows=8)
+    # And the same experts from a packed file, which the GPU unpacks into the slots.
+    packs.append(Path(shutil.copy(packs[0], tmp_path / "packed.bin")))
+    held = packed.write_packed(packs[2])
+    print(f"{layer}: {100 * (1 - held.info['packed_bytes'] / held.info['plain_bytes']):.2f}% smaller")
+    pool = GlobalExpertSlotPool(meta, total_slots=3 * EXPERTS, half_life_steps=32.0, prefill_protect_rows=8)
     try:
         views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
         pool.finalize_allocation()
@@ -108,7 +114,15 @@ def test_an_expert_needs_no_sign_on_its_zeros(layer: str, plan, tmp_path: Path):
                 torch.cuda.synchronize()
                 out.append(got.view(torch.int32))
             assert torch.isfinite(out[0].view(torch.float32)).all() and out[0].any()
-            differ = int((out[0] != out[1]).sum())
-            assert differ == 0, f"{differ} numbers of {layer} differ with {rows} rows"
+            for name, other in zip(("without the signs", "from the packed file"), out[1:], strict=True):
+                differ = int((out[0] != other).sum())
+                assert differ == 0, f"{differ} numbers of {layer} differ with {rows} rows {name}"
+        # The slots of the packed file hold what those of the plain file without signs do.
+        assert pool._mod.stats(pool._reader)["pieces_unpacked"] >= EXPERTS
+        for tiles in (pool.w13_tiles, pool.w2_tiles):
+            slots = tiles.view(torch.uint8).view(pool.total_slots, -1)
+            for expert in range(EXPERTS):
+                plain, unpacked = (int(view.expert_to_slot_np[expert]) for view in views[1:])
+                assert min(plain, unpacked) >= 0 and torch.equal(slots[plain], slots[unpacked])
     finally:
         pool.close()

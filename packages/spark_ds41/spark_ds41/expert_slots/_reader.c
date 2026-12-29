@@ -47,8 +47,10 @@
 
 #include "_guess.h"
 
+#include "_packed.h"
+
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 14
+#define ABI_VERSION 15
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -76,6 +78,8 @@
 #define LATE_GUESS_CHANCE 0.5f
 #define LOW_BG_CAP_BYTES (4ull * 1024ull * 1024ull)
 #define COPY_MARKS 64u
+/* Threads in a block of the kernel that unpacks: each takes PACKED_CHUNK bytes at a time. */
+#define UNPACK_THREADS 256u
 #define MAX_HALF_PIECES 64u
 
 /* The CUDA runtime, found with dlsym so liburing stays the only link dependency. */
@@ -88,6 +92,9 @@ typedef int (*cuda_event_destroy_fn)(void *);
 typedef int (*cuda_stream_sync_fn)(void *);
 typedef int (*cuda_stream_wait_event_fn)(void *, void *, unsigned int);
 typedef int (*cuda_stream_is_capturing_fn)(void *, int *);
+typedef int (*cu_launch_kernel_fn)(
+    void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **
+);
 
 typedef struct {
     cuda_memcpy_async_fn memcpy_async;
@@ -99,6 +106,7 @@ typedef struct {
     cuda_stream_sync_fn stream_sync;
     cuda_stream_wait_event_fn stream_wait_event;
     cuda_stream_is_capturing_fn stream_is_capturing;
+    cu_launch_kernel_fn launch_kernel; /* only for packed tiles */
 } cuda_api_t;
 
 #define CUDA_EVENT_DISABLE_TIMING 2u
@@ -215,8 +223,27 @@ typedef struct {
     char *tile_staging;
     unsigned tile_pieces;
     char **tile_dst;
+    /* The plain bytes of a piece that is packed, and its file; 0 for one that is not. */
+    uint32_t *tile_plain;
+    uint32_t *tile_bytes;
+    uint8_t *tile_file;
     uint32_t *tile_free;
     unsigned tile_free_top;
+
+    /* Files with packed tiles (_packed.h): for each expert the pages where its parts begin,
+     * the pieces of its W13 tiles, their metadata, the pieces of its W2 tiles and their
+     * metadata; and the tables, for the CPU and for the GPU. NULL for a plain file. */
+    uint32_t *packed_at[MAX_POOL_FILES];
+    uint16_t *packed_entries[MAX_POOL_FILES];
+    unsigned long long packed_tables[MAX_POOL_FILES];
+    /* The kernel that unpacks on the copy stream, and GPU memory for the packed pieces: they
+     * are used in turn, and the stream's order keeps a piece until it is unpacked. Without
+     * that memory the kernel reads the staging. */
+    void *unpack_function;
+    char *unpack_memory;
+    unsigned unpack_pieces;
+    unsigned unpack_next;
+    uint64_t pieces_unpacked;
 
     /* The W13 tiles that start_first_half reads before their expert has a slot: the staging
      * pieces in order, each without a tile_dst, and how much of each has arrived. Empty
@@ -471,6 +498,35 @@ static int copy_to_slot(expert_slot_reader_t *r, char *dst, const char *src, siz
     return r->cuda.memcpy_async(dst, src, nbytes, CUDA_HOST_TO_DEVICE, r->copy_stream) == 0 ? 0 : -1;
 }
 
+/* Unpack a piece of staging into a slot, on the GPU behind the copies issued so far. */
+static int unpack_to_slot(expert_slot_reader_t *r, unsigned index) {
+    const char *src = r->tile_staging + (size_t)index * PIECE_BYTES;
+    unsigned f = r->tile_file[index];
+    size_t plain = r->tile_plain[index];
+    r->pieces_unpacked++;
+    if (r->copy_stream == NULL) {
+        unpack_piece(
+            r->packed_entries[f], (const uint8_t *)src, (uint8_t *)r->tile_dst[index], plain
+        );
+        return 0;
+    }
+    if (r->unpack_function == NULL) return -1;
+    if (r->unpack_memory != NULL) {
+        char *held = r->unpack_memory + (size_t)r->unpack_next * PIECE_BYTES;
+        r->unpack_next = (r->unpack_next + 1u) % r->unpack_pieces;
+        if (copy_to_slot(r, held, src, r->tile_bytes[index]) < 0) return -1;
+        src = held;
+    }
+    unsigned long long in = (uintptr_t)src, tables = r->packed_tables[f];
+    unsigned long long out = (uintptr_t)r->tile_dst[index];
+    unsigned chunks = (unsigned)(plain / PACKED_CHUNK);
+    unsigned blocks = (chunks + UNPACK_THREADS - 1u) / UNPACK_THREADS;
+    void *args[] = {&in, &tables, &out, &chunks};
+    return r->cuda.launch_kernel(
+               r->unpack_function, blocks, 1u, 1u, UNPACK_THREADS, 1u, 1u, 0u, r->copy_stream, args, NULL
+           ) == 0 ? 0 : -1;
+}
+
 /* The staging is free again when the copies issued so far have finished. */
 static void free_staging_after_copy(expert_slot_reader_t *r, unsigned what, unsigned index) {
     if (r->copy_stream == NULL) {
@@ -519,7 +575,9 @@ static int land_read(
             }
             return 0;
         }
-        if (what == STAGE_TILE) {
+        if (what == STAGE_TILE && r->tile_plain[index] != 0u) {
+            ret = unpack_to_slot(r, index);
+        } else if (what == STAGE_TILE) {
             ret = copy_to_slot(
                 r, r->tile_dst[index], r->tile_staging + (size_t)index * PIECE_BYTES, nbytes
             );
@@ -555,18 +613,51 @@ static bool tiles_ready(expert_slot_reader_t *r, unsigned need, bool wait) {
 }
 
 typedef struct {
+    off_t at;
+    size_t nbytes;
+} file_part_t;
+
+/* Where in its file a part of an expert is: the plain bytes of its tiles from off on, or
+ * behind the last of them its metadata. */
+static file_part_t file_part(
+    const expert_slot_reader_t *r, unsigned f, unsigned e, bool w2, size_t off, size_t plain
+) {
+    const uint32_t *at = r->packed_at[f];
+    if (at == NULL) {
+        return (file_part_t){
+            (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride +
+                    (w2 ? r->w13_role_bytes : 0u) + off),
+            plain
+        };
+    }
+    size_t w13_pieces = (r->w13_tiles_slot_bytes + PIECE_BYTES - 1u) / PIECE_BYTES;
+    size_t w2_pieces = (r->w2_tiles_slot_bytes + PIECE_BYTES - 1u) / PIECE_BYTES;
+    at += (size_t)e * (w13_pieces + w2_pieces + 2u) + (w2 ? w13_pieces + 1u : 0u) +
+          (off + PIECE_BYTES - 1u) / PIECE_BYTES;
+    return (file_part_t){(off_t)at[0] * PACKED_PAGE, (size_t)(at[1] - at[0]) * PACKED_PAGE};
+}
+
+typedef struct {
     char *buf;
     unsigned piece; /* its staging piece, for the read's tag */
+    off_t at;
+    size_t nbytes; /* to read */
 } tile_read_t;
 
-/* Where to read the tiles at off of slot d's role: a piece of staging, which the caller has
- * checked with tiles_ready. */
-static tile_read_t take_tile_read(expert_slot_reader_t *r, unsigned d, bool w2, size_t off) {
+/* Where to read the tiles of expert e at off of slot d's role: a piece of staging, which the
+ * caller has checked with tiles_ready. */
+static tile_read_t take_tile_read(
+    expert_slot_reader_t *r, unsigned f, unsigned e, unsigned d, bool w2, size_t off, size_t plain
+) {
     char *dst = w2 ? r->w2_tiles_base + (size_t)d * r->w2_tiles_slot_bytes + off
                    : r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + off;
     unsigned piece = r->tile_free[--r->tile_free_top];
+    file_part_t part = file_part(r, f, e, w2, off, plain);
     r->tile_dst[piece] = dst;
-    return (tile_read_t){r->tile_staging + (size_t)piece * PIECE_BYTES, piece};
+    r->tile_bytes[piece] = (uint32_t)part.nbytes;
+    r->tile_plain[piece] = part.nbytes < plain ? (uint32_t)plain : 0u;
+    r->tile_file[piece] = (uint8_t)f;
+    return (tile_read_t){r->tile_staging + (size_t)piece * PIECE_BYTES, piece, part.at, part.nbytes};
 }
 
 static inline uint64_t make_sqe_tag(unsigned d, unsigned kind, unsigned mslot, size_t nbytes) {
@@ -984,7 +1075,6 @@ static int pump_bg_pieces(
         unsigned f = best->file_idx;
         unsigned e = best->expert;
         unsigned d = best->dyn_slot;
-        off_t base_off = (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride);
 
         struct io_uring_sqe *sqe = io_uring_get_sqe(&r->ring);
         if (sqe == NULL) {
@@ -1004,16 +1094,16 @@ static int pump_bg_pieces(
         if (best->w13_off < r->w13_tiles_slot_bytes) {
             size_t chunk = r->w13_tiles_slot_bytes - best->w13_off;
             if (chunk > step) chunk = step;
-            tile_read_t tile = take_tile_read(r, d, false, best->w13_off);
+            tile_read_t tile = take_tile_read(r, f, e, d, false, best->w13_off, chunk);
             prep_pool_sqe(
                 r,
                 sqe,
                 f,
                 tile.buf,
-                chunk,
-                base_off + (off_t)best->w13_off,
+                tile.nbytes,
+                tile.at,
                 TILE_BUFFER,
-                make_sqe_tag(d, KIND_BG_W13_TILES, tile.piece, chunk)
+                make_sqe_tag(d, KIND_BG_W13_TILES, tile.piece, tile.nbytes)
             );
             best->w13_off += chunk;
             r->pending_bg++;
@@ -1028,7 +1118,7 @@ static int pump_bg_pieces(
                 f,
                 r->meta_staging + (size_t)mslot * r->meta_slot_stride,
                 r->w13_meta_aligned_bytes,
-                base_off + (off_t)r->w13_tiles_slot_bytes,
+                file_part(r, f, e, false, r->w13_tiles_slot_bytes, 0u).at,
                 meta_bidx,
                 make_sqe_tag(d, KIND_BG_W13_META, mslot, r->w13_meta_aligned_bytes)
             );
@@ -1039,17 +1129,16 @@ static int pump_bg_pieces(
         } else if (best->w2_off < r->w2_tiles_slot_bytes) {
             size_t chunk = r->w2_tiles_slot_bytes - best->w2_off;
             if (chunk > step) chunk = step;
-            tile_read_t tile = take_tile_read(r, d, true, best->w2_off);
-            off_t w2_off = base_off + (off_t)r->w13_role_bytes + (off_t)best->w2_off;
+            tile_read_t tile = take_tile_read(r, f, e, d, true, best->w2_off, chunk);
             prep_pool_sqe(
                 r,
                 sqe,
                 f,
                 tile.buf,
-                chunk,
-                w2_off,
+                tile.nbytes,
+                tile.at,
                 TILE_BUFFER,
-                make_sqe_tag(d, KIND_BG_W2_TILES, tile.piece, chunk)
+                make_sqe_tag(d, KIND_BG_W2_TILES, tile.piece, tile.nbytes)
             );
             best->w2_off += chunk;
             r->pending_bg++;
@@ -1058,15 +1147,13 @@ static int pump_bg_pieces(
         } else {
             unsigned mslot = r->w2_meta_free[--r->w2_meta_free_top];
             unsigned meta_bidx = META_BUFFERS + mslot / r->meta_spc;
-            off_t w2_meta_off =
-                base_off + (off_t)r->w13_role_bytes + (off_t)r->w2_tiles_slot_bytes;
             prep_pool_sqe(
                 r,
                 sqe,
                 f,
                 r->meta_staging + (size_t)mslot * r->meta_slot_stride + r->w13_meta_aligned_bytes,
                 r->w2_meta_aligned_bytes,
-                w2_meta_off,
+                file_part(r, f, e, true, r->w2_tiles_slot_bytes, 0u).at,
                 meta_bidx,
                 make_sqe_tag(d, KIND_BG_W2_META, mslot, r->w2_meta_aligned_bytes)
             );
@@ -1174,11 +1261,21 @@ static void reader_close(expert_slot_reader_t *r) {
     r->tile_free_top = 0;
     free(r->tile_dst);
     r->tile_dst = NULL;
+    free(r->tile_plain);
+    r->tile_plain = NULL;
+    free(r->tile_bytes);
+    r->tile_bytes = NULL;
+    free(r->tile_file);
+    r->tile_file = NULL;
     for (unsigned i = 0; i < r->pool_file_count; i++) {
         if (r->pool_fds[i] >= 0) {
             close(r->pool_fds[i]);
             r->pool_fds[i] = -1;
         }
+        free(r->packed_at[i]);
+        r->packed_at[i] = NULL;
+        free(r->packed_entries[i]);
+        r->packed_entries[i] = NULL;
     }
     r->pool_file_count = 0;
     free(r->w13_meta_free);
@@ -1545,7 +1642,7 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
         return NULL;
     }
     return Py_BuildValue(
-        "{s:O,s:O,s:O,s:I,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
+        "{s:O,s:O,s:O,s:I,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
         "o_direct", r->o_direct ? Py_True : Py_False,
         "buffers_registered", r->buffers_registered ? Py_True : Py_False,
         "files_registered", r->files_registered ? Py_True : Py_False,
@@ -1554,6 +1651,7 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
         "pending_bg", r->pending_bg,
         "bg_queue_active", r->bg_queue_active,
         "piece_bytes", (unsigned long long)r->piece_bytes,
+        "pieces_unpacked", (unsigned long long)r->pieces_unpacked,
         "inflight_bytes", (unsigned long long)r->inflight_bytes,
         "bg_inflight_bytes", (unsigned long long)r->bg_inflight_bytes,
         "total_bytes_read", (unsigned long long)r->total_bytes_read,
@@ -1724,9 +1822,13 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         r->tile_pieces = tile_pieces;
         r->tile_free = (uint32_t *)malloc((size_t)tile_pieces * sizeof(uint32_t));
         r->tile_dst = (char **)calloc(tile_pieces, sizeof(char *));
+        r->tile_plain = (uint32_t *)calloc(tile_pieces, sizeof(uint32_t));
+        r->tile_bytes = (uint32_t *)calloc(tile_pieces, sizeof(uint32_t));
+        r->tile_file = (uint8_t *)calloc(tile_pieces, sizeof(uint8_t));
         r->copy_fifo_cap = tile_pieces + 2u * r->meta_staging_slots;
         r->copy_fifo = (uint32_t *)malloc((size_t)r->copy_fifo_cap * sizeof(uint32_t));
         if (r->tile_free == NULL || r->tile_dst == NULL || r->copy_fifo == NULL ||
+            r->tile_plain == NULL || r->tile_bytes == NULL || r->tile_file == NULL ||
             r->slot_bg_w13_inf == NULL || r->slot_bg_w2_inf == NULL ||
             r->slot_promoted == NULL || r->slot_aborted == NULL ||
             r->slot_bg_qidx == NULL || r->aborted_done == NULL ||
@@ -1898,6 +2000,160 @@ static PyObject *py_register_pool_file(PyObject *self, PyObject *args) {
     return PyLong_FromUnsignedLong(fidx);
 }
 
+/* set_packed(reader, file_idx, at, entries, tables): the file's tiles are packed. at: where
+ * the parts of its experts begin (packed_at), and the end; entries: the tables; tables: the
+ * GPU's copy of them. */
+static PyObject *py_set_packed(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned f = 0;
+    Py_buffer at = {0}, entries = {0};
+    unsigned long long tables = 0;
+    if (!PyArg_ParseTuple(args, "OIy*y*K", &capsule, &f, &at, &entries, &tables)) {
+        return NULL;
+    }
+    PyObject *result = NULL;
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) goto done;
+    size_t parts = (r->w13_tiles_slot_bytes + PIECE_BYTES - 1u) / PIECE_BYTES +
+                   (r->w2_tiles_slot_bytes + PIECE_BYTES - 1u) / PIECE_BYTES + 2u;
+    if (f >= r->pool_file_count || r->packed_at[f] != NULL || r->piece_bytes != PIECE_BYTES ||
+        (size_t)at.len != (r->pool_num_experts[f] * parts + 1u) * sizeof(uint32_t) ||
+        (size_t)entries.len != PACKED_ENTRIES * sizeof(uint16_t)) {
+        PyErr_SetString(PyExc_ValueError, "not the parts and tables of a registered file");
+        goto done;
+    }
+    const uint32_t *pages = (const uint32_t *)at.buf;
+    for (size_t i = 0; i < r->pool_num_experts[f] * parts; i++) {
+        size_t part = i % parts, w13 = (r->w13_tiles_slot_bytes + PIECE_BYTES - 1u) / PIECE_BYTES;
+        size_t meta = part == w13 ? r->w13_meta_aligned_bytes
+                      : part == parts - 1u ? r->w2_meta_aligned_bytes : 0u;
+        size_t nbytes = pages[i + 1u] > pages[i] ? (size_t)(pages[i + 1u] - pages[i]) * PACKED_PAGE : 0u;
+        if (nbytes == 0u || (meta != 0u ? nbytes != meta : nbytes > PIECE_BYTES)) {
+            PyErr_Format(PyExc_ValueError, "part %zu of expert %zu has a wrong size", part, i / parts);
+            goto done;
+        }
+    }
+    r->packed_at[f] = (uint32_t *)malloc((size_t)at.len);
+    r->packed_entries[f] = (uint16_t *)malloc((size_t)entries.len);
+    if (r->packed_at[f] == NULL || r->packed_entries[f] == NULL) {
+        PyErr_NoMemory();
+        goto done;
+    }
+    memcpy(r->packed_at[f], at.buf, (size_t)at.len);
+    memcpy(r->packed_entries[f], entries.buf, (size_t)entries.len);
+    r->packed_tables[f] = tables;
+    result = Py_NewRef(Py_None);
+done:
+    PyBuffer_Release(&at);
+    PyBuffer_Release(&entries);
+    return result;
+}
+
+/* set_unpacker(reader, function, memory, pieces): the kernel for packed tiles, and pieces of
+ * PIECE_BYTES of GPU memory for what it reads, or 0 to read the staging. */
+static PyObject *py_set_unpacker(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned long long function = 0, memory = 0;
+    unsigned pieces = 0;
+    if (!PyArg_ParseTuple(args, "OKKI", &capsule, &function, &memory, &pieces)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    void *dl = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_NOLOAD);
+    r->cuda.launch_kernel =
+        dl != NULL ? (cu_launch_kernel_fn)(uintptr_t)dlsym(dl, "cuLaunchKernel") : NULL;
+    if (r->copy_stream == NULL || r->cuda.launch_kernel == NULL || function == 0ull ||
+        (memory != 0ull && pieces == 0u)) {
+        PyErr_SetString(PyExc_ValueError, "unpacking needs the GPU, a kernel and its memory");
+        return NULL;
+    }
+    r->unpack_function = (void *)(uintptr_t)function;
+    r->unpack_memory = (char *)(uintptr_t)memory;
+    r->unpack_pieces = pieces;
+    r->unpack_next = 0u;
+    Py_RETURN_NONE;
+}
+
+/* pack_tiles(entries, one_zero, tiles, out): pack a role's tiles, piece after piece, each from
+ * a new page of out on, and return the bytes of each. A piece that packing does not make a
+ * page smaller stays as it is. */
+static PyObject *py_pack_tiles(PyObject *self, PyObject *args) {
+    (void)self;
+    Py_buffer entries = {0}, tiles = {0}, out = {0};
+    int only_one_zero = 0;
+    if (!PyArg_ParseTuple(args, "y*py*w*", &entries, &only_one_zero, &tiles, &out)) {
+        return NULL;
+    }
+    PyObject *result = NULL;
+    size_t sizes[256];
+    size_t pieces = ((size_t)tiles.len + PIECE_BYTES - 1u) / PIECE_BYTES;
+    packed_codes_t *codes = (packed_codes_t *)malloc(sizeof(*codes));
+    bool good = codes != NULL && entries.len == (Py_ssize_t)(PACKED_ENTRIES * sizeof(uint16_t)) &&
+                tiles.len % PACKED_PAGE == 0 && out.len >= tiles.len && pieces <= 256u;
+    if (good) {
+        Py_BEGIN_ALLOW_THREADS
+        good = packed_codes(codes, (const uint16_t *)entries.buf, only_one_zero != 0);
+        uint8_t *dst = (uint8_t *)out.buf;
+        for (size_t i = 0; good && i < pieces; i++) {
+            const uint8_t *src = (const uint8_t *)tiles.buf + i * PIECE_BYTES;
+            size_t plain = (size_t)tiles.len - i * PIECE_BYTES;
+            if (plain > PIECE_BYTES) plain = PIECE_BYTES;
+            size_t used = pack_piece(codes, src, plain, dst, plain - PACKED_PAGE);
+            sizes[i] = used == 0u ? plain : (used + PACKED_PAGE - 1u) / PACKED_PAGE * PACKED_PAGE;
+            if (used == 0u) {
+                memcpy(dst, src, plain);
+            } else {
+                memset(dst + used, 0, sizes[i] - used);
+            }
+            dst += sizes[i];
+        }
+        Py_END_ALLOW_THREADS
+    }
+    free(codes);
+    if (!good) {
+        PyErr_SetString(PyExc_ValueError, "tables without a code for every byte, or buffers of a wrong size");
+    } else if ((result = PyTuple_New((Py_ssize_t)pieces)) != NULL) {
+        for (size_t i = 0; i < pieces; i++) {
+            PyTuple_SET_ITEM(result, (Py_ssize_t)i, PyLong_FromSize_t(sizes[i]));
+        }
+    }
+    PyBuffer_Release(&entries);
+    PyBuffer_Release(&tiles);
+    PyBuffer_Release(&out);
+    return result;
+}
+
+/* unpack_tiles(entries, packed, out): the plain bytes of one packed piece. */
+static PyObject *py_unpack_tiles(PyObject *self, PyObject *args) {
+    (void)self;
+    Py_buffer entries = {0}, packed = {0}, out = {0};
+    if (!PyArg_ParseTuple(args, "y*y*w*", &entries, &packed, &out)) {
+        return NULL;
+    }
+    bool good = entries.len == (Py_ssize_t)(PACKED_ENTRIES * sizeof(uint16_t)) && packed.len <= out.len;
+    if (good) {
+        Py_BEGIN_ALLOW_THREADS
+        if (packed.len == out.len) {
+            memcpy(out.buf, packed.buf, (size_t)out.len);
+        } else {
+            unpack_piece((const uint16_t *)entries.buf, (const uint8_t *)packed.buf, (uint8_t *)out.buf, (size_t)out.len);
+        }
+        Py_END_ALLOW_THREADS
+    } else {
+        PyErr_SetString(PyExc_ValueError, "buffers of a wrong size");
+    }
+    PyBuffer_Release(&entries);
+    PyBuffer_Release(&packed);
+    PyBuffer_Release(&out);
+    if (!good) return NULL;
+    Py_RETURN_NONE;
+}
+
 static int enqueue_one_bg_req(
     expert_slot_reader_t *r,
     unsigned tier,
@@ -1962,7 +2218,6 @@ static int submit_pool_w13_range(
     size_t err_cap
 ) {
     size_t step_sz = r->piece_bytes;
-    off_t base_off = (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride);
 
     for (size_t off = start_off; off < r->w13_tiles_slot_bytes; ) {
         size_t chunk = r->w13_tiles_slot_bytes - off;
@@ -1991,16 +2246,16 @@ static int submit_pool_w13_range(
             r->submissions++;
             *sqes_added = 0;
         }
-        tile_read_t tile = take_tile_read(r, d, false, off);
+        tile_read_t tile = take_tile_read(r, f, e, d, false, off, chunk);
         prep_pool_sqe(
             r,
             sqe,
             f,
             tile.buf,
-            chunk,
-            base_off + (off_t)off,
+            tile.nbytes,
+            tile.at,
             TILE_BUFFER,
-            make_sqe_tag(d, KIND_W13_TILES, tile.piece, chunk)
+            make_sqe_tag(d, KIND_W13_TILES, tile.piece, tile.nbytes)
         );
         r->pending_w13++;
         (*sqes_added)++;
@@ -2040,7 +2295,7 @@ static int submit_pool_w13_range(
             f,
             r->meta_staging + (size_t)mslot * r->meta_slot_stride,
             r->w13_meta_aligned_bytes,
-            base_off + (off_t)r->w13_tiles_slot_bytes,
+            file_part(r, f, e, false, r->w13_tiles_slot_bytes, 0u).at,
             meta_bidx,
             make_sqe_tag(d, KIND_W13_META, mslot, r->w13_meta_aligned_bytes)
         );
@@ -2062,8 +2317,6 @@ static int submit_pool_w2_range(
     size_t err_cap
 ) {
     size_t step_sz = r->piece_bytes;
-    off_t w2_base_off =
-        (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride + r->w13_role_bytes);
 
     for (size_t off = start_off; off < r->w2_tiles_slot_bytes; ) {
         size_t chunk = r->w2_tiles_slot_bytes - off;
@@ -2092,16 +2345,16 @@ static int submit_pool_w2_range(
             r->submissions++;
             *sqes_added = 0;
         }
-        tile_read_t tile = take_tile_read(r, d, true, off);
+        tile_read_t tile = take_tile_read(r, f, e, d, true, off, chunk);
         prep_pool_sqe(
             r,
             sqe,
             f,
             tile.buf,
-            chunk,
-            w2_base_off + (off_t)off,
+            tile.nbytes,
+            tile.at,
             TILE_BUFFER,
-            make_sqe_tag(d, KIND_W2_TILES, tile.piece, chunk)
+            make_sqe_tag(d, KIND_W2_TILES, tile.piece, tile.nbytes)
         );
         r->pending_w2++;
         (*sqes_added)++;
@@ -2141,7 +2394,7 @@ static int submit_pool_w2_range(
             f,
             r->meta_staging + (size_t)mslot * r->meta_slot_stride + r->w13_meta_aligned_bytes,
             r->w2_meta_aligned_bytes,
-            w2_base_off + (off_t)r->w2_tiles_slot_bytes,
+            file_part(r, f, e, true, r->w2_tiles_slot_bytes, 0u).at,
             meta_bidx,
             make_sqe_tag(d, KIND_W2_META, mslot, r->w2_meta_aligned_bytes)
         );
@@ -4246,6 +4499,10 @@ static PyObject *py_close_reader(PyObject *self, PyObject *args) {
 static PyMethodDef methods[] = {
     {"open_pool_reader", py_open_pool_reader, METH_VARARGS, "Open a shared multi-file O_DIRECT io_uring expert pool reader."},
     {"register_pool_file", py_register_pool_file, METH_VARARGS, "Register a layer pack file into a shared pool reader."},
+    {"set_packed", py_set_packed, METH_VARARGS, "The tiles of a registered file are packed."},
+    {"set_unpacker", py_set_unpacker, METH_VARARGS, "The kernel that unpacks tiles into the slots."},
+    {"pack_tiles", py_pack_tiles, METH_VARARGS, "Pack a role's tiles, piece by piece."},
+    {"unpack_tiles", py_unpack_tiles, METH_VARARGS, "The plain bytes of one packed piece."},
     {"start_first_half", py_start_first_half, METH_VARARGS, "Start to read an expert's w13 tiles before its slot is chosen."},
     {"submit_pool_reads", py_submit_pool_reads, METH_VARARGS, "Submit role-major or background reads into global pool slots."},
     {"enqueue_pool_bg_reads", py_enqueue_pool_bg_reads, METH_VARARGS, "Enqueue priority-ordered background reads striped in 2 MiB pieces."},

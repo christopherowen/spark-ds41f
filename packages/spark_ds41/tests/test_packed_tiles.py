@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Packed tiles without a GPU: packing loses nothing but the sign of zeros, and the reader puts the same bytes into the slots from a packed file as from a plain one."""
+
+import json
+import struct
+
+import numpy as np
+import pytest
+
+from .test_native_reader_failures import _load, _Pool, disk  # noqa: F401
+
+MIB = 1 << 20
+
+
+def _tiles(rng, nbytes: int) -> np.ndarray:
+    """Pairs of 4-bit codes like an expert's: a scale for 32 weights, so that some blocks have small numbers and others large ones."""
+    spread = np.repeat(rng.choice([0.8, 1.5, 2.5, 4.0], nbytes // 16), 32)
+    size = np.minimum(np.abs(rng.normal(0, spread)), 7).astype(np.uint8)
+    codes = size | rng.integers(0, 2, size.size, np.uint8) << 3
+    return codes[::2] | codes[1::2] << 4
+
+
+@pytest.fixture
+def reader(monkeypatch, disk):  # noqa: F811
+    from spark_ds41.expert_slots import _native, packed
+
+    reader = _load(_native, monkeypatch, disk, "")
+    monkeypatch.setattr(packed._native, "load", lambda: reader)
+    return reader
+
+
+@pytest.mark.parametrize("keep_sign", [False, True], ids=["one-zero", "every-sign"])
+@pytest.mark.parametrize("nbytes", [MIB, MIB + (256 << 10), 5 * MIB // 8], ids=str)
+def test_tiles_are_the_same_after_packing(reader, nbytes, keep_sign):
+    from spark_ds41.expert_slots import packed
+
+    rng = np.random.default_rng(nbytes)
+    tiles, other = _tiles(rng, nbytes), _tiles(rng, MIB)
+    table = packed.fit_tables(other, keep_sign).tobytes()
+    out = np.zeros(nbytes, np.uint8)
+    used = reader.pack_tiles(table, not keep_sign, tiles, out)
+    assert all(size % 4096 == 0 for size in used)
+    assert sum(used) < 0.97 * nbytes
+    want, at = tiles if keep_sign else packed.one_zero(tiles), 0
+    for i, size in enumerate(used):
+        plain = np.empty(min(MIB, nbytes - i * MIB), np.uint8)
+        reader.unpack_tiles(table, out[at : at + size], plain)
+        assert np.array_equal(plain, want[i * MIB : (i + 1) * MIB])
+        at += size
+
+
+def test_tiles_that_do_not_get_smaller_stay_as_they_are(reader):
+    from spark_ds41.expert_slots import packed
+
+    rng = np.random.default_rng(5)
+    tiles = rng.integers(0, 256, MIB, np.uint8)
+    out = np.zeros(MIB, np.uint8)
+    table = packed.fit_tables(_tiles(rng, MIB)).tobytes()
+    assert reader.pack_tiles(table, True, tiles, out) == (MIB,)
+    assert np.array_equal(out, tiles)
+
+
+class _PackedPool(_Pool):
+    """A pool of a few larger experts whose file is packed; what it should hold has one zero."""
+
+    tiles = MIB + (256 << 10)
+
+    def __init__(self, reader, disk, experts, slots, pieces, metas):  # noqa: F811
+        from spark_ds41.expert_slots import packed
+
+        super().__init__(reader, disk, experts, slots, pieces, metas, stream=0)
+        for role in (0, self.tiles + self.meta):
+            for expert in range(experts):
+                self.pack[expert, role : role + self.tiles] = _tiles(self.rng, self.tiles)
+        self.pack[1, MIB // 2 : MIB] = self.rng.integers(0, 256, MIB // 2, np.uint8)  # one piece that gets no smaller
+        sizes = {f"{role}_{name}": size for role in ("w13", "w2") for name, size in (("tiles_slot_bytes", self.tiles), ("meta_aligned_bytes", self.meta))}
+        text = json.dumps({"num_experts": experts, "expert_stride": self.pack.shape[1], **sizes}).encode()
+        path = disk / "prepared.bin"
+        path.write_bytes((b"DS41EXPK" + struct.pack("<II", 2, len(text)) + text).ljust(4096, b"\0") + self.pack.tobytes())
+        assert packed.open_packed(path) is None
+        self.file = packed.write_packed(path, workers=2)
+        assert self.file.info["packed_bytes"] < 0.98 * self.file.info["plain_bytes"]
+        self.layer = reader.register_pool_file(self.capsule, str(self.file.path), experts)
+        reader.set_packed(self.capsule, self.layer, self.file.at.tobytes(), self.file.entries.tobytes(), 0)
+        whole = int(self.file.at[self.file.info["parts"]]), int(self.file.at[self.file.info["parts"] + 1])
+        for role in (0, self.tiles + self.meta):
+            tiles = self.pack[:, role : role + self.tiles]
+            plain = tiles[1, :MIB].copy()
+            tiles[:] = packed.one_zero(tiles)
+            if role == 0 and whole[1] - whole[0] == MIB // 4096:
+                tiles[1, :MIB] = plain  # stored as it is, with the signs of its zeros
+
+
+@pytest.mark.parametrize("staging", [(64, 64), (2, 1)], ids=["ample-staging", "short-staging"])
+def test_slots_hold_the_same_from_a_packed_file(reader, disk, staging):  # noqa: F811
+    pool = _PackedPool(reader, disk, 9, 9, *staging)
+    slots = np.arange(9)
+    for first in (0, 1):
+        order = pool.rng.permutation(9)
+        pool.read(order, slots, first=first)
+        reader.wait_role(pool.capsule, reader.ROLE_W13, 0)
+        pool.check(order, slots, ["w13"])
+        reader.wait_role(pool.capsule, reader.ROLE_W2, 0)
+        pool.check(order, slots)
+    order = pool.rng.permutation(9)
+    pool.read(order, slots, background=True)
+    reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
+    pool.read(order[:0], slots[:0], taken_over=slots)
+    reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
+    pool.check(order, slots)
+    if staging[0] > 2:  # with room for a first half
+        assert reader.start_first_half(pool.capsule, pool.layer, 4)
+        pool.read([4], [2])
+        reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
+        pool.check([4], [2])
+    reader.close_reader(pool.capsule)
+
+
+def test_a_packed_file_of_another_prepared_one_is_not_used(reader, disk):  # noqa: F811
+    from spark_ds41.expert_slots import packed
+
+    pool = _PackedPool(reader, disk, 3, 3, 8, 8)
+    path = disk / "prepared.bin"
+    assert packed.open_packed(path) is not None
+    data = bytearray(path.read_bytes())
+    data[100] ^= 1
+    path.write_bytes(data)
+    assert packed.open_packed(path) is None
+    reader.close_reader(pool.capsule)
+
+
+def test_wrong_parts_are_refused(reader, disk):  # noqa: F811
+    pool = _PackedPool(reader, disk, 3, 3, 8, 8)
+    layer = reader.register_pool_file(pool.capsule, str(pool.file.path), 3)
+    at = pool.file.at.copy()
+    at[2] = at[1]
+    with pytest.raises(ValueError, match="wrong size"):
+        reader.set_packed(pool.capsule, layer, at.tobytes(), pool.file.entries.tobytes(), 0)
+    reader.close_reader(pool.capsule)

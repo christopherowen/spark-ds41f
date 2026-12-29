@@ -50,7 +50,7 @@ import torch.nn.functional as F
 from spark_ds41 import prompt_memory
 from spark_ds41.cpu_lists import cpu_list_bytes, empty_cpu_lists, on_one_cpu
 
-from . import _native
+from . import _native, packed
 from .copied_text import CopiedText
 
 try:
@@ -2732,6 +2732,9 @@ class GlobalExpertSlotPool:
         self.defer_allocation: bool = bool(defer_allocation) and not bool(
             allocate_on_init
         )
+        # For packed files: each layer's tables and room for packed pieces, in GPU memory.
+        self._packed_tables: dict[int, torch.Tensor] = {}
+        self._unpack_memory: torch.Tensor | None = None
         self._on_allocated_callbacks: list[Callable[[], None]] = []
         if allocate_on_init:
             self._ensure_allocated()
@@ -2813,11 +2816,7 @@ class GlobalExpertSlotPool:
             reader = self._open_reader()
             try:
                 files = {
-                    vid: int(
-                        self._mod.register_pool_file(
-                            reader, str(self.views[vid].pack_path), self.views[vid].num_experts
-                        )
-                    )
+                    vid: self._register_file(reader, self.views[vid])
                     for vid in sorted({vid for vid, _, _ in reads})
                 }
                 for first in range(0, len(reads), size):
@@ -3187,6 +3186,30 @@ class GlobalExpertSlotPool:
         self._mod = _native.load()
         self._reader = self._open_reader()
         self._allocated = True
+
+    def _register_file(self, reader: Any, view: PooledLayerSlotView) -> int:
+        """Let ``reader`` read a layer's experts, from its packed file if it has one."""
+        held = packed.open_packed(view.pack_path)
+        path = view.pack_path if held is None else held.path
+        index = int(self._mod.register_pool_file(reader, str(path), view.num_experts))
+        if held is not None:
+            tables = self._packed_tables.get(view.view_id)
+            if tables is None:
+                tables = torch.from_numpy(held.entries.view(np.uint8).reshape(-1)).to(self.device)
+                self._packed_tables[view.view_id] = tables
+                torch.cuda.synchronize(self.device)
+            if self._unpack_memory is None:
+                # A piece more than is used: unpacking reads one word ahead.
+                self._unpack_memory = alloc_device_aligned(
+                    ((packed.UNPACK_PIECES + 1) * STAGING_PIECE_BYTES,), torch.uint8, device=self.device
+                )
+            self._mod.set_unpacker(
+                reader, packed.unpack_function(), self._unpack_memory.data_ptr(), packed.UNPACK_PIECES
+            )
+            self._mod.set_packed(
+                reader, index, held.at.tobytes(), held.entries.tobytes(), tables.data_ptr()
+            )
+        return index
 
     def _open_reader(self) -> Any:
         """A reader into the slots, for the calling thread."""
@@ -5177,11 +5200,7 @@ class PooledLayerSlotView:
             self._disk_ready_event.wait()
         if not self.pack_path.exists():
             raise RuntimeError(f"expert pack file {self.pack_path} does not exist")
-        self.file_idx = int(
-            self.pool._mod.register_pool_file(
-                self.pool._reader, str(self.pack_path), self.num_experts
-            )
-        )
+        self.file_idx = self.pool._register_file(self.pool._reader, self)
         if self.meta.narrow_codes and self.w13_exc_ptr is None:
             self.set_csr_tensors(
                 load_layer_csr_from_pack(self.pack_path, self.meta, self.device)
