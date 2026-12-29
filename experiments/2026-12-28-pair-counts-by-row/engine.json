@@ -11,13 +11,29 @@
     "container": {
       "name": "spark-ds41f-pair-counts",
       "mounts": [
-        ["{home}/projects/spark-ds41f/cache", "/cache", "rw"],
-        ["{checkout}/cache/pair-counts-kv", "/cache/ds41_kv_nvme", "rw"],
-        ["{checkout}/cache/pair-counts/engine", "/usr/local/lib/python3.14/dist-packages/spark_ds41", "ro"]
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/pair-counts-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/pair-counts/engine",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
       ]
     },
     "kv_offload": {
       "capacity_gb": 16
+    },
+    "expert_offload": {
+      "global_slots": 5640,
+      "prefill_memory_slots": 526
     }
   }
 }

@@ -15,7 +15,7 @@ set -uo pipefail
 SET=${SET:-2c5b6873489} BASE=${BASE:-c08cf507ade} PROMPTS=917ff6c7bd0  # the set; r13; the documents whose text the long prompts of 2026-12-28 on sp6 took
 export IMAGE=spark-ds41f:exp-candidate-91-r12
 main=~/projects/spark-ds41f work=~/one-spark-gains repo=~/one-spark-gains/repo out=${OUT:-$HOME/one-spark-gains/out} name=spark-ds41f-gains
-here=experiments/2026-12-28-one-spark-gains tools=experiments/2026-12-28-memory-for-experts
+here=experiments/2026-12-28-one-spark-gains tools=experiments/2026-12-28-memory-for-experts patches=experiments/2026-12-27-candidate-91/vllm-shared-vocabulary
 mkdir -p "$out" $work/kv $work/arm
 say() { echo "$(date -u +%T) $*" | tee -a "$out/node.log"; }
 stop() { say "STOPPED: $*"; exit 1; }
@@ -45,7 +45,7 @@ setup() {
     git archive $PROMPTS docs | tar -x -C $work/prompts || stop "prompts"
     docker run --rm --network none --entrypoint tar "$IMAGE" -C /opt/spark-ds41f/candidate/vllm -c vllm/tokenizers tests/tokenizers_ | tar -x -C $work/vllm-plain || stop "the image's tokenizers"
     cp -r $work/vllm-plain $work/vllm-patched
-    local change; for change in $tools/vllm/*.patch; do patch -s -p1 -d $work/vllm-patched < "$change" || stop "$change does not apply to the image"; done
+    local change; for change in $patches/*.patch; do patch -s -p1 -d $work/vllm-patched < "$change" || stop "$change does not apply to the image"; done
     say "$(hostname), $(uname -r), $(git log -1 --format='%h %s')"
 }
 
@@ -60,7 +60,7 @@ unpack() {  # unpack COMMIT: what the boot's containers mount
     rm -rf $work/arm; mkdir -p $work/arm
     git archive "$1:packages/spark_ds41" spark_ds41 | tar -x -C $work/arm || stop "unpacking $1"
     # The patched tokenizer files go with the commits that hold their patch.
-    if git cat-file -e "$1:$tools/vllm" 2> /dev/null; then cp -r $work/vllm-patched $work/arm/vllm; else cp -r $work/vllm-plain $work/arm/vllm; fi
+    if git cat-file -e "$1:$patches" 2> /dev/null || git cat-file -e "$1:$tools/vllm" 2> /dev/null; then cp -r $work/vllm-patched $work/arm/vllm; else cp -r $work/vllm-plain $work/arm/vllm; fi
 }
 
 profile() {  # profile SLOTS PROMPT_SLOTS

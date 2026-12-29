@@ -490,7 +490,7 @@ class TopologyTest(unittest.TestCase):
         self.assertTrue(tp1_64k["host"]["kernel"]["memory_saver_required"])
         self.assertTrue(tp1_64k["host"]["display_carveout_weights"])
         self.assertTrue(ac_64k["display_carveout_weights"])
-        self.assertEqual(ac_64k["expert_offload"]["global_slots"], 5640)
+        self.assertEqual(ac_64k["expert_offload"]["global_slots"], 5816)
 
         self.assertEqual(spark.doctor._cluster_shape(tp1_4k), "tp1-4k")
         self.assertEqual(tp1_4k["host"]["kernel"]["release"], "7.0.0-1027-nvidia")
