@@ -10,7 +10,7 @@ arms=("$@"); (( $# )) || arms=(${ARMS:-pieces-1 ahead-unit ahead-1 even-code-1 g
 [[ -f $here/tp1.local.json && -f config/nodes-tp1.local.json ]] || { echo "node.sh has not prepared this checkout"; exit 1; }
 export SONAR=$(ls -d ~/projects/spark-ds41f/.work/sonar/"$(jq -r .revision config/sonar.json)") || exit 1
 echo "$(date -u +%T) at $(git log --oneline -1)"
-ahead=c21e170eaecee58e9edf219b70d93d3e5dfab285
+ahead=71a67cec1364a39e03a1424152e39a88e0539b00
 git cat-file -e "$ahead^{commit}" 2>/dev/null || git fetch -q origin exp/2026-12-29-read-ahead-in-attention
 for arm in "${arms[@]}"; do
     [[ -e ~/prompt-gaps/stop ]] && { echo "stopped before $arm"; exit 3; }
