@@ -79,6 +79,11 @@ class CopyDrafter:
             dtype=torch.float32,
             device=device,
         )
+        self.word_table = torch.zeros(
+            (max_reqs, tilelang_copy.WORD_TABLE_WIDTH),
+            dtype=torch.int32,
+            device=device,
+        )
         self.draft_tags = torch.zeros(
             (max_reqs, self.lookahead), dtype=torch.int32, device=device
         )
@@ -168,6 +173,7 @@ class CopyDrafter:
             tilelang_inputs.fill_rows(rows, self.float_state, 0.0)
             tilelang_inputs.fill_rows(rows, self.resume_int, 0)
             tilelang_inputs.fill_rows(rows, self.resume_float, 0.0)
+            tilelang_inputs.fill_rows(rows, self.word_table, 0)
             tilelang_inputs.fill_rows(rows, self.draft_tags, 0)
             wrap_rows: list[int] = []
             idx_state_rows: list[list[int]] = []
@@ -317,6 +323,7 @@ class CopyDrafter:
             history=self.req_states.all_token_ids.gpu,
             resume_int=self.resume_int,
             resume_float=self.resume_float,
+            word_table=self.word_table,
             draft_tags=self.draft_tags,
         )
 
@@ -369,6 +376,7 @@ class CopyDrafter:
             planned,
             resume_int=self.resume_int,
             resume_float=self.resume_float,
+            word_table=self.word_table,
             draft_tags=self.draft_tags,
         )
         from spark_ds41.expert_slots.cache import GlobalExpertSlotPool

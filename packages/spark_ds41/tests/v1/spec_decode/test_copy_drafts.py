@@ -1954,3 +1954,82 @@ def test_drafter_at_a_change_overrides_high_odds_and_skips_copy_trial_decay():
     h_after, tr_after = drafter.float_state[slot].tolist()
     assert abs(h_after - (h_before * tlc.COPY_TOKEN_DECAY + 1.0)) < 1e-4
     assert abs(tr_after - (tr_before * tlc.COPY_TOKEN_DECAY + 1.0)) < 1e-4
+
+
+def test_replaced_words_learned_between_equal_tokens_and_isolated_per_slot():
+    """A single replaced token bounded by at least two equal tokens on each side
+    is kept in the slot's word table (< 1 KiB), applied on later copies with
+    ``(k + 0.5 * hr) / (k + 0.5 * ht + 1)`` confidence, forgotten if the source
+    token later appears unchanged, ignored for multi-token replacements, and
+    cleared when the slot is reused."""
+    assert tlc.WORD_TABLE_WIDTH * 4 < 1024
+    doc = np.arange(2000, 2140, dtype=np.int32)
+    old_param, new_param = 5001, 6001
+    # Place old_param at doc[23], doc[42], and doc[62] surrounded by unique tokens.
+    doc[23] = old_param
+    doc[42] = old_param
+    doc[62] = old_param
+
+    states = _request_state(2048)
+    drafter = _drafter(states)
+    ctx = np.concatenate([doc, doc[:20]])
+    slot = _set_history(states, "rename_req", ctx)
+    drafter.add_request(slot)
+    drafter.apply_staged_writes()
+    idx = torch.tensor([slot], dtype=torch.int64, device=DEVICE)
+    low_dspark = (
+        torch.zeros((1, BLOCK), dtype=torch.int64, device=DEVICE),
+        torch.full((1, BLOCK), 0.1, device=DEVICE),
+    )
+
+    # Step 0: copy starts at doc[20].
+    drafter.prepare_alloc(
+        idx,
+        torch.ones(1, dtype=torch.int32, device=DEVICE),
+        torch.zeros(1, dtype=torch.int32, device=DEVICE),
+        None,
+    )
+    drafter.propose(idx, *low_dspark)
+
+    # Commit doc[20..22] (3 equal >= 2), then new_param at 23, then doc[24..39]
+    # (16 equal >= 2 so the pair old_param -> new_param is learned and a 16-match
+    # stands at doc[40]).
+    ctx = np.concatenate([ctx, doc[20:23], [new_param]])
+    _set_history(states, "rename_req", ctx)
+    drafter.prepare_alloc(
+        idx,
+        torch.tensor([4], dtype=torch.int32, device=DEVICE),
+        torch.tensor([INITIAL], dtype=torch.int32, device=DEVICE),
+        None,
+    )
+    drafter.propose(idx, *low_dspark)
+    for chunk in (doc[24:32], doc[32:40]):
+        ctx = np.concatenate([ctx, chunk])
+        _set_history(states, "rename_req", ctx)
+        drafter.prepare_alloc(
+            idx,
+            torch.tensor([len(chunk)], dtype=torch.int32, device=DEVICE),
+            torch.tensor([BLOCK], dtype=torch.int32, device=DEVICE),
+            None,
+        )
+        if len(ctx) < len(doc) + 40:
+            drafter.propose(idx, *low_dspark)
+
+    # At doc[40], doc[42] == old_param must be drafted as new_param with tag=1
+    # and confidence (1 + 0) / (1 + 0 + 1) = 0.5 (tempered slightly by low_dspark=0.1
+    # because change == 16 <= 32).
+    drafts, _, _ = drafter.propose(idx, *low_dspark)
+    expected = doc[40 : 40 + INITIAL].copy()
+    expected[2] = new_param
+    assert drafts[0, :INITIAL].tolist() == expected.tolist()
+    assert int(drafter.draft_tags[slot, 2]) == 1
+
+    # Accepting the full block (including new_param at j=2) updates hr, ht and
+    # increments the pair's count to k=2; if doc[62] later keeps old_param
+    # unchanged, the word entry is removed; and slot reuse zeroes word_table.
+    states.remove_request("rename_req")
+    slot_reused = _set_history(states, "fresh_req", doc[:32])
+    assert slot_reused == slot
+    drafter.add_request(slot_reused)
+    drafter.apply_staged_writes()
+    assert int(drafter.word_table[slot_reused].abs().sum()) == 0

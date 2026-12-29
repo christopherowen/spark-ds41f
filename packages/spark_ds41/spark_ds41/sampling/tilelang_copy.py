@@ -111,6 +111,9 @@ CHANGE_AGREE_DISCOUNT = 0.3
 CHANGE_DISAGREE_WEIGHT = 0.5
 PROB_EPS = 1e-4
 COPY_TOKEN_DECAY = 0.99
+WORD_SLOTS = _SELECT_THREADS
+WORD_TABLE_WIDTH = WORD_SLOTS * 3  # (old_tok, new_tok, count) * 32 = 384 B/slot
+WORD_PRIOR_WEIGHT = 0.5
 # copy_alloc's choice of a request: (source, offered drafts, next drafts).
 # A negative offered count encodes short-suffix splice-only mode (8 <= run < min_match)
 # with ``avail = -offered <= block`` continuation tokens and zero extra batch rows.
@@ -722,6 +725,7 @@ def copy_alloc_kernel(
         indexed_upto: T.Tensor((total_rows, INDEX_STATE_COLUMNS), T.int32),
         resume_int: T.Tensor((state_rows, RESUME_INT_COLUMNS), T.int32),
         resume_float: T.Tensor((state_rows, RESUME_FLOAT_COLUMNS), T.float32),
+        word_table: T.Tensor((state_rows, WORD_TABLE_WIDTH), T.int32),
         draft_tags: T.Tensor((state_rows, lookahead), T.int32),
         chosen: T.Tensor((num_reqs, CHOSEN_COLUMNS), T.int32),
         estimates: T.Tensor((num_reqs,), T.float32),
@@ -730,7 +734,19 @@ def copy_alloc_kernel(
         with T.Kernel(num_reqs, threads=_SELECT_THREADS) as r:
             pdl.chain()
             tx = T.get_thread_binding()
+            sh_w_old = T.alloc_shared((WORD_SLOTS,), T.int32)
+            sh_w_new = T.alloc_shared((WORD_SLOTS,), T.int32)
+            sh_w_cnt = T.alloc_shared((WORD_SLOTS,), T.int32)
             slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[r], T.int64))
+            if has_resume and slot >= 0:
+                sh_w_old[tx] = word_table[slot, 3 * tx]
+                sh_w_new[tx] = word_table[slot, 3 * tx + 1]
+                sh_w_cnt[tx] = word_table[slot, 3 * tx + 2]
+            else:
+                sh_w_old[tx] = 0
+                sh_w_new[tx] = 0
+                sh_w_cnt[tx] = 0
+            T.sync_threads()
             # Single int64 max reduction over chunks: longest exact match wins,
             # breaking ties by priority (full continuation, then recency).
             best_score = T.alloc_var(T.int64, init=sources[r, tx])
@@ -769,6 +785,11 @@ def copy_alloc_kernel(
                     pending = int_state[slot, 1]
                     hits = T.alloc_var(T.float32, init=float_state[slot, 0])
                     trials = T.alloc_var(T.float32, init=float_state[slot, 1])
+                    hr = T.alloc_var(T.float32, init=T.float32(0.0))
+                    ht = T.alloc_var(T.float32, init=T.float32(0.0))
+                    if has_resume:
+                        hr = resume_float[slot, 1]
+                        ht = resume_float[slot, 2]
                     if pending > 0 and num_sampled[r] > 0:
                         live = T.min(pending, T.min(verified[r], cut[r]))
                         if live > 0:
@@ -791,7 +812,10 @@ def copy_alloc_kernel(
                                         T.float32(1.0),
                                         T.float32(0.0),
                                     )
-                                    if tag == 0:
+                                    if tag == 1:
+                                        hr = hr * T.float32(DECAY) + hit_j
+                                        ht = ht * T.float32(DECAY) + T.float32(1.0)
+                                    elif tag == 0:
                                         hits = (
                                             hits * T.float32(COPY_TOKEN_DECAY)
                                             + hit_j
@@ -812,6 +836,12 @@ def copy_alloc_kernel(
                         prev_len = T.alloc_var(T.int32, init=resume_int[slot, 1])
                         since = T.alloc_var(T.int32, init=resume_int[slot, 2])
                         change_p1 = T.alloc_var(T.int32, init=resume_int[slot, 3])
+                        eq = T.alloc_var(T.int32, init=resume_int[slot, 4])
+                        pend_old_p1 = T.alloc_var(T.int32, init=resume_int[slot, 5])
+                        pend_new = T.alloc_var(T.int32, init=resume_int[slot, 6])
+                        found_idx = T.alloc_local((1,), T.int32)
+                        ins_idx = T.alloc_local((1,), T.int32)
+                        min_cnt = T.alloc_local((1,), T.int32)
                         if (
                             prev_len > 0
                             and length > prev_len
@@ -824,14 +854,59 @@ def copy_alloc_kernel(
                                     cur_idx = cur_p1 - 1
                                     u = history[slot, cur_idx]
                                     v = history[slot, pos]
+                                    found_idx[0] = -1
+                                    for m in T.serial(WORD_SLOTS):
+                                        if sh_w_cnt[m] > 0 and sh_w_old[m] == u:
+                                            found_idx[0] = m
                                     if u == v:
                                         if change_p1 > 0:
                                             change_p1 = T.min(
                                                 change_p1 + 1,
                                                 T.int32(CHANGE_NEAR_TOKENS + 2),
                                             )
+                                        eq = eq + 1
+                                        if found_idx[0] >= 0:
+                                            sh_w_cnt[found_idx[0]] = 0
+                                        if pend_old_p1 > 0 and eq >= 2:
+                                            w0 = pend_old_p1 - 1
+                                            w1 = pend_new
+                                            ins_idx[0] = -1
+                                            for m in T.serial(WORD_SLOTS):
+                                                if (
+                                                    sh_w_cnt[m] > 0
+                                                    and sh_w_old[m] == w0
+                                                ):
+                                                    ins_idx[0] = m
+                                            if ins_idx[0] < 0:
+                                                min_cnt[0] = T.int32(0x7FFFFFFF)
+                                                ins_idx[0] = 0
+                                                for m in T.serial(WORD_SLOTS):
+                                                    if sh_w_cnt[m] < min_cnt[0]:
+                                                        min_cnt[0] = sh_w_cnt[m]
+                                                        ins_idx[0] = m
+                                            sh_w_old[ins_idx[0]] = w0
+                                            sh_w_new[ins_idx[0]] = w1
+                                            sh_w_cnt[ins_idx[0]] = 1
+                                            pend_old_p1 = 0
+                                            pend_new = 0
                                     else:
                                         change_p1 = 1
+                                        if (
+                                            found_idx[0] >= 0
+                                            and sh_w_new[found_idx[0]] == v
+                                        ):
+                                            sh_w_cnt[found_idx[0]] = (
+                                                sh_w_cnt[found_idx[0]] + 1
+                                            )
+                                            eq = eq + 1
+                                        else:
+                                            if eq >= 2:
+                                                pend_old_p1 = u + 1
+                                                pend_new = v
+                                            else:
+                                                pend_old_p1 = 0
+                                                pend_new = 0
+                                            eq = 0
                                     cur_p1 = cur_p1 + 1
                             since = since + take
                         if num_sampled[r] > 0 or is_full_copy:
@@ -843,8 +918,13 @@ def copy_alloc_kernel(
                         resume_int[slot, 1] = prev_len
                         resume_int[slot, 2] = since
                         resume_int[slot, 3] = change_p1
+                        resume_int[slot, 4] = eq
+                        resume_int[slot, 5] = pend_old_p1
+                        resume_int[slot, 6] = pend_new
                         resume_int[slot, 7] = T.if_then_else(is_full_copy, 1, 0)
                         resume_int[slot, 9] = 0
+                        resume_float[slot, 1] = hr
+                        resume_float[slot, 2] = ht
                     cap = T.min(T.int32(initial) << doublings, lookahead)
                     distance = length - source
                     offered = T.if_then_else(is_full_copy, T.min(cap, distance), 0)
@@ -872,6 +952,11 @@ def copy_alloc_kernel(
                     chosen[r, 2] = after
                     estimates[r] = est
                     alloc[r] = T.max(after, block)
+            T.sync_threads()
+            if has_resume and slot >= 0:
+                word_table[slot, 3 * tx] = sh_w_old[tx]
+                word_table[slot, 3 * tx + 1] = sh_w_new[tx]
+                word_table[slot, 3 * tx + 2] = sh_w_cnt[tx]
 
     return copy_alloc
 
@@ -905,6 +990,7 @@ def copy_apply_kernel(
         int_state: T.Tensor((state_rows, STATE_COLUMNS), T.int32),
         resume_int: T.Tensor((state_rows, RESUME_INT_COLUMNS), T.int32),
         resume_float: T.Tensor((state_rows, RESUME_FLOAT_COLUMNS), T.float32),
+        word_table: T.Tensor((state_rows, WORD_TABLE_WIDTH), T.int32),
         draft_tags: T.Tensor((state_rows, lookahead), T.int32),
         dspark_drafts: T.StridedTensor((draft_rows, block), (draft_stride, 1), T.int64),
         dspark_confidences: T.StridedTensor(
@@ -920,7 +1006,19 @@ def copy_apply_kernel(
             sh_tok = T.alloc_shared((lookahead,), T.int64)
             sh_conf = T.alloc_shared((lookahead,), T.float32)
             sh_tag = T.alloc_shared((lookahead,), T.int32)
+            sh_w_old = T.alloc_shared((WORD_SLOTS,), T.int32)
+            sh_w_new = T.alloc_shared((WORD_SLOTS,), T.int32)
+            sh_w_cnt = T.alloc_shared((WORD_SLOTS,), T.int32)
             slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[r], T.int64))
+            if has_resume and slot >= 0:
+                sh_w_old[tx] = word_table[slot, 3 * tx]
+                sh_w_new[tx] = word_table[slot, 3 * tx + 1]
+                sh_w_cnt[tx] = word_table[slot, 3 * tx + 2]
+            else:
+                sh_w_old[tx] = 0
+                sh_w_new[tx] = 0
+                sh_w_cnt[tx] = 0
+            T.sync_threads()
             start = T.alloc_var(T.int32, init=chosen[r, 0])
             offered = T.alloc_var(T.int32, init=chosen[r, 1])
             after = T.alloc_var(T.int32, init=chosen[r, 2])
@@ -940,17 +1038,47 @@ def copy_apply_kernel(
             use_copy = T.alloc_var(T.int32, init=0)
             if slot >= 0 and start >= 0 and offered > 0:
                 first_c = T.alloc_var(T.float32, init=estimate)
+                hr = T.alloc_var(T.float32, init=T.float32(0.0))
+                ht = T.alloc_var(T.float32, init=T.float32(0.0))
                 if has_resume:
                     first_c = resume_float[slot, 23]
+                    hr = resume_float[slot, 1]
+                    ht = resume_float[slot, 2]
                 for k in T.unroll(passes):
                     col = k * _SELECT_THREADS + tx
                     if col < lookahead:
                         if col < offered:
-                            sh_tok[col] = T.cast(history[slot, start + col], T.int64)
-                            sh_conf[col] = T.if_then_else(
-                                col == 0, first_c, estimate
+                            src_tok = history[slot, start + col]
+                            tok_val = T.alloc_var(
+                                T.int64, init=T.cast(src_tok, T.int64)
                             )
-                            sh_tag[col] = T.int32(0)
+                            conf_val = T.alloc_var(
+                                T.float32,
+                                init=T.if_then_else(
+                                    col == 0, first_c, estimate
+                                ),
+                            )
+                            tag_val = T.alloc_var(T.int32, init=T.int32(0))
+                            if has_resume:
+                                for m in T.serial(WORD_SLOTS):
+                                    if (
+                                        sh_w_cnt[m] >= 1
+                                        and sh_w_old[m] == src_tok
+                                    ):
+                                        k_f = T.cast(sh_w_cnt[m], T.float32)
+                                        tok_val = T.cast(sh_w_new[m], T.int64)
+                                        conf_val = (
+                                            k_f
+                                            + T.float32(WORD_PRIOR_WEIGHT) * hr
+                                        ) / (
+                                            k_f
+                                            + T.float32(WORD_PRIOR_WEIGHT) * ht
+                                            + T.float32(1.0)
+                                        )
+                                        tag_val = T.int32(1)
+                            sh_tok[col] = tok_val
+                            sh_conf[col] = conf_val
+                            sh_tag[col] = tag_val
                         else:
                             sh_tok[col] = T.int64(-1)
                             sh_conf[col] = T.float32(0)
@@ -1122,6 +1250,7 @@ def _dummy_resume(device: torch.device, state_rows: int, lookahead: int) -> tupl
             torch.zeros((1, 1), dtype=torch.int32, device=device),
             torch.zeros((state_rows, RESUME_INT_COLUMNS), dtype=torch.int32, device=device),
             torch.zeros((state_rows, RESUME_FLOAT_COLUMNS), dtype=torch.float32, device=device),
+            torch.zeros((state_rows, WORD_TABLE_WIDTH), dtype=torch.int32, device=device),
             torch.zeros((state_rows, lookahead), dtype=torch.int32, device=device),
         )
     return cached
@@ -1193,6 +1322,7 @@ def copy_alloc(
     history: torch.Tensor | None = None,
     resume_int: torch.Tensor | None = None,
     resume_float: torch.Tensor | None = None,
+    word_table: torch.Tensor | None = None,
     draft_tags: torch.Tensor | None = None,
 ) -> None:
     """The batch's requests' copy state updated in place from ``sources``, their
@@ -1204,6 +1334,7 @@ def copy_alloc(
         history is not None
         and resume_int is not None
         and resume_float is not None
+        and word_table is not None
         and draft_tags is not None
     )
     key = copy_alloc_key(
@@ -1222,7 +1353,7 @@ def copy_alloc(
             device=total_len.device,
         )
     if not has_resume:
-        history, resume_int, resume_float, draft_tags = _dummy_resume(
+        history, resume_int, resume_float, word_table, draft_tags = _dummy_resume(
             int_state.device, int_state.shape[0], lookahead
         )
     _kernel(copy_alloc_kernel, *key)(
@@ -1238,6 +1369,7 @@ def copy_alloc(
         indexed_upto,
         resume_int,
         resume_float,
+        word_table,
         draft_tags,
         chosen,
         estimates,
@@ -1259,6 +1391,7 @@ def copy_apply(
     *,
     resume_int: torch.Tensor | None = None,
     resume_float: torch.Tensor | None = None,
+    word_table: torch.Tensor | None = None,
     draft_tags: torch.Tensor | None = None,
 ) -> None:
     """The batch's proposals from ``copy_alloc``'s choice into ``drafts``,
@@ -1271,10 +1404,11 @@ def copy_apply(
     has_resume = (
         resume_int is not None
         and resume_float is not None
+        and word_table is not None
         and draft_tags is not None
     )
     if not has_resume:
-        _, resume_int, resume_float, draft_tags = _dummy_resume(
+        _, resume_int, resume_float, word_table, draft_tags = _dummy_resume(
             int_state.device, int_state.shape[0], lookahead
         )
     key = copy_apply_key(lookahead, block, idx_mapping.dtype, has_resume)
@@ -1286,6 +1420,7 @@ def copy_apply(
         int_state,
         resume_int,
         resume_float,
+        word_table,
         draft_tags,
         dspark_drafts,
         dspark_confidences,
