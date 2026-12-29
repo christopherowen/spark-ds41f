@@ -20,7 +20,7 @@ def on(monkeypatch):
     monkeypatch.setattr(prompt_memory, "_buffers", [])
 
 
-_lists = cache._cpu_list_bytes  # a test may replace what the engine reads
+_lists = cache.cpu_list_bytes  # a test may replace what the engine reads
 
 
 def free() -> int:
@@ -121,7 +121,7 @@ def test_long_prompts_leave_no_memory_on_other_cpus():
     prompt_memory.unmap_tails()
     torch.cuda.empty_cache()  # as the first move does
     time.sleep(1.5)  # the kernel adds up its counters once a second
-    before, on_lists = free(), cache._cpu_list_bytes()
+    before, on_lists = free(), cache.cpu_list_bytes()
     cpus = sorted(allowed)
     try:
         for i, cpu in enumerate(cpus):
@@ -133,7 +133,7 @@ def test_long_prompts_leave_no_memory_on_other_cpus():
             assert os.sched_getaffinity(0) == {cpus[(i + 7) % len(cpus)]}
     finally:
         os.sched_setaffinity(0, allowed)
-    more = cache._cpu_list_bytes() - on_lists
+    more = cache.cpu_list_bytes() - on_lists
     at_once = before - free()
     time.sleep(1.5)
     lost = before - free()
@@ -217,7 +217,7 @@ def test_the_slots_count_what_waits_for_their_cpu(monkeypatch):
     room = cache.MEMORY_BACK_MIN_AVAILABLE + (1 << 30)
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: room - (100 << 20))
     waits = {"bytes": 50 << 20}
-    monkeypatch.setattr(cache, "_cpu_list_bytes", lambda cpu=None: waits["bytes"])
+    monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: waits["bytes"])
     assert not pool._take_memory_back() and not pool._mapped_arrays[0].tail_mapped
     waits["bytes"] = 150 << 20
     assert pool._take_memory_back() and pool._mapped_arrays[0].tail_mapped
@@ -302,7 +302,7 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
     monkeypatch.setattr(
         cache, "_mem_available_bytes", lambda: cache.MEMORY_BACK_MIN_AVAILABLE + room["available"]
     )
-    monkeypatch.setattr(cache, "_cpu_list_bytes", lambda cpu=None: 0)
+    monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
     before = free()
     for _ in range(2):  # the second long prompt starts while some slots are without memory
         pool.prepare_memory(20000, prompt_under_way=True)
