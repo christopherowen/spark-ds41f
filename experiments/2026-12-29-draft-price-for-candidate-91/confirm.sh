@@ -19,6 +19,9 @@ if os.environ.get("COPIES"):
     whole["groups"] += [g for g in json.load(open(os.environ["COPIES"]))["groups"] if g["name"].startswith("copy")]
 json.dump(whole, open(sys.argv[2], "w"))' $base "$out/without-1/client.json" || stop "the recorded boot"; sudo -n rm -rf $work; mkdir -p $work/arm $work/kv $work/tools
 git archive HEAD:packages/spark_ds41 | tar -x -C $work/arm && git archive $tools experiments/2026-12-28-draft-price-boots experiments/2026-12-28-pair-counts-by-row | tar -x -C $work/tools || stop "the package or the tools"
+mkdir $work/arm/vllm && docker run --rm --network none --entrypoint tar spark-ds41f:exp-candidate-91-r12 -C /opt/spark-ds41f/candidate/vllm -c vllm/tokenizers tests/tokenizers_ | tar -x -C $work/arm/vllm \
+    && patch -s -p1 -d $work/arm/vllm < experiments/2026-12-27-candidate-91/vllm-shared-vocabulary/0061-*.patch || stop "the tokenizer files of vLLM patch 0061"
+[[ -z ${PLAN:-} ]] || { bin/spark --cluster-config $here/boot.json cluster start --change-shape --unqualified-shape; sudo -n rm -rf $work "$out"; exit; }  # only what the start would do
 P=$work/tools/experiments/2026-12-28-draft-price-boots G=$work/tools/experiments/2026-12-28-pair-counts-by-row
 ip=$(jq -r --arg n "$(hostname)" '.nodes[] | select(.name == $n) | .management_ip' $main/config/nodes.json)
 printf '{"schema_version": 1, "ssh_user": "%s", "nodes": [{"name": "%s", "rank": 0, "management_ip": "%s", "head": true}]}\n' "$USER" "$(hostname)" "${ip:?}" > config/nodes-tp1.local.json
