@@ -2,7 +2,8 @@
 
 **Status: timed and tested on dgx1 on 29 December 2026; no engine yet.**
 
-**Base:** `e7657ca7cef` (`exp/2026-12-28-attention-route`), which moved the same limits before. **One variable:** up to how many launched rows attention spreads a row's key
+**Base:** `exp/2026-12-29-kernel-limits-for-candidate-91`, that is candidate-91 r16 at `3d00bb63515` with the limits of `attention-route`. The code of `sparse_mla.py` and its test is the same, byte for byte, as in
+`2c7a7ae3682`, which was timed and tested. **One variable:** up to how many launched rows attention spreads a row's key
 segments over the GPU (`decode`) instead of scanning them one after the other (`extend`). Both write the same bytes.
 
 | Sparks | Heads a Spark | `decode` up to, r14 | `attention-route` | now |
@@ -58,7 +59,12 @@ The tool is on `exp/2026-12-28-kernel-limits-next`, on a node held for it:
 
 On dgx1 in image `spark-ds41f:exp-candidate-91-r12`, commit `a6e0e4cedf3`: `test_deepseek_v41_tilelang.py` and `test_deepseek_v41_candidate_blocks.py`, 88 passed, 1 skipped.
 
+The older `exp/2026-12-29-attention-limits` stands on commits that let kernels read file pages. Merge `exp/2026-12-29-attention-limits-for-candidate-91` instead.
+
 Merging: into a branch that already has other limits, `sparse_mla.py` conflicts in the three numbers of the table above and their test. The larger number is right in each.
+
+In an engine so far: `exp/2026-12-29-one-spark-test-build` (`f9426257f90`) has these limits among many other changes. Its first boot runs on dgx3 since 01:50 UTC on 29 December; it started, repeats six answers at
+temperature 0, and passed a prompt of 4,018 tokens and eight requests at once. One Spark uses only the first line of the table below, so this says nothing about two and four.
 
 ## Cluster shapes
 

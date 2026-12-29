@@ -2,7 +2,8 @@
 
 Status: written; no engine has run it.
 
-Base commit: `22cf6915478` (`exp/2026-12-28-one-spark-gains`). The one variable: the row counts up to which attention takes the decode kernel, which spreads a row's key
+Base commit when written: `22cf6915478` (`exp/2026-12-28-one-spark-gains`). In this branch the change comes with `exp/2026-12-29-kernel-limits-for-candidate-91`. `ring.sh` and its two profiles are of r14: take
+`tp4.json` of candidate-91 for a run on r16. The one variable: the row counts up to which attention takes the decode kernel, which spreads a row's key
 segments over the GPU, instead of the kernel that scans them one after the other. All answers must stay the same bytes; both kernels write the same bits.
 
 | Sparks | Heads a Spark | Decode kernel up to, before | now | Requests that this touches (6 rows each) |
