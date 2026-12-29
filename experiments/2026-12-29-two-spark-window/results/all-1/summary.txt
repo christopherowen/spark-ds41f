@@ -1,0 +1,26 @@
+2026-12-29T04:32:08Z
+scripts 03f2ea902a1d17d189fcc177f304f4e16c54bfa9, engine 03f2ea902a1d17d189fcc177f304f4e16c54bfa9, profile experiments/2026-12-29-two-spark-window/all.json
+free memory on the CPUs' own lists: 1.07 GiB, after 24 s 0.50 GiB
+free memory on the CPUs' own lists: 0.22 GiB, after 0 s 0.22 GiB
+temperature : 47 °C (320 K);Temperature Sensor 1 : 50 °C (323 K);Temperature Sensor 2 : 47 °C (320 K);Thermal Management T1 Trans Count : 0;Thermal Management T2 Trans Count : 0;Thermal Management T1 Total Time : 0;Thermal Management T2 Total Time : 0;
+temperature : 43 °C (316 K);Temperature Sensor 1 : 44 °C (317 K);Temperature Sensor 2 : 43 °C (316 K);Thermal Management T1 Trans Count : 0;Thermal Management T2 Trans Count : 0;Thermal Management T1 Total Time : 0;Thermal Management T2 Total Time : 0;
+start exit 0 04:34:14
+head: pair_evictiontrue prefill_next_usetrue , steps of up to 16432  rows
+head: 4 processes, 342294528 bytes locked, 1238892544 bytes pinned; 7 locked mappings: 1 x 335609856, 2 x 3211264
+peer: pair_evictiontrue prefill_next_usetrue , steps of up to 16432  rows
+peer: 2 processes, 342294528 bytes locked, 1239023616 bytes pinned; 7 locked mappings: 1 x 335609856, 2 x 3211264
+2026-12-29T04:32:27.800241448Z (APIServer pid=1) INFO 12-29 04:32:27 [startup.py:96] non-default args: {'model_tag': '/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f477ea07125394e8be834696f6f9b13cfe', 'enable_auto_tool_choice': True, 'tool_call_parser': 'deepseek_v41', 'enable_prompt_tokens_details': True, 'enable_per_request_metrics': True, 'host': '0.0.0.0', 'model': '/hub/models--deepseek-ai--
+2026-12-29T04:34:11.025903368Z (Worker_TP0 pid=102) INFO 12-29 04:34:11 [mixin.py:391] [memory_breakdown] rank=0 weights=7.84 GiB kv_cache=3.0 GiB workspace=1.93 GiB other_torch_allocated=0.73 GiB torch_allocated=13.5 GiB torch_reserved=13.69 GiB torch_allocator_slack=0.19 GiB peak_activation=0.0 GiB cudagraph=1.47 GiB non_torch_cuda=100.33 GiB free_memory=9.77 GiB
+2026-12-29T04:34:13.183909316Z INFO:     Application startup complete.
+2026-12-29T04:34:11.069095571Z (Worker_TP1 pid=1) INFO 12-29 04:34:11 [mixin.py:391] [memory_breakdown] rank=1 weights=7.84 GiB kv_cache=3.0 GiB workspace=1.93 GiB other_torch_allocated=0.73 GiB torch_allocated=13.5 GiB torch_reserved=13.68 GiB torch_allocator_slack=0.18 GiB peak_activation=0.0 GiB cudagraph=1.53 GiB non_torch_cuda=98.52 GiB free_memory=11.59 GiB
+==> /home/swank/two-spark-out/all-1/head.guard <==
+guard: watching spark-ds41f-two-spark-window
+guard: lowest 6.71 GiB available
+
+==> /home/swank/two-spark-out/all-1/peer.guard <==
+guard: watching spark-ds41f-two-spark-window
+guard: lowest 8.58 GiB available
+least after the first prompt: head 7042 MiB, peer 9152 MiB
+temperature : 52 °C (325 K);Temperature Sensor 1 : 55 °C (328 K);Temperature Sensor 2 : 52 °C (325 K);Thermal Management T1 Trans Count : 0;Thermal Management T2 Trans Count : 0;Thermal Management T1 Total Time : 0;Thermal Management T2 Total Time : 0;
+temperature : 50 °C (323 K);Temperature Sensor 1 : 53 °C (326 K);Temperature Sensor 2 : 50 °C (323 K);Thermal Management T1 Trans Count : 0;Thermal Management T2 Trans Count : 0;Thermal Management T1 Total Time : 0;Thermal Management T2 Total Time : 0;
+arm all-1 done 04:41:06, client ok

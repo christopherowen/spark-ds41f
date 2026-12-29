@@ -1,6 +1,6 @@
 # Two Sparks: everything that waits for them, in one window
 
-**State: prepared, not run.** This branch (`exp/2026-12-29-two-spark-test-build`) is for tests only; each change has a branch and a record of its own.
+**State: the eight boots of the series ran between 03:50 and 05:07 UTC without an error; results below.** This branch (`exp/2026-12-29-two-spark-test-build`) is for tests only; each change has a branch and a record of its own.
 
 - **Nodes:** dgx1 and dgx2 on their direct link (`tp2-direct`), 64 KiB pages, on 29 December 2026 from about 03:50 to 07:30 UTC.
 - **Base commit:** `5a3b86bea1e`, candidate-91 r15 with the locked host memory. Image `spark-ds41f:exp-candidate-91-r15-locked` for every arm; no two-Spark boot without it.
@@ -58,6 +58,69 @@ not locked is safe there. It runs after the series, before the 32K chunks, by `a
 **Added at 05:06 UTC: the plan alone on the code that goes into the candidate, `plan-1`.** `no-pairs-1` showed that the plan for long prompts has no loss without pair eviction. So it goes in alone, as the only way:
 `exp/2026-12-29-prompt-plan-for-candidate-91` (`263b46c2805`), on round four of the proven changes. Its unit tests run on both nodes first, then this one boot. Round four needs two tokenizer files of vLLM patch 0061, which `arm.sh`
 unpacks for this arm. It is compared with `proven` and `no-pairs`, and its answers with those of all other arms. The 32K chunks wait for it.
+
+## Results
+
+All 109 answers are the same in all eight boots, and each boot gave its four repeated questions the same answer again. The three boots of `base` differ by at most 0.8% in decode. `results/compare.txt` has every group and boot, `results/<boot>/`
+the client's record, the free memory and the pool's own times. Means of the boots:
+
+| | `base` (3) | `proven` (2) | `all` (2) | `no-pairs` (1) |
+|---|---:|---:|---:|---:|
+| Decode, one request, prose (tok/s) | 41.7 | 43.9 | 43.4 | 43.8 |
+| Decode, one request, code | 58.5 | 61.5 | 61.1 | 61.4 |
+| Decode, four, prose | 76.0 | 78.5 | 79.3 | 78.5 |
+| Decode, four, code | 99.3 | 102.2 | 106.2 | 102.6 |
+| Decode, eight | 103.1 | 105.9 | 107.2 | 106.3 |
+| Decode, two copies beside two answers | 137.5 | 140.7 | 147.8 | 141.5 |
+| First token, one request, prose (s) | 0.250 | 0.263 | 0.264 | 0.262 |
+| First token, four of prose at once | 0.723 | 0.713 | **0.819** | 0.713 |
+| First token, four short code questions at once | 0.340 | 0.335 | 0.232 | 0.333 |
+| First token, 300 tokens | 1.264 | 1.177 | 1.138 | 1.176 |
+| First token, 1,500 tokens | 2.121 | 1.676 | 1.558 | 1.672 |
+| First token, 4,000 tokens | 2.744 | 2.223 | 2.144 | 2.230 |
+| First token, 16,000 tokens | 3.539 | 3.350 | 3.292 | 3.371 |
+| First token, 40,000 tokens | 9.016 | 8.715 | 8.295 | 8.401 |
+| First token, 100,000 tokens | 17.26 | 17.40 | 16.75 | 16.71 |
+
+**`proven` is better in every kind of decode, by 2.4 to 5.7%, and in most first tokens.** Two groups are later: one short question alone by 13 to 17 ms (it reads 8 to 11% more experts before the first token) and 100,000 tokens by 0.8% (5,992 experts instead of
+5,021). By rule 3, which looks at decode, it goes in.
+
+**The plan for long prompts alone (`no-pairs`) has no loss.** Its decode is level with `proven`, with the same missing experts in every step. At 40,000 tokens it takes 3.6% off `proven`'s first token and at 100,000 tokens 4.0%, with 3,785 experts read instead of 5,992.
+So it wins from three chunks of 16,384 on, where a loss of up to 2 s was expected, and the later first token of `proven` at 100,000 tokens is gone. Up to one chunk no plan runs. By rule 8 the setting goes.
+
+**Pair eviction gains in answers and in prompts after another prompt, and loses where the kind of text changes.** It misses 25 to 33% fewer experts in answers with four requests, and the first token after a long prompt comes 30% sooner. But four prose questions right after
+an answer in code read 660 experts before the first token instead of 543, and after four code answers 1,060 instead of 928: while code is written, prose's experts are evicted more thoroughly. By rule 5 it waits for a repair.
+
+### What a missing expert costs on two Sparks
+
+All arms run the same steps, so the pool's own times can be compared. Steps 1,537 to 1,792 of the boots, mostly four requests, ms a step:
+
+| | `no-pairs` | `all` |
+|---|---:|---:|
+| Waiting for the drive (w13 and w2) | 33.0 | 25.2 |
+| Waiting for the GPU's routes | 63.8 | 70.7 |
+| Host work between routes and launch | 19.5 | 19.9 |
+| Missing experts | 60.6 | 49.1 |
+| Layers that wait for the drive | 25.3 | 21.9 |
+| Experts that the look-ahead read in time | 24.4 | 19.1 |
+
+- With four requests the GPU sets the pace. The drive is waited for 7.8 ms less, and the host then waits 6.9 ms longer for the GPU: the reads were hidden behind the experts in memory. **A saved expert is worth about 0.2 ms a step with four to eight requests, and about 0.4 ms
+  with one.** Before a first token it is about 0.8 ms.
+- Half of the experts that pairs save were read ahead in time before.
+- With one request pair eviction adds 0.8 to 1.0 ms of host work to a step of 53 ms, more than the drive gives back. That is why `all` is 1% below `no-pairs` with one prose request although it reads 4% less. The part that counts the pairs moves behind the
+  launch (`exp/2026-12-29-pair-counts-after-launch`).
+- A comparison of short stretches of steps gave 0.65 ms for an expert. That is wrong: a shifted border moves time and reads together.
+
+### Memory
+
+- Lowest available memory after the first prompt: 6.6 to 7.2 GiB on dgx1 and 8.5 to 9.2 GiB on dgx2 in all boots; no arm needs more than `base`.
+- Prompts of rising length after `base-2`: 40 lengths up to 4,095 tokens and three prompts with scores left the available memory where it was (7.42 GiB on dgx1, 9.37 GiB on dgx2 before and after). What one Spark showed does not happen here.
+- Free memory on the CPUs' own lists before a start: 0.1 to 0.3 GiB. Only after the unit tests it was 1.07 GiB, which took 24 s to drain, and after the tests of 05:07 2.74 GiB, which took 102 s.
+
+### Not settled
+
+- `all` was built before `537981faad1`, so its 1% below `proven` with one prose request is not a clean comparison; `no-pairs` explains it by the host's work.
+- The plan's number is from one boot without and two with pair eviction. `plan-1` follows.
 
 ## What is measured
 
