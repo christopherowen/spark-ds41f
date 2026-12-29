@@ -254,7 +254,9 @@ two-pass-layer	5d9cc412feb	-	Import numpy in the expert slot tests
 two-pass-layer	9efb14c779b	-	Leave a batch of padding rows to the plain path, and test two passes with padding
 shared-expert-first	5e473454b79	older	Compute the shared expert while the host reads a decode layer's routes
 shared-expert-first	8b226fd98b3	-	Start a layer's shared expert before the host has the routes
+dispatch-before-wait	200604b7b3a	-	Launch a decode layer's first half before the host has the routes
 dispatch-before-wait	60cb860f864	-	Split the expert kernels of a small step into two halves
+dispatch-before-wait	95e81081699	-	Take the first split back: a smaller one follows on the newer base
 weights-in-l2	be5109df3e4	-	Load the next layer's weights into the L2 while a layer waits for the drive
 weights-in-l2	db0eb35acf2	-	Test when the next layer's weights are loaded
 head-middle-pass	dc0a229f609	-	Middle pass over 512 coded directions; results of the grouped bound, held out and shipped
