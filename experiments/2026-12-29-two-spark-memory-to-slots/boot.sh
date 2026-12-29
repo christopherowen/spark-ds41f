@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# boot.sh with-N|without-N COMMIT OUTDIR: one boot of dgx1 and dgx2, on dgx1 in the checkout that setup.sh made. About 20 minutes.
-# COMMIT is whose spark_ds41 the arm runs: 60eac444d41 (candidate-91 r19) for `without`, this branch's for `with`. Both nodes' ~/spark-hold.json must name $HOLDER.
+# boot.sh base-N|pairs-N|slots-N COMMIT OUTDIR: one boot of dgx1 and dgx2, on dgx1 in the checkout that setup.sh made. About 20 minutes.
+# COMMIT is whose spark_ds41 the arm runs: 60eac444d41 (candidate-91 r19) for `base`, 6f0afd828c3 for `pairs`, this branch's for `slots`. Both nodes' ~/spark-hold.json must name $HOLDER.
 # Follows arm.sh of ../2026-12-29-two-spark-window and uses its client and samplers; then after.py. Stops its own engine at the end, and starts nothing else.
 set -uo pipefail
 name=$1 commit=$2 out=$(realpath -m "$3")/$1
@@ -31,9 +31,9 @@ bin/spark --cluster-config $profile cluster start --apply --change-shape --unqua
 echo "start exit $code $(date -u +%T)" | tee -a "$out/summary.txt"
 if [[ $code == 0 ]]; then
     # The arm has to act on both nodes: the package's files and the sizes, as the engine got them.
-    files="direct_io/position_table.py worker/mixin.py model/model_state.py cluster_features.py expert_slots/cache.py"
-    want=$(for f in $files; do git show "$commit:packages/spark_ds41/spark_ds41/$f" | sha256sum | cut -c1-16; done | tr '\n' ' ')
-    sums="docker exec $own sh -c 'cd /usr/local/lib/python3.14/dist-packages/spark_ds41 && sha256sum $files' | cut -c1-16 | tr '\n' ' '"
+    sum='find . -type f \( -name "*.py" -o -name "*.c" -o -name "*.h" \) | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16'
+    fresh=$(mktemp -d); git archive "$commit:packages/spark_ds41/spark_ds41" | tar -x -C "$fresh"; want=$(cd "$fresh" && bash -c "$sum"); rm -rf "$fresh"
+    sums="docker exec $own sh -c 'cd /usr/local/lib/python3.14/dist-packages/spark_ds41 && $sum'"
     sizes="docker inspect $own --format '{{json .Args}} {{json .Config.Cmd}}' | grep -oE '(global_slots|kv-cache-memory-bytes)[^0-9]{1,8}[0-9]+' | tr -dc 'a-z_0-9\n-' | sort -u | tr '\n' ' '"
     wanted=$(python3 -c 'import json, sys; x = json.load(open(sys.argv[1]))["set"]; print("global_slots%d kv-cache-memory-bytes%d " % (x["expert_offload"]["global_slots"], x["sizing"]["kv_cache_memory_bytes"]), end="")' $profile)
     for node in head peer; do
