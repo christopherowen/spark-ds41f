@@ -1,7 +1,6 @@
 # Index scorer: a group of rows begins with each request
 
-**Status: timed on 29 December 2026. Not for merging as it is: decode steps are faster over all positions (`2026-12-29-index-all-positions`). Its way of finding a request's rows is
-the next step for that scorer.**
+**Status: timed on 29 December 2026. Not for merging as it is: decode steps are faster over all positions (`2026-12-29-index-all-positions`).**
 
 **Base:** `exp/2026-12-29-index-scorer`, which has the scorer's three faults fixed and four blocks an SM. **One variable:** how the scorer with block maxima forms its groups of rows
 and shares its blocks among them, for launches of up to 128 rows. Larger prompt chunks keep fixed groups of six rows.
@@ -36,7 +35,8 @@ No route is needed for whole requests, but the one that remains is not this one.
 - **Against groups of four rows,** groups by request take 1.46 instead of 2.00 ms a step at eight requests and 128K, 0.47 instead of 0.83 at two. Fixed groups of six are about as fast there: the cause was the
   groups that mix two requests.
 - **Against all positions** they are 2 to 19% slower for whole requests, at every length.
-- **For copied text** they are the fastest of all at 128K and 256K: two requests of 24 rows take 1.35 ms at 256K, 1.67 over all positions. So what is missing there is this grouping.
+- **For copied text** they are the fastest of all at 128K and 256K: two requests of 24 rows take 1.35 ms at 256K, 1.67 over all positions. The groups are not the reason: fixed groups of four take 1.36 there. It is the
+  selection, which reads block maxima here and every score there (49 of 73 us in one layer).
 
 What the tuning on dgx2 showed (`runs/tune*.jsonl`, other containers were running, so only differences above 5% count):
 
@@ -48,7 +48,7 @@ What the tuning on dgx2 showed (`runs/tune*.jsonl`, other containers were runnin
 
 ## Worth trying next
 
-Groups that begin with each request in the scorer of all positions, with up to four rows. It has three rows a group today, which is why whole requests fit and 16, 24 and 31 rows do not.
+The scorer of all positions also writes the maximum of every 32 positions, and the selection reads those first. See `2026-12-29-index-all-positions`.
 
 ## Commands
 
