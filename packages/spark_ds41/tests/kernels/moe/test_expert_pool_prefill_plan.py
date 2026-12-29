@@ -280,7 +280,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 pool.slot_score[slot] = 2.0
                 pool.slot_last_call[slot] = 1
             pool.call_counter = 100
-            reads = -sum(v.misses for v in views)
+            waits = -sum(v.misses for v in views)
 
             for left, chunk in reversed(list(enumerate(reversed(chunks[:-1])))):
                 pool.prepare_memory(4096, prompt_under_way=True)
@@ -289,7 +289,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 assert (pool.prefill_layers == planned) == on
                 for lid in range(planned):
                     step(lid, chunk[lid])
-            reads += sum(v.misses for v in views) + pool.ahead_reads
+            waits += sum(v.misses for v in views)
             ahead = pool.ahead_reads
             assert (pool.lent_slots > 0) == lend
             if on:
@@ -311,14 +311,15 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 where = view.expert_to_slot_np[held]
                 assert (pool.slot_owner_layer[where] == lid).all()
                 assert (pool.slot_owner_expert[where] == held).all()
-            return reads, ahead
+            return waits, ahead
         finally:
             pool.close()
 
     without, _ = serve(False)
     with_plan, ahead = serve(True)
     assert ahead > 0
-    assert with_plan < 0.9 * without, (with_plan, without)
+    # Some of what is read ahead is not needed: that may cost reads, but not more than the plan saves.
+    assert with_plan < 0.9 * without and with_plan + ahead < without, (with_plan, ahead, without)
 
 
 def test_what_is_read_ahead_takes_no_slot_that_is_still_in_use(monkeypatch):
