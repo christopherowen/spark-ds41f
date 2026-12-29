@@ -158,6 +158,7 @@ def _pool_with_a_tail(nbytes: int):
     pool.lent_slots, pool.memory_slots, pool.total_slots, pool.mapped_slots = 0, 1, 2, 2
     pool._memory_was_short = pool._lent_to_step = False
     pool._slot_parts = [1, 2]
+    pool.guard_bytes, pool._cached, pool._cache_step = 2 << 30, False, None
     pool._empty_slots = pool._open_slots = lambda first, end: None
     pool._mapped_arrays = [cache._MappedDeviceArray(2 * nbytes, nbytes, 0)]
     pool._mapped_arrays[0].map_tail()
@@ -289,6 +290,7 @@ def _pool_of_slots(slot: int, slots: int, lent: int):
     pool.total_slots, pool.memory_slots, pool.lent_slots, pool._small_steps = slots, lent, 0, 0
     pool.mapped_slots = first = slots - lent
     pool._slot_parts, pool._lent_to_step, pool._memory_was_short = [first], False, False
+    pool.guard_bytes, pool._cached, pool._cache_step = 2 << 30, False, None
     pool.opened, pool.emptied = [], []
     pool._open_slots = lambda first, end: pool.opened.append((first, end))
     pool._empty_slots = lambda first, end: pool.emptied.append((first, end))
