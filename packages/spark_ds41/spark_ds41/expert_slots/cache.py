@@ -3926,11 +3926,11 @@ class GlobalExpertSlotPool:
         first = self.total_slots - self.memory_slots
         self._empty_slots(first, self.total_slots)
         torch.cuda.synchronize(self.device)
+        self.mapped_slots = first
         with _on_one_cpu():
             for array in self._mapped_arrays:
                 array.unmap_tail()
             prompt_memory.map_tails()
-        self.mapped_slots = first
 
     def _take_memory_back(self) -> bool:
         torch.cuda.synchronize(self.device)
