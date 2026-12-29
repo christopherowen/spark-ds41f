@@ -1,4 +1,4 @@
-"""usage: client.py URL OUT.json
+"""usage: client.py URL OUT.json [steps]
 
 At temperature 0, on the serving node, about 14 minutes:
   prose, code           two prompts each, one at a time, 256 tokens; four-prose, four-code: four at once
@@ -7,6 +7,7 @@ At temperature 0, on the serving node, about 14 minutes:
   copy-one, copy-3000   one request that repeats a file: two files of up to 1,500 tokens, and one of 3,000; 1,400 tokens
   copy-docs             one request that repeats documentation, twice, 1,500 tokens; 1,400 tokens
   copying               four such requests at once, 900 tokens each; after-copies: four code requests after them
+With `steps` only the four prose and the four code prompts, one at a time, twice, about 4 minutes: for the times of single steps.
 Each group records its first-token time, its rate and the drive's reads; each request a hash of its answer."""
 import hashlib, json, pathlib, random, re, sys, sysconfig, threading, time, urllib.request, uuid
 
@@ -136,8 +137,19 @@ def one_file(seed, tokens):
     return random.Random(seed).choice(files).read_text(encoding="utf-8", errors="replace")[: 4 * tokens]
 
 
+def finish():
+    """When every token came, and what this clock said at a known time of day."""
+    json.dump(dict(clock=time.perf_counter(), utc=time.time(), groups=times), open(OUT.replace("client.json", "times.json"), "w"))
+    print("ok")
+    sys.exit()
+
+
 threading.Thread(target=watch, daemon=True).start()
 time.sleep(0.2)
+if sys.argv[3:] == ["steps"]:
+    for kind, text in [(kind, text) for _ in range(2) for pair in zip(PROSE, CODE) for kind, text in zip(("prose", "code"), pair)]:
+        group(kind, [(text, 256)])
+    finish()
 for text in WARM:
     group("warm", [(text, 192)])
 for prose, code in zip(PROSE[:2], CODE[:2]):
@@ -155,6 +167,4 @@ for at in (2000, 40000):
 group("copy-3000", [(repeat(source(13, 3000)), 1400, False)], 4)
 group("copying", [(repeat(one_file(seed, 1000)), 900, False) for seed in (21, 22, 23, 24)], 4)
 group("after-copies", [(t, 256) for t in CODE], 0)
-# When every token came, and what this clock said at a known time of day.
-json.dump(dict(clock=time.perf_counter(), utc=time.time(), groups=times), open(OUT.replace("client.json", "times.json"), "w"))
-print("ok")
+finish()

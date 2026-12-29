@@ -5,6 +5,7 @@
 #   rows     78aa1eeda33, exp/2026-12-29-prompt-victims-last-step: a prompt keeps for its answer what the next 8 rows use, not the next 60
 # NAMES=... is needed, the commit of this branch. BASE=... ROWS=... take a later tip. BOOTS="..." takes others. LAST=0955: no boot starts after 09:55 UTC.
 # Only while the hold names prompt-victims, no container runs and nobody asks for the node on dgx1. Stops when an answer differs. Refreshes the heartbeat, leaves the hold as it is.
+# After base-2's requests, if ~/prompt-victims/blocks/ has free_blocks_logger.py and slow_steps.py of exp/2026-12-29-contiguous-memory: four minutes more, for single steps while that logger runs.
 # Results in ~/prompt-victims/names. In a clean checkout of this branch at ~/projects/prompt-victims, from a copy of this file outside it:
 #   NAMES=... setsid -f bash ~/prompt-victims/names.sh > ~/prompt-victims/names.txt 2>&1 < /dev/null
 set -uo pipefail
@@ -49,6 +50,12 @@ H
 heartbeat > /dev/null 2>&1 & heart=$!; trap 'kill $heart 2> /dev/null' EXIT
 spark() { bin/spark --cluster-config $here/boot.json "$@"; }
 
+blocks() {  # blocks FOLDER   do steps take longer while the kernel compacts memory? The logger gives up root at once and ends by itself after 12 minutes.
+    mkdir -p "$1"; sudo -n python3 ~/prompt-victims/blocks/free_blocks_logger.py "$1" "$(id -un)" 0.2 0.25 > "$1/logger.txt" 2>&1 < /dev/null &
+    sleep 3; python3 $here/client.py $url "$1/client.json" steps > "$1/client.txt" 2>&1
+    kill "$(cat "$1/pid")"; python3 ~/prompt-victims/blocks/slow_steps.py "$1/free-blocks.jsonl" "$1/times.json" 2>&1 | tee "$1/slow-steps.txt"
+}
+
 boot() {  # boot NAME COMMIT
     local to=$out/$1 arm=$repo/cache/prompt-victims/arm start code
     mkdir -p "$to" $repo/cache/prompt-victims-kv && rm -rf $repo/cache/prompt-victims/arm && mkdir -p $arm/vllm
@@ -68,6 +75,7 @@ boot() {  # boot NAME COMMIT
         docker inspect $name --format '{{index .Config.Labels "spark.code"}}' | tee "$to/code.txt"
         [[ $(docker exec $name sha256sum /usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py | cut -c1-16) == $(git show "$2:packages/spark_ds41/spark_ds41/expert_slots/cache.py" | sha256sum | cut -c1-16) ]] || { say "the engine does not run $2"; code=1; }
         [[ $code != 0 ]] || python3 $here/client.py $url "$to/client.json" 2>&1 | tee "$to/client.txt"
+        [[ $code != 0 || $1 != base-2 || ! -f ~/prompt-victims/blocks/slow_steps.py ]] || blocks "$to/blocks"
     fi
     docker logs --timestamps $name > "$to/engine.log" 2>&1
     spark cluster stop --apply > "$to/stop.txt" 2>&1; docker rm $name >> "$to/stop.txt" 2>&1; drive >> "$to/summary.txt"

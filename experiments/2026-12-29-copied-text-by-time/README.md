@@ -1,7 +1,7 @@
 # Copied text: read ahead only what pays, by the drive's time
 
 - **Date:** 2026-12-29
-- **Status:** replay done (simulated), unit tests run, boots still to come. No measurement in the engine yet.
+- **Status:** replay done (simulated), unit tests passed, one boot of the base measured, the other five still to come. No measurement of the change in the engine yet.
 - **Change:** `expert_slots/copied_text.py` (`want`, `learn`), `expert_slots/cache.py` (`read_copied_ahead`, `COPY_LEAST`, `COPY_LEAST_WAITING`)
 - **Base commit:** `8705c124767` (`exp/2026-12-29-rounds-four-to-six`), which contains the reading ahead of copied text (`exp/2026-12-29-copied-text-ahead-on-prompt-plan`)
 - **One variable:** which of the missing experts that copied text names are read ahead, and when
@@ -55,6 +55,11 @@ Used and not used are those of the column with 32 ms. With 25 ms free, today's r
 - Almost all names belong to layers 0 to 19. The later layers run only the last rows of a prompt, so nothing is known there about the text.
 - The model has no reads that hinder each other inside the drive, and no time for the host's work. That is 0.6 to 1.1 ms a step more for the new counts, measured on an overloaded machine without a GPU.
 
+**The time of a read, from an engine.** 326 single steps of one Spark with eight requests, 5 to 32 rows, recorded in `exp/2026-12-29-gap-to-the-candidate` (`results/runs/price-p1-evictions.tsv`, former draft price), fitted by least squares: a step takes
+58 ms + 1.44 for each expert asked on demand + 0.77 for each one read ahead (R² 0.998, rest 6.5 ms). In the 111 steps with fewer than 200 reads it is 47.5 + 1.39 + 1.03. So with a busy drive a read ahead pays from a chance of 53 to 74% on,
+which is this rule's limit with two to four reads waiting. The number for reads ahead is loose, because half of the steps have between 71 and 77 of them. One copying request reads fewer than 100 a step, where this recording has only 16 steps, so the replay
+keeps its own model. The limit with an idle drive, 35%, does not follow from these steps; only the boots can test it.
+
 ## Expected, written before any boot
 
 Against `8705c124767` with 5,869 slots, one Spark, temperature 0:
@@ -73,6 +78,12 @@ Against `8705c124767` with 5,869 slots, one Spark, temperature 0:
 may gain. So each has its own arm, and only the two boots of the base are shared. That saves two of eight boots.
 
 `client.py` is that change's client with two requests more that copy documentation.
+
+**So far:** `base-1` ran on dgx4 from 07:49 to 08:04 UTC without errors and counts. `names-1` was stopped while it loaded, because a candidate needed the node, and does not count. The series goes on with `names-1`; if the node was restarted in between, it begins
+with the base again.
+
+**After the last boot's requests**, in the same engine, `client.py ... steps` asks for eight answers twice while a logger notes the kernel's free blocks four times a second (`free_blocks_logger.py` of `exp/2026-12-29-contiguous-memory`, evaluated by its
+`slow_steps.py`). The question there is whether the kernel's compaction, every 32 s, makes steps longer. It does not run during the requests that are compared: it would slow one boot of the base and none of the others.
 
 ## Cluster shapes
 
@@ -98,4 +109,4 @@ On a node that is free, or beside other tests:
     experiments/2026-12-29-proven-for-candidate-91/unit.sh OUTDIR COMMIT $(cat experiments/2026-12-28-copied-text-ahead/tests.txt)
 
 On dgx2 on 29 December, 07:16 to 07:21 UTC, `1f291b6143a`, 14 files: 223 passed, 1 failed. The failed one, `test_steps_that_run_as_prompts_leave_the_weights_alone`, builds a pool without slots, and the new code looks at them. `b97718b390e` gives
-that test's pool slots; the engine's code is the same. Its file still has to run.
+that test's pool slots; the engine's code is the same. Its file, `test_copied_text.py`, passed on dgx4 at 07:48 UTC: 8 of 8.
