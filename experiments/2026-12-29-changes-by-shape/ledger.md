@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 253 in all. **As of 05:36 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 253 in all. **As of 05:38 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -15,9 +15,8 @@ Whoever pushes to a branch changes its line, or the script names it.
 | 3. Open | 84 |
 | 4. Replaced | 37 |
 | 5. Did not work, or not taken | 21 |
-| 6. Combined, for tests only | 42 |
+| 6. Combined, for tests only | 43 |
 | 7. Records or data only | 12 |
-| 8. New, not read yet | 1 |
 | All | 253 |
 
 ## Do not merge: unsafe memory code
@@ -315,8 +314,8 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-names-while-a-layer-waits` | `40680501e9d` | open | `a1cb1a72fca`. A recorder, not to be merged: while a layer waits for the drive, the next layers run on what is in memory, and their names are compared with the true ones. On r18, for one Spark. 11 unit tests passed; two that need a GPU, and the engine, have not run | One boot on one Spark that records the names; it decides whether the look-ahead is built | After 13:00 UTC, behind all finished work |
 | `2026-12-29-one-eviction-rule` | `1e68e7e569d` | open | `4114a289bc9`. Replays. Not compiled yet. | Two boots with it and two without on one Spark, together with the other eviction rules. The last commit `4114a289bc9` needs its own look | No time agreed; after the hold of the step before |
 | `2026-12-29-output-projection-tiles` | `05cd7daae08` | open | Is the 128-row tile the fastest for a prompt's output projection? A timing, no code. Nothing has run | Its timing on dgx3, in the same visit as the dead expert rows | 29 December, about 07:20 UTC |
-| `2026-12-29-own-use-counts` | `e562123c84a` | open | `5cae5dc3e15`. With several requests each one's own use counts choose the experts that leave memory. On the fourth hand-over, for one and two Sparks. Replay at today's step time: +5.1% with four requests, +3.3% with two; a new prompt then misses more of its experts. A form with a constant hold for what most prompts use is being built: +1.5% with four and a first token that is no later (replay). Unit tests open | The form with a hold for prompts, its unit tests, then boots, behind `2026-12-29-pair-counts-after-launch` | 29 December, by 13:00 UTC |
-| `2026-12-29-pair-counts-after-launch` | `7e24ce8cc8f` | open | `d15a2567887`. A layer counts the pairs of a step when its reads and kernels are under way, not before them. On round four, for one Spark, and for two once pair eviction is on there. About 0.45 ms a step (timed without an engine). 75 unit tests passed, no engine has run it | Two boots with it and two without on one Spark, after 08:00 UTC | 29 December, by 11:00 UTC |
+| `2026-12-29-own-use-counts` | `02a717006c6` | open | `5cae5dc3e15`. With several requests each one's own use counts choose the experts that leave memory. On the fourth hand-over, for one and two Sparks. Replay at today's step time: +5.1% with four requests, +3.3% with two; a new prompt then misses more of its experts. With a constant hold for what most prompts use (`e562123c84a`) +1.5% are left with four and the first token is no later (replay). Unit tests open | Its unit tests, then boots, behind `2026-12-29-pair-counts-after-launch` | 29 December, by 13:00 UTC |
+| `2026-12-29-pair-counts-after-launch` | `7e24ce8cc8f` | open | `d15a2567887`. A layer counts the pairs of a step when its reads and kernels are under way, not before them. On round four, for one Spark, and for two once pair eviction is on there. About 0.45 ms a step (timed without an engine). 75 unit tests passed, no engine has run it | Two boots with it and two without on one Spark, on `2026-12-29-counts-and-head-boots` | 29 December, by 11:00 UTC |
 | `2026-12-29-pair-eviction-for-candidate-91` | `b29d28e2b1d` | open | `b29d28e2b1d`. Eviction by pairs wherever experts live in slots, without a setting, on `2026-12-29-prompt-plan-for-candidate-91` and `2026-12-29-pair-counts-after-launch`. Its earlier form gave +1 to +5% decode with four requests on two Sparks, but four prose questions after code got their first token 15% later. | Its unit tests on dgx2 by 07:55 UTC; a constant for the experts of a first token, replayed first; then two boots on two Sparks | 29 December, 11:45 to about 12:30 UTC |
 | `2026-12-29-pair-weights-by-rows` | `13802da9a7a` | open | `4022855548d`. Replays. Not compiled yet. | Arm `all` on two Sparks. On one Spark two boots with it and two without, after the hold of the step before; the arm `whole` is out of tonight's boots | Two-Spark window, dgx1 and dgx2, 29 December, about 03:50 to 07:30 UTC; no time on one Spark |
 | `2026-12-29-prepare-next-turn` | `1154f140b0e` | open | A record, no code: the next turn could be computed while the person reads. By estimate 4 to 7 s down to about 1 s with thinking on and no tools | The client's test, 5 to 7 minutes in a boot | Parked; among the first to start again |
@@ -344,7 +343,7 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-small-kernel-limits` | `76fe50feb1d` | open | Fewer blocks an SM for three small kernels, to be timed again in long trains. No code. Nothing has run | Its timing in long trains | No time named |
 | `2026-12-29-split-steps-in-bands` | `87ea78a4dab` | open | `87ea78a4dab`. Kernels up to +8.6% on three and +5.1% on four Sparks. | First token at 448, 512, 640 and 768 tokens on four Sparks, then three | No date. First free time of all four Sparks |
 | `2026-12-29-two-chunks-on-read-ahead` | `2cf267fb86f` | open | `ff50a822383`. Two prompt chunks read a layer's experts once, on the read-ahead during attention. Nothing has run | Unit tests, then item 2 with it: `chain.sh` measures the prompt changes one on another | After the long-prompt window on dgx4, 29 December |
-| `2026-12-29-two-pass-head-for-candidate-91` | `c1da1687bb8` | open | `731ad222926`, `96e45aeb9f1`. The head in two halves, two passes and one candidate a row, on the proven branch. It has all code of `2026-12-28-two-pass-head`, and F10 is repaired. Goes in only with a gain in tokens a second beyond the spread | Its unit tests by 07:30 UTC; then two boots with it and two without, after those of `prompt-victims-last-step`, `copied-text-ahead` and `hold-last-step` | 29 December, by 13:00 UTC |
+| `2026-12-29-two-pass-head-for-candidate-91` | `c1da1687bb8` | open | `731ad222926`, `96e45aeb9f1`. The head in two halves, two passes and one candidate a row, on the proven branch. It has all code of `2026-12-28-two-pass-head`, and F10 is repaired. Goes in only with a gain in tokens a second beyond the spread | Its unit tests by 07:30 UTC; then two boots with it and two without on `2026-12-29-counts-and-head-boots` | 29 December, by 13:00 UTC |
 | `2026-12-29-wide-steps-by-answer-rule` | `e7995587cca` | open | `f015b1dd696`. Replays. Not compiled yet. | Arm `all` on two Sparks. On one Spark two boots with it and two without, after the hold of the step before; the arm `whole` is out of tonight's boots | Two-Spark window, dgx1 and dgx2, 29 December, about 03:50 to 07:30 UTC; no time on one Spark |
 | `2026-12-29-window-by-step-width` | `3b04a10a44a` | open | `3b04a10a44a`. Replays: +0.7% with four answers, +1.4% with eight. Not compiled yet. | Arm `all` on two Sparks. On one Spark two boots with it and two without, after the hold of the step before; the arm `whole` is out of tonight's boots | Two-Spark window, dgx1 and dgx2, 29 December, about 03:50 to 07:30 UTC; no time on one Spark |
 
@@ -418,7 +417,7 @@ With the number from its own record. A D number points to "Dropped without a kno
 | `2026-12-29-index-request-groups` | `67649d5f676` | did not work | Groups of the index scorer that begin with each request. As a route slower than all positions, and it does not repair the slower case of copied text: that is the selection, not the groups. Kept as a record |
 | `2026-12-29-index-scorer` | `d0e9ba4f919` | did not work | Four blocks an SM instead of five would act only on prompt chunks of 97 to 128 rows now, and there they are level. The three repairs (`97aca91a64e`) and their test (`2e2010fee5d`) are on `2026-12-29-kernel-limits-for-candidate-91` |
 | `2026-12-29-index-scorer-for-candidate-91` | `fa910c681db` | did not work | As `2026-12-29-index-scorer`, merged on the kernel limits. Do not merge |
-| `2026-12-29-memory-of-many-lengths` | `4753ab7e234` | did not work | `d63ddff56a0`. One block for the memory of prompt steps, whatever their length. Not needed: on one Spark the memory falls by 0.83 GiB at most and then stays, and the block costs 0.7 GiB; on two it did not sink in 40 rising lengths. Three and four are not measured |
+| `2026-12-29-memory-of-many-lengths` | `22cb8c3c21a` | did not work | `d63ddff56a0`. One block for the memory of prompt steps, whatever their length. Not needed: on one Spark the memory falls by 0.83 GiB at most and then stays, and the block costs 0.7 GiB; on two it did not sink in 40 rising lengths. Three and four are not measured |
 
 ## 6. Combined, for tests only
 
@@ -440,6 +439,7 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-common-boot` | `1e6f109fa1a` | combined | The code of the third hand-over (`1e6f109fa1a`), as it booted. All unit tests passed (experts 440, runner 2,765). Take `2026-12-29-proven-for-candidate-91` instead, which has the profile too |
 | `2026-12-29-continued-turns-one-boot` | `6178a61ae7f` | combined | The proven changes with two switches, so that one boot can compare the old and the new rule for the window and for start tokens. For that boot only, not for merging |
 | `2026-12-29-copy-and-read-ahead` | `18b1046b1bd` | combined | For tests only, never to be merged: `2026-12-29-experts-without-the-copy` and `2026-12-29-read-ahead-in-attention-for-candidate-91` in one package, for one shared boot on dgx4 at about 10:00 UTC. It decides on the first of the two. Nothing has run |
+| `2026-12-29-counts-and-head-boots` | `13c91d07b59` | combined | For boots only, never to be merged: `2026-12-29-pair-counts-after-launch` and `2026-12-29-two-pass-head-for-candidate-91`, each alone on round four, and round four itself, all with a line of times. Six boots of one Spark in about an hour. Prepared, not run |
 | `2026-12-29-display-reserve-on-freed-memory` | `f507af7bfe9` | combined | The display's reserve in pieces with the freed memory |
 | `2026-12-29-draft-price-on-proven-next` | `0d5e9bc9a6c` | combined | The fixed draft price on the proven branch, with the results of its four boots (`7bd0019407d`). It is in `2026-12-29-round-four`. No engine has run it in this form |
 | `2026-12-29-eviction-boots` | `0a31f4cef16` | combined | All eviction rules (arm `whole`), and the scripts of the boots on dgx4. The four boots of the draft price are done; the hold of the step before did not run, a unit test of it had failed |
@@ -466,7 +466,7 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-second-tip-with-display-reserve` | `f81a60cdd0b` | combined | The second tip of the proven branch with the display's reserve in pieces |
 | `2026-12-29-slots-before-scraps-boot` | `d73c1ac646a` | combined | One boot of the slots before the small free pieces against the freed memory alone. No result yet |
 | `2026-12-29-two-phase-load-window-blocks` | `93724436503` | combined | The removed two-phase load merged with the shared window blocks, conflicts resolved (`93724436503`). 376 tests passed |
-| `2026-12-29-two-spark-test-build` | `e9ff5d9ac5b` | combined | Everything for two Sparks, with the script for the boots, a dry run on one machine, and prompt chunks of 32K tokens for the time after them (D2) |
+| `2026-12-29-two-spark-test-build` | `53132a5a63a` | combined | Everything for two Sparks, with the script for the boots, a dry run on one machine, and prompt chunks of 32K tokens for the time after them (D2) |
 | `2026-12-29-window-blocks-and-freed-memory` | `4e3918a90aa` | combined | The boot of the next round on dgx1, 03:08 to 03:37 UTC: 5,869 slots, 55 of 55 recorded answers; against the build before +1.7 and +2.9% with one request, +4.2 and +6.7% with four (one start). Lowest free memory 4.14 GiB in the start, 2.47 GiB while serving |
 
 ## 7. Records or data only
@@ -485,11 +485,3 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-memory-writeup` | `4c0cc7cfdff` | records | `docs/memory-management.md`, continued on `2026-12-29-memory-writeup-start` |
 | `2026-12-29-memory-writeup-start` | `1b637e7129a` | records | `docs/memory-management.md` with the results of the start. Not in the candidate, see above |
 | `2026-12-29-prompt-against-decode` | `61efd26fc71` | records | The record of the continued turns: the boots, the positions, the comparison that follows. The repair itself is on `2026-12-29-fix-continued-turns` |
-
-## 8. New, not read yet
-
-They appeared since the last look. The next one gives them their state; until then merge none of them.
-
-| Branch | Tip | State | Reason |
-|---|---|---|---|
-| `2026-12-29-counts-and-head-boots` | `9be6b8a8cbd` | not read yet | New. Nobody has read it for this page yet. Its newest commit, 05:36 UTC: Boots of the later pair counts and of the head in two passes on round four |
