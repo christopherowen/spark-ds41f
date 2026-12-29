@@ -1,6 +1,6 @@
 # Two Sparks: everything that waits for them, in one window
 
-**State: the eight boots of the series ran between 03:50 and 05:07 UTC without an error; results below.** This branch (`exp/2026-12-29-two-spark-test-build`) is for tests only; each change has a branch and a record of its own.
+**State: the eight boots of the series and two single ones ran between 03:50 and 05:32 UTC without an error; results below. The boots with chunks of 32,768 tokens are open.** This branch (`exp/2026-12-29-two-spark-test-build`) is for tests only; each change has a branch and a record of its own.
 
 - **Nodes:** dgx1 and dgx2 on their direct link (`tp2-direct`), 64 KiB pages, on 29 December 2026 from about 03:50 to 07:30 UTC.
 - **Base commit:** `5a3b86bea1e`, candidate-91 r15 with the locked host memory. Image `spark-ds41f:exp-candidate-91-r15-locked` for every arm; no two-Spark boot without it.
@@ -95,6 +95,14 @@ an answer in code read 660 experts before the first token instead of 543, and af
 
 `263b46c2805`, one boot. No error, 109 of 109 answers the same. First token 7.98 s at 40,000 tokens and 16.16 s at 100,000 tokens, with 3,858 and 3,837 experts read. That is 8.4 and 7.1% sooner than `proven`, which lacks round four as well as the plan; the plan's own share is the 3.6 and 4.0% above. All other groups are level with `proven`: decode 43.8 and 61.3 tokens a second
 with one request, 78.5 and 102.3 with four, 105.9 with eight. It is also the first boot of round four's package on two Sparks. Record: `2026-12-29-prompt-plan-only-way`.
+
+### Without the lock on host memory (`no-lock-1`, 05:23 to 05:31 UTC)
+
+One boot of `base` with SparkNet as in r12, without the three new patches; its container was allowed no swap. No error, 109 of 109 answers the same as with the lock.
+
+- Decode is 0.2 to 0.6% above the mean of the three `base` boots in all eight groups, and up to 0.4% above the fastest of them. So the lock costs at most about 0.4%, and one boot cannot tell that from zero. A second one was planned only from 1% on.
+- First tokens are level: 9.01 against 9.02 s at 40,000 tokens, 17.25 against 17.26 s at 100,000.
+- A first start at 05:22 was refused by the preflight: the lock file named the source manifest of the locked image. `no-lock-source-manifest.json` is the right one.
 
 ### What a missing expert costs on two Sparks
 
