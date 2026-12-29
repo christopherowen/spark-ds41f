@@ -1,0 +1,12 @@
+{
+  "notes": "Everything of this branch: eviction by expert pairs and the plan for long prompts are on.",
+  "extends": {
+    "config": "experiments/2026-12-29-two-spark-window/base.json"
+  },
+  "set": {
+    "expert_offload": {
+      "pair_eviction": true,
+      "prefill_next_use": true
+    }
+  }
+}

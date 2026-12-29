@@ -1,0 +1,12 @@
+{
+  "notes": "As all, without the plan for long prompts.",
+  "extends": {
+    "config": "experiments/2026-12-29-two-spark-window/base.json"
+  },
+  "set": {
+    "expert_offload": {
+      "pair_eviction": true,
+      "prefill_next_use": false
+    }
+  }
+}
