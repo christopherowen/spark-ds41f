@@ -158,6 +158,7 @@ What reading the code gives, no run yet:
 
 `expert_kernels.py steady` decides it: every way 12 times against a sum that PyTorch computes from the experts' result rows, the tickets also without `discard`, and for a wrong value the orders of adding that would give it. `agree` then shows from
 which row count on, on this code, on rounds four to six and on r18.
+A third ticket kernel drops the lines only in the last piece, where no other piece writes to them again. If only the kernel as it stands goes wrong, this is the cure, and `expert_kernels.py discard` gives its time against the other two.
 
 ## Cluster shapes
 
