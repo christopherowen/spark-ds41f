@@ -348,4 +348,14 @@ class CopyDrafter:
             confidences,
             planned,
         )
+        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+        pool = GlobalExpertSlotPool.get_active_pool()
+        if pool is not None:
+            pool.note_copy_sources(
+                idx_mapping,
+                self.req_states.total_len.gpu,
+                self.chosen[:num_reqs],
+                self.req_states.req_id_to_index,
+            )
         return drafts, confidences, planned
