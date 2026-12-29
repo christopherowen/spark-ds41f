@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 248 in all. **As of 05:05 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 248 in all. **As of 05:07 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -12,12 +12,11 @@ Whoever pushes to a branch changes its line, or the script names it.
 |---|---:|
 | 1. In the candidate | 52 |
 | 2. Proven, on its way | 4 |
-| 3. Open | 81 |
+| 3. Open | 83 |
 | 4. Replaced | 35 |
 | 5. Did not work, or not taken | 21 |
 | 6. Combined, for tests only | 41 |
 | 7. Records or data only | 12 |
-| 8. New, not read yet | 2 |
 | All | 248 |
 
 ## Do not merge: unsafe memory code
@@ -164,7 +163,7 @@ sending every step of up to 60 rows over all positions (item 11 has the reason);
 
 ### Without a line in the overview
 
-Open changes that `README.md` in this folder does not list yet: `2026-12-28-attention-route`, `2026-12-28-one-spark-tile-starts`, `2026-12-29-attention-pair-for-candidate-91`, `2026-12-29-copied-text-ahead-for-candidate-91`, `2026-12-29-counts-of-copies`, `2026-12-29-dead-expert-rows`, `2026-12-29-draft-price-for-candidate-91`, `2026-12-29-drafter-head-two-blocks`, `2026-12-29-expert-tiles-one-spark-alone-for-candidate-91`, `2026-12-29-experts-without-the-copy`, `2026-12-29-idle-thread-error-on-proven`, `2026-12-29-idle-thread-off-the-ring`, `2026-12-29-kernel-limits-for-candidate-91`, `2026-12-29-l2-marks-in-stream`, `2026-12-29-locked-host-memory-r16`, `2026-12-29-long-last-chunk`, `2026-12-29-memory-tests-beside-others`, `2026-12-29-middle-prompts-on-proven`, `2026-12-29-names-while-a-layer-waits`, `2026-12-29-output-projection-tiles`, `2026-12-29-own-use-counts`, `2026-12-29-prepare-next-turn`, `2026-12-29-prompt-expert-tiles`, `2026-12-29-prompt-gaps-for-candidate-91`, `2026-12-29-prompt-gaps-on-victims`, `2026-12-29-prompt-plan-for-candidate-91`, `2026-12-29-prompt-scores-in-pieces`, `2026-12-29-prompt-victims-last-step`, `2026-12-29-proven-additions`, `2026-12-29-proven-next`, `2026-12-29-proven-without-sparse-pool`, `2026-12-29-read-ahead-in-attention-for-candidate-91`, `2026-12-29-reader-takes-over-all-reads-for-candidate-91`, `2026-12-29-remove-sparse-pool`, `2026-12-29-room-in-prompt-kernels`, `2026-12-29-settings-buffers`, `2026-12-29-settings-buffers-for-candidate-91`, `2026-12-29-slots-back-with-all-lists`, `2026-12-29-slots-before-scraps`, `2026-12-29-slots-before-scraps-on-freed-memory`, `2026-12-29-small-kernel-limits`, `2026-12-29-two-pass-head-for-candidate-91`.
+Open changes that `README.md` in this folder does not list yet: `2026-12-28-attention-route`, `2026-12-28-one-spark-tile-starts`, `2026-12-29-attention-pair-for-candidate-91`, `2026-12-29-copied-text-ahead-for-candidate-91`, `2026-12-29-counts-of-copies`, `2026-12-29-dead-expert-rows`, `2026-12-29-draft-price-for-candidate-91`, `2026-12-29-drafter-head-two-blocks`, `2026-12-29-expert-tiles-one-spark-alone-for-candidate-91`, `2026-12-29-experts-without-the-copy`, `2026-12-29-idle-thread-error-on-proven`, `2026-12-29-idle-thread-off-the-ring`, `2026-12-29-kernel-limits-for-candidate-91`, `2026-12-29-l2-marks-in-stream`, `2026-12-29-locked-host-memory-r16`, `2026-12-29-long-last-chunk`, `2026-12-29-memory-tests-beside-others`, `2026-12-29-middle-prompts-on-proven`, `2026-12-29-names-while-a-layer-waits`, `2026-12-29-output-projection-tiles`, `2026-12-29-own-use-counts`, `2026-12-29-pair-counts-after-launch`, `2026-12-29-prepare-next-turn`, `2026-12-29-prompt-expert-tiles`, `2026-12-29-prompt-gaps-for-candidate-91`, `2026-12-29-prompt-gaps-on-victims`, `2026-12-29-prompt-plan-for-candidate-91`, `2026-12-29-prompt-scores-in-pieces`, `2026-12-29-prompt-victims-last-step`, `2026-12-29-proven-additions`, `2026-12-29-proven-next`, `2026-12-29-proven-without-sparse-pool`, `2026-12-29-read-ahead-in-attention-for-candidate-91`, `2026-12-29-reader-takes-over-all-reads-for-candidate-91`, `2026-12-29-remove-sparse-pool`, `2026-12-29-room-in-prompt-kernels`, `2026-12-29-settings-buffers`, `2026-12-29-settings-buffers-for-candidate-91`, `2026-12-29-short-question-two-sparks`, `2026-12-29-slots-back-with-all-lists`, `2026-12-29-slots-before-scraps`, `2026-12-29-slots-before-scraps-on-freed-memory`, `2026-12-29-small-kernel-limits`, `2026-12-29-two-pass-head-for-candidate-91`.
 
 ## 1. In the candidate
 
@@ -315,13 +314,14 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-one-eviction-rule` | `1e68e7e569d` | open | `4114a289bc9`. Replays. Not compiled yet. | Two boots with it and two without on one Spark, together with the other eviction rules. The last commit `4114a289bc9` needs its own look | No time agreed; after the hold of the step before |
 | `2026-12-29-output-projection-tiles` | `05cd7daae08` | open | Is the 128-row tile the fastest for a prompt's output projection? A timing, no code. Nothing has run | Its timing on dgx3, in the same visit as the dead expert rows | 29 December, about 07:20 UTC |
 | `2026-12-29-own-use-counts` | `5cae5dc3e15` | open | `5cae5dc3e15`. With several requests each one's own use counts choose the experts that leave memory. On the fourth hand-over, for one and two Sparks. Replay at today's step time: +5.1% with four requests, +3.3% with two; a new prompt then misses more of its experts, which has to be settled before it goes in. Nothing has run | Its unit tests on dgx1 by 06:40 UTC, then two boots with it and two without. Before it goes in: why a new prompt misses more experts | 29 December, by 12:00 UTC |
+| `2026-12-29-pair-counts-after-launch` | `d15a2567887` | open | `d15a2567887`. A layer counts the pairs of a step when its reads and kernels are under way, not before them. On round four, for one Spark, and for two once pair eviction is on there. Nothing has run | Its unit tests and the timing of its parts, then two boots with it and two without on one Spark | No time named |
 | `2026-12-29-pair-eviction-only-way` | `47a3fb6cf0d` | open | `8fadd7c299a`. Takes the setting `pair_eviction` out and evicts by pairs wherever experts live in slots. Written. No test, no boot. | Arms `all` and `no-pairs`; then a merge with the candidate, with which it conflicts | Two-Spark window, dgx1 and dgx2, 29 December, about 03:50 to 07:30 UTC |
 | `2026-12-29-pair-weights-by-rows` | `13802da9a7a` | open | `4022855548d`. Replays. Not compiled yet. | Arm `all` on two Sparks. On one Spark two boots with it and two without, after the hold of the step before; the arm `whole` is out of tonight's boots | Two-Spark window, dgx1 and dgx2, 29 December, about 03:50 to 07:30 UTC; no time on one Spark |
 | `2026-12-29-prepare-next-turn` | `1154f140b0e` | open | A record, no code: the next turn could be computed while the person reads. By estimate 4 to 7 s down to about 1 s with thinking on and no tools | The client's test, 5 to 7 minutes in a boot | Parked; among the first to start again |
 | `2026-12-29-prompt-expert-tiles` | `2c84dad5c19` | open | `2c84dad5c19`. Taller expert tiles for short prompts on three and four Sparks, which the code can tell from decode steps by the mode they run in. At most 4 to 15 ms of a first token on four (calculated). A timing, no code of its own yet. Nothing has run | Its timing | No time named |
 | `2026-12-29-prompt-gaps-for-candidate-91` | `4432f17ce20` | open | `3741804dc25`. The prompt gaps on the proven branch, conflicts resolved. **Git merges it wrongly with `2026-12-29-prompt-victims-for-candidate-91` and reports no conflict;** take `2026-12-29-prompt-gaps-on-victims`. Unit tests and the last decode repeats run | The unit tests and decode repeats that run | 29 December, by 03:30 UTC |
 | `2026-12-29-prompt-gaps-on-victims` | `67072d2a6e6` | open | `6984e1ac858`, `dc461b7ec17`. Prompt gaps and the order of victims together, with the routes counted once and a test. **The branch to merge for both:** Git merges the two parts wrongly and reports no conflict | To arrive in the candidate, with `09ae09fccde` | Handed over at 03:45 UTC on 29 December |
-| `2026-12-29-prompt-plan-for-candidate-91` | `263b46c2805` | open | `263b46c2805`. The clean form of `2026-12-29-prompt-plan-only-way` on round four, one commit. Every long prompt is planned, without a setting; it acts on two Sparks, one has it. | Arm `all` of the two-Spark window, and its unit tests; it goes in after round four | 29 December, by 07:30 UTC |
+| `2026-12-29-prompt-plan-for-candidate-91` | `263b46c2805` | open | `263b46c2805`. The clean form of `2026-12-29-prompt-plan-only-way` on round four, one commit. Every long prompt is planned, without a setting; it acts on two Sparks, one has it. | Its unit tests on both nodes, then the boot `plan-1` of the two-Spark window; it goes in after round four | 29 December, by 07:30 UTC |
 | `2026-12-29-prompt-plan-only-way` | `59c08e6e049` | open | `79fbd19cd5a`. Takes the setting `prefill_next_use` out and plans every long prompt. For the candidate: `2026-12-29-prompt-plan-for-candidate-91` | In its clean form | See there |
 | `2026-12-29-prompt-scores-in-pieces` | `f1adb4e8469` | open | `8a04d7281bc`. Prompt scores (`prompt_logprobs`) are made in pieces of 256 rows, so that longer prompts find the same memory (F2). No score can change. 56 unit tests passed. No boot yet. | The boot of `2026-12-29-round-four` on dgx4 at about 06:20 UTC, then its hand-over | 29 December, by 07:30 UTC |
 | `2026-12-29-prompt-victims-last-step` | `a3c3a83120b` | open | `29333e46035`. A prompt step keeps what the next 8 rows of the answer need instead of the next 60, on one Spark. By replay it takes back most of the price of `2026-12-29-prompt-victims-for-candidate-91`. | Its unit tests on this base by 06:00 UTC; then one row of six boots with `copied-text-ahead`, each alone against the same base | 29 December, by 10:00 UTC |
@@ -335,6 +335,7 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-settings-buffers` | `2e53fde1ad9` | open | `91040fb8183`. One more buffer for a step's sampling settings: a late drafter could read those of a later step. By reading, no answer could change so far. The new test fails without it and passes with it. No engine has started with it | In its form for the candidate | See there |
 | `2026-12-29-settings-buffers-for-candidate-91` | `65daafe6c23` | open | `61a0b4cc2ca`. The same as `2026-12-29-settings-buffers`, on r17. 482 unit tests passed (`674a5fe3018`). No engine has started with it | To arrive in the candidate, with `09ae09fccde` | Handed over at 03:45 UTC on 29 December |
 | `2026-12-29-shared-window-blocks-on-proven` | `978373e31f2` | open | The shared window blocks and the ends of finished requests on the drive, merged on the proven branch (`7508dadefdc`, `ccae1396575`) without anything else. Its first form is measured, see `2026-12-28-shared-kv-blocks-no-memory`. This merge is untested | To arrive in the candidate, with `09ae09fccde` | Handed over at 03:45 UTC on 29 December |
+| `2026-12-29-short-question-two-sparks` | `acedd639943` | open | Why a short question after a long answer is 12 to 16 ms slower on two Sparks since the first hand-over: the kept experts of rejected drafts. A repair is only simulated, no code | The replays of the repair, then its code | No time named |
 | `2026-12-29-slots-back-with-all-lists` | `ca4999f0542` | open | `c1ec049de0b`. Lent slots of one Spark come back sooner after a long prompt (F12). | The boot of `2026-12-29-round-four` on dgx4 at about 06:20 UTC, then its hand-over | 29 December, by 07:30 UTC |
 | `2026-12-29-slots-before-scraps` | `504e5f5dfac` | open | `e2159fb8ba1`, `530e1d15f8a`. The expert slots are allocated before the loader gives the small free pieces back; in one start they had taken 10.6 GiB of them. 27 unit tests passed. No boot yet. | `2026-12-29-slots-before-scraps-boot`, 12 minutes on dgx4 | 29 December, about 06:35 UTC |
 | `2026-12-29-slots-before-scraps-on-freed-memory` | `e4195b93366` | open | The same three commits on the freed memory. Not run | As that branch | With it |
@@ -460,7 +461,7 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-second-tip-with-display-reserve` | `f81a60cdd0b` | combined | The second tip of the proven branch with the display's reserve in pieces |
 | `2026-12-29-slots-before-scraps-boot` | `d73c1ac646a` | combined | One boot of the slots before the small free pieces against the freed memory alone. No result yet |
 | `2026-12-29-two-phase-load-window-blocks` | `93724436503` | combined | The removed two-phase load merged with the shared window blocks, conflicts resolved (`93724436503`). 376 tests passed |
-| `2026-12-29-two-spark-test-build` | `3b1cc0c535a` | combined | Everything for two Sparks, with the script for the boots, a dry run on one machine, and prompt chunks of 32K tokens for the time after them (D2) |
+| `2026-12-29-two-spark-test-build` | `2a11bda3534` | combined | Everything for two Sparks, with the script for the boots, a dry run on one machine, and prompt chunks of 32K tokens for the time after them (D2) |
 | `2026-12-29-window-blocks-and-freed-memory` | `4e3918a90aa` | combined | The boot of the next round on dgx1, 03:08 to 03:37 UTC: 5,869 slots, 55 of 55 recorded answers; against the build before +1.7 and +2.9% with one request, +4.2 and +6.7% with four (one start). Lowest free memory 4.14 GiB in the start, 2.47 GiB while serving |
 
 ## 7. Records or data only
@@ -479,12 +480,3 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-memory-writeup` | `4c0cc7cfdff` | records | `docs/memory-management.md`, continued on `2026-12-29-memory-writeup-start` |
 | `2026-12-29-memory-writeup-start` | `1b637e7129a` | records | `docs/memory-management.md` with the results of the start. Not in the candidate, see above |
 | `2026-12-29-prompt-against-decode` | `61efd26fc71` | records | The record of the continued turns: the boots, the positions, the comparison that follows. The repair itself is on `2026-12-29-fix-continued-turns` |
-
-## 8. New, not read yet
-
-They appeared since the last look. The next one gives them their state; until then merge none of them.
-
-| Branch | Tip | State | Reason |
-|---|---|---|---|
-| `2026-12-29-pair-counts-after-launch` | `d15a2567887` | not read yet | New. Nobody has read it for this page yet. Its newest commit, 05:04 UTC: Expert reader: version 15, update_pair_gain has one argument more |
-| `2026-12-29-short-question-two-sparks` | `acedd639943` | not read yet | New. Nobody has read it for this page yet. Its newest commit, 05:04 UTC: Short question on two Sparks: the kept experts of rejected drafts are the cause; repairs in simulation |
