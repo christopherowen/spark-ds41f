@@ -1264,7 +1264,9 @@ def moe_combine_strip_v41_roce(
     assert not spec.part_tiles or hidden == spec.row_tiles * TILE_COLS
     assert hidden % strip_hidden == 0 and strip_hidden % (32 * 8) == 0
     # A CTA reports its columns to one block only.
-    assert not spec.sliced or spec.part_tiles * TILE_COLS % strip_hidden == 0
+    sliced, strip_tiles = spec.sliced, strip_hidden // TILE_COLS
+    assert not sliced or spec.part_tiles % strip_tiles == 0
+    strip_ctas = hidden // strip_hidden
     threads = strip_hidden // 8
     rows, layout_rows = T.dynamic("rows, layout_rows")
     shared_rows, n_counters = T.dynamic("shared_rows, n_counters")
@@ -1332,7 +1334,7 @@ def moe_combine_strip_v41_roce(
                 (T.cast(row, T.int64) * row_cols + T.cast(col, T.int64)) * 2
                 + T.cast(staged_block_shift(spec, rows, col), T.int64),
             )
-            if spec.sliced:
+            if sliced:
                 T.sync_threads()
                 if tx == 0:
                     if (
@@ -1344,7 +1346,7 @@ def moe_combine_strip_v41_roce(
                             slice_index,
                             rung_index,
                             col_offset // TILE_COLS,
-                            T.uint32(strip_hidden // TILE_COLS),
+                            T.uint32(strip_tiles),
                             T.cast(rows, T.uint32),
                             region_base + T.cast(ctrl_off, T.int64),
                             rows,
@@ -1360,7 +1362,7 @@ def moe_combine_strip_v41_roce(
                     ctrl_off,
                     stage_index,
                     rung_index,
-                    hidden // strip_hidden * rows,
+                    strip_ctas * rows,
                     staged_ring_bytes(spec, rows, hidden),
                     seq,
                     tx,
