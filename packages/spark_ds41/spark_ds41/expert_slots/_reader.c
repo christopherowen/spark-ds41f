@@ -130,7 +130,7 @@ static bool load_cuda_api(cuda_api_t *c) {
 enum {
     BG_TIER_PRED = 0u,
     BG_TIER_LOW = 1u,
-    BG_TIER_AHEAD = 2u /* for a prompt's next layer: as many at once as the staging holds */
+    BG_TIER_AHEAD = 2u /* for a prompt's next layer: as many at once as a layer's own */
 };
 
 enum {
@@ -933,12 +933,6 @@ static int init_reader_ring(struct io_uring *ring, unsigned entries) {
     return io_uring_queue_init(entries, ring, 0u);
 }
 
-/* All of the staging, or as much as a layer's own reads when the drive writes the slots. */
-static size_t ahead_cap_bytes(const expert_slot_reader_t *r) {
-    size_t staging = (size_t)r->tile_pieces * PIECE_BYTES;
-    return staging > 0u ? staging : DEMAND_INFLIGHT_CAP_BYTES;
-}
-
 static int pump_bg_pieces(
     expert_slot_reader_t *r,
     bool do_submit,
@@ -999,7 +993,7 @@ static int pump_bg_pieces(
         size_t cap = force_for_wait
             ? r->knee_bytes
             : (best->tier == BG_TIER_PRED)  ? r->pred_cap_bytes
-            : (best->tier == BG_TIER_AHEAD) ? ahead_cap_bytes(r)
+            : (best->tier == BG_TIER_AHEAD) ? DEMAND_INFLIGHT_CAP_BYTES
                                             : r->low_bg_cap_bytes;
         if (r->bg_inflight_bytes >= cap || (behind_w2 && r->inflight_bytes >= r->knee_bytes)) {
             break;
