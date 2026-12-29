@@ -3,7 +3,7 @@
 **State: prepared, not run.** This branch (`exp/2026-12-29-eviction-boots`) is for tests only; each change has a branch and a record of its own.
 
 - Base of the comparison: `4de50690145`, the arm `held` of `2026-12-28-draft-price-boots`: r14 with the fixed price of a drafted row and the hold of the step before's experts.
-- With all rules: `fc7e0735bba`, the same with
+- With all rules: `de4215bc6aa`, the same with
 
 | Change | Branch |
 | --- | --- |

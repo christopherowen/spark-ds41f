@@ -3,7 +3,7 @@
 # the comparison. HOLDER is the exact `holder` of ~/spark-hold.json under which this may run. About 21 minutes a boot, 90 in all.
 # The checkout is ~/projects/draft-price, as the profiles name it. It needs one Spark's Engram rows on the node.
 set -uo pipefail
-held=4de50690145 whole=fc7e0735bba  # the stack with the fixed price and the hold; the same with all eviction rules of this branch
+held=4de50690145 whole=de4215bc6aa  # the stack with the fixed price and the hold; the same with all eviction rules of this branch
 out=$(realpath -m "$1") holder=$2; shift 2; (( $# )) || set -- held-1 whole-1 whole-2 held-2
 cd "$(git rev-parse --show-toplevel)"; here=experiments/2026-12-29-eviction-boots arms=experiments/2026-12-28-draft-price-boots tools=experiments/2026-12-28-pair-counts-by-row
 ours() { [[ $(python3 -c 'import json, os; print(json.load(open(os.path.expanduser("~/spark-hold.json")))["holder"])' 2>/dev/null) == "$holder" ]]; }
