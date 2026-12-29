@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run.sh NAME-N...   One timed start each, in the order given, of builds that build.sh set up. NAME-0 is a first start: short, not counted; needed once after kernels changed.
 # Each arm: waits for 110 GiB of free memory and for the drive to be within 3 C of the first arm (four minutes at most), starts, sends the client's requests, stops, and keeps
-# everything in out/NAME-N. Only the container started here is stopped. END is the time by which the last arm must be over.
+# everything in out/NAME-N. An executable $W/after-NAME-N.sh runs after the client's requests, with the address and the folder. Only the container started here is stopped. END is the time by which the last arm must be over.
 set -uo pipefail; source "$(dirname "$0")/common.sh"
 END=${END:?such as 2026-12-29T07:30:00Z} NEED=${NEED_GIB:-110} NAME=spark-ds41f-gap
 [[ $(ulimit -l) == unlimited ]] || sudo -n prlimit --pid $$ --memlock=unlimited:unlimited || say "locked memory stays at $(ulimit -l) KiB"
@@ -25,6 +25,7 @@ one() {
     bin/spark --cluster-config config/gap.local.json cluster start --apply --replace --change-shape --unqualified-shape > "$dir/start.txt" 2>&1; code=$?
     ready_at=$(date +%s); echo "start exit $code after $((SECONDS - began)) s, free $(free_mib) MiB" | tee -a "$dir/summary.txt"
     if [[ $code == 0 ]]; then timeout 1560 python3 $HERE/client.py http://127.0.0.1:8000 $W/prompts.json "$dir/client.json" $mode > "$dir/client.txt" 2>&1; echo "client exit $?" >> "$dir/summary.txt"; fi
+    [[ $code == 0 && -x $W/after-$arm.sh ]] && { "$W/after-$arm.sh" http://127.0.0.1:8000 "$dir" > "$dir/after.txt" 2>&1; echo "after-$arm.sh exit $?" >> "$dir/summary.txt"; }
     docker logs --timestamps $NAME > "$dir/engine.txt" 2>&1; bin/spark --cluster-config config/gap.local.json cluster stop --apply > "$dir/stop.txt" 2>&1
     kill $sampler 2> /dev/null; sampler=
     awk -v r=$ready_at '{ k = $1 < r ? "starting" : "serving"; if (!(k in m) || $2 < m[k]) m[k] = $2 } END { for (k in m) printf "lowest MemAvailable while %s: %.2f GiB\n", k, m[k] / 1048576 }' "$dir/available.txt" >> "$dir/summary.txt"

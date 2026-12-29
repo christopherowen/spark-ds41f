@@ -27,6 +27,9 @@ def counters():
     try:
         for line in get("/metrics").splitlines():
             m = re.match(r"([\w:]+)(?:\{[^}]*\})? ([\d.eE+-]+)$", line)
+            at = re.match(r'([\w:]+_per_pos_total)\{[^}]*position="(\d+)"[^}]*\} ([\d.eE+-]+)$', line)
+            if at:
+                c[f"{at[1]}[{at[2]}]"] = float(at[3])
             if m and re.search(r"spec_|steps_total|accepted|draft|emitted|iteration_tokens_total_count", m[1]) and not re.search("bucket|avg|created", m[1]):
                 c[m[1]] = c.get(m[1], 0) + float(m[2])
     except OSError as e:
