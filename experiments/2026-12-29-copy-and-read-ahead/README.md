@@ -5,7 +5,7 @@ Status: prepared, not run. This branch is for tests only and is not for merging:
 | Change | Branch | State in this engine |
 |---|---|---|
 | A. The down kernel writes a wave's rows in place, without a copy | `exp/2026-12-29-experts-without-the-copy`, `ab0c8a5fe0b` | `/tmp/copy`: `in place` or `copied` |
-| B. Up to 128 of the next layer's experts are read during its attention | `exp/2026-12-29-read-ahead-in-attention-for-candidate-91`, `f2bd0c3ccc9`, with rounds four and five (`ccfd78ff9b5`) | `/tmp/ahead`: `128` or `0` |
+| B. Up to 128 of the next layer's experts are read during its attention | `exp/2026-12-29-read-ahead-in-attention-for-candidate-91`, `aae0007ffbc`, with rounds four to six (`ac488f6223c`) | `/tmp/ahead`: `128` or `0` |
 | C. The scratch of a prompt step without the plan's own output, which A leaves unused: 2,454 MiB for 3,415, so 219 slots are lent for 304 | `exp/2026-12-29-prompt-scratch-once`, `0d8b724cafa` | `/tmp/copy`: `once`, which is A and C |
 
 The marks of the L2 cache are taken off inside the stream in all states. That is a change of its own on the second branch, and it is measured there.
@@ -56,7 +56,7 @@ give the lent slots back, so each state lends its own number.
 
 ## Merge
 
-Without conflicts, also on rounds four and five. A is in `tilelang/moe.py`, C there and in two functions at the top of `expert_slots/cache.py`, B in `expert_slots/cache.py`, `tilelang/mhc.py` and the reader. The merged wave loop was read against A's order of launches, since the copy no longer ends each
+Without conflicts, also on rounds four to six. A is in `tilelang/moe.py`, C there and in two functions at the top of `expert_slots/cache.py`, B in `expert_slots/cache.py`, `tilelang/mhc.py` and the reader. The merged wave loop was read against A's order of launches, since the copy no longer ends each
 wave:
 
 - **Which slots B writes:** those of waves that are done. It waits for the event of the wave before (`prev_ev_box`) and leaves the slots of the running wave alone (`protected_slots`). The event is recorded

@@ -1,6 +1,6 @@
 --- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py
 +++ b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
-@@ -4153,6 +4153,8 @@
+@@ -4165,6 +4165,8 @@
  
      def note_layer(self, view, rows: int, ids: np.ndarray, waited_ns: int) -> None:
          """Measurement only: a line for each layer of a prompt step when the CPU has its routes."""
@@ -9,7 +9,7 @@
          used = np.unique(ids[ids >= 0])
          here = view.expert_to_slot_np[used] >= 0
          ahead = {e for (v, e) in self.bg_inflight_map if v == view.view_id}
-@@ -4171,7 +4173,7 @@
+@@ -4183,7 +4185,7 @@
              self._read_so_far() / 1e9, (self._read_so_far() - getattr(self, "_read_before", 0)) / 1e9,
              used.size, int(here.sum()),
              sum(int(e) in ahead for e in used), asked.size, int(np.isin(asked, used).sum()), rare.size, int(np.isin(rare, used).sum()),
@@ -25,12 +25,12 @@
  
  
 +def _rows_of_a_wave() -> str:
-+    """Measurement only: /tmp/copy says where a wave's rows go: "copied" (into the plan's output and from there by a copy, as before),
-+    "in place", or "once" (in place, and the scratch without the plan's output)."""
++    """Measurement only: /tmp/copy says where a wave's rows go: "copied" (into the plan's output and from there by a copy, as before; also
++    without the file), "in place", or "once" (in place, and the scratch without the plan's output)."""
 +    try:
-+        return open("/tmp/copy").read().strip() or "once"
++        return open("/tmp/copy").read().strip() or "copied"
 +    except OSError:
-+        return "once"
++        return "copied"
 +
 +
  def workspace_bytes(specs) -> int:
