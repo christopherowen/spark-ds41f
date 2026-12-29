@@ -1,6 +1,6 @@
 # Index selection of one request's six rows over all positions
 
-**Status: timed on dgx1 on 28 December 2026; no engine yet.**
+**Status: timed and tested on dgx1 on 28 and 29 December 2026; no engine yet.**
 
 **Base:** `16632be0d96` (`exp/2026-12-28-kernel-limits-by-shape`), whose index scorers this change times. **One variable:** `_BLOCKMAX_DECODE_MIN_ROWS`, 7 instead of 6.
 
@@ -50,7 +50,7 @@ All runs are in `runs/`; `all` is this change, `blocks6` a variant with six rows
 
 ## Tests
 
-TESTS
+On dgx1 in image `spark-ds41f:exp-candidate-91-r12`, commit `8026238ef36`: `test_deepseek_v41_tilelang.py` and `test_deepseek_v41_candidate_blocks.py`, 91 passed, 1 skipped.
 
 New: both routes select the same positions with dead rows, and the scratch reserved for the largest launch holds every smaller one.
 
