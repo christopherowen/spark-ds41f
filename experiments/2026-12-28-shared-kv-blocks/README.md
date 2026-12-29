@@ -141,7 +141,15 @@ The decode rate behind the two long prompts and the first token of four code req
 | Two short questions after it | 4.81 + 1.34 = 6.15 s | 0.94 + 2.12 = 3.05 s |
 | Two short questions that go on for the first time after it | 3.90 + 2.59 = 6.49 s | 0.82 + 2.90 = 3.72 s |
 
-**What got slower:** in the last three rows the 63 tokens behind the first one take 0.2 to 0.8 s longer. One boot each; the cause is being looked into.
+**Are the 63 tokens behind the first one slower with the change?** Beside `base-1` they take 0.2 to 0.8 s longer in the last three rows. The boots without a full prompt show that nothing is lost there:
+
+| The same 8 turns, s for the 63 tokens, mean | after a full prompt | without one |
+|---|---:|---:|
+| without the change | 2.16 (`base-1`) | 2.64 (`base-2`) |
+| with the change | 2.52 (`shared-1`) | 2.61 (`shared-2`) |
+
+With the change they are as fast after the full prompt as if there had been none, every single turn within 0.02 s or faster. All expert slots were back ("stay without memory" does not appear in its log). `base-1` is faster than normal because it has
+just computed the last 179 to 377 tokens again. That reads 27 to 48 GB more a turn (64 to 78 GB beside 29 to 39), all of it before the first token, and some of those experts serve the answer too. It pays 2.9 to 4.5 s for them and saves 0.0 to 1.0 s.
 
 **Written to the drive:** 4.0 and 4.8 GB with the full prompt, 1.4 and 2.1 GB without it. The ends add 0.7 to 0.8 GB a boot.
 
@@ -168,6 +176,13 @@ The cause is the decoder's window in continued turns, a fault that is older than
 
 All four boots logged every import. After the server was ready 7 modules were imported, 5.8 to 7.2 ms together: six with the first request, and `zmq.utils.garbage` after about 465 s. None of the packages that the Python drive
 engine imports is among them. So the fault of `exp/2026-12-28-drive-save-imports` does not act in a server, as its record says from the source.
+
+### For the merge
+
+- **Two numbers in one Spark's profile belong to the change:** `kv_cache_memory_bytes` 1,148,313,600 instead of 2,751,463,424, and 88 more `global_slots`. The code alone frees nothing.
+- **The 88 slots add to those of the freed memory** (`exp/2026-12-28-one-spark-gains-64k`: 5,816), which makes 5,904. The tightest point of a start is the second in which the server becomes ready, 13 s after the KV pool was
+  taken, so what the pool gives up is free there: 3.58 and 3.78 GiB were available at that point without the change, 3.62 and 3.79 with it and with 88 slots more. The two together have not been booted.
+- 5,040 blocks are for 1,048,576 tokens, chunks of 32,816 tokens and 8 requests at once. `scripts/kv_capacity.py --shared-windows` gives the number for another profile.
 
 ### Decision
 
