@@ -35,7 +35,6 @@ import os
 from pathlib import Path
 import queue
 import random
-import re
 import shutil
 import struct
 import threading
@@ -48,6 +47,7 @@ import torch
 import torch.nn.functional as F
 
 from spark_ds41 import prompt_memory
+from spark_ds41.cpu_lists import cpu_list_bytes, on_one_cpu
 
 from . import _native
 
@@ -421,53 +421,6 @@ def _mem_available_bytes() -> int:
         return next(
             int(line.split()[1]) * 1024 for line in meminfo if line.startswith("MemAvailable:")
         )
-
-
-_libc = ctypes.CDLL(None)
-_CPU_LIST = re.compile(r"cpu: (\d+)\s+count:\s+(\d+)")
-
-
-def _cpu_list_bytes(cpu: int | None = None) -> int:
-    """Free pages on the kernel's per-CPU lists, or on the list of ``cpu``.
-
-    What the driver frees in blocks of one page, as it does with 64 KiB pages, goes to a list of
-    the CPU that frees it, up to an eighth of the memory divided by the number of CPUs (0.8 GiB).
-    The next allocation on that CPU takes it from there; otherwise it comes back at a few MiB a
-    second. ``MemFree`` and ``MemAvailable`` leave it out.
-    """
-    try:
-        with open("/proc/zoneinfo") as zoneinfo:
-            found = _CPU_LIST.findall(zoneinfo.read())
-    except OSError:
-        return 0
-    pages = sum(int(count) for on, count in found if cpu is None or int(on) == cpu)
-    return pages * os.sysconf("SC_PAGE_SIZE")
-
-
-@contextlib.contextmanager
-def _on_one_cpu():
-    """Keep this thread, and no other, on the CPU it is on, and yield that CPU.
-
-    Memory that is freed and taken again on one CPU leaves its list (``_cpu_list_bytes``) as it
-    was. If the thread changes CPUs in between, up to 0.8 GiB stays on the first one's list for
-    minutes, and the memory guard sees that much less. The driver frees and allocates in the
-    calling thread. A thread that starts in here would keep the one CPU: start none.
-    """
-    if not hasattr(os, "sched_getaffinity") or not hasattr(os, "sched_setaffinity"):
-        yield None
-        return
-    allowed = os.sched_getaffinity(0)
-    if not allowed:
-        yield None
-        return
-    cpu = _libc.sched_getcpu()
-    if cpu not in allowed:
-        cpu = min(allowed)
-    os.sched_setaffinity(0, {cpu})
-    try:
-        yield cpu
-    finally:
-        os.sched_setaffinity(0, allowed)
 
 
 class _CUmemProp(ctypes.Structure):
@@ -3932,7 +3885,7 @@ class GlobalExpertSlotPool:
         self._empty_slots(first, self.total_slots)
         torch.cuda.synchronize(self.device)
         self.mapped_slots = first
-        with _on_one_cpu():
+        with on_one_cpu():
             for array in self._mapped_arrays:
                 array.unmap_tail()
             prompt_memory.map_tails()
@@ -3941,7 +3894,7 @@ class GlobalExpertSlotPool:
         torch.cuda.synchronize(self.device)
         if self.lent_slots > 0:
             self.return_scratch()
-        with _on_one_cpu() as cpu:
+        with on_one_cpu() as cpu:
             prompt_memory.back_workspaces()
             torch.cuda.empty_cache()
             need = (
@@ -3950,13 +3903,13 @@ class GlobalExpertSlotPool:
             )
             # What was just freed waits for this CPU, and the slots take it first. The other
             # CPUs' lists would not help at once, and the memory guard does not count them.
-            available = _mem_available_bytes() + _cpu_list_bytes(cpu)
+            available = _mem_available_bytes() + cpu_list_bytes(cpu)
             if available - need < MEMORY_BACK_MIN_AVAILABLE:
                 logger.warning(
                     "%d expert slots stay without memory: %.2f GiB is available and they need %.2f "
                     "(%.2f more waits on the lists of other CPUs)",
                     self.memory_slots, available / (1 << 30), need / (1 << 30),
-                    (_cpu_list_bytes() - _cpu_list_bytes(cpu)) / (1 << 30),
+                    (cpu_list_bytes() - cpu_list_bytes(cpu)) / (1 << 30),
                 )
                 return False
             prompt_memory.unmap_tails()
