@@ -1,6 +1,6 @@
 # Attention: the splitting kernel up to 8, 18 and 32 rows
 
-**Status: timed on dgx1 on 29 December 2026; no engine yet.**
+**Status: timed and tested on dgx1 on 29 December 2026; no engine yet.**
 
 **Base:** `e7657ca7cef` (`exp/2026-12-28-attention-route`), which moved the same limits before. **One variable:** up to how many launched rows attention spreads a row's key
 segments over the GPU (`decode`) instead of scanning them one after the other (`extend`). Both write the same bytes.
@@ -56,7 +56,9 @@ The tool is on `exp/2026-12-28-kernel-limits-next`, on a node held for it:
 
 ## Tests
 
-TESTS
+On dgx1 in image `spark-ds41f:exp-candidate-91-r12`, commit `a6e0e4cedf3`: `test_deepseek_v41_tilelang.py` and `test_deepseek_v41_candidate_blocks.py`, 88 passed, 1 skipped.
+
+Merging: into a branch that already has other limits, `sparse_mla.py` conflicts in the three numbers of the table above and their test. The larger number is right in each.
 
 ## Cluster shapes
 
