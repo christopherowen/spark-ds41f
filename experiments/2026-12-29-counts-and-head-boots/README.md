@@ -1,6 +1,6 @@
 # Two changes on round five, six boots of one Spark
 
-**State: prepared, not run.** This branch is for the boots only and is not merged anywhere; each change has its own branch.
+**State: replaced, never run.** The head is in round six; the counts have four boots of their own on round six: `exp/2026-12-29-pair-count-boots`. This branch is for the boots only and is not merged anywhere; each change has its own branch.
 
 Two changes wait for the same proof, two boots with and two without. With one common base that takes six boots instead of eight.
 
