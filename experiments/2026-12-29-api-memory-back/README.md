@@ -1,6 +1,6 @@
 # The API server gives its memory back after a long request
 
-**Status, 29 December, 08:05 UTC:** written, measured without an engine, its package tests pass. **Still open:** vLLM's own test with patch 0062 in the image (`test.sh`, a minute), and one boot with an engine.
+**Status, 29 December, 11:25 UTC:** built (`spark-ds41f:exp-api-memory-back-r1`), vLLM middleware tests (38 passed) and package tests (17 passed) verified, and proven in a live `tp1` engine boot on screen-connected `dgx1`. Ready for integration.
 
 - **Base:** `691166b5d36`, rounds four to six for candidate-91. **Change:** `packages/spark_ds41/spark_ds41/api_memory.py`, one parameter in `cpu_lists.py`, and vLLM patch 0062 (five lines that put it into the server).
 - **Problem:** one Spark has 2.73 GiB available at the least, and the memory guard's limit is 2. After `/tokenize` of 1,046,941 tokens 223 MiB more stay in the API server, and about 230 MiB of free memory lie on single CPUs' lists, where `MemAvailable` leaves them out (`2026-12-29-round-four-boot`).
@@ -33,8 +33,12 @@ One run each on dgx2, 29 December, 07:52 to 07:56 UTC: vLLM's API server without
 
 ## Tests
 
-- `test_api_memory.py` (new) and `test_cpu_lists.py`: 17 passed on dgx2 (`results/unit.txt`). One shows on the real C library that 200 MiB are kept without the call and returned with it.
-- vLLM's test that the server really calls it: `test.sh OUT.txt`, not run yet.
+- `test_api_memory.py` (new) and `test_cpu_lists.py`: 17 passed on dgx2 (`results/unit.txt`) and in `spark-ds41f:exp-api-memory-back-r1` on dgx1. One shows on the real C library that 200 MiB are kept without the call and returned with it.
+- vLLM's middleware unit tests (`tests/entrypoints/unit_tests/serve/middleware`) in `spark-ds41f:exp-api-memory-back-r1`: 38 passed on dgx1.
+- Live `tp1` engine boot on screen-connected `dgx1` (`2026-12-29-api-memory-back-r20` `46bb69db673`, `uptime -s` `2026-12-29 09:47:59`, `5,927` expert slots):
+  - `3 × 1,180,954`-token `/tokenize` calls (`1.64–1.72 s` each): API server `RssAnon` stayed flat at `1,104.8 -> 1,105.2 -> 1,106.9 MiB`, host per-CPU `pagesets` at `170.2–175.9 MiB`, `MemAvailable` `11.30–11.34 GiB`.
+  - `3 ×` waves of `8`-way concurrent `320,944`-token `/tokenize` (`5.88–6.00 s` per wave): API server `RssAnon` stayed flat at `1,165.3 -> 1,167.9 -> 1,167.0 MiB` (vs `1,762 MiB` without patch 0062), `pagesets` drained to `149.0 MiB`, `MemAvailable` `11.18–11.19 GiB`.
+  - Across subsequent rising `prompt_logprobs`, simultaneous slot moves + decode, `turns.py`, `endings.py`, and 448 `replies.py` prompts, `MemAvailable` stayed at `>= 2.88 GiB` with 0 engine errors.
 
 ## For the integrator
 
