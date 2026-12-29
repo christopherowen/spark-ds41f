@@ -4272,6 +4272,7 @@ class GlobalExpertSlotPool:
 
     def _take_memory_back(self) -> bool:
         """Give the last slots their memory back, or as many of them as fit. True if all have it."""
+        begin = time.perf_counter_ns()
         missing = self.total_slots - self.mapped_slots
         if self._memory_was_short:
             with on_one_cpu() as cpu:
@@ -4281,11 +4282,15 @@ class GlobalExpertSlotPool:
         torch.cuda.synchronize(self.device)
         if self.lent_slots > 0:
             self.return_scratch()
+        synced = time.perf_counter_ns()
         with on_one_cpu() as cpu:
             prompt_memory.back_workspaces()
+            workspaces = time.perf_counter_ns()
             torch.cuda.empty_cache()
+            cache = time.perf_counter_ns()
             self._cached, self._cache_step = False, None
             slots = self._slots_that_fit(cpu)
+            fit = time.perf_counter_ns()
             if slots < self.total_slots:
                 logger.warning(
                     "%d of %d expert slots stay without memory: %.2f GiB is available, %.2f of it "
@@ -4299,14 +4304,25 @@ class GlobalExpertSlotPool:
             if slots == self.mapped_slots:
                 return False
             prompt_memory.unmap_tails()
+            unmapped = time.perf_counter_ns()
             self._lent_to_step = False
             for end in (slots - self._step_slots(), slots):  # the last ones apart, for a step
                 if end > self.mapped_slots:
                     for array in self._mapped_arrays:
                         array.map_tail(array.nbytes // self.total_slots * end)
                     self._slot_parts.append(end)
+        mapped = time.perf_counter_ns()
         self._open_slots(self.mapped_slots, slots)
         self.mapped_slots = slots
+        if self.trace_reuse:
+            done = time.perf_counter_ns()
+            print("SLOT_RETURN " + json.dumps(dict(
+                missing=int(missing), restored=int(slots - self.total_slots + missing),
+                sync=synced-begin, workspaces=workspaces-synced,
+                empty_cache=cache-workspaces, fit=fit-cache,
+                unmap=unmapped-fit, map=mapped-unmapped, reopen=done-mapped,
+                total=done-begin, end=done,
+            )), flush=True)
         return slots == self.total_slots
 
     def read_ahead(
