@@ -4,7 +4,7 @@
 # restart of the nodes, or the window ends. A failed boot ends the window, and so does another's request, after the
 # boot that runs. If time is short pairs-2 falls away, never base-2. Releases both holds at its end and starts nothing. Results: ~/two-spark-slots-out.
 set -uo pipefail
-commit=$1 base=${BASE:-60eac444d41} end=$(date -d "$2" +%s) out=~/two-spark-slots-out peer=swank@dgx2-internal
+commit=$1 base=${BASE:-a4c9f246de4} end=$(date -d "$2" +%s) out=~/two-spark-slots-out peer=swank@dgx2-internal
 export HOLDER=two-spark-slots-and-pairs
 cd "$(git rev-parse --show-toplevel)"; here=experiments/2026-12-29-two-spark-memory-to-slots tools=experiments/2026-12-29-two-spark-window
 far() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$peer" "cd $PWD && $*"; }
@@ -27,7 +27,7 @@ for name in ${ARMS:-base-1 pairs-1 slots-1 slots-2 pairs-2 base-2}; do
     [[ $(both "$boot_id") == "$up" ]] || finish "a node was restarted"
     need=24; [[ $name == pairs-2 ]] && need=46  # with base-2 after it
     (( $(left) >= need )) || { echo "$(date -u +%T) $(left) minutes left, not enough for $name"; continue; }
-    case ${name%-*} in base) engine=$base;; pairs) engine=6f0afd828c3;; slots) engine=$commit;; *) finish "unknown arm $name";; esac
+    case ${name%-*} in base) engine=$base;; pairs) engine=3cac0660898;; slots) engine=$commit;; *) finish "unknown arm $name";; esac
     more=$(python3 -c "import json; a, b = (json.load(open(f'$here/{p}.json'))['set']['expert_offload']['global_slots'] for p in ('slots', 'base')); print(a - b)")
     if [[ $name == slots-* && ! -e $out/slots-1 ]]; then python3 $here/room.py "$out/base-1" $more || { echo "$(date -u +%T) not enough memory for $name"; continue; }; fi
     after=1; [[ $name == pairs-2 ]] && after=0
