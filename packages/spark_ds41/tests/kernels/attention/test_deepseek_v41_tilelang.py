@@ -44,6 +44,7 @@ from spark_ds41.tilelang.indexer import (  # noqa: E402
     INDEX_TOPK,
     IndexerTopK,
     IndexerV41Plan,
+    indexer_score_blockmax_v41,
     norm_rope_write_index_keys,
     page_bytes,
     quantize_mxfp4,
@@ -636,6 +637,65 @@ def test_indexer_scores_ignore_rows_past_the_extent(page_size, rows=4, context=9
     _, poisoned = plan.run(*(inp[k] for k in names))
     for r in range(rows):
         assert torch.equal(poisoned[r, : extent[r]], clean[r]), r
+
+
+@pytest.mark.parametrize("row_group", [4, 6])
+@pytest.mark.parametrize("width", [65_536, 524_288, 1_048_576])
+@pytest.mark.parametrize("request_rows, requests", [(6, 1), (6, 2), (6, 8), (16, 3), (31, 1)])
+def test_block_scorer_on_decode_steps(
+    row_group, width, request_rows, requests, page_size=128, context=5000
+):
+    """The scorer with block maxima, on steps whose requests each have pages of their own,
+    1, 2, 3, ... live rows and padding of length 0, give the reference's scores and the
+    maximum of every 32 positions. The second request begins with the first one's pages,
+    and one row has an infinite query scale."""
+    rows = request_rows * requests
+    inp = _index_inputs(rows, context, page_size)
+    at = torch.arange(rows, device=DEVICE)
+    request, row = at // request_rows, at % request_rows
+    inp["page_table"] = inp["page_table"][request * request_rows].contiguous()
+    if requests > 1:
+        second = request == 1
+        inp["page_table"][second, :9] = inp["page_table"][0, :9]
+    live = 1 + (request * 5 + request_rows - 1) % request_rows
+    longest = inp["lengths"][request * request_rows]
+    kept = longest - (live - 1 - row).clamp(min=0) // 2
+    inp["lengths"] = torch.where(row < live, kept, 0).to(torch.int32)
+    broken = rows - request_rows  # the last request's first row
+    inp["q_scales"][broken, 3, 0] = 0xFF
+    inp["q_packed"][broken, 3, 0] = 0
+    inp["q_values"] = _decode_mxfp4(inp["q_packed"], inp["q_scales"])
+    pages = inp["page_table"].shape[1]
+    table = torch.zeros((rows, width // page_size), dtype=torch.int32, device=DEVICE)
+    table[:, :pages] = inp["page_table"]
+    scores = torch.empty((rows, width), dtype=torch.bfloat16, device=DEVICE)
+    maxima = torch.empty((rows, width // 32), dtype=torch.bfloat16, device=DEVICE)
+    nbytes = page_bytes(page_size)
+    indexer_score_blockmax_v41(width, page_size, row_group=row_group)(
+        inp["q_packed"].view(torch.int8),
+        inp["q_scales"].view(torch.uint32).reshape(rows, -1),
+        inp["weights"],
+        inp["pool"].view(torch.int8)[:, :nbytes],
+        inp["pool"].view(torch.uint32)[:, : nbytes // 4],
+        table,
+        inp["lengths"],
+        inp["active"],
+        scores,
+        maxima,
+    )
+    extent = _dense_extent(inp, width)
+    ref = _ref_scores(
+        inp, page_size, extent, lambda r: torch.arange(extent[r], device=DEVICE)
+    )
+    assert sum(n > 0 for n in extent) == int((row < live).sum())
+    for r in range(rows):
+        if r == broken:
+            assert_same_nonfinite(scores[r, : extent[r]], ref[r], f"row {r}: ")
+            continue
+        assert torch.equal(scores[r, : extent[r]], ref[r]), f"row {r} scores differ"
+        best = [part.max() for part in ref[r].split(32)] if extent[r] else []
+        if best:
+            assert torch.equal(maxima[r, : len(best)], torch.stack(best)), f"row {r}"
 
 
 def test_indexer_publishes_candidates(page_size=64, rows=2, context=20000):

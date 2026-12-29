@@ -1,7 +1,7 @@
 # Why a kernel setting wins only at certain row counts
 
 - **Date:** 2026-12-28
-- **Status:** kernels timed on one GB10 (sp2, 4 KiB pages, driver 580.196.07). In an engine only as a part of a one-Spark test build, see "For candidate-91".
+- **Status:** kernels timed on one GB10 (sp2, 4 KiB pages, driver 580.196.07). In an engine on one Spark: answers equal, speed level, see "For candidate-91". No engine run on two, three or four.
 - **Base commit:** `3110838d417` (candidate-91 r10). Image `spark-ds41f:exp-candidate-91-r7` with this checkout's `spark_ds41` mounted.
 - **One variable a timing:** one change to one kernel, or to the choice between two kernels that write the same bytes.
 
@@ -11,24 +11,32 @@ Branch `exp/2026-12-29-kernel-limits-for-candidate-91`: this work merged into `3
 unlocked host memory. What the merge decided:
 
 - `indexer.py`, the scorer of all positions: the candidate reads all inputs before the first store, this branch skips rows without text. Both are kept.
-- `moe.py`: the 32-row and 64-row tiles start as below, the 96-row ones at 2,048 rows as in the candidate. This is the same combination as in `3474b662da9`, which the unit tests of 28 December ran on.
-- The index scorer is in with its three faults repaired and five blocks an SM. `exp/2026-12-29-index-scorer` differs from it by one line, four blocks.
+- `moe.py`: the 32-row and 64-row tiles start as below, the 96-row ones at 2,048 rows as in the candidate. This is the same combination as in `3474b662da9`.
+- The index scorer is in with its three faults repaired and five blocks an SM. Four blocks were tried and dropped. The index
+  part also exists on its own, with the rule that decode steps score all positions: `exp/2026-12-29-index-all-positions-alone-for-candidate-91`. Merged after it, this branch adds nothing to `indexer.py`.
 
 Every kernel writes the same bytes as before.
 
 | Shape | Acts | Measured | Engine run that is missing |
 |---|---|---|---|
-| One Spark | expert tiles at 256 to 1,535 rows; attention at 5 and 6 launched rows; index scorer, norm, `mhc_finalize`, look-ahead, route copy in every step | kernels | a comparison with and without it: first token at 300 to 1,400 tokens, decode with one and four requests |
+| One Spark | expert tiles at 256 to 1,535 rows; attention at 5 and 6 launched rows; index scorer, norm, `mhc_finalize`, look-ahead, route copy in every step | kernels, a pair of boots: level | none |
 | Two | expert tiles at 512 to 1,535 rows; attention at 9 to 12; the other kernels as above | kernels | the same on the pair |
 | Three | attention at 10 to 24 rows; the other kernels | kernels | two and four requests |
 | Four | attention at 13 to 24 rows; drafter's head at 80 to 200 rows; the other kernels | kernels | the ring with three, four and 16 requests, four boots |
 | Six and more | the other kernels; attention limits of eight heads as with sixteen | nothing | kernels with eight heads first |
 
-**In an engine so far:** `exp/2026-12-29-one-spark-test-build` (`f9426257f90`) has these kernels among many other changes. Its first boot runs on dgx3 since 01:50 UTC on 29 December. It started in 140 s with 3.3 GiB
-free; six answers at temperature 0 came out the same twice, and a prompt of 4,018 tokens and eight requests at once passed. That shows that they run together, not what they gain and not that the answers equal
-those without them.
+**In an engine:** `exp/2026-12-29-kernel-limits-boots`, one Spark (dgx2), 29 December, together with the attention limits and the one-Spark expert tiles: all 67 answers the same as without, one and four requests and the first token at
+130 to 4,000 tokens level. So the savings of the single kernels do not show in an engine on one Spark. Before the first token most of the time goes to the drive; for decode the reason is not known.
 
-**Tests:** see "Tests". They ran before this merge; the merged commit has not run yet.
+**Tests:** on this merge, `de15338cd45`, on dgx2 on 29 December in image `spark-ds41f:exp-candidate-91-r15-locked`, 12 files with 850 tests: column strips, `mhc`, drafter context, launch order, constant reads,
+router, front, scale words, expert scale codes, linear, vocabulary, output projection. All pass, but for the one case below. They ran in two parts: 673 until the node was needed (672 passed, 1 failed), then the
+last three files from their start, 260 passed. The files of the index and of the expert kernels ran on the two branches that contain this one: 88 passed, 1 skipped on
+`exp/2026-12-29-attention-limits-for-candidate-91` and 239 passed on `exp/2026-12-29-expert-tiles-two-sparks-for-candidate-91`.
+
+The first run had one failure, `test_deepseek_v41_tilelang_pdl.py::test_reader_waits_for_its_producer[True-eager]`, while other programs used the GPU. Alone on a quiet GPU it passed three times of three here and three of three on the
+base `3d00bb63515`. It starts a reader too early on purpose and asserts that it overlaps its producer at least once. Other work on the GPU can prevent that, so this test needs a quiet GPU.
+The newer commit `2e2010fee5d` adds only `test_block_scorer_on_decode_steps`. It passed on `3611e51ad76`, where the scorer is the same and only the rule when to use it differs.
+The tests of 28 December ran on `8be3fd5a803`, before the merge: 801 passed, 2 skipped.
 
 ## Answer
 
