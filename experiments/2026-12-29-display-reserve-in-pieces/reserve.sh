@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# reserve.sh [SCREEN]: reserve.py on this node with the code before (OLD) and after this change (NEW).
+# reserve.sh [before AT:MIB | after MIB]: reserve.py on this node with the code before (OLD) and after this change (NEW).
 # At most 2 GiB of the display's reserve and 3 GiB of ordinary memory for about 20 seconds.
 set -euo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"

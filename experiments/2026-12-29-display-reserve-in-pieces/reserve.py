@@ -1,8 +1,9 @@
 """What the display's reserve has free, and how one Spark's tables fit into it. No engine, no weights.
 
-reserve.py                     the free blocks, with their offsets
-reserve.py CODE.py [SCREEN]    then the tables as CODE.py (a display_carveout.py) places them;
-                               SCREEN = OFFSET:MIB first holds that much there, as a screen would
+reserve.py                          the free blocks, with their offsets
+reserve.py CODE.py                  then the tables as CODE.py (a display_carveout.py) places them
+reserve.py CODE.py before AT:MIB    with that much of the reserve taken first, as by a screen
+reserve.py CODE.py after MIB        a picture of that size is wanted when the tables are in place
 """
 
 import importlib.util
@@ -31,8 +32,18 @@ def piece(nbytes):
         assert "0x51" in str(error), error
 
 
-def free_blocks():
-    """Take everything, largest blocks first, and give it back."""
+def joined(found):
+    out = []
+    for start, mib in sorted(found):
+        if out and sum(out[-1]) == start:
+            out[-1][1] += mib
+        else:
+            out.append([start, mib])
+    return out
+
+
+def show(text):
+    """Take all that is free, largest blocks first, and give it back."""
     blocks.clear()
     held, size = [], 2048 * MIB
     while size:
@@ -43,34 +54,36 @@ def free_blocks():
             held.append(taken)
     for taken in held:
         taken.release()
-    found = []
-    for start, mib in sorted(blocks):
-        if found and sum(found[-1]) == start:
-            found[-1][1] += mib
-        else:
-            found.append([start, mib])
+    found = joined(blocks)
+    blocks.clear()
+    print(f"{text}: {sum(mib for _, mib in found)} MiB free, the largest block "
+          f"{max((mib for _, mib in found), default=0)} MiB; (offset, MiB): {found}", flush=True)
     return found
 
 
-def show(text):
-    found = free_blocks()
-    print(f"{text}: {sum(mib for _, mib in found)} MiB free, blocks (offset, MiB): {found}", flush=True)
-
-
-def tables(path):
+def load(path):
     spec = importlib.util.spec_from_file_location("tested", path)
     code = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(code)
+    code._rm_alloc = recorded
     code._REQUIRED = True
+    return code
+
+
+def tables(code):
+    """One Spark's tables in the order of a start: {name: (tensor, buffer)}."""
     new = hasattr(code, "_reserve_piece")
     packed, spill = ({"packed": True}, {"spill": True}) if new else ({}, {})
     rows, width, held = 129280, 4096, {}
 
     def note(name, table):
-        in_reserve = 0 if table is None else code.holds(table)
-        held[name] = table
-        print(f"  {name:22} {'in the reserve' if in_reserve else 'NOT in the reserve'}, "
-              f"{code.total_bytes() / MIB:.0f} MiB of it in use", flush=True)
+        buffer = None if table is None else next((c for c in code._carveouts if code._holds(c, table)), None)
+        where = "NOT in the reserve"
+        if buffer is not None:
+            held[name] = (table, buffer)
+            pieces = [p.nbytes // MIB if p.reserve else f"{p.nbytes // MIB} ordinary" for p in buffer.pieces] if new else [buffer.nbytes // MIB]
+            where = f"in the reserve, pieces of {pieces} MiB"
+        print(f"  {name:22} {where}; {code.total_bytes() // MIB} MiB of it in use", flush=True)
 
     embedding = code.allocate((rows, width), torch.bfloat16, "cuda:0", **packed)
     embedding.fill_(1)
@@ -82,33 +95,40 @@ def tables(path):
     note("head, packed", code.allocate((rows, width * 3 // 2), torch.uint8, "cuda:0", optional=True, **spill))
     note("head's screening table", code.allocate((rows, width), torch.uint8, "cuda:0", optional=True, cacheable=False))
     note("drafter's table", code.allocate((rows, 1792), torch.bfloat16, "cuda:0", optional=True, **spill))
-    for name, table in held.items():
-        if table is not None:
-            table.view(torch.uint8).fill_(len(name))
-    for name, table in held.items():
-        if table is not None:
-            assert bool((table.view(torch.uint8) == len(name)).all()), name
-    print("  pieces:", [len(getattr(c, "pieces", "1")) for c in code._carveouts], flush=True)
+    return held
+
+
+def main():
+    driver._rm_alloc = recorded
+    torch.cuda.init()
+    torch.empty(1, device="cuda")
+    found = show("reserve")
+    if len(sys.argv) == 1:
+        return
+    code, when = load(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else ""
+    screen = None
+    if when == "before":
+        at, mib = map(int, sys.argv[3].split(":"))
+        below = piece((at - found[0][0]) * MIB)
+        screen = piece(mib * MIB)
+        below.release()
+        show("with the pretended screen")
+    held = tables(code)
+    for name, (table, _) in held.items():
+        table.view(torch.uint8).fill_(len(name))
+    for name, (table, _) in held.items():
+        assert bool((table.view(torch.uint8) == len(name)).all()), name
+    show("with the tables")
+    if when == "after":
+        screen = piece(int(sys.argv[3]) * MIB)
+        print(f"a picture of {sys.argv[3]} MiB {'fits' if screen else 'does NOT fit'}", flush=True)
     held.clear()
     for carveout in list(code._carveouts):
         carveout.close()
-
-
-driver._rm_alloc = recorded
-torch.cuda.init()
-torch.empty(1, device="cuda")
-show("reserve")
-if len(sys.argv) > 1:
-    screen = None
-    if len(sys.argv) > 2:
-        offset, mib = map(int, sys.argv[2].split(":"))
-        first = free_blocks()[0][0]
-        below = piece((offset - first) * MIB) if offset > first else None
-        screen = piece(mib * MIB)
-        if below:
-            below.release()
-        show("with the pretended screen")
-    tables(sys.argv[1])
     if screen:
         screen.release()
     show("afterwards")
+
+
+if __name__ == "__main__":
+    main()

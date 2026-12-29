@@ -44,8 +44,10 @@ the RM client, device, memory handles, and export file descriptor all close
 immediately after CUDA VMM imports the handle, leaving no open RM control fd
 and keeping the imported allocation private to the worker process (reclaimed by
 the kernel on close() or process exit). The scanout heap never hands out a
-range already in use, and _MAX_TOTAL_BYTES keeps at least 64 MiB free for a
-node's 8 MiB /dev/fb0 text console. A driver fault or GPU reset could still
+range already in use. _MAX_TOTAL_BYTES leaves 64 MiB for a screen, including
+the picture it already shows, and _reserve_pieces keeps the rest of them in one
+block, so that a screen can still change its picture's size or be connected
+later. A driver fault or GPU reset could still
 leave a stale mapping, so _CHECK_SECONDS above 0 turns on periodic side-stream
 checksum verification; production leaves it at 0 for zero runtime overhead.
 """
@@ -552,14 +554,13 @@ def _ordinary_piece(nbytes: int, *, device_index: int) -> _Piece:
     return _Piece(handle, nbytes, reserve=False)
 
 
-def _reserve_pieces(
+def _split(
     nbytes: int, *, device_index: int, cacheable: bool, spill: bool
 ) -> list[_Piece]:
-    """``nbytes`` of the display's reserve: one block, or several around what the display holds.
+    """``nbytes`` of the display's reserve: one block, or several around what is in use.
 
-    The driver gives out contiguous blocks only, and a connected screen can hold a few MiB in the
-    middle of the reserve. With ``spill`` what the reserve has no room for is ordinary memory;
-    without it that is OSError(ENOMEM), and nothing stays allocated.
+    With ``spill`` what the reserve has no room for is ordinary memory; without it
+    that is OSError(ENOMEM), and nothing stays allocated.
     """
     pieces: list[_Piece] = []
     left = size = nbytes
@@ -586,6 +587,40 @@ def _reserve_pieces(
             piece.release()
         raise
     return pieces
+
+
+def _reserve_pieces(
+    nbytes: int, *, device_index: int, cacheable: bool, spill: bool
+) -> list[_Piece]:
+    """``_split`` with one block kept free for a screen.
+
+    The driver gives out contiguous blocks only, to a screen as well. So a block
+    for its picture is held while the pieces are taken: all of the headroom, or as
+    much of it as a picture already on the screen leaves, but no less than
+    ``_MIN_PICTURE_BYTES``.
+    """
+    room = _CONSOLE_HEADROOM_BYTES
+    while room >= _MIN_PICTURE_BYTES:
+        smaller = room - _PICTURE_STEP_BYTES
+        try:
+            picture = _reserve_piece(room, device_index=device_index, cacheable=True)
+            try:
+                return _split(
+                    nbytes,
+                    device_index=device_index,
+                    cacheable=cacheable,
+                    spill=spill and smaller < _MIN_PICTURE_BYTES,
+                )
+            finally:
+                picture.release()
+        except OSError as error:
+            if error.errno != errno.ENOMEM:
+                raise
+            refused = error
+        room = smaller
+    if spill:
+        return [_ordinary_piece(nbytes, device_index=device_index)]
+    raise refused
 
 
 class _Carveout:
@@ -616,7 +651,7 @@ class _Carveout:
         torch.cuda.init()
         self._closed = False
         try:
-            for part in (nbytes,) if keep is None else (keep, nbytes - keep):
+            for part in (nbytes,) if not keep else (keep, nbytes - keep):
                 self.pieces += _reserve_pieces(
                     part, device_index=device_index, cacheable=cacheable, spill=spill
                 )
@@ -723,6 +758,9 @@ _carveouts: list[_Carveout] = []
 # main-RAM cost, while reserves below 128 MiB are skipped completely.
 _MIN_OVER_RESERVED_BYTES = 768 << 20
 _CONSOLE_HEADROOM_BYTES = 64 << 20
+# One picture of 3840x2160 at 32 bits.
+_MIN_PICTURE_BYTES = 32 << 20
+_PICTURE_STEP_BYTES = 8 << 20
 _OPTIONAL_MIN_WEIGHT_BYTES = 16 << 20
 _PROBE_CANDIDATES_BYTES = (
     496 << 20,

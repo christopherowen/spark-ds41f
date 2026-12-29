@@ -75,6 +75,10 @@ class _Reserve:
         self.used.append(block)
         return piece
 
+    def largest_free(self) -> int:
+        edges = [(0, 0), *sorted(self.used), (self.nbytes, self.nbytes)]
+        return max(after[0] - before[1] for before, after in zip(edges, edges[1:]))
+
 
 def _pack(weight: torch.Tensor, *, in_place: bool = True):
     """Stands for pack_bf16_weight: three quarters of the bytes, in place."""
@@ -608,7 +612,8 @@ def test_deferred_lm_head_after_compaction(required, monkeypatch, compact_embedd
     # Scaled pool: limit=240 MiB, embed=128->96 MiB, lm_head=128->96 MiB,
     # markov_w1=16 MiB, markov_w2=16->12 MiB (pre=288 > 240, post=220 <= 240).
     pool_limit = (240 if compact_embedding else 200) << 20
-    monkeypatch.setattr(display_carveout, "_reserve_piece", _Reserve(pool_limit).piece)
+    room = 64 << 20  # for a screen, as in the real reserve
+    monkeypatch.setattr(display_carveout, "_reserve_piece", _Reserve(pool_limit + room).piece)
     monkeypatch.setattr(display_carveout, "_MAX_TOTAL_BYTES", pool_limit)
     monkeypatch.setattr(display_carveout, "_MIN_WEIGHT_BYTES", 16 << 20)
     monkeypatch.setattr(display_carveout, "_probe_carveout_capacity", lambda _: pool_limit)
@@ -714,12 +719,14 @@ def test_deferred_lm_head_after_compaction(required, monkeypatch, compact_embedd
 
 
 @needs_cuda
-@pytest.mark.parametrize("screen_mib", [0, 2, 24])
-def test_a_screen_costs_no_more_than_it_holds(required, monkeypatch, screen_mib):
+@pytest.mark.parametrize("screen_mib,ordinary_mib", [(0, 0), (2, 0), (4, 0), (6, 2), (24, 20)])
+def test_a_screen_costs_no_more_than_it_holds(
+    required, monkeypatch, screen_mib, ordinary_mib
+):
     """One Spark's three tables at an eighth of their size, with a screen in the reserve.
 
-    The packed embedding takes the first 96 of 256 MiB. The screen begins at 176, so neither
-    side of it has the 96 MiB for the packed head in one block.
+    The packed embedding takes 96 of 256 MiB. The screen begins at 176, so neither side of
+    it has the 96 MiB for the packed head in one block. A picture is 4 to 8 MiB here.
     """
     from spark_ds41.worker.packed_bf16 import PackedBf16LmHeadMethod
 
@@ -728,6 +735,9 @@ def test_a_screen_costs_no_more_than_it_holds(required, monkeypatch, screen_mib)
     reserve = _Reserve(256 * mib, screen)
     monkeypatch.setattr(display_carveout, "_reserve_piece", reserve.piece)
     monkeypatch.setattr(display_carveout, "_MAX_TOTAL_BYTES", 248 * mib)
+    monkeypatch.setattr(display_carveout, "_CONSOLE_HEADROOM_BYTES", 8 * mib)
+    monkeypatch.setattr(display_carveout, "_MIN_PICTURE_BYTES", 4 * mib)
+    monkeypatch.setattr(display_carveout, "_PICTURE_STEP_BYTES", 2 * mib)
     monkeypatch.setattr(display_carveout, "_MIN_WEIGHT_BYTES", 16 * mib)
     monkeypatch.setattr(display_carveout, "_MIN_OVER_RESERVED_BYTES", 64 * mib)
     monkeypatch.setitem(
@@ -739,6 +749,7 @@ def test_a_screen_costs_no_more_than_it_holds(required, monkeypatch, screen_mib)
     monkeypatch.setattr(
         display_carveout.logger, "warning", lambda text, *args: warnings.append(text % args)
     )
+
     class _Layer(torch.nn.Module):
         pass
 
@@ -772,13 +783,15 @@ def test_a_screen_costs_no_more_than_it_holds(required, monkeypatch, screen_mib)
     assert bool((model.embed_tokens.weight == row).all())
     assert bool((model.lm_head.weight == row).all())
     assert bool((drafter.markov_w1.weight == 3).all())
-    missing = max(0, 96 + 96 + 56 + screen_mib - 256)
-    assert display_carveout.total_bytes() == (248 - missing) * mib
+    assert display_carveout.total_bytes() == (248 - ordinary_mib) * mib
+    # What is left is one block, and a picture fits into it.
+    assert reserve.largest_free() == (256 - screen_mib - 248 + ordinary_mib) * mib
+    assert reserve.largest_free() >= 4 * mib
     display_carveout.confirm_streamed_weights(model, torch.device("cuda:0"), drafter)
-    if missing:
+    if ordinary_mib:
         assert len(warnings) == 1
-        assert warnings[0].startswith(f"{missing}.0 MiB of vocabulary tables are in ordinary")
-        assert f"markov_w1.weight {missing}.0 MiB" in warnings[0]
+        assert warnings[0].startswith(f"{ordinary_mib}.0 MiB of vocabulary tables are in ordinary")
+        assert f"markov_w1.weight {ordinary_mib}.0 MiB" in warnings[0]
     else:
         assert not warnings
     for carveout in list(display_carveout._carveouts):
