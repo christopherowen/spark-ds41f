@@ -1,0 +1,11 @@
+2026-12-28T22:36:09Z
+spark_ds41 of f952a8872, 5640 slots, 526 of them for prompts, 2751463424 bytes of KV cache
+drive before: temperature : 41 °C (314 K) Thermal Management T1 Trans Count : 0 Thermal Management T2 Trans Count : 0 Thermal Management T1 Total Time : 0 Thermal Management T2 Total Time : 0
+start exit 0 after 113 s
+lowest MemAvailable while serving: 2.33 GiB
+lowest MemAvailable while starting: 3.58 GiB
+drive after: temperature : 62 °C (335 K) Thermal Management T1 Trans Count : 0 Thermal Management T2 Trans Count : 0 Thermal Management T1 Total Time : 0 Thermal Management T2 Total Time : 0
+2026-12-28T22:37:48.627622829Z (EngineCore pid=82) INFO 12-28 22:37:48 [gpu_worker.py:910] Initial free memory 115.53 GiB, reserved 2.56 GiB memory for KV Cache as specified by kv_cache_memory_bytes config and skipped memory profiling. This does not respect the gpu_memory_utilization config. Only use kv_cache_memory_bytes config when you want manual control of KV cache memory size. If OOM'ed, chec
+2026-12-28T22:37:48.632700678Z (EngineCore pid=82) INFO 12-28 22:37:48 [kv_cache_utils.py:1242] GPU KV cache size: 1,108,769 tokens, Maximum concurrency for 1,048,576 tokens per request: 1.06x
+2026-12-28T22:38:02.573859124Z INFO:     Application startup complete.
+2026-12-28T22:58:41.660100183Z (EngineCore pid=82) WARNING 12-28 22:58:41 [cache.py:3958] 526 expert slots stay without memory: 9.63 GiB is available and they need 6.66

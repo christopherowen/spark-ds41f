@@ -92,6 +92,24 @@ class CapacityTest(unittest.TestCase):
         self.assertEqual(row("tp3-triangle", max_num_batched_tokens=8192)["vllm_capacity_tokens"], 5_366_846)
         self.assertEqual(row("tp3-triangle", max_num_batched_tokens=4096)["vllm_capacity_tokens"], 5_609_861)
 
+    def test_shared_windows(self):
+        """Window groups that share the chunk's blocks: the prompt being filled needs a small
+        part of the blocks, and none of the full contexts' own blocks change."""
+        sizing = {**row("tp4-ring"), **{
+            "max_num_batched_tokens": 32_816, "max_num_seqs": 8, "prefix_cache_retention_interval": 1024}}
+        geo = kv_capacity.geometry(MODEL, block_size=256, drafts=5)
+        # One chunk, 13 more in each of the decoder's 8 groups, and 12 and 69 tails in each
+        # of the encoder's 7.
+        self.assertEqual(kv_capacity.shared_window_blocks(geo, 32_816, 1_048_576, 1024), 257 + 8 * 13 + 7 * 81)
+        for shared, nbytes, transient in ((False, 2_751_463_424, 7680), (True, 1_148_313_600, 883)):
+            with self.subTest(shared=shared):
+                pool = kv_capacity.capacity(geo, {**sizing, "kv_cache_memory_bytes": nbytes}, 5, None, shared)
+                self.assertEqual(pool["prompt_blocks_in_flight"], transient)
+                self.assertEqual(pool["resident_blocks"], 4142)
+                self.assertEqual(pool["full_contexts"], 1)
+        # The one-Spark engine logged 1,051,106 tokens for this pool.
+        self.assertAlmostEqual(pool["vllm_capacity_tokens"] / 1_051_106, 1, delta=0.002)
+
     def test_budget_override(self):
         rows_1107 = kv_capacity.report(RECIPE_1107, MODEL, ["tp4-ring"], budget=16384)
         self.assertEqual(rows_1107["tp4-ring"]["reported_tokens"], 6_512_700)
