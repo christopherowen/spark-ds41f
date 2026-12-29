@@ -4116,11 +4116,12 @@ class GlobalExpertSlotPool:
         self.poll_completed_bg()
         # The experts there that are worth more than the least valuable ones elsewhere take
         # their slots.
-        slots = np.arange(end)
+        order = self._next_use_order(np.arange(end))
         losers = np.zeros(end, dtype=np.bool_)
-        losers[np.argpartition(self._next_use_order(slots), end - first - 1)[: end - first]] = True
-        moving = np.flatnonzero(~losers[first:]) + first
+        losers[np.argpartition(order, end - first - 1)[: end - first]] = True
+        moving = np.flatnonzero(~losers[first:] & (self.slot_owner_layer[first:end] >= 0)) + first
         into = np.flatnonzero(losers[:first])
+        into = into[np.argsort(order[into], kind="stable")][: moving.size]
         memory = [
             held.view(torch.uint8).view(self.total_slots, -1)
             for role in ("w13", "w2")
@@ -4137,6 +4138,12 @@ class GlobalExpertSlotPool:
                 self.slot_score, self.slot_last_call, self.slot_alloc_tick, self.slot_probationary
             ):
                 state[dst] = state[src]
+        if moving.size and self._copy_stream is not None:
+            # The next expert read may get one of these slots, and its copy runs on another
+            # stream: without this it could land first, and the move would then overwrite it.
+            moved = torch.cuda.Event()
+            moved.record(torch.cuda.current_stream(self.device))
+            self._copy_stream.wait_event(moved)
         for slot in range(first, end):
             self._bg_prev_owner.pop(slot, None)
             self._clear_owner(slot)
