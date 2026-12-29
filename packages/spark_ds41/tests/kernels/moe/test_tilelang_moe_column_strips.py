@@ -19,6 +19,7 @@ from spark_ds41.tilelang.moe import (
     moe_combine_v41,
     workspace_bytes,
 )
+from tests.kernels.deepseek_v41_pdl_launches import Launches, problems, recording
 
 LIMIT = 10.0
 MIB = 1024 * 1024
@@ -1130,3 +1131,139 @@ def test_tall_tiles_give_the_same_bits_from_slots(monkeypatch):
     for got, want in zip(outputs(2048, 96), outputs(1, 64)):
         assert want.any()
         assert torch.equal(got.view(torch.int16), want.view(torch.int16))
+
+
+UNWRITTEN = 0x7FA5  # a BF16 NaN: a sum that reads a row nobody wrote cannot come out right
+
+
+@pytest.fixture(scope="module")
+def one_spark():
+    """One Spark's sizes with 64 experts: the plan and its weights."""
+    _require_sm120()
+    num_experts, topk, hidden, intermediate = 64, 6, 5120, 2304
+    plan = _bound_plan(
+        num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT, out_dtype=torch.bfloat16,
+        idx_dtypes=(torch.int64,), num_slots=num_experts, slot_map=True, world_size=1,
+    )
+    weights = plan.prepare_weights(
+        *_experts(num_experts, 2 * intermediate, hidden, 91),
+        *_experts(num_experts, hidden, intermediate, 92),
+    )
+    return plan, weights
+
+
+class _Waves:
+    """A prompt step of a layer whose experts come in several waves, as ``cache.py`` launches
+    it: some experts are wanted much more than others, and some rows have a route less."""
+
+    def __init__(self, one_spark, rows: int, waves: int):
+        self.plan, self.weights = one_spark
+        plan, gen = self.plan, torch.Generator("cuda").manual_seed(93)
+        draw = lambda *shape: torch.rand(shape, generator=gen, device="cuda")
+        wanted = torch.randn(plan.num_experts, generator=gen, device="cuda")
+        noise = -torch.log(-torch.log(draw(rows, plan.num_experts).clamp(1e-20, 1 - 1e-7)))
+        ids = (wanted + noise).topk(plan.topk, -1).indices
+        ids[::97, -1] = -1
+        wave_of = torch.randperm(plan.num_experts, generator=gen, device="cuda") % waves
+        of_route = torch.where(ids >= 0, wave_of[ids.clamp(min=0)], -1)
+        self.waves = [torch.where(of_route == wave, ids, -1) for wave in range(waves)]
+        self.routes = torch.arange(rows * plan.topk, dtype=torch.int32, device="cuda")
+        self.route_pos = torch.where(ids >= 0, self.routes.view(rows, plan.topk), -1)
+        self.tokens = cast_mxfp8((draw(rows, plan.hidden) - 0.5).bfloat16())
+        self.route_weights = (draw(rows, plan.topk) + 0.1).float()
+        self.shared = (draw(rows, plan.hidden) - 0.5).bfloat16()
+        self.slot_of = torch.arange(plan.num_experts, dtype=torch.int32, device="cuda")
+        # One scratch for all waves, as in the engine: a wave overwrites the last one's layout.
+        self.workspace = torch.empty(
+            workspace_bytes(plan.workspace_specs(rows, torch.int64)), dtype=torch.uint8, device="cuda"
+        )
+
+    def strips(self) -> torch.Tensor:
+        shape = (self.plan.num_strips, self.routes.numel(), self.plan.strip_cols)
+        return torch.full(shape, UNWRITTEN, dtype=torch.int16, device="cuda").view(torch.bfloat16)
+
+    def wave(self, ids, strips):
+        def copied(*_):
+            raise AssertionError("the 96-row tiles' rows are in place, nothing is to be copied")
+
+        return self.plan.run_stripped_scatter(
+            self.tokens, ids, self.route_weights, self.weights, strips, copied,
+            workspace=self.workspace, expert_to_slot=self.slot_of,
+        )
+
+    def join(self, dispatch, layout, strips) -> torch.Tensor:
+        out = torch.empty_like(self.shared)
+        layout = {"route_pos": self.route_pos, "layout_weights": layout["layout_weights"]}
+        for strip in range(self.plan.num_strips):
+            dispatch.combine(
+                strips[strip], layout, out, shared=self.shared, col_offset=strip * self.plan.strip_cols
+            )
+        return out
+
+    def run(self, strips) -> torch.Tensor:
+        for ids in self.waves:
+            last = self.wave(ids, strips)
+        return self.join(*last, strips)
+
+
+@pytest.mark.parametrize("waves", [2, 3])
+@pytest.mark.parametrize("rows", [2048, 8192, 32816])
+def test_tall_tiles_write_each_wave_in_place(monkeypatch, one_spark, rows: int, waves: int):
+    """The down kernel writes a wave's rows where the join reads them and touches no other
+    row: the same bits as one kernel at a time, a buffer for each wave, and a copy."""
+    import importlib
+
+    step = _Waves(one_spark, rows, waves)
+    assert step.plan.tile_height(rows) == TALL_BLOCK_M
+    kernels = importlib.import_module("tilelang.jit.kernel").JITKernel
+    launch, want = kernels.__call__, step.strips()
+
+    def alone(self, *args, **kwargs):
+        result = launch(self, *args, **kwargs)
+        torch.cuda.synchronize()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kernels, "__call__", alone)
+        for ids in step.waves:
+            own = step.strips()
+            last = step.wave(ids, own)
+            hit = ids.view(-1) >= 0
+            assert hit.any()
+            assert torch.equal(last[1]["route_pos"].view(-1), torch.where(hit, step.routes, -1))
+            assert (own.view(torch.int16)[:, ~hit] == UNWRITTEN).all()
+            want[:, hit] = own[:, hit]
+            del own
+        want_out = step.join(*last, want)
+    assert not want_out.isnan().any()
+    for _ in range(5):  # back to back, as the engine launches them
+        got = step.strips()
+        out = step.run(got)
+        assert torch.equal(got.view(torch.int16), want.view(torch.int16))
+        assert torch.equal(out.view(torch.int16), want_out.view(torch.int16))
+
+
+def test_nothing_uses_what_a_down_kernel_beside_it_writes(one_spark):
+    """Without a copy between them a strip's down kernel starts beside the last strip's, and
+    the join or the next wave beside the last one. None may use what that one still writes."""
+
+    class Ordered(Launches):
+        names: list[str] = []
+
+        def launched(self, kernel, args, result):
+            super().launched(kernel, args, result)
+            running = self.running[torch.cuda.current_stream().cuda_stream]
+            self.names = [*self.names, *(name for _, name, _ in running)]
+
+    step, launches = _Waves(one_spark, 2048, 2), Ordered()
+    strips = step.strips()
+    with recording(launches):
+        step.run(strips)
+    down, join = "moe_grouped_fp8_fp4_gemm", "moe_combine"
+    of_wave = [i for i, name in enumerate(launches.names) if name.startswith(down)]
+    assert len(of_wave) == 2 * step.plan.num_strips
+    assert of_wave[1] == of_wave[0] + 1 and of_wave[3] == of_wave[2] + 1
+    assert [n.startswith(join) for n in launches.names[of_wave[3] + 1 :]] == [True] * step.plan.num_strips
+    found = launches.findings()
+    assert not problems(found)
+    assert not [f for f in found if f[2].startswith(down)]
