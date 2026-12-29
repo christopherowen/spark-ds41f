@@ -1,7 +1,8 @@
 # Attention: the live rows decide how the keys are scanned
 
-**Status: timed once on 29 December 2026, the pair is not taken over: it loses 2 to 9% wherever most rows are live, and from 36 rows on four Sparks also with few index keys. The splitting kernel alone does better in
-nearly every load; whether it may serve more rows is the second question below, and that is open.** Unit tests of the same kernels on the branch without this ending, at `f44c0998005` on dgx2, 01:16:50 UTC: 112 passed, 1 skipped.
+**Status: timed twice on 29 December 2026. The pair is not taken over: it loses 2 to 9% wherever most rows are live, and from 36 rows on four Sparks also with few index keys. The splitting kernel alone gains, weighed by the
+recorded live rows, at 12 rows on one Spark, 24 on two and 30 and 36 on three, in both runs; it is not built in, because steps with nearly all rows live get slower, and that needs a decision (second question).** Unit tests of the
+same kernels on the branch without this ending, at `f44c0998005` on dgx2, 01:16:50 UTC: 112 passed, 1 skipped.
 
 **Base:** `15c77185c31` (`exp/2026-12-29-attention-limits-for-candidate-91`). **One variable:** above the rows that `decode` serves, two kernels are launched instead of one, and the GPU picks who
 scans the keys by the number of live rows. Every way writes the same bytes.
@@ -132,6 +133,34 @@ The live rows of a request are means of recorded runs, the spread around them is
   `attention-limits`, so it is a decision and not only a measurement.
 - The repeat also times the sizes between: 16 and 18 rows on one Spark, 20 and 30 on two, 28 and 40 on three, 40 on four.
 
+### The repeat
+
+29 December, dgx1 (the first run was on dgx2), 06:05 to 06:21 UTC, the same image and base. Every case wrote the same bytes (`runs/again-*.jsonl`). The splitting kernel alone, weighed as above; the first run in brackets where it timed the same size:
+
+| Sparks and load | Rows launched | 512 keys, us a layer | of a step | 100 keys, us a layer | of a step | By the rule |
+|---|---:|---:|---:|---:|---:|---|
+| One, 2 requests, prose | 12 | +6.4 (+6.7) | +0.20% | +2.0 (+2.0) | +0.06% | yes |
+| One, 2 requests, code | 12 | +3.8 (+4.2) | +0.10% | +1.9 (+1.9) | +0.05% | yes |
+| One, 3 requests, prose | 18 | +1.1 | +0.03% | +1.3 | +0.04% | no |
+| One, 3 requests, code | 18 | -4.3 | -0.11% | +0.6 | +0.01% | no |
+| Two, 3 requests, prose | 20 | +10.1 | +0.74% | +2.6 | +0.19% | lies below 24 |
+| Two, 3 requests, code | 20 | +8.8 | +0.63% | +2.6 | +0.18% | lies below 24 |
+| Two, 4 requests, prose | 24 | +8.9 (+7.9) | +0.61% | +2.4 (+2.4) | +0.16% | yes |
+| Two, 4 requests, code | 24 | +7.3 (+6.2) | +0.49% | +2.2 (+2.3) | +0.15% | yes |
+| Two, 5 requests, prose | 30 | +7.9 | +0.51% | +1.8 | +0.12% | gains, one run |
+| Two, 5 requests, code | 30 | +6.2 | +0.39% | +1.6 | +0.10% | gains, one run |
+| Three, 5 requests, prose | 30 | +11.5 (+11.9) | +1.32% | +3.7 (+3.8) | +0.43% | yes |
+| Three, 5 requests, code | 30 | +8.2 (+9.2) | +0.87% | +3.2 (+3.1) | +0.33% | yes |
+| Three, 6 requests, prose | 36 | +10.1 (+9.0) | +1.13% | +3.1 (+3.0) | +0.35% | yes |
+| Three, 6 requests, code | 36 | +6.0 (+5.0) | +0.62% | +2.3 (+2.2) | +0.24% | yes |
+| Three, 6 requests, prose | 40 | +7.3 | +0.82% | +2.6 | +0.29% | gains, one run |
+| Three, 6 requests, code | 40 | +2.7 | +0.27% | +1.5 | +0.16% | gains, one run |
+
+- **The change would be three numbers** in `sparse_mla.py`, for launches with up to five segments: 64 heads from 8 to 12 rows, 32 heads from 18 to 24, 24 heads from 24 to 36.
+- **Not built.** The gain is a mean over steps. A step with all rows live (copied text) gets slower by the amounts above.
+- The step times with three requests on one Spark, three and five on two and five and six on three are read between recorded ones, so their per cent are estimates; the us are measured. Four Sparks were not timed again, code loses there.
+- The us of a layer count for the 38 layers a step that launch this kernel with five segments.
+
 ## What it could bring, calculated before the first run
 
 Calculated before any run (`estimate.py`, `estimate.txt`): the live rows of each request are drawn from the recorded distribution, the layer times are those of the first version's
@@ -159,9 +188,9 @@ two kernels, and 38 layers a step have five segments. The right columns take 1.5
 
 | Shape | Acts | Measured | To test |
 |---|---|---|---|
-| One Spark | launches of 9 to 12 rows: two requests | the layer, once | the second question |
-| Two | 19 to 24 rows: four requests | the layer, once | the same |
-| Three | 25 to 48 rows: five to eight requests | the layer, once | the same |
+| One Spark | launches of 9 to 12 rows: two requests | the layer, twice | the splitting kernel up to 12 rows, if it is decided |
+| Two | 19 to 24 rows: four requests | the layer, twice | the same up to 24 rows |
+| Three | 25 to 48 rows: five to eight requests | the layer, twice to 36 rows | the same up to 36 rows |
 | Four | 33 to 48 rows: six to eight requests | the layer, once | the same |
 | Six and eight | 33 to 48 rows, with 16 and 8 heads | nothing | the unit tests cover 16 heads |
 
