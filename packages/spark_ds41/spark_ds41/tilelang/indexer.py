@@ -249,9 +249,7 @@ def _make(kernel_call):
 
 
 _DECODE_SCORE_MAX_ROWS = 96
-_BLOCKMAX_MIN_ROWS = _DECODE_SCORE_MAX_ROWS + 1  # keep short-context <=96 decode on R=3/4
-_BLOCKMAX_DECODE_MIN_ROWS = 6
-_BLOCKMAX_DECODE_MIN_CELLS = 4_194_304  # >=4M cells (e.g. M>=16@262K, M>=8@524K, M>=6@1M)
+_BLOCKMAX_MIN_ROWS = _DECODE_SCORE_MAX_ROWS + 1  # decode steps score all positions
 _DECODE_SCORE_ROW_GROUP = 3
 _DECODE_SCORE_ROW_GROUP_ALT = 4
 _PREFILL_SCORE_ROW_GROUP = 4
@@ -5401,29 +5399,17 @@ class IndexerV41Plan:
         return calls
 
     def _should_use_blockmax(self, rows: int) -> bool:
-        return self._blockmax and (
-            rows >= _BLOCKMAX_MIN_ROWS
-            or (
-                rows >= _BLOCKMAX_DECODE_MIN_ROWS
-                and rows * self.width >= _BLOCKMAX_DECODE_MIN_CELLS
-            )
-        )
+        """Block maxima for prompt chunks. Decode steps are faster over all positions
+        (experiments/2026-12-29-index-all-positions)."""
+        return self._blockmax and rows >= _BLOCKMAX_MIN_ROWS
 
     def peak_scratch_specs(self, max_rows: int) -> tuple[tuple, ...]:
         """Scratch spec tuples covering both ``max_rows`` and, when ``max_rows``
         crosses into BlockMax pruning, the largest un-pruned row count below it
         so ``WorkspaceManager`` never grows after memory profiling."""
         out = [self.scratch_specs(max_rows)]
-        if self._should_use_blockmax(max_rows) and max_rows > 1:
-            r_prev = min(
-                max_rows - 1,
-                max(
-                    _BLOCKMAX_DECODE_MIN_ROWS - 1,
-                    (_BLOCKMAX_DECODE_MIN_CELLS - 1) // self.width,
-                ),
-            )
-            if r_prev >= 1 and not self._should_use_blockmax(r_prev):
-                out.append(self.scratch_specs(r_prev))
+        if self._should_use_blockmax(max_rows):
+            out.append(self.scratch_specs(_BLOCKMAX_MIN_ROWS - 1))
         return tuple(out)
 
     def scratch_specs(self, rows):
