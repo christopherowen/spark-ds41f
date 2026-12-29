@@ -109,9 +109,22 @@ GPU time of a chunk of 32,768 tokens, seconds, one boot with marks each, two pro
 
 - **What the 96-row kernels save turns into waiting where the drive is the limit.** In the first chunk the expert kernels took 0.68 s less and the waits 0.66 s more. In a steady chunk 0.59 s less
   and 0.24 s more.
-- **What is left:** in a steady chunk about 0.7 s of waiting, between the two waves of a layer and in the second. In the first chunk about 3 s, and in a prompt of one chunk about as much: every
-  layer reads 200 to 340 experts and the drive has nothing to do during attention, 3.4 s of a full chunk. Read ahead are 14 experts a layer, and in a prompt of one chunk none.
-  `2026-12-29-late-copies` looks for the reason.
+- **What is left in a steady chunk with both changes** (four chunks, 7.65 to 7.73 s, 53 GB):
+
+  | | Seconds |
+  |---|---:|
+  | Attention and all else outside the expert layers, the drive delivers 4 GB of about 43 possible | 3.43 to 3.51 |
+  | Kernels of the experts in memory | 2.50 to 2.57 |
+  | Kernels of the experts read | 0.50 to 0.55 |
+  | GPU idle: next wave's experts not there | 0.58 to 0.64 |
+  | GPU idle: second halves not there | 0.34 to 0.43 |
+  | GPU idle: from a layer's routes to its first kernel, 8 to 9 ms a layer | 0.16 to 0.18 |
+
+  Outside attention the drive runs at about 11.4 GB/s, nine tenths of what it can. Of the 8 to 9 ms the CPU's marks explain 3; the rest is not known. Between two chunks nothing is lost.
+- **In the first chunk** the GPU waits 3.6 to 4.0 s of 10.0 to 10.5, and in a prompt of one chunk more: every layer reads 200 to 340 experts and the drive has nothing to do during attention. Read ahead
+  are 14 experts a layer, in a prompt of one chunk none. `2026-12-29-late-copies` looks for the reason.
+- **Bound for a whole prompt:** 100,360 tokens read 304 GB, 24 s of the drive, and take 35.3 s. The three full chunks have about 10 s of attention with the drive nearly idle. So the largest thing left is reading
+  during attention.
 
 ## Cluster shapes
 
