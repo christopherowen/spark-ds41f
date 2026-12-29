@@ -1243,11 +1243,57 @@ def test_tall_tiles_write_each_wave_in_place(monkeypatch, one_spark, rows: int, 
             del own
         want_out = step.join(*last, want)
     assert not want_out.isnan().any()
-    for _ in range(5):  # back to back, as the engine launches them
-        got = step.strips()
+    from spark_ds41.expert_slots.cache import _split_prefill_workspace, prefill_scratch_bytes
+
+    whole = torch.empty(
+        prefill_scratch_bytes(step.plan, rows, step.plan.topk), dtype=torch.uint8, device="cuda"
+    )
+    own = step.workspace
+    for turn in range(5):  # back to back, as the engine launches them
+        if turn % 2:  # the rows in the engine's one scratch, on the plan's own output
+            step.workspace, got = _split_prefill_workspace(
+                step.plan, rows, step.plan.topk, torch.int64, whole
+            )
+            got.view(torch.int16).fill_(UNWRITTEN)
+        else:
+            step.workspace, got = own, step.strips()
         out = step.run(got)
         assert torch.equal(got.view(torch.int16), want.view(torch.int16))
         assert torch.equal(out.view(torch.int16), want_out.view(torch.int16))
+
+
+@pytest.mark.parametrize("world_size, intermediate", [(1, 2304), (2, 1152)])
+@pytest.mark.parametrize("rows", [600, 1600, 2048, 8192, 32816])
+def test_a_waves_rows_take_the_place_of_the_plans_own_output(world_size: int, intermediate: int, rows: int):
+    """One scratch of a prompt step holds the plan's part and a row for each route. Tiles that
+    write these rows in place get them where the plan's own output would lie, which such a step
+    leaves alone; for all others the two lie apart. No other part of the plan's is touched."""
+    from spark_ds41.expert_slots.cache import _split_prefill_workspace, prefill_scratch_bytes
+
+    topk, hidden = 6, 5120
+    plan = MoeExpertsV41Plan(
+        384, topk, hidden, intermediate, swiglu_limit=LIMIT, idx_dtypes=(torch.int64,),
+        num_slots=384, slot_map=True, world_size=world_size,
+    )
+    specs, nbytes = plan.workspace_specs(rows), prefill_scratch_bytes(plan, rows, topk)
+    whole = torch.empty(nbytes, dtype=torch.uint8, device="meta")
+    ours, routes = _split_prefill_workspace(plan, rows, topk, torch.int64, whole)
+    assert routes.numel() == rows * topk * hidden and routes.is_contiguous()
+
+    def span(tensor):
+        start = tensor.storage_offset() * tensor.element_size()
+        return start, start + tensor.numel() * tensor.element_size()
+
+    first, last = span(routes)
+    assert first % 256 == 0 and last <= nbytes and span(ours) == (0, workspace_bytes(specs))
+    in_place = plan.tile_height(rows) == TALL_BLOCK_M
+    parts = [span(part) for part in carve(ours, specs)]
+    assert all(end <= first for _, end in parts[:-1])
+    assert parts[-1][0] == first if in_place else parts[-1][1] <= first
+    apart = (workspace_bytes(specs) + 255) // 256 * 256 + rows * topk * hidden * 2
+    assert nbytes < apart if in_place else nbytes == apart
+    if (world_size, rows) == (1, 32816):
+        assert (apart - nbytes) // MIB == 961
 
 
 def test_nothing_uses_what_a_down_kernel_beside_it_writes(one_spark):

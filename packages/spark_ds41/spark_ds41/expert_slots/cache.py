@@ -201,11 +201,13 @@ def _scatter_valid_routes_bf16(
 
 def prefill_scratch_bytes(plan, rows: int, topk: int) -> int:
     """Scratch of a prompt step: the plan's, then one BF16 row per route, so that a layer
-    computed in several waves adds each row's routes in the order of its top-k."""
+    computed in several waves adds each row's routes in the order of its top-k. Tiles that
+    write those rows in place need no output of the plan's own beside them."""
     from spark_ds41.tilelang.moe import workspace_bytes
 
-    return _align_up(workspace_bytes(plan.workspace_specs(rows)), 256) + (
-        rows * topk * int(plan.hidden) * torch.bfloat16.itemsize
+    routes = rows * topk * int(plan.hidden) * torch.bfloat16.itemsize
+    return max(
+        workspace_bytes(plan.workspace_specs(rows)), plan.routes_offset(rows) + routes
     )
 
 
@@ -218,19 +220,21 @@ def _split_prefill_workspace(
 ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
     """Carve ``(plan_ws, stage_view)`` out of ``workspace`` when sized with
     trailing per-route BF16 staging space: ``(num_strips, rows * topk, strip_cols)``
-    on column-stripped calls, or ``(rows * topk, hidden)`` on unstripped calls."""
+    on column-stripped calls, or ``(rows * topk, hidden)`` on unstripped calls. The two
+    share the plan's own output where a wave writes into ``stage_view`` (``routes_offset``):
+    a step uses ``stage_view``, or it is one call of the plan with all of ``plan_ws``."""
     if workspace is None:
         return None, None
     from spark_ds41.tilelang.moe import workspace_bytes
 
     plan_nbytes = workspace_bytes(plan.workspace_specs(rows, idx_dtype))
-    aligned_off = (plan_nbytes + 255) // 256 * 256
+    routes_off = plan.routes_offset(rows, idx_dtype)
     total_ws_bytes = workspace.numel() * workspace.element_size()
     y_all_bytes = rows * topk * plan.hidden * torch.bfloat16.itemsize
-    if total_ws_bytes >= aligned_off + y_all_bytes:
+    if total_ws_bytes >= routes_off + y_all_bytes:
         ws_u8 = workspace.view(-1).view(torch.uint8)
         plan_ws = ws_u8[:plan_nbytes]
-        y_flat = ws_u8[aligned_off : aligned_off + y_all_bytes].view(torch.bfloat16)
+        y_flat = ws_u8[routes_off : routes_off + y_all_bytes].view(torch.bfloat16)
         if plan._uses_column_strips(rows):
             return plan_ws, y_flat.view(plan.num_strips, rows * topk, plan.strip_cols)
         return plan_ws, y_flat.view(rows * topk, plan.hidden)
