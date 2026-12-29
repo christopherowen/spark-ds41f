@@ -1,13 +1,13 @@
 # Host memory that kernels read must not be aged
 
-**Status: ready to merge into candidate-91; it needs a new image.** Base commit: `9f61dd05632` (candidate-91 r14). The candidate at `3e4970b73d0` (r16) is merged in on `exp/2026-12-29-locked-host-memory-r16`, which differs from it only by this change.
+**Status: ready to merge into candidate-91; it needs a new image.** Base commit: `9f61dd05632` (candidate-91 r14). The candidate at `50d5ef3e3d9` (r17) is merged in on `exp/2026-12-29-locked-host-memory-r16`, which differs from it only by this change.
 
 | Question | Answer |
 |---|---|
 | What is proven | On one node: kernels read wrong words from memory that is only registered, and none from locked memory (table below). The new code's own tests and SparkNet's CPU tests pass, except for the limit in the last row. Reading is as fast as before, 0 to 1% slower for scattered rows |
 | What is not proven | No engine and no cluster has run it. Prompts, answers and first token on two or more Sparks are open (see "Cluster shapes") |
-| What it needs | A new image. SparkNet and the package are both in it, and the r16 image has neither change. The profiles still name r16 but expect the new labels, so a start is refused until the image is built and named |
-| Which test fails | One limit in SparkNet's simulation, on slow cores, with and without this change: four idle relays may use 0.10 s of CPU time in 2 s, and on a Spark's slow cores they use 0.07 to 0.18 s. Run that file with `--cpuset-cpus 0,5-9,15-19` (see "The simulation that failed") |
+| What it needs | A new image. SparkNet and the package are both in it, and the r17 image has neither change. The profiles are left as the candidate has them, see "For the integrator". A start from this branch is refused until that is done, because the image has another package than the checkout |
+| Which test fails | None that is known. One limit in SparkNet's simulation failed now and then on slow cores, with and without this change (see "The simulation that failed"); patch 0017 replaces it by a count that does not depend on the core |
 
 **One variable:** how SparkNet takes the host memory that kernels read: private memory registered with CUDA (r14), or the same memory locked with `mlock` first.
 
@@ -55,7 +55,7 @@ So the lock removes a dependence on a container flag. It does not explain a wron
 - Locked memory is unlimited in the container for every shape (`--ulimit=memlock=-1:-1`, `--cap-add=IPC_LOCK`).
 
 r14 is built with the 14 patches of `experiments/2026-12-27-candidate-91/sparknet-r12/series`, not with the five of the root `upstreams.lock.json`. The two changes are
-two patches after them, in `experiments/2026-12-27-candidate-91/sparknet-r17/`: 0015 (`close()`) and 0016 (the locked memory). `changes/` holds the first drafts against
+two patches after them, in `experiments/2026-12-27-candidate-91/sparknet-locked-host-memory/`: 0015 (`close()`) and 0016 (the locked memory). `changes/` holds the first drafts against
 plain SparkNet 0.9.4; `tree.py` prepares the 14-patch tree. That tree equals the locked one (`d069462c32be`).
 
 Since r11 the torch backend for CUDA groups (`sparknet/distributed/torch_backend.py`) also takes a DirectMesh region for each group. The engine's groups use Gloo; the
@@ -84,22 +84,25 @@ a node are not in it.
 
 ## For the integrator
 
-The branch is complete up to the image. It already changes, for the next build (the folder is named after it, r17; the images of r15 and r16 were built without it):
+The branch leaves out everything that each new build writes anyway, so that it merges with every new tip of the candidate: the image's name, the package's label, and the SparkNet label in the profiles,
+which is on the line below the package's. What it changes in `experiments/2026-12-27-candidate-91/`:
 
-| File in `experiments/2026-12-27-candidate-91/` | Now |
+| File | Now |
 |---|---|
-| `sparknet-r17/series` | includes `../sparknet-r12/series`, then 0015, 0016 and 0017 (0017 changes only a test) |
+| `sparknet-locked-host-memory/series` | includes `../sparknet-r12/series`, then 0015, 0016 and 0017 (0017 changes only a test) |
 | `upstreams.lock.json`, `sources.sparknet` | that series, 17 patches, tree `1a74aef1ff11`, head `7af4d9de99a3` |
 | `source-manifest.json`, `sparknet` | the same values, and `tree` and the text by hand |
-| all 12 profiles (`tp1.json` to `tp8-switched.json`) | the labels `sparknet.tree` and `spark_ds41.tree` (`7b4a242ab5f9`, computed from the merged package; also `sources.spark_ds41` in the lock) |
 
-Still to do:
+To do after the merge, all in the commit of the next build:
 
-1. Build an image under a new tag and set `container.image` in the profiles. They still name r16, whose labels do not match, so a start with them is refused.
-2. After merging with other package changes, lock again: `bin/spark --cluster-config experiments/2026-12-27-candidate-91/tp4.json build prepare --only sparknet --lock`.
-   The label of the package covers its tests too, so any other branch changes it.
-3. That command does not write three values: `patch_count` in the lock, `tree` in the manifest, and the number of patches in both texts. They are right on this branch.
-4. To take only 0015, stop at commit `e44b615f4cf`.
+1. The SparkNet label in the 12 profiles. Nothing else writes it, and with the old one every start of the new image is refused:
+   `sed -i s/d069462c32beb17aef9c4e9435336cd219b5f257/1a74aef1ff113c746332d0c2a9833f4f11a7f36d/ experiments/2026-12-27-candidate-91/tp*.json`
+2. The package's label in the lock and the profiles, as for every build. This branch adds a test to the package, so the label changes.
+3. The image under a new tag, and `container.image` in the profiles.
+4. If the SparkNet series changes again: `bin/spark --cluster-config experiments/2026-12-27-candidate-91/tp4.json build prepare --only sparknet --lock`. That command does not write `patch_count` in the
+   lock, `tree` in the manifest, and the number of patches in both texts. They are right on this branch.
+
+To take only 0015, stop at commit `e44b615f4cf`.
 
 ## Cluster shapes
 
@@ -152,8 +155,8 @@ Cause: the limit counts CPU seconds, and a Spark has ten fast and ten slow cores
 | ten fast (5-9, 15-19) | 0.047 to 0.093 | 0 of 20 |
 | any | 0.050 to 0.120 | 3 of 20 |
 
-So the test fails now and then on every tree, depending on where Linux puts the relays. The relays do not misbehave. A lasting repair counts their wake-ups instead of seconds. It is not made here,
-as it belongs to neither patch.
+So the test fails now and then on every tree, depending on where Linux puts the relays. The relays do not misbehave. Patch 0017 repairs the check: it counts how often a relay looks
+for work instead of its seconds. The runs below are from before it.
 
 Third run, on the fast cores without CPU 0: it passed everything up to the check of the thread placement, which needs CPU 0. The checks from the idle relays to the end then passed
 three times on the fast cores and CPU 0 (`last-checks.sh`). So with the patches every check has passed, but never all in one run. Run this file with
