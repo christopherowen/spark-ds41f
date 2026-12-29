@@ -65,6 +65,7 @@ class Model:
         self.gates = torch.randn((layers, WIDTH, EXPERTS), generator=g).to(device)
         self.cache = torch.zeros((layers, ROWS, WIDTH), device=device)
         self.final = torch.zeros((ROWS, WIDTH), device=device)
+        self.words = torch.randn((WIDTH, 20), generator=torch.Generator().manual_seed(4)).to(device)
         held = np.ones((layers, EXPERTS), bool) if held is None else held
         self.slots = [Slots(self, k, held[k]) for k in range(layers)]
         self.guesses = [Guess(device) for _ in range(layers - 1)] + [None]
@@ -121,6 +122,8 @@ class Pieces:
             self.segments.append(lambda k=k, a=(state, ids, weights, out): model.experts(k, *a))
         state, _, _, out = self.sets[(model.layers - 1) % 2]
         self.segments.append(lambda: model.final.copy_(state + out))
+        points.tokens = lambda rows: np.arange(rows, dtype=np.int64) * 3
+        points.logits = lambda rows: model.final[:rows] @ model.words
 
 
 @pytest.fixture
@@ -207,6 +210,25 @@ def test_names_are_the_routes_when_everything_is_held(recorder):
             for d, names in enumerate(run["names"]):
                 assert (names == r["routes"][run["first"] + 1 + d]).all()
     assert runs > 40
+
+
+@cpu_only
+@pytest.mark.parametrize("held", [None, some_held(4, 0.6)])
+def test_a_run_to_the_end_tells_the_tokens(recorder, held):
+    """With all experts in memory a dry run ends with the true run's tokens and probabilities; with some missing it does not, and the true run's are right."""
+    model = Model(held=held)
+    _, records = recorder(model, Pieces(model), 40)
+    told = [(run, r) for r in records for run in r["runs"] if run["final"] is not None]
+    assert {run["first"] for run, _ in told} >= {0, 8, 16, 24} and any(r["kind"] == "short" for _, r in told)
+    assert all(("final" in r) == any(run["final"] is not None for run in r["runs"]) for r in records)
+    want = (model.final @ model.words).log_softmax(-1)  # every step of this model ends in the same state
+    same = 0
+    for run, r in told:
+        assert (r["tokens"] == np.arange(ROWS) * 3).all() and (r["final"]["token"] == want.argmax(-1).numpy()).all()
+        np.testing.assert_allclose(r["final"]["next"][:-1], [want[i, 3 * (i + 1)] for i in range(ROWS - 1)], atol=1e-5)
+        assert (r["final"]["first"] >= r["final"]["second"]).all()
+        same += all(np.allclose(run["final"][k], r["final"][k], atol=1e-5) for k in r["final"])
+    assert same == len(told) if held is None else same < len(told)
 
 
 @cpu_only
@@ -330,7 +352,7 @@ def test_turns():
             count[first] += 1
             assert 1 <= layers <= names_ahead.STRIDE and first + layers <= 39
     assert (count[:39] == 1).all() and count[39] == 0
-    assert names_ahead.firsts("whole", 2, 40) == {0: 39}
+    assert [names_ahead.firsts("whole", k, 40) for k in (2, 6, 10, 14, 18)] == [{0: 39}, {8: 31}, {16: 23}, {24: 15}, {0: 39}]
 
 
 def test_merged():
@@ -393,7 +415,9 @@ def test_real_captures(recorder, monkeypatch):
             h, out = into[0], torch.empty_like(h)
             run(k, which, *into, out)
         m.final.copy_(h + out)
+        names_ahead.final(SimpleNamespace(compute_logits_local=lambda h, m=m: h @ m.words), tokens, m.final)
 
+    tokens = torch.arange(ROWS, device="cuda") * 3
     pool, captures = torch.cuda.graph_pool_handle(), []
     for which in (0, 0, 1):  # the first one only takes up memory
         with torch.no_grad(), Capture(pool=pool) as capture:
@@ -412,5 +436,8 @@ def test_real_captures(recorder, monkeypatch):
             assert all(torch.equal(x, y) for x, y in zip(a, models[1].results()))
         assert sum(len(r["runs"]) for r in records) >= 8 * 4
         assert all(ms > 0 for r in records for run_ in r["runs"] for ms in run_["ms_next"])
+        told = [r for r in records if "final" in r]
+        want = (models[1].final @ models[1].words).log_softmax(-1).cpu()
+        assert told and all((r["tokens"] == np.arange(ROWS) * 3).all() and (r["final"]["token"] == want.argmax(-1).numpy()).all() for r in told)
     checks = [r["check"] for r in records if r["kind"] == "check"]
     assert checks and all(c["clean"] and c["back"]["live"] == 0 and c["back"]["cache"] == 1 for c in checks)

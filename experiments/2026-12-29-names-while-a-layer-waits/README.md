@@ -21,7 +21,7 @@ then chooses, puts the memory back and runs the step as always. The routes of th
 | --- | --- | --- |
 | plain (1 in 4) | none | how long each layer waits, undisturbed |
 | short (2 in 4) | from every 8th layer, 8 layers far; the first layer moves from step to step | names 1 to 8 layers ahead, from every layer |
-| whole (1 in 4) | one, from the first layer to the last | how the names decay with distance |
+| whole (1 in 4) | one to the end of the model, from layer 0, 8, 16 or 24 in turns | how the names decay with distance, and which tokens come out: how far such a run could tell in advance which drafts are right |
 | check | one, and the true run three times | whether anything is left behind |
 
 Recorded for each step: requests and rows, true routes, missing experts, when the routes and the matrices of a layer were there, today's guesses; for

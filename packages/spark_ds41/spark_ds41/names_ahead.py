@@ -7,7 +7,8 @@ read, no slot changes hands), keeps the routes that every layer then chooses, pu
 as always. The dry routes are the names; the routes of the true run show which of them are right.
 
 Kinds of steps, in turns: "plain" (nothing extra: the timeline of a step as it is), "short" (a dry run of ``STRIDE`` layers
-from every ``STRIDE``-th layer; the first one moves from step to step) and "whole" (one dry run from the first layer to the last).
+from every ``STRIDE``-th layer; the first one moves from step to step) and "whole" (one dry run to the end of the model, from layer 0, 8, 16 or 24 in
+turns, and the tokens that come out of it: how far such a run could tell which drafts are right).
 A capture's first step, and then one step in ``CHECK_EVERY``, is a "check" step: the true run is repeated without and with a dry run
 before it, and all allocated GPU memory is compared by checksums. Such steps count for nothing else. A capture gets other dry runs only
 after a check without a fault, and none any more after ``TRIES`` checks with one.
@@ -24,6 +25,8 @@ One pickle per step in /cache/names-ahead/steps.pkl:
             guess and score [layers, row, 8] (the look-ahead's guess from the dry rows, for one more layer each), held (bits: expert in memory
             when the run began, [40, 384]), coming (view, expert: being read at that time), ms_experts and ms_next [layers]: the GPU's time for
             the dry experts of a layer and for the pieces from there to the next layer's routes, ms_extra: its time for keeping and putting back
+    tokens  what the step's rows hold [row], and final: what comes out of the true run, as ``final`` of a dry run that went to the end: the likeliest
+            token of each row, its log probability, that of the second, and that of the token which the next row holds. "short" steps have it from a late layer
     check   on check steps: see ``_check``. The step's own lists are those of its first true run
 
 While /cache/names-ahead/routes exists, whole conversations are kept as well, one pickle after the other in /cache/names-ahead/routes.pkl:
@@ -67,6 +70,7 @@ class Points:
         self.views: list = []
         self.live: list[list[tuple[int, int]]] = []
         self.clean, self.faults = False, 0
+        self.tokens = self.logits = None  # by the number of rows: the tokens of a step's rows, and the logits after it
 
 
 # --- memory
@@ -209,6 +213,38 @@ def captured(slot_cache, next_lookahead) -> None:
     slot_cache.__dict__["_names_ahead_guess"] = None if next_lookahead is None else next_lookahead[0]
 
 
+def final(model, input_ids, hidden) -> None:
+    """While a list is captured, at its end: ``hidden`` is what the model's head gets."""
+    if not MODE or input_ids is None:
+        return
+    from vllm.compilation.breakable_cudagraph import BreakableCUDAGraphCapture
+
+    capture = BreakableCUDAGraphCapture.current()
+    points = None if capture is None else capture.__dict__.get("_names_ahead")
+    if points is None:
+        return
+
+    def seen(t):  # without a reference that would keep the graph's memory in use
+        address, shape, dtype, device = t.data_ptr(), t.shape[1:], t.dtype, t.device
+        width = t.element_size() * shape.numel()
+        assert t.is_contiguous()
+        return lambda rows: _view(address, rows * width, device).view(dtype).view(rows, *shape)
+
+    ids, state = seen(input_ids), seen(hidden[0] if isinstance(hidden, tuple) else hidden)
+    head = getattr(model, "compute_logits_local", None) or model.compute_logits
+    points.tokens = lambda rows: ids(rows).cpu().numpy().copy()
+    points.logits = lambda rows: head(state(rows))
+
+
+def _outcome(points, tokens) -> dict:
+    """The likeliest token after each row, its log probability and the second one's, and that of the token that the next row holds."""
+    p = points.logits(len(tokens)).float().log_softmax(-1)
+    top = p.topk(2)
+    after = torch.from_numpy(np.append(tokens[1:], 0).astype(np.int64)).to(p.device)
+    values = torch.cat([top.values, p.gather(-1, after[:, None])], 1).cpu().numpy().astype(np.float32)
+    return dict(token=top.indices[:, 0].cpu().numpy().astype(np.int32), first=values[:, 0], second=values[:, 1], next=values[:, 2])
+
+
 def dry(slot_cache, plan, x, topk_ids, topk_weights, output, workspace, shared) -> bool:
     """In place of a layer's experts: True if a dry run is under way and this did its part of it."""
     run = _dry
@@ -313,7 +349,8 @@ def _guesses(points, first: int, count: int, rows: int):
 
 
 def _dry_run(capture, points, first: int, layers: int, pool, kept: Kept) -> dict:
-    """``layers`` layers from the experts of layer ``first`` on, without what is not in memory. The live memory is as before when it returns."""
+    """``layers`` layers from the experts of layer ``first`` on, without what is not in memory. The live memory is as before when it returns.
+    Up to the last layer it goes on through that one's experts to the end of the list."""
     global _dry, _names, _weights
     rows, device = min(ROWS, _step["rows"]), kept.pairs[0][1].device
     if _names is None or len(_names) < len(points.at):
@@ -321,12 +358,14 @@ def _dry_run(capture, points, first: int, layers: int, pool, kept: Kept) -> dict
         _weights = torch.zeros((len(points.at), ROWS, 6), dtype=torch.float16, device=device)
     held = np.stack([np.packbits(v.expert_to_slot_np >= 0) for v in points.views])
     coming = [(int(v), int(e)) for v, e in pool.bg_inflight_map]
-    _dry = run = Run(layers)
+    end_of_list = first + layers == len(points.at) - 1
+    _dry = run = Run(layers + end_of_list)
     try:
-        for segment in capture.segments[points.at[first] : points.at[first + layers] + 1]:
+        for segment in capture.segments[points.at[first] : None if end_of_list else points.at[first + layers] + 1]:
             segment()
     finally:
         _dry = None
+    outcome = _outcome(points, points.tokens(rows)) if end_of_list and points.logits is not None else None
     names, weights = (t[:layers, :rows].cpu().numpy().copy() for t in (_names, _weights))
     _sync()
     guess, score = _guesses(points, first + 1, layers, rows)
@@ -339,7 +378,7 @@ def _dry_run(capture, points, first: int, layers: int, pool, kept: Kept) -> dict
         first=first, names=names, weights=weights, guess=guess, score=score, held=held, coming=coming,
         ms_experts=np.array([_ms(s[2 * k], s[2 * k + 1]) for k in range(layers)], np.float32),
         ms_next=np.array([_ms(s[2 * k + 1], s[2 * k + 2]) for k in range(layers)], np.float32),
-        ms_extra=_ms(end, done),
+        ms_extra=_ms(end, done), final=outcome,
     )
     if not isinstance(end, float):
         _events.extend([*s, end, done])
@@ -438,7 +477,8 @@ def kind_of(step: int, off: bool) -> str:
 def firsts(kind: str, step: int, layers: int) -> dict[int, int]:
     """Which layers a dry run starts at, and how many layers it goes. The last layer has none after it."""
     if kind == "whole":
-        return {0: layers - 1}
+        first = step // 4 % 4 * STRIDE if layers > 4 * STRIDE else 0
+        return {first: layers - 1 - first}
     if kind == "short":
         return {k: min(STRIDE, layers - 1 - k) for k in range(step // 2 % STRIDE, layers - 1, STRIDE)}
     return {}
@@ -489,6 +529,9 @@ def replay(capture) -> None:
         _step["drive"].append(_drive(pool))
         if not prompt:
             _step["today"] = _guesses(points, 0, len(points.at), min(ROWS, _step["rows"]))
+        if any(run["final"] is not None for run in _step["runs"]):
+            _step["tokens"] = points.tokens(min(ROWS, _step["rows"]))
+            _step["final"] = _outcome(points, _step["tokens"])
         if check:
             counted = {k: _step[k] for k in ("layers", "routes", "missing")}
             found = _check(capture, points, pool, kept)

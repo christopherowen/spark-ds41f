@@ -61,6 +61,7 @@ from spark_ds41.tilelang.router import REDO_ROW_ID
 from vllm.v1.worker.ubatching import dbo_current_ubatch_id
 from vllm.v1.worker.workspace import current_workspace_manager
 
+from spark_ds41 import names_ahead
 from spark_ds41.model import kernels, l2_prefetch, lora as lora_mod, sp_prefill
 from spark_ds41.tilelang.roce_direct import (
     DIRECT_ROCE_MAX_ROWS,
@@ -3476,6 +3477,7 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
             lookback_token_ids=lookback_token_ids,
             ced_indices=ced_indices,
         )
+        names_ahead.final(self, input_ids, hidden_states)
         return hidden_states
 
     def adopt_prepared_experts(self, weight_map, read) -> frozenset[str]:
