@@ -1,8 +1,8 @@
 # One Spark: spread a long prompt's missing experts evenly over the layers
 
 - **Date:** 2026-12-28
-- **Status:** written, not run yet
-- **Base commit:** 2c5b6873489 of `exp/2026-12-28-one-spark-gains` (candidate-91 r13 with that day's decode changes, the 96-row prompt kernels and more expert slots from freed memory)
+- **Status:** kept. Prompts of 100K, 108K and 350K tokens start 5.7, 4.5 and 8.1% sooner; everything else is level and all answers are the same.
+- **Base commit:** f952a8872d0 of `exp/2026-12-28-one-spark-gains-no-memory` (candidate-91 r13 with that day's decode changes and the 96-row prompt kernels). The change is 45182f57d33.
 - **One variable:** which experts give up their slots while a long prompt runs.
 
 ## Question
@@ -53,7 +53,12 @@ More slots leave fewer misses to spread, so less to gain. The model for 64 KiB p
   first layers, so the change acts from the second chunk on.
 - **Several prompts at once:** a plan runs only for a prompt that is alone, while nobody decodes. Three prompts of 40K and four of 10K at once are measured.
 
-## Two Sparks
+## Cluster shapes
+
+- **Acts on:** one Spark. It needs `prefill_next_use` and slots for fewer experts than a long prompt's 20 layers have. Three and four Sparks hold all experts.
+- **Measured on:** one Spark, 64 KiB pages.
+- **To test on two Sparks:** nothing.
+
 
 Nothing would change. The slots of two Sparks (10,240) hold all 7,680 experts of the 20 layers, so once a plan runs there (`prefill_next_use`, not on today; `exp/2026-12-28-two-spark-prompt-plan`)
 no layer loses an expert the next chunk needs, and there is nothing to spread (`runs/layers-two-sparks.txt`, the same lines with and without). Without the plan the code is not reached.
@@ -63,6 +68,24 @@ no layer loses an expert the next chunk needs, and there is nothing to spread (`
 Two boots with the change and two without, alternating, on one node, with the requests of `2026-12-28-prompt-gaps` (`node.sh`, branch `exp/2026-12-28-prompt-gaps`). It stays if prompts of some length start sooner
 in both boots with it than in both without, nothing else is slower beyond the spread of the boots without (other lengths, the tokens after a prompt, decode with one and four requests),
 and all answers at temperature 0 are the same. There is no smallest gain.
+
+## Result
+
+dgx4, 5,640 slots, boots in the order without, with, (prompt gaps twice), with, without, (marks), without (`2026-12-28-prompt-gaps/runs`, `compare.py runs base-1,base-2,base-3 even-1,even-2`):
+
+| Prompt tokens | First token without | with | |
+|---:|---:|---:|---:|
+| 1,849 to 48,105 | 10.5 to 22.5 s | the same | -0.7 to +0.2% |
+| 100,360 | 37.8, 37.6, 37.8 s | 35.5, 35.6 s | -5.7% |
+| 108,287 | 38.8, 38.8, 38.9 s | 37.1, 37.1 s | -4.5% |
+| 349,550 | 106.1, 105.7, 106.3 s | 97.3, 97.4 s | -8.1% |
+
+- **Other groups:** three prompts of 40K and four of 10K at once, decode with one and four requests, the start and the lowest memory available are level.
+- **The first 48 tokens** after the 100K prompt are 1.5% slower (18.1 and 18.2 against 18.5 and 18.4 tok/s, 0.04 s in all). After 108K and 350K tokens they are 1.6 and 2.5% faster.
+- **Reads:** 0.4 to 0.9% more before the first token of the long prompts.
+- **Per layer** (boots with marks, `runs/marks-base` without either change and `runs/marks-gaps` with both): a steady chunk missed 14 to 90 experts in layers 0 to 10 and 220 to 270 in layers 12 to 18. Now
+  each layer misses 113 to 137. The model had said 100 to 116, and 210 in the last layer, which came out like the others.
+- **The last chunk** (4,000 and 13,801 tokens): its layers 0 to 19 miss 94 to 198 each where it was 34 to 116 in the first eleven and about 250 in the others. It takes as long as before, 4.2 and 6.1 s for these layers.
 
 ## Commands
 

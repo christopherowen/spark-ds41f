@@ -1,7 +1,7 @@
 # One Spark: the GPU's gaps between a prompt layer's routes and its experts
 
 - **Date:** 2026-12-28
-- **Status:** written, not run yet
+- **Status:** kept. With even misses in, prompts of 48K tokens and more start another 0.6 to 0.8% sooner; all answers are the same.
 - **Base commit:** `exp/2026-12-28-even-misses-r13`, which is f952a8872d0 of `exp/2026-12-28-one-spark-gains-no-memory` (candidate-91 r13 with that day's decode changes and the 96-row
   prompt kernels) with a long prompt's missing experts spread over the layers
 - **One variable:** what the CPU does between a layer's routes and its expert kernels in a prompt chunk. Three steps.
@@ -58,3 +58,54 @@ $D/compare.py ~/prompt-gaps/runs even-1,even-2 gaps-1,gaps-2
 ```
 
 How to start `node.sh` is in its first lines.
+
+## Result
+
+dgx4, 2026-12-28 22:14 to 2026-12-29 00:01 UTC. Unit tests: 189 passed, 3 skipped; even misses alone 45 passed, 1 skipped (`runs/unit-*.txt`). Three tests of `test_prompt_memory.py` fail with
+64 KiB pages with and without the change. `runs/host-routes.txt`: counting the routes of 32,768 rows takes 0.27 ms a layer instead of 3.23, the comparison of rows 0.21 instead of 0.70.
+
+First token, seconds, every boot of each:
+
+| Prompt tokens | base | even | gaps | gaps against even | against base |
+|---:|---:|---:|---:|---:|---:|
+| 1,849 to 29,833 | 10.5 to 15.9 | the same | the same | -0.4 to +0.2% | |
+| 48,105 | 22.47, 22.50, 22.50 | 22.51, 22.44 | 22.34, 22.32 | -0.6% | -0.7% |
+| 100,360 | 37.77, 37.64, 37.78 | 35.54, 35.59 | 35.31, 35.30 | -0.7% | -6.4% |
+| 108,287 | 38.83, 38.82, 38.88 | 37.10, 37.05 | 36.83, 36.76 | -0.8% | -5.2% |
+| 349,550 | 106.10, 105.71, 106.30 | 97.27, 97.43 | 96.72, 96.35 | -0.8% | -8.8% |
+
+- **Decode with four code requests** was lower in both boots with the change (32.5 and 32.1 tok/s against 33.2 and 32.8). No line of the change runs in a decode step: with the pool's fast route they
+  leave the function before it. The boots differ in what was drafted: 90 ms went by per GB read in all six, and gaps-2 had the fewest drafts accepted (586 against 596 to 636). One Spark settles in
+  one of two states, about 1,555 or 1,700 drafted tokens in the eight requests one at a time; gaps-1 and base-2 were in the first, the others in the second. gaps-1 against base-2: -0.6%.
+- **Four prompts of 10K at once** depend on how the scheduler groups them, which changes from boot to boot: the last of them had its first token after 36.2 s when taken as 3 and 1 (five boots), after 51.7 s
+  as 2, 1 and 1 (gaps-1), and after 65.1 s one by one (base-3). Beside running answers a chunk is limited to 8,192 tokens (`prefill_layer_segments.max_tokens`), and on one Spark a pass over
+  2K tokens takes 10.5 s, over 30K tokens 15.7. That grouping is a lever of its own.
+- **Few rows:** the new count and comparison together take the CPU no longer than the old ones from 9 rows on (`runs/host-routes-few-rows.txt`).
+- **Disturbed:** base-1 shared the node with a `du` of somebody else's for part of its time. Its first tokens are those of base-2; its decode in the first ten minutes was 2 to 6% slower. So base-3 was run.
+  Beside base-3 a container ran for the first 22 s of its start, and from 23:55:20 to 23:56:52 UTC a file search over the whole drive. Into that fall the four prompts of 10K and the first prose and
+  code request; the code request decoded 1.6% slower than in the other boots. No number above comes from there.
+
+## Where a chunk's time goes
+
+GPU time of a chunk of 32,768 tokens, seconds, one boot with marks each, two prompts:
+
+| | first chunk | steady chunks |
+|---|---:|---:|
+| flat: without the 96-row kernels | 10.58, 10.17 | 9.07, 8.91, 9.22, 8.98 |
+| base | 10.57, 10.07 | 8.72, 8.57, 8.80, 8.62 |
+| gaps: even misses and this change | 10.50, 10.05 | 7.73, 7.72, 7.73, 7.65 |
+
+- **What the 96-row kernels save turns into waiting where the drive is the limit.** In the first chunk the expert kernels took 0.68 s less and the waits 0.66 s more. In a steady chunk 0.59 s less
+  and 0.24 s more.
+- **What is left:** in a steady chunk about 0.7 s of waiting, between the two waves of a layer and in the second. In the first chunk about 3 s, and in a prompt of one chunk about as much: every
+  layer reads 200 to 340 experts and the drive has nothing to do during attention, 3.4 s of a full chunk. Read ahead are 14 experts a layer, and in a prompt of one chunk none.
+  `2026-12-29-late-copies` looks for the reason.
+
+## Cluster shapes
+
+- **Acts on:** step 1 on every shape whose experts go through slots, one and two Sparks, in every prompt step. Steps 2 and 3 only while a long prompt's plan runs (`prefill_next_use`) and a rank has 16,384 rows
+  and more: one Spark today. Three and four Sparks hold all experts and never reach the code.
+- **Measured on:** one Spark, 64 KiB pages.
+- **To test on two Sparks:** step 1 alone should save about 2 ms a layer, 80 ms a pass, with 16,384 rows a rank, on a pass whose layers do not wait for the drive. Steps 2 and 3 need the prompt plan of
+  `2026-12-28-two-spark-prompt-plan`, and with it all experts of the 20 layers stay, so from the second chunk on no layer misses more than 8 and they rest. What is left to them is the first chunk. Compare
+  prompts of 16K, 64K and 128K tokens, two boots each.
