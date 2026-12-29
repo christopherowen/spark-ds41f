@@ -37,7 +37,7 @@ import torch
 from vllm.config.speculative import CopyDraftsConfig
 from vllm.utils.torch_utils import async_tensor_h2d
 from vllm.v1.utils import CpuGpuBuffer
-from spark_ds41.sampling import tilelang_inputs
+from spark_ds41.sampling import record_drafts, tilelang_inputs
 from spark_ds41.sampling import tilelang_copy
 from vllm.v1.worker.gpu.states import RequestState
 
@@ -234,6 +234,7 @@ class CopyDrafter:
         num_reqs = idx_mapping.shape[0]
         if verified is None:
             verified = self._no_drafts[:num_reqs]
+        record_drafts.judged(idx_mapping, num_sampled, verified)
         self._prepare(
             idx_mapping, match_idx_mapping, num_sampled, verified, dead_row_cut
         )
@@ -347,6 +348,16 @@ class CopyDrafter:
             drafts,
             confidences,
             planned,
+        )
+        record_drafts.offered(
+            idx_mapping,
+            self.req_states,
+            self.chosen[:num_reqs],
+            self.estimates[:num_reqs],
+            dspark_drafts[:num_reqs],
+            dspark_confidences[:num_reqs, : self.num_draft_steps],
+            drafts,
+            confidences,
         )
         from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
 
