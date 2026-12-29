@@ -713,10 +713,11 @@ def test_a_prompt_step_counts_the_last_rows_of_each_request(in_c: bool):
     np.testing.assert_array_equal(got.pair_past, want.pair_past)
 
 
-def test_pair_gain_is_the_mean_over_the_requests():
-    """Two requests in one step weigh the experts as the mean of what each would alone."""
+def test_pair_gain_is_the_mean_over_the_rows_of_the_requests():
+    """Two requests in one step weigh the experts as the mean of what each would alone, a
+    request of 16 rows eight times as much as one of two. One without a live row does not count."""
     rng = np.random.default_rng(4)
-    seen, a, b = _routes(rng, 400), _routes(rng, 2), _routes(rng, 3)
+    seen, a, b, dead = _routes(rng, 400), _routes(rng, 2), _routes(rng, 16), np.full((5, 6), -1)
 
     def gain(ids, rows):
         pool = _pair_pool()
@@ -727,7 +728,9 @@ def test_pair_gain_is_the_mean_over_the_requests():
         return pool.pair_gain[0].copy()
 
     np.testing.assert_allclose(
-        gain(np.concatenate([a, b]), [2, 3]), (gain(a, [2]) + gain(b, [3])) / 2, rtol=1e-6
+        gain(np.concatenate([a, dead, b]), [2, 5, 16]),
+        (2 * gain(a, [2]) + 16 * gain(b, [16])) / 18,
+        rtol=1e-6,
     )
 
 
