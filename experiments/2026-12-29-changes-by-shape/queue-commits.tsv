@@ -24,6 +24,7 @@ freed-memory	f09eb9dab87	older	Allow for the unwritten pages of a program's imag
 cache-back-when-low	1cbaaf21188	-	Cache back when low: also look while the engine is idle, and leave room for what other processes take
 cache-back-when-low	68d497b517a	-	Merge round seven: its middle prompts get their memory from the slots, so the cache is watched for shorter ones
 cache-back-when-low	c50594fd7de	-	Give PyTorch's cache back before little memory reaches the guard's limit
+last-slots-when-low	b8f6d6d8c36	-	When little memory is available, the last expert slots give theirs up until it is there again
 shared-window-blocks	05bdbbdad5d	older	Tests of the admission limit of shared window blocks
 shared-window-blocks	1f8d8483a62	older	Test a save that is under way when its blocks go
 shared-window-blocks	7c5b8fb938d	-	Allow the rows a next turn computes again
@@ -186,6 +187,7 @@ middle-prompts	8bc728a4808	-	The joined test takes the fixture under its new nam
 middle-prompts	b1944063d79	-	Use the new name of the list reading in the pool's test
 middle-prompts	d2704b101b8	-	Merge exp/2026-12-29-slots-back-with-all-lists: other CPUs' lists come back when that gives more slots their memory
 middle-prompts	f23d2c129ac	-	Give back as many expert slots as fit, and look again soon
+slots-leave-room	d5cdd5943d1	-	The slots leave what others may take without asking: the guard's limit, short prompts, a long count and a margin
 tiles-in-bands	84322d1cd59	-	Three and four Sparks: split steps up to 768 rows go in bands
 tiles-in-bands	bacaee0f126	-	Bands of split steps: the test's own tile heights again
 mma-throughput	101393b6d39	-	Sparse attention: the directive in the decode kernels' two entry functions too; the check looks for every winner
