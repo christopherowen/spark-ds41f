@@ -9,7 +9,7 @@ rest along. The memory for its rows is taken from the expert slots only while it
 
 A chunk with more tokens than a usual one always pauses between layers. A request that arrives
 meanwhile runs in the pauses, if it may pass the long prompt at all, so it waits for a few
-layers and not for the rest of the chunk.
+layers and not for the rest of the chunk. From then on the chunk pauses after every layer.
 
 A chunk keeps the KV blocks of its whole length until its output is back, in every layer with a
 window. The cache has room for two usual chunks, or for the longest one. So the last chunk may
@@ -26,9 +26,6 @@ from spark_ds41.cluster_features import LONG_CHUNK_GRID, ChunkSizes, get_chunk_s
 if TYPE_CHECKING:
     from vllm.v1.request import Request
 
-# Steps that other requests get in each pause of a long chunk: about what they get beside
-# chunks of 8,192 tokens in the same time.
-PAUSE_STEPS = 4
 # KV blocks left over for the decodes when the next chunk is chosen.
 _SPARE_BLOCKS = 256
 

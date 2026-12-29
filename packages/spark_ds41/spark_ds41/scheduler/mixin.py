@@ -17,7 +17,7 @@ from spark_ds41.scheduler.draft_depth import (
     DraftDepth,
     decode_rows,
 )
-from spark_ds41.scheduler.long_chunks import PAUSE_STEPS, LongChunks
+from spark_ds41.scheduler.long_chunks import LongChunks
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -549,8 +549,6 @@ class SparkSchedulerMixin:
             self._PREFILL_INTERLEAVE_STEPS,
         )
         max_interleave = int(raw_interleave or 0)
-        if self._spark_is_long_chunk(paused.chunk_tokens):
-            max_interleave *= PAUSE_STEPS
         if (
             paused.interleaved_steps < max_interleave
             and self._spark_has_runnable_non_paused(paused)
@@ -637,17 +635,26 @@ class SparkSchedulerMixin:
         """The layers ``paused`` runs next, and whether they finish its chunk.
 
         When no other request could use the pauses that are left, the rest of the
-        chunk runs in one piece. A long chunk keeps them for requests that arrive.
+        chunk runs in one piece. A long chunk keeps them for requests that arrive, and
+        while there is one it pauses after every layer: one of its layers takes about as
+        long as the three between two pauses of a chunk that runs beside others.
         """
+        index = paused.next_segment_idx
         last = len(paused.segments) - 1
-        start, end = paused.segments[paused.next_segment_idx]
-        if (
-            paused.next_segment_idx < last
-            and not self._spark_is_long_chunk(paused.chunk_tokens)
-            and not self._spark_has_concurrent_work_for_segments(request)
-        ):
-            paused.next_segment_idx = last
-            end = paused.segments[last][1]
+        start, end = paused.segments[index]
+        if index == last:
+            return (start, end), True
+        others = self._spark_has_concurrent_work_for_segments(request)
+        if not self._spark_is_long_chunk(paused.chunk_tokens):
+            if not others:
+                paused.next_segment_idx = last
+                end = paused.segments[last][1]
+        elif others and end - start > 1:
+            pieces = ((start, start + 1), (start + 1, end))
+            paused.segments = (
+                *paused.segments[:index], *pieces, *paused.segments[index + 1 :]
+            )
+            end = start + 1
         return (start, end), paused.next_segment_idx == last
 
     def _spark_plan_prefill_segment(

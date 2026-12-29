@@ -37,7 +37,8 @@ saves 0.5 s if 128 tokens are left, 0.2 s with 256 and nothing from 1,000 on.
 2. **Memory by the rows.** Between long prompts the expert slots have all of it. A usual chunk takes what it takes today (`prefill_memory_slots`), a longer one more, in steps of 4,096 tokens up to `long_chunk_memory_slots`.
    The buffers' addresses stay the same.
 3. **Most of it goes back in the middle of the step.** After layer 20 only the last tokens of the prompt go on. The slots get back all but what a usual chunk takes, so the later layers and the answer find room for their experts.
-4. **It pauses.** A chunk with more tokens than a usual one stops after every third layer. A request that arrived meanwhile runs then, if it may pass the long prompt at all. A usual chunk does not stop.
+4. **It pauses.** A chunk with more tokens than a usual one stops after every third layer. A request that arrived meanwhile runs then, if it may pass the long prompt at all, and from then on the chunk stops after every layer, for one step
+   of the others each time. A usual chunk of a prompt that is alone does not stop.
 5. **It waits for the chunk before it** if both together need more KV blocks than are free: each keeps the blocks of all its tokens until its output is back.
    The KV pool stays as small as it is. It is sized for usual chunks (5,040 blocks on one Spark), and a longer one needs up to 224 more in the set of blocks that all window layers share. If they are not free, as near the end of a full
    context, the chunk is a usual one.
@@ -65,10 +66,11 @@ one piece. The step after the running one is chosen when that one ends, so a req
 | Longest pass without a pause, long prompt alone | 12.4 s (a last chunk of 28,000 tokens: 7.7 + 4.7) | 4.7 s (layers 20 to 39); three of the layers before them take 2.5 s |
 | So a short request that arrives waits at most | 12.4 s and its own step | 4.7 s and its own step |
 | Four requests answer before the long prompt comes: their longest gap | 4.7 s (layers 20 to 39 of the last chunk) | the same: the prompt is not alone, so its chunks are the usual ones, 8,192 tokens with a pause every third layer |
-| Four requests arrive during the pass and answer in its pauses: their longest gap | 4.7 s | 4.7 s, and 2.5 s in the pauses before, where 8,192 tokens take 0.8 s |
+| Four requests arrive during the pass and answer in its pauses: their longest gap | 4.7 s | 4.7 s |
+| The gaps before that one | 0.8 s: chunks of 8,192 tokens with a pause every third layer | 0.8 s: the long chunk pauses after every layer while another request is there |
 
-The last row is the one place where something may get worse: not the longest gap, but the gaps of 2.5 s between every four steps while the long chunk still runs, for at most seven pauses. `boot.sh` measures all four rows. If the gaps
-of requests that answer in the pauses are longer than today's longest, the chunk has to pause after every layer.
+In the first version the long chunk paused after every third layer in any case, for four steps of the others, which would have given them gaps of 2.5 s. The pause after every layer costs the long prompt the steps of the others, about as
+many as beside usual chunks, and for a cut inside a group of layers that share their attention candidates a copy of those (120 MiB for 61,440 tokens). `boot.sh` measures all rows.
 
 ## Cluster shapes
 

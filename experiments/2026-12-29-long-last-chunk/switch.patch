@@ -2,7 +2,7 @@ diff --git a/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py b/packages/
 index 5c25d694156..0536833f64d 100644
 --- a/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py
 +++ b/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py
-@@ -33,6 +33,14 @@ PAUSE_STEPS = 4
+@@ -30,6 +30,14 @@ if TYPE_CHECKING:
  _SPARE_BLOCKS = 256
  
  
@@ -17,7 +17,7 @@ index 5c25d694156..0536833f64d 100644
  class LongChunks:
      """When a prompt's last chunk takes the rest along, and what others may do beside it."""
  
-@@ -56,7 +64,7 @@ class LongChunks:
+@@ -53,7 +61,7 @@ class LongChunks:
              self.running = None
          if len(scheduler.requests) == 1:
              (request,) = scheduler.requests.values()

@@ -204,7 +204,7 @@ def test_a_short_request_runs_in_the_pauses(engine):
     assert dict(out.num_scheduled_tokens) == {"short": 100}
     _complete_step(scheduler, out)
     assert short.num_output_tokens == 1
-    # The chunk goes on after some decode steps, and is not cut.
+    # The chunk goes on with one layer at a time and a decode step in each pause. It is not cut.
     layers, steps = [], 0
     while req.num_computed_tokens == 0:
         out = scheduler.schedule()
@@ -214,8 +214,27 @@ def test_a_short_request_runs_in_the_pauses(engine):
         else:
             steps += 1
         _complete_step(scheduler, out)
-    assert layers == WHOLE[1:]
-    assert steps >= 8
+    assert layers == [(i, i + 1) for i in range(2, 20)] + [(20, 40)]
+    assert steps == len(layers) - 1
+
+
+def test_the_pauses_get_rare_again_when_the_others_are_done(engine):
+    utils, scheduler = engine()
+    req = _add(utils, scheduler, "long", LAST, offset=10)
+    scheduler.schedule()
+    short = _add(utils, scheduler, "short", 100, offset=50, max_tokens=3)
+    layers = []
+    while req.num_computed_tokens == 0:
+        out = scheduler.schedule()
+        if "long" in out.num_scheduled_tokens:
+            layers.append(out.prefill_layer_segment)
+        _complete_step(scheduler, out)
+    assert short.is_finished()
+    assert layers[0] == (2, 3)
+    ends = [end for _, end in layers]
+    assert [start for start, _ in layers] == [2, *ends[:-1]]  # every layer once, in order
+    assert ends[-4:] == [8, 14, 20, 40]
+    assert len(layers) < 10
 
 
 def test_a_prompt_of_one_usual_chunk_passes_in_a_pause(engine):
@@ -229,7 +248,7 @@ def test_a_prompt_of_one_usual_chunk_passes_in_a_pause(engine):
     _complete_step(scheduler, out)
     out = scheduler.schedule()
     assert dict(out.num_scheduled_tokens) == {"long": LAST}
-    assert out.prefill_layer_segment == (2, 8)
+    assert out.prefill_layer_segment in ((2, 3), (2, 8))  # by whether the other is finished
     assert req.num_computed_tokens == 0
 
 
