@@ -64,6 +64,7 @@ display-reserve	5e13a3d8015	-	Wait for the GPU before a buffer in the display's 
 display-reserve	60801177304	-	Record the display's reserve in pieces and the test with a screen
 display-reserve	75989dd1482	-	Keep one block of the display's reserve free for a picture
 display-reserve	a73fc663093	-	Place the vocabulary tables in several pieces of the display's reserve
+settings-buffers	2e53fde1ad9	-	Give all sampling settings the extra buffer through one class
 settings-buffers	72844e91805	-	Test that a late drafter reads the settings of its own step
 settings-buffers	91040fb8183	-	Give the sampling settings one buffer more than steps are in flight
 kernel-limits	0dccee8ac67	-	mhc_finalize reads its row before the first store
@@ -224,6 +225,7 @@ lend-kv-blocks	579db75a881	-	Correct the groups of the simulation and the pool o
 lend-kv-blocks	8a14f8996a0	-	Hand lent blocks to long requests first and to others last
 lend-kv-blocks	bfa1287b4c1	-	Correct what two tests of lent blocks expect
 compile-memory	471c2f45789	-	Count one GiB for a compile process, as measured
+compile-memory	aefc8f2fe68	-	Give the tests of the compile pool memory for nine processes of 1 GiB
 two-pass-layer	5d9cc412feb	-	Import numpy in the expert slot tests
 two-pass-layer	9efb14c779b	-	Leave a batch of padding rows to the plain path, and test two passes with padding
 shared-expert-first	5e473454b79	-	Compute the shared expert while the host reads a decode layer's routes
@@ -251,6 +253,7 @@ attention-pair	bd2cd67c129	-	Route index selection by whole requests, and let a 
 attention-pair	f44c0998005	-	Attention: let the live rows decide how the keys are scanned (not run yet)
 attention-pair	fbef59fc571	-	Launch a pair of attention kernels where the live rows decide which is faster, instead of several segments a block
 second-half-test	74b9fd73223	-	Test that no kernel reads the second half of a missing expert before its wait
+second-half-test	a5f6c038630	-	Move uint16 weights as int16, which roll can
 learned-draft-price	5bf38fdb312	-	Start the price of a copied row at its own measured value
 learned-draft-price	63408c3302a	-	Price of a copied row: keep the price only, without a boot
 learned-draft-price	74e492ddfc0	-	Price a verified draft by its row and the reads that are lost
