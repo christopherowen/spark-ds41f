@@ -85,6 +85,16 @@ def test_a_dropped_buffer_frees_its_memory():
     assert not prompt_memory._buffers
 
 
+def test_a_buffer_may_be_dropped_while_the_gpu_writes_it():
+    """Its memory used to go at once: an illegal address, after which no GPU call works."""
+    for _ in range(3):
+        x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+        for value in range(20):
+            x.fill_(value)
+        del x
+        torch.cuda.synchronize()
+
+
 def _pool_with_a_tail(nbytes: int):
     """A pool of two slots of ``nbytes``. The last one may lend its memory."""
     torch.cuda.init()
