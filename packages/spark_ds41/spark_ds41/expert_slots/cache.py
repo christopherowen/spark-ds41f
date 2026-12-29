@@ -2508,16 +2508,25 @@ BORROW_MIN_ROWS = 1024
 # last of the ``prefill_memory_slots`` lend it this much.
 STEP_MEMORY = 900 << 20
 # ``prefill_memory_slots`` get their memory back after this many small steps without a prompt
-# under way: as many of them as leave this much available. The others look again that many steps
-# later, and stop the GPU for it once this many more fit.
+# under way: as many of them as leave ``memory_beside_slots`` available. The others look again
+# that many steps later, and stop the GPU for it once this many more fit.
 MEMORY_BACK_STEPS = 4
-MEMORY_BACK_MIN_AVAILABLE = 3 << 30
 MEMORY_BACK_RETRY_STEPS = 16
 MEMORY_BACK_MIN_SLOTS = 8
-# What other processes may take before the pool looks at the available memory again, which it
-# cannot do while a step runs. Counting the tokens of a text of a full context takes 0.46 GiB in the
-# API server. The rest keeps the memory guard at a distance.
-OTHERS_MEMORY = 820 << 20
+# What takes memory while the slots have theirs, without asking them for it:
+# - PyTorch keeps blocks of prompt steps below ``BORROW_MIN_ROWS``: 0.34 GiB after steps of ten
+#   lengths, 0.61 after 25.
+SHORT_PROMPTS_KEEP = 620 << 20
+# - The API server counts the tokens of a text as long as the context: 466 MiB for a second.
+COUNT_TAKES = 480 << 20
+# - The rest: both processes grow between two long prompts, and pages wait on the CPUs' lists.
+MEMORY_MARGIN = 440 << 20
+
+
+def memory_beside_slots(guard_bytes: int) -> int:
+    """What the slots leave available, so that nothing above brings the memory to the host's
+    guard, which stops the engine below ``guard_bytes``."""
+    return guard_bytes + SHORT_PROMPTS_KEEP + COUNT_TAKES + MEMORY_MARGIN
 
 
 class GlobalExpertSlotPool:
@@ -2600,6 +2609,7 @@ class GlobalExpertSlotPool:
                 f"{total_slots} slots"
             )
         self.mapped_slots = self.total_slots - self.memory_slots
+        self.memory_to_leave = memory_beside_slots(get_memory_guard_bytes())
         self._mapped_arrays: list[_MappedDeviceArray] = []
         self._small_steps: int = 0
         self._memory_was_short = False  # at the last try, since the last prompt
@@ -4086,9 +4096,9 @@ class GlobalExpertSlotPool:
         PyTorch keeps every block it once got. A prompt step of another length fits few of them
         and gets its own beside them, up to about 0.6 GiB in all for steps of fewer than
         ``BORROW_MIN_ROWS``. That is worth keeping while there is enough. The limit is what the guard
-        keeps, plus ``OTHERS_MEMORY``, plus the most that one such step has taken from the driver so
-        far, twice that for a step with more rows than any before. Then neither the next step nor a
-        process that takes memory during it meets the guard.
+        keeps, plus ``COUNT_TAKES`` and ``MEMORY_MARGIN``, plus the most that one such step has taken
+        from the driver so far, twice that for a step with more rows than any before. Then neither the
+        next step nor a process that takes memory during it meets the guard.
         """
         if self._cache_step is not None:
             step_rows, reserved = self._cache_step
@@ -4099,7 +4109,7 @@ class GlobalExpertSlotPool:
         if not self._cached:
             return
         need = self._cache_need * (2 if rows > self._cache_rows else 1)
-        limit = self.guard_bytes + OTHERS_MEMORY + need
+        limit = self.guard_bytes + COUNT_TAKES + MEMORY_MARGIN + need
         available = _mem_available_bytes()
         if available < limit:
             self._cached = False  # until the next prompt step there is nothing more to give
@@ -4157,7 +4167,7 @@ class GlobalExpertSlotPool:
                 map_after()
 
     def _slots_that_fit(self, cpu: int) -> int:
-        """How many slots can have memory while ``MEMORY_BACK_MIN_AVAILABLE`` stays available."""
+        """How many slots can have memory while ``memory_to_leave`` stays available."""
         arrays = self._mapped_arrays
 
         def need(slots: int) -> int:
@@ -4169,7 +4179,7 @@ class GlobalExpertSlotPool:
                 _mem_available_bytes()
                 + cpu_list_bytes(cpu)
                 + prompt_memory.mapped_tail_bytes()
-                - MEMORY_BACK_MIN_AVAILABLE
+                - self.memory_to_leave
             )
             slots = range(self.mapped_slots + 1, self.total_slots + 1)
             return self.mapped_slots + bisect.bisect_right(slots, room + more, key=need)

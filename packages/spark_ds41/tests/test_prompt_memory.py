@@ -157,6 +157,8 @@ def _pool_with_a_tail(nbytes: int):
     pool.device = torch.device("cuda:0")
     pool.lent_slots, pool.memory_slots, pool.total_slots, pool.mapped_slots = 0, 1, 2, 2
     pool._memory_was_short = pool._lent_to_step = False
+    pool.guard_bytes, pool.memory_to_leave = 2 << 30, cache.memory_beside_slots(2 << 30)
+    pool._cached, pool._cache_step = False, None
     pool._slot_parts = [1, 2]
     pool._empty_slots = pool._open_slots = lambda first, end: None
     pool._mapped_arrays = [cache._MappedDeviceArray(2 * nbytes, nbytes, 0)]
@@ -221,7 +223,7 @@ def test_the_slots_get_their_memory_back_if_the_scheduler_moves_the_thread(monke
     pool._mapped_arrays[0].map_tail()
     # All but 0.3 GiB of what is available now has to stay available.
     room = cache._mem_available_bytes() - (300 << 20)
-    monkeypatch.setattr(cache, "MEMORY_BACK_MIN_AVAILABLE", room)
+    pool.memory_to_leave = room
     map_tails = prompt_memory.map_tails
 
     def moved_before_the_buffers_take_their_memory():
@@ -247,7 +249,7 @@ def test_the_thread_gets_its_cpus_back_even_if_a_move_fails(monkeypatch):
     try:
         pool = _pool_with_a_tail(64 << 20)
         before, seen = cpus_of_all_threads(), []
-        monkeypatch.setattr(cache, "MEMORY_BACK_MIN_AVAILABLE", 0)
+        pool.memory_to_leave = 0
         pool._release_memory()
         assert pool._take_memory_back()
         assert not left_on_one_cpu(before)  # nor a thread that started meanwhile
@@ -271,7 +273,7 @@ def test_the_thread_gets_its_cpus_back_even_if_a_move_fails(monkeypatch):
 def test_the_slots_count_what_waits_for_their_cpu(monkeypatch):
     pool = _pool_with_a_tail(1 << 30)
     pool._release_memory()
-    room = cache.MEMORY_BACK_MIN_AVAILABLE + (1 << 30)
+    room = pool.memory_to_leave + (1 << 30)
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: room - (100 << 20))
     waits = {"bytes": 50 << 20}
     monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: waits["bytes"])
@@ -289,6 +291,8 @@ def _pool_of_slots(slot: int, slots: int, lent: int):
     pool.total_slots, pool.memory_slots, pool.lent_slots, pool._small_steps = slots, lent, 0, 0
     pool.mapped_slots = first = slots - lent
     pool._slot_parts, pool._lent_to_step, pool._memory_was_short = [first], False, False
+    pool.guard_bytes, pool.memory_to_leave = 2 << 30, cache.memory_beside_slots(2 << 30)
+    pool._cached, pool._cache_step = False, None
     pool.opened, pool.emptied = [], []
     pool._open_slots = lambda first, end: pool.opened.append((first, end))
     pool._empty_slots = lambda first, end: pool.emptied.append((first, end))
@@ -359,7 +363,7 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
 
     room = {"available": 0}
     monkeypatch.setattr(
-        cache, "_mem_available_bytes", lambda: cache.MEMORY_BACK_MIN_AVAILABLE + room["available"]
+        cache, "_mem_available_bytes", lambda: pool.memory_to_leave + room["available"]
     )
     monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
     before = free()
@@ -396,12 +400,46 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
     del buffer, memory
 
 
+@pytest.mark.parametrize("part", ["guard", "SHORT_PROMPTS_KEEP", "COUNT_TAKES", "MEMORY_MARGIN"])
+def test_the_slots_leave_what_others_take(monkeypatch, part):
+    """One Spark, 2026-12-29: the slots left 3 GiB, whatever it was for. Short prompts and a count
+    of a million tokens then took 0.8 of them, and the guard stops the engine below 2."""
+    slot, slots, lent, guard = 15 << 20, 100, 40, 2 << 30
+    there = cache.memory_beside_slots(guard) + 30 * slot
+    monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
+    monkeypatch.setattr(prompt_memory, "mapped_tail_bytes", lambda: 0)
+
+    def leave(guard: int) -> tuple[int, int]:
+        """How many slots get their memory back, and what is available then."""
+        pool = _pool_of_slots(slot, slots, lent)
+        pool.memory_to_leave = cache.memory_beside_slots(guard)
+        first = sum(array.missing_bytes(array.size) for array in pool._mapped_arrays)
+
+        def available() -> int:
+            return there - first + sum(a.missing_bytes(a.size) for a in pool._mapped_arrays)
+
+        monkeypatch.setattr(cache, "_mem_available_bytes", available)
+        _small_steps(pool, cache.MEMORY_BACK_STEPS)
+        return pool.mapped_slots - (slots - lent), available()
+
+    back, left = leave(guard)
+    assert 29 <= back <= 30
+    assert left - cache.SHORT_PROMPTS_KEEP - cache.COUNT_TAKES >= guard + cache.MEMORY_MARGIN
+    # If one of them needs more, the slots leave it by themselves.
+    if part == "guard":
+        guard += 10 * slot
+    else:
+        monkeypatch.setattr(cache, part, getattr(cache, part) + 10 * slot)
+    fewer, more_left = leave(guard)
+    assert 9 <= back - fewer <= 11 and 9 * slot <= more_left - left <= 11 * slot
+
+
 def test_the_slots_bring_other_cpus_lists_back_if_that_decides(monkeypatch):
     """One Spark after a prompt of nearly the full context, 2026-12-29: 10.17 GiB available,
     7.22 needed, 0.11 on the lists of other CPUs, and 563 slots stayed without memory."""
     pool = _pool_with_a_tail(1 << 30)
     pool._release_memory()
-    room = cache.MEMORY_BACK_MIN_AVAILABLE + (1 << 30)
+    room = pool.memory_to_leave + (1 << 30)
     memory = {"shared": room - (50 << 20), "own": 0, "others": 40 << 20}
     emptied = []
 
@@ -429,7 +467,7 @@ def test_the_slots_bring_other_cpus_lists_back_if_that_decides(monkeypatch):
 def test_other_cpus_lists_come_back_for_some_of_the_slots_too(monkeypatch):
     slot, slots, lent = 15 << 20, 100, 40
     pool = _pool_of_slots(slot, slots, lent)
-    memory = {"shared": cache.MEMORY_BACK_MIN_AVAILABLE + 20 * slot + (4 << 20), "others": 5 * slot}
+    memory = {"shared": pool.memory_to_leave + 20 * slot + (4 << 20), "others": 5 * slot}
     emptied = []
 
     def empty():
@@ -444,7 +482,7 @@ def test_other_cpus_lists_come_back_for_some_of_the_slots_too(monkeypatch):
     back = pool.mapped_slots
     assert emptied == [5 * slot] and slots - lent + 24 <= back <= slots - lent + 25
     # Later: a look brings them back only if enough slots then fit.
-    memory.update(shared=cache.MEMORY_BACK_MIN_AVAILABLE, others=(cache.MEMORY_BACK_MIN_SLOTS - 1) * slot)
+    memory.update(shared=pool.memory_to_leave, others=(cache.MEMORY_BACK_MIN_SLOTS - 1) * slot)
     _small_steps(pool, 2 * cache.MEMORY_BACK_RETRY_STEPS)
     assert pool.mapped_slots == back and len(emptied) == 1
     memory["others"] = lent * slot

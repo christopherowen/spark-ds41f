@@ -219,7 +219,7 @@ def test_the_cache_goes_back_before_the_guards_limit(monkeypatch):
     """The limit follows from the guard, from what other processes may take and from what one
     prompt step took, and each prompt step makes at most one return."""
     gib, mib = 1 << 30, 1 << 20
-    least = 2 * gib + cache.OTHERS_MEMORY
+    least = 2 * gib + cache.COUNT_TAKES + cache.MEMORY_MARGIN
     pool = _bare_pool()
     pool.memory_slots, pool._allocated, pool.mapped_slots = 4, True, pool.total_slots
     pool.guard_bytes = 2 * gib
@@ -401,7 +401,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 with monkeypatch.context() as patch:
                     patch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
                     patch.setattr(
-                        cache, "_mem_available_bytes", lambda: cache.MEMORY_BACK_MIN_AVAILABLE + half
+                        cache, "_mem_available_bytes", lambda: pool.memory_to_leave + half
                     )
                     patch.setattr(cache.prompt_memory, "mapped_tail_bytes", lambda: 0)
                     for _ in range(4):

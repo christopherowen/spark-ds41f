@@ -2,7 +2,7 @@
 # One boot on this node: boot.sh NAME COMMIT OUTDIR [cold]   cold: a first start, with nothing in the kernel cache
 # Starts the engine with that commit's spark_ds41 and the two tokenizer files of vLLM patch 0061, records the lists of the CPUs ten times a second, then the
 # PARTS in their order: speed, the recorded prose and code prompts with one and four requests; beside, prompts beside a running answer; rest, the other recorded prompts up to
-# 138,000 tokens; lengths, rising lengths and prompts with the scores of their tokens, which leave the least memory. Nothing runs after END (HHMM, UTC). Stops the engine. new-* has 58 slots more than old-*.
+# 138,000 tokens; lengths, rising lengths and prompts with the scores of their tokens, which leave the least memory. worst, the order of ../2026-12-29-slots-leave-room. Nothing runs after END (HHMM, UTC). Stops the engine. new-* has 58 slots more than old-*.
 # START_ONLY=MINUTES: only the start and one request at a time for two minutes; then the engine serves others for MINUTES at most.
 set -uo pipefail
 name=$1 version=$2; out=$(realpath -m "$3")/$1
@@ -10,7 +10,8 @@ cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-29-memory-of-middle-prompts round=experiments/2026-12-29-memory-round-two engine=memory-round-two
 profile=$round/tp1.json; [[ $name == new-* ]] && profile=$round/tp1-more.json  # 5,869 and 5,927 slots
 clients=46cc49111f1bb572550451fb4a0324743195c0e5 texts=917ff6c7bd00e2726c737f31aed6adbd2b793660  # the client whose answers are recorded, and the documents it reads
-for c in $clients $texts; do git cat-file -e $c 2> /dev/null || git fetch -q origin $c || exit 1; done
+round4=51638348d4734e9532aa19d4a18b355d32f6f196  # its client's functions, for the part worst
+for c in $clients $texts $round4; do git cat-file -e $c 2> /dev/null || git fetch -q origin $c || exit 1; done
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node"; exit 1; }
 sudo -n rm -rf cache/engine cache/kv
 [[ ${4:-} == cold && -e cache/cold ]] && sudo -n mv cache/cold "cache/cold-before-$name-$(date -u +%H%M%S)"  # this checkout's own cache; the node's is not touched
@@ -55,6 +56,10 @@ elif [[ $code == 0 ]]; then
         speed) recorded speed straight,four ;;
         rest) recorded rest mid,edge,long,longer ;;  # 400 to 3,500 tokens, 2,000 to 4,050 after 30,000, 41,400, 138,000
         beside) timeout $(room) python3 $round/while_answering.py http://127.0.0.1:8000 cache/client "$out/beside.json" 2>&1 | tee "$out/beside.txt" >> "$out/summary.txt" || code=1 ;;
+        worst)  # ../2026-12-29-slots-leave-room: the order that leaves the least memory, or only its parts WORST
+            git show $round4:experiments/2026-12-29-round-four-boot/client.py | sed '/^def main():/,$d' > cache/client/round4.py; cp experiments/2026-12-29-slots-leave-room/worst.py cache/client/
+            ( cd cache/client && LIMIT_S=$(room) FULL_CHARS=3328552 timeout $(room) python3 worst.py http://127.0.0.1:8000 "$out/worst.json" ${WORST:-} ) > "$out/worst.txt" 2>&1 || code=1
+            tail -2 "$out/worst.txt" | tee -a "$out/summary.txt"; python3 cache/client/same.py "$out/recorded.json" "$out/worst.json" | tee -a "$out/summary.txt" ;;
         lengths) timeout $(room) python3 experiments/2026-12-29-window-blocks-and-freed-memory/lengths.py http://127.0.0.1:8000 cache/client > "$out/lengths.txt" 2>&1; tail -4 "$out/lengths.txt" >> "$out/summary.txt" ;;
         esac
     done
