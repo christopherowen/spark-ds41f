@@ -180,13 +180,14 @@ def image_package(cluster: dict, upstreams: dict, cluster_config: str, mounts: l
     return PlannedCode([what], [finding], record)
 
 
-def label_problems(cluster: dict, upstreams: dict, cluster_config: str) -> list[str]:
-    """The trees the profile expects in the image against those its lock names."""
+def label_problems(cluster: dict, upstreams: dict, cluster_config: str, replaced: set[str]) -> list[str]:
+    """The trees the profile expects in the image against those its lock names, but for what is
+    ``replaced`` whole by a mount: an arm may put its package over an older image."""
     labels = cluster.get("container", {}).get("expected_labels", {})
     problems = []
     for name, source in upstreams.get("sources", {}).items():
         named, wanted = source_labels.get(labels, f"{name}.tree"), source.get("expected_tree")
-        if named and wanted and named != wanted:
+        if named and wanted and named != wanted and name not in replaced:
             problems.append(
                 f"the profile expects an image with {name} {named[:12]}, and its lock names {wanted[:12]}: "
                 f"bin/spark --cluster-config {cluster_config} build prepare --lock"
@@ -230,8 +231,9 @@ def planned_code(cluster: dict, nodes: dict, upstreams: dict, cluster_config: st
                  reach_nodes: bool = True) -> PlannedCode:
     """The code this start would run, for the plan, the preflight and the container's label."""
     mounts = code_mounts(cluster)
-    parts = [PlannedCode([], label_problems(cluster, upstreams, cluster_config), {})]
-    if not any(mount.project == "spark_ds41" and not mount.inside for mount in mounts):
+    replaced = {mount.project for mount in mounts if not mount.inside}
+    parts = [PlannedCode([], label_problems(cluster, upstreams, cluster_config, replaced), {})]
+    if "spark_ds41" not in replaced:
         parts.append(image_package(cluster, upstreams, cluster_config, mounts))
     if mounts and reach_nodes:
         parts.append(mounted_code(cluster, nodes, upstreams, mounts))

@@ -204,6 +204,15 @@ class PlannedCodeTest(unittest.TestCase):
         self.assertEqual(len(code.findings), 1)
         self.assertIn("sparknet aaaaaaaaaaaa, and its lock names bbbbbbbbbbbb", code.findings[0])
 
+    def test_a_mounted_package_may_replace_that_of_an_older_image(self) -> None:
+        labels = self.cluster["container"]["expected_labels"]
+        labels["local.spark-ds41f.spark_ds41.tree"] = "e" * 64
+        self.assertIn("its lock names", self.plan().findings[0])
+        self.mount("{checkout}/" + f"{PACKAGE}/spark_ds41")
+        code = self.plan()
+        self.assertEqual(code.findings, [])
+        self.assertEqual(code.record["mounts"][0]["commit"], self.built)
+
 
 class StartTest(unittest.TestCase):
     CLUSTER = {"deployment": {"launch_enabled": True}, "container": {"name": "c", "image": "img"}}
