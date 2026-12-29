@@ -1,7 +1,7 @@
 // Do copies on another stream finish while a stream has a long chain of kernels queued? What copy_queue.cu of
 // 2026-12-28-copies-during-prompts did not have: many short kernels, kernels chained by programmatic dependent launch, and many streams.
 // The compute stream gets about 160 ms of work, then the copy stream 96 pieces of 1 MiB. Printed: ms after that until the work, the first and the last piece are done.
-//   nvcc -O3 -std=c++17 chain_queue.cu -o chain_queue && ./chain_queue
+//   nvcc -O3 -std=c++17 -arch=native chain_queue.cu -o chain_queue && ./chain_queue
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <chrono>
