@@ -1,8 +1,8 @@
 # Attention: the live rows decide how the keys are scanned
 
-**Status: written on 29 December 2026; not compiled, not timed, not tested yet.**
+**Status: not timed yet, no engine yet.** Unit tests of the same kernels on the branch without this ending, at `f44c0998005` on dgx2, 29 December 2026, 01:16:50 UTC: 112 passed, 1 skipped.
 
-**Base:** `2c7a7ae3682` (`exp/2026-12-29-attention-limits`). **One variable:** above the rows that `decode` serves, two kernels are launched instead of one, and the GPU picks who
+**Base:** `15c77185c31` (`exp/2026-12-29-attention-limits-for-candidate-91`). **One variable:** above the rows that `decode` serves, two kernels are launched instead of one, and the GPU picks who
 scans the keys by the number of live rows. Every way writes the same bytes.
 
 ## Why
@@ -63,3 +63,19 @@ two kernels, and 38 layers a step have five segments. The right columns take 1.5
 | Three | 25 to 48 rows: five to eight requests | nothing | the same |
 | Four | 33 to 48 rows: six to eight requests | nothing | the same, then decode with six and eight requests, prose and code |
 | Six and eight | 33 to 48 rows, with 16 and 8 heads | nothing | the unit tests cover 16 heads |
+
+## Commands
+
+On a node held for it, without an engine, about 3 minutes for each number of heads:
+
+```
+export BASE_COMMIT=de15338cd45 BASE_FILES=sparse_mla AB_BLOCKS=5
+run=experiments/2026-12-28-kernel-limits-by-shape/tools/run.sh
+$run OUT/four.jsonl  2026-12-29-attention-pair/time_pair.py 16
+$run OUT/two.jsonl   2026-12-29-attention-pair/time_pair.py 32
+$run OUT/one.jsonl   2026-12-29-attention-pair/time_pair.py 64
+$run OUT/three.jsonl 2026-12-29-attention-pair/time_pair.py 24
+$run OUT/tests.txt test tests/kernels/attention/test_deepseek_v41_tilelang.py
+```
+
+`time_pair.py` also times the first kernel alone where it ends at once, which the table above could only guess.
