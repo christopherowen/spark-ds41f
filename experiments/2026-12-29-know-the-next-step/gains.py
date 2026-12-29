@@ -54,6 +54,17 @@ if __name__ == "__main__":
         pol |= {f"run ahead {n} layers, {q}, {m} wait, {g_} ms": Policy(c, .3, ahead=first(A[q], n), ahead_low=.3, ahead_most=m, ahead_gpu=g_, **kw) for q in A for n in (1, 2, 4, 8) for m, g_ in ((8, .1),)}
         pol |= {f"run ahead 8 layers, 0.95, {m} wait, {g_} ms": Policy(c, .3, ahead=A["0.95"], ahead_low=.3, ahead_most=m, ahead_gpu=g_, **kw) for m, g_ in ((4, .1), (16, .1), (8, .3), (8, .6))}
         compare(pol, "engine", off=(0, 5))
+    if what == "depth":  # nothing fitted: how far ahead the run on what is in memory should go, if it may hold the layer up, and if it goes on from where it stopped. The names: right in the share q ** depth of the rows' experts, a wrong one is any expert
+        two = tuple(np.stack([a, b]) for a, b in zip(files(names_dir, "near1"), files(names_dir, "near2"))); x = R[:, :, :6].transpose(0, 2, 1, 3).astype(np.int16); rng = np.random.default_rng(0); DEEP = 8; part = sys.argv[4]
+        luck, any_ = rng.random((DEEP, *x.shape), dtype=np.float32), rng.integers(0, E, (DEEP, *x.shape), dtype=np.int16)
+        def right_in(q, wrong=True): share = np.array([q ** (d_ + 1) for d_ in range(DEEP)], np.float32); e = np.where(luck > share[:, None, None, None, None], any_ if wrong else -1, x[None]); return e, np.where(e >= 0, share[:, None, None, None, None], 0).astype(np.float32)
+        first = lambda a, n: tuple(v[:n] for v in a); exact = right_in(1.); pol = {"engine": Policy(c, .3, near=NEAR1)}; run_ = lambda a, n, **k: Policy(c, .3, near=NEAR1, ahead=first(a, n), ahead_low=.3, ahead_most=8, ahead_gpu=.1, **k)
+        if part == "limits": pol |= {"no reads ahead": Policy(c, .3), "today's guess, two ahead": Policy(c, .3, near=two), "every expert in memory": Policy(c, .3, slots=L * E)} | {f"exact names at once, {n} ahead": Policy(c, .3, near=first(exact, n), near_most=m) for n, m in ((1, 8), (2, 8), (3, 8), (4, 16), (8, 32))}
+        if part == "chain":
+            for q in (1., .98, .95, .9): a = right_in(q); pol |= {f"right {q}, {n} deep, {'goes on' if k else 'anew'}, holds up {h}": run_(a, n, ahead_hold=h, ahead_keep=k) for n in (1, 2, 3, 5, 8) for k, h in ((0, 0.), (1, 0.), (0, .6))}
+        if part == "wrong": pol |= {f"right {q}, {n} deep, {'with' if w else 'without'} the wrong ones": run_(right_in(q, w), n) for q in (.98, .95, .9) for n in (1, 2, 3) for w in (True, False)}
+        if part == "after": aft = tuple(v[None] for v in files(names_dir, "near1+after")); pol |= {f"estimated names, from {lo}, {m} wait, {g_} ms, holds up {h}": Policy(c, .3, near=NEAR1, ahead=aft, ahead_low=lo, ahead_most=m, ahead_gpu=g_, ahead_hold=h) for lo in (.2, .4) for m in (4, 8) for g_, h in ((.1, 0.), (.3, 0.), (.1, .3), (.1, .6), (.1, 1.2))}
+        compare(pol, "engine", off=(0, 5), workers=int(os.environ.get("WORKERS", 10)))
     if what == "stack":  # names and expected uses on the stack's rule (STACK=1), alone and together
         two = tuple(np.stack([a, b]) for a, b in zip(files(names_dir, "near1+fit"), files(names_dir, "near2+fit"))); kw = dict(near=two, near_low=.1, near_most=1); counts, soon = (np.load(f"{names_dir}/{t}.npy", mmap_mode="r") for t in ("soon-counts", "soon"))
         pol = {"engine": Policy(c, .3, near=NEAR1), "no reads ahead": Policy(c, .3)} | {f"cut {x}": Policy(c, x, near=NEAR1) for x in (.2, .25, .35)} | {f"fitted, two ahead, {m} wait": Policy(c, .3, **(kw | dict(near_most=m))) for m in (1, 2)}
