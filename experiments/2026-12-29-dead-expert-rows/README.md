@@ -37,8 +37,8 @@ From the timings of 28 December (`2026-12-28-kernel-limits-by-shape/runs`), us a
 
 - **At one request only the experts pay,** and only on four Sparks: 17.6 us a layer. One Spark is level (459.9 against 469.5).
 - **At eight requests attention on four Sparks pays more:** the choice of the kernel follows the launched rows, and at 48 rows it takes the one that is right for 48 live rows. With 16 of them live the other one takes 11 us less,
-  over 40 layers about 0.4 ms of a step of 30.7 ms; with 24 live 2 us less, with 48 live 18 us more. The host does not know how many rows are live when it launches. So this needs a kernel that is good at both, for instance
-  blocks that take the live segments in turn, as below. Not written; one thing to look at after the experts.
+  over 40 layers about 0.4 ms of a step of 30.7 ms; with 24 live 2 us less, with 48 live 18 us more. The host does not know how many rows are live when it launches.
+  `exp/2026-12-29-attention-pair` answers this: two kernels are launched and the live rows decide which of them scans the keys. It is written and tested, and not timed yet.
 - `mhc_finalize`, the norm and the Engram gate calculate their padding rows. At 48 rows with 16 live that is about 3 us a launch for the first two, which run several times a layer. They would have to know which rows are live.
 
 ## Question and rule, before the first run
