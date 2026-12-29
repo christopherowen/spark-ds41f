@@ -636,7 +636,7 @@ class DeepseekV41ModelState(DefaultModelState):
         from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
 
         pool = GlobalExpertSlotPool.get_active_pool()
-        if pool is None or pool.prefill_use is None:
+        if pool is None:
             return
         layers = tokens_left = 0
         if encoder_only and batch.num_reqs == 1:

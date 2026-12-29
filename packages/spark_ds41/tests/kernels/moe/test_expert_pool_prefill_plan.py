@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``prefill_next_use``: the slots serve the layers that a long prompt's next chunks run."""
+"""``plan_prefill``: the slots serve the layers that a long prompt's next chunks run."""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,11 +18,11 @@ from tests.kernels.moe.test_deepseek_v41_expert_slots import _make_random_weight
 EXPERTS = 64
 
 
-def _bare_pool(slots: int = 16, *, layers: int = 4, on: bool = True) -> GlobalExpertSlotPool:
+def _bare_pool(slots: int = 16, *, layers: int = 4) -> GlobalExpertSlotPool:
     """A pool without a GPU. Slot ``s`` holds expert ``s // layers`` of layer ``s % layers``."""
     pool = GlobalExpertSlotPool(
         SimpleNamespace(num_experts=EXPERTS), total_slots=slots, device="cpu",
-        allocate_on_init=False, defer_allocation=True, prefill_next_use=on,
+        allocate_on_init=False, defer_allocation=True,
     )
     pool.slot_ready_np = np.ones(slots, dtype=np.uint8)
     pool._free_slots = []
@@ -53,9 +53,6 @@ def test_a_plan_starts_with_enough_to_come_and_ends_with_a_decode_step():
     assert pool.prefill_layers == 0
     pool.plan_prefill("b", 4, 40000, alone=True)  # it runs every layer
     assert pool.prefill_layers == 0
-    off = _bare_pool(on=False)
-    off.plan_prefill("a", 2, 40000, alone=True)
-    assert off.prefill_layers == 0
 
 
 def test_victims_are_the_slots_the_prompt_misses_least():
@@ -216,8 +213,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
     def serve(on: bool) -> tuple[int, int]:
         pool = GlobalExpertSlotPool(
             meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
-            prefill_next_use=on, prefill_scratch_in_slots=lend,
-            prefill_memory_slots=away,
+            prefill_scratch_in_slots=lend, prefill_memory_slots=away,
         )
         try:
             views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
@@ -251,7 +247,8 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             for left, chunk in reversed(list(enumerate(reversed(chunks[:-1])))):
                 pool.prepare_memory(4096, prompt_under_way=True)
                 assert pool.mapped_slots == slots - away
-                pool.plan_prefill("a", planned, 4096 * left + 200, alone=True)
+                if on:
+                    pool.plan_prefill("a", planned, 4096 * left + 200, alone=True)
                 assert (pool.prefill_layers == planned) == on
                 for lid in range(planned):
                     step(lid, chunk[lid])
