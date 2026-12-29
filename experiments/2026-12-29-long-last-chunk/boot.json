@@ -1,5 +1,5 @@
 {
-  "notes": "One Spark in the r12 image, with this checkout's spark_ds41 and its measurement patches. A last chunk may have 61,440 tokens, for which 1,242 slots give their memory (calculated: 563 of a usual chunk and 679 more). 21 of the common boot's 5,869 slots pay for what the larger step budget always takes. For boot.sh.",
+  "notes": "One Spark in the r12 image, with this checkout's spark_ds41 and its measurement patches. The engine works out the longest last chunk (61,440 tokens) and how many slots give their memory for it (1,243). For boot.sh.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1.json"
   },
@@ -53,12 +53,7 @@
     },
     "expert_offload": {
       "global_slots": 5848,
-      "prefill_memory_slots": 563,
-      "long_chunk_memory_slots": 1242
+      "prefill_memory_slots": 563
     }
-  },
-  "serve_options": {
-    "--max-num-batched-tokens": "61488",
-    "--long-prefill-token-threshold": "32768"
   }
 }

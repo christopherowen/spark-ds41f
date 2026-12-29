@@ -3107,6 +3107,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
 
         pool_total_slots = eo.global_slots
         chunk_sizes = get_chunk_sizes(vllm_config)
+        long_chunk_slots = eo.long_chunk_memory_slots(chunk_sizes, meta_template.expert_stride)
         dspark_reserve = (
             min(pool_total_slots // 6, 3 * eo.dspark_slots) if eo.offload_dspark else 0
         )
@@ -3114,9 +3115,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             layer_biases,
             max(
                 len(moe_entries),
-                pool_total_slots
-                - dspark_reserve
-                - max(eo.prefill_memory_slots, eo.long_chunk_memory_slots),
+                pool_total_slots - dspark_reserve - long_chunk_slots,
             ),
             min_slots_per_layer=min(32, num_experts),
             max_slots_per_layer=num_experts,
@@ -3138,7 +3137,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             prefill_next_use=eo.prefill_next_use,
             prefill_scratch_in_slots=eo.prefill_scratch_in_slots,
             prefill_memory_slots=eo.prefill_memory_slots,
-            long_chunk_memory_slots=eo.long_chunk_memory_slots,
+            long_chunk_memory_slots=long_chunk_slots,
             chunk_row_marks=chunk_sizes.row_marks() if chunk_sizes.long else (),
         )
         GlobalExpertSlotPool.set_active_pool(pool)

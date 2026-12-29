@@ -155,16 +155,22 @@ class PrefillLayerSegmentsConfig:
 
 # A long chunk's memory goes by steps of so many tokens.
 LONG_CHUNK_GRID = 4096
+# So many tokens more than a usual chunk may a prompt's last one have. With 28,672 beside a usual
+# chunk of 32,768 each expert slot that gives its memory is still worth it.
+LONG_CHUNK_MORE = 7 * LONG_CHUNK_GRID
+# What each of them needs while the chunk runs, for hidden states, buffers and scratch. Measured
+# on one Spark: 679 slots of 17.5 MB for 28,672 tokens (experiments/2026-12-28-prompt-buffers).
+LONG_CHUNK_TOKEN_BYTES = 414_720
 
 
 @dataclass(frozen=True, slots=True)
 class ChunkSizes:
     """How many tokens of a prompt one step takes.
 
-    A usual chunk is as long as ``long_prefill_token_threshold``. Where the step budget
-    (``max_num_batched_tokens``) has room for more, the last chunk of a prompt that is alone in
+    A usual chunk is as long as ``long_prefill_token_threshold``. Where expert slots give their
+    memory to long prompts (``prefill_memory_slots``), the last chunk of a prompt that is alone in
     the engine is longer if that saves a chunk: each layer's experts are then read, and its
-    weights passed over, once less."""
+    weights passed over, once less. ``make_room_for_long_chunks`` gives the step the budget."""
 
     usual: int = 0
     long: int = 0  # 0: every chunk is a usual one
@@ -192,9 +198,33 @@ def get_chunk_sizes(vllm_config: Any = None) -> ChunkSizes:
     ):
         return ChunkSizes(usual_rows=most, most_rows=most)
     long = (most - decodes) // LONG_CHUNK_GRID * LONG_CHUNK_GRID
-    if long < usual + LONG_CHUNK_GRID:
+    if long < usual + LONG_CHUNK_GRID or not _slots_give_memory(config):
         return ChunkSizes(usual=usual, usual_rows=most, most_rows=most)
     return ChunkSizes(usual=usual, long=long, usual_rows=usual + decodes, most_rows=most)
+
+
+def _slots_give_memory(vllm_config: Any) -> bool:
+    raw = get_additional_config(vllm_config).get("expert_offload")
+    return isinstance(raw, Mapping) and _expert_offload_from_mapping(raw).prefill_memory_slots > 0
+
+
+def make_room_for_long_chunks(vllm_config: Any) -> None:
+    """Raise the step budget by what the longest last chunk has more than a usual one, on a shape
+    whose expert slots give their memory to long prompts. The profile's budget is that of a usual
+    chunk and the decodes beside it. Before vLLM derives anything from the budget."""
+    global _CONFIGURED_CHUNK_SIZES
+    if not _slots_give_memory(vllm_config):
+        return
+    scheduler = vllm_config.scheduler_config
+    usual = int(scheduler.long_prefill_token_threshold or 0)
+    budget = int(scheduler.max_num_batched_tokens)
+    if usual <= 0 or budget >= usual + LONG_CHUNK_MORE:
+        return
+    decodes = max(budget - usual, int(vllm_config.max_decode_rows))
+    scheduler.max_num_batched_tokens = usual + LONG_CHUNK_MORE + decodes
+    if scheduler.max_num_scheduled_tokens == budget:
+        scheduler.max_num_scheduled_tokens = scheduler.max_num_batched_tokens
+    _CONFIGURED_CHUNK_SIZES = get_chunk_sizes(vllm_config)
 
 
 _PREFILL_LAYER_SEGMENTS_KEYS = frozenset(
@@ -320,13 +350,15 @@ class ExpertOffloadConfig:
     # How many of ``global_slots`` have memory only between long prompts, which need it for
     # their hidden states and for the buffers of ``prompt_memory``.
     prefill_memory_slots: int = 0
-    # The same during the longest chunk there may be (``ChunkSizes``). One between that and a
-    # usual one takes a share.
-    long_chunk_memory_slots: int = 0
 
     @property
     def enabled(self) -> bool:
         return self.global_slots > 0
+
+    def long_chunk_memory_slots(self, sizes: ChunkSizes, slot_bytes: int) -> int:
+        """How many slots of ``slot_bytes`` have no memory while the longest chunk runs."""
+        more = max(0, sizes.long - sizes.usual) * LONG_CHUNK_TOKEN_BYTES
+        return self.prefill_memory_slots + -(-more // slot_bytes)
 
 
 def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
@@ -346,7 +378,6 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),
         prefill_scratch_in_slots=_parse_bool(cfg.get("prefill_scratch_in_slots"), False),
         prefill_memory_slots=int(cfg.get("prefill_memory_slots", 0) or 0),
-        long_chunk_memory_slots=int(cfg.get("long_chunk_memory_slots", 0) or 0),
     )
 
 
@@ -453,6 +484,7 @@ __all__ = [
     "get_late_admission_layer",
     "get_prefill_layer_segments_config",
     "get_lite_feature_config",
+    "make_room_for_long_chunks",
     "provenance_fingerprint",
     "refuse_other_paths",
 ]

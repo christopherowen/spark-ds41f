@@ -34,7 +34,7 @@ saves 0.5 s if 128 tokens are left, 0.2 s with 256 and nothing from 1,000 on.
 
 1. **Only the last chunk.** Every other chunk ends where it does today. A chunk takes the rest along if the chunk and the rest are at most 61,440 tokens, the prompt is the only request in the engine, and the KV cache has room for all of it.
    A next turn that passes a multiple is one chunk too: 200 tokens before it and 1,000 after it were two passes.
-2. **Memory by the rows.** Between long prompts the expert slots have all of it. A usual chunk takes what it takes today (`prefill_memory_slots`), a longer one more, in steps of 4,096 tokens up to `long_chunk_memory_slots`.
+2. **Memory by the rows.** Between long prompts the expert slots have all of it. A usual chunk takes what it takes today (`prefill_memory_slots`), a longer one more, in steps of 4,096 tokens.
    The buffers' addresses stay the same.
 3. **Most of it goes back in the middle of the step.** After layer 20 only the last tokens of the prompt go on. The slots get back all but what a usual chunk takes, so the later layers and the answer find room for their experts.
 4. **It pauses.** A chunk with more tokens than a usual one stops after every third layer. A request that arrived meanwhile runs then, if it may pass the long prompt at all, and from then on the chunk stops after every layer, for one step
@@ -43,7 +43,10 @@ saves 0.5 s if 128 tokens are left, 0.2 s with 256 and nothing from 1,000 on.
    The KV pool stays as small as it is. It is sized for usual chunks (5,040 blocks on one Spark), and a longer one needs up to 224 more in the set of blocks that all window layers share. If they are not free, as near the end of a full
    context, the chunk is a usual one.
 
-Without `long_chunk_memory_slots` and a step budget (`max_num_batched_tokens`) with room for more than a usual chunk nothing changes.
+**No new setting.** Where a profile gives long prompts the memory of expert slots (`prefill_memory_slots`), the engine works out the rest: the longest chunk is 28,672 tokens more than a usual one, the step budget rises by as much
+(`make_room_for_long_chunks`, before vLLM derives anything from it), and the slots that give memory follow from the slot's size and 414,720 bytes a token, as measured with chunks of 61,440 (`2026-12-28-prompt-buffers`: 679 slots of 17.5 MB
+for 28,672 tokens). `sizing.max_num_batched_tokens` stays the budget of a usual step, and the KV cache is sized by it. Some buffers have a row for every token of the budget at all times. They take what 21 slots hold, so the two profiles
+of one Spark have 21 slots less: 5,848 instead of 5,869 and, with 4 KiB pages, 5,451 instead of 5,472.
 
 ## Rule, written before any run
 
@@ -76,7 +79,7 @@ many as beside usual chunks, and for a cut inside a group of layers that share t
 
 | | |
 |---|---|
-| **Acts on** | shapes with aligned chunks, `prefill_memory_slots`, and a step budget above one usual chunk: with a profile of its own, one Spark |
+| **Acts on** | one Spark, both page sizes (`tp1`, `tp1-4k`): the profiles with `prefill_memory_slots`. No switch and no number of its own |
 | **Measured on** | nothing yet |
-| **Two Sparks** | the slots hold all experts of layers 0 to 19, so a rest costs a pass and few reads, about half of the gain here. To test there: prompts just above a multiple, and the memory of the KV cache |
-| **Three and four Sparks** | no slots that give memory. A longer step would need its buffers all the time. The gain is one pass over the weights and one round of messages between the nodes a layer |
+| **Two Sparks: not used** | Their slots keep their memory during prompts, so a longer step has none to take, and its buffers would hold it at all times. They also hold all experts of layers 0 to 19, so a rest costs a pass and few reads: about half of the gain here. To use it there, the profile needs `prefill_memory_slots`, and then a boot with prompts just above a multiple and a look at the KV cache |
+| **Three and more Sparks: not used** | All experts are in memory and there are no slots that could give any. A longer step would need its buffers all the time. The gain would be one pass over the weights and one round of messages between the nodes a layer |

@@ -7,7 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from spark_ds41.cluster_features import ChunkSizes, get_chunk_sizes
+from spark_ds41.cluster_features import (
+    ChunkSizes,
+    get_chunk_sizes,
+    make_room_for_long_chunks,
+)
 from spark_ds41.scheduler.long_chunks import LongChunks, install_in_flight_limit
 from tests.v1.core.test_prefill_layer_segments import (
     SEQS,
@@ -21,6 +25,7 @@ pytestmark = pytest.mark.cpu_test
 
 USUAL, LONG = 8192, 12288
 LAST = 12001  # more than a usual chunk
+_SLOTS_GIVE_MEMORY = {"expert_offload": {"global_slots": 5848, "prefill_memory_slots": 563}}
 WHOLE = [(0, 2), (2, 8), (8, 14), (14, 20), (20, 40)]
 
 
@@ -41,6 +46,7 @@ def engine(monkeypatch, tmp_path):
             }
             | kwargs,
         )
+        scheduler.vllm_config.additional_config = _SLOTS_GIVE_MEMORY
         scheduler._long_chunks = LongChunks.for_engine(scheduler.vllm_config)
         return utils, scheduler
 
@@ -65,10 +71,11 @@ def _run_chunk(scheduler, name: str, tokens: int, segments):
 
 
 def test_the_sizes_come_from_the_budget_and_the_threshold():
-    def sizes(budget, threshold, decodes=48, aligned=True):
+    def sizes(budget, threshold, decodes=48, aligned=True, features=_SLOTS_GIVE_MEMORY):
         return get_chunk_sizes(
             SimpleNamespace(
                 max_decode_rows=decodes,
+                additional_config=features,
                 scheduler_config=SimpleNamespace(
                     max_num_batched_tokens=budget,
                     long_prefill_token_threshold=threshold,
@@ -80,7 +87,34 @@ def test_the_sizes_come_from_the_budget_and_the_threshold():
     assert sizes(61488, 32768) == ChunkSizes(32768, 61440, 32816, 61488)
     assert sizes(32816, 32768) == ChunkSizes(32768, 0, 32816, 32816)
     assert sizes(36863, 32768).long == 0
+    assert sizes(61488, 32768, features={}) == ChunkSizes(32768, 0, 61488, 61488)
     assert sizes(61488, 0).long == sizes(61488, 32768, aligned=False).long == 0
+
+
+@pytest.mark.parametrize(
+    ("features", "threshold", "most"),
+    [
+        (_SLOTS_GIVE_MEMORY, 32768, 61488),
+        ({"expert_offload": {"global_slots": 10240}}, 32768, 32816),  # two Sparks
+        ({}, 32768, 32816),  # three and more
+        (_SLOTS_GIVE_MEMORY, 0, 32816),
+    ],
+)
+def test_the_step_budget_gets_room_where_slots_give_memory(features, threshold, most):
+    scheduler = SimpleNamespace(
+        max_num_batched_tokens=32816,
+        max_num_scheduled_tokens=None,
+        long_prefill_token_threshold=threshold,
+        align_prefill_chunks=True,
+    )
+    config = SimpleNamespace(
+        max_decode_rows=48, additional_config=features, scheduler_config=scheduler
+    )
+    for _ in range(2):  # a second pass changes nothing
+        make_room_for_long_chunks(config)
+        assert scheduler.max_num_batched_tokens == most
+        assert scheduler.max_num_scheduled_tokens is None  # vLLM takes the budget later
+    assert get_chunk_sizes(config).long == (61440 if most == 61488 else 0)
 
 
 def test_a_buffer_has_the_rows_of_its_chunk():

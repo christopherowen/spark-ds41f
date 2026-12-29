@@ -1190,7 +1190,6 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"expert_offload": {"pair_eviction": 1}},
             {"expert_offload": {"prefill_next_use": "yes"}},
             {"expert_offload": {"prefill_memory_slots": 1.5}},
-            {"expert_offload": {"long_chunk_memory_slots": 100}},
             {"expert_offload": {"prefill_scratch_in_slots": 1}},
             {"expert_offload": {"cache_dir": ""}},
             {"expert_offload": {"extra": 1}},
