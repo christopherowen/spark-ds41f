@@ -4,7 +4,7 @@ Status: prepared, not run. This branch is for tests only and is not for merging:
 
 | Change | Branch | State in this engine |
 |---|---|---|
-| A. The down kernel writes a wave's rows in place, without a copy | `exp/2026-12-29-experts-without-the-copy`, `bd785031b33` | `/tmp/copy`: `in place` or `copied` |
+| A. The down kernel writes a wave's rows in place, without a copy | `exp/2026-12-29-experts-without-the-copy`, `9e52ba41d1b` | `/tmp/copy`: `in place` or `copied` |
 | B. Up to 128 of the next layer's experts are read during its attention | `exp/2026-12-29-read-ahead-in-attention-for-candidate-91`, `7acd94384a7` | `/tmp/ahead`: `128` or `0` |
 
 The marks of the L2 cache are taken off inside the stream in all four states. That is a change of its own on the second branch, and it is measured there.
@@ -55,6 +55,8 @@ wave:
   behind the wave's last launch and is reached when everything before it has ended, with or without the copy.
 - **What is taken over from the read-ahead** (`claim_read_ahead`) becomes the layer's next wave and is waited for like its other misses, before that wave's gate and up kernel.
 - **Between two waves** the masks of the next one are still computed by a PyTorch kernel, which starts only when the last down kernel has ended.
+- **Slots for the next wave or for the read-ahead** are chosen before the running wave's down kernels are launched. The event covers the wave before, `protected_slots` the running one.
+- **Between the last down kernel and the join** there can be the shared experts, if none of the layer's experts was in memory, and the wait for shared rows. Both are as before.
 - **The strips** lie in memory lent by the slots (`borrow_scratch`). Those slots are lent for the whole prompt step in both branches.
 
 ## Cluster shapes
