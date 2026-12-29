@@ -182,7 +182,8 @@ it goes on for ever.
   before them, and they get 3 to 4 GiB of small pieces. As the restart shows, that costs next to
   nothing.
 - **While the engine serves the runs are short:** up to 70 ms every 32 s on a restarted node, and
-  less than 0.25 s on a used one. Whether single steps get slower is not measured yet.
+  less than 0.25 s on a used one. Measured across 1,467 decode steps and 6 `kcompactd` runs on
+  `dgx4`, steps during a run were not slower than 8 to 24 s later (`-57 ms` across `173 s`, `-0.03%`).
 - **On a restarted node** it does not run as long as enough whole blocks are free.
 
 Two ways would keep a run from coming before the large memory is taken: take that memory first, or
@@ -460,9 +461,9 @@ they can take turns with one set:
 
 | Need | How it is met | Can code replace it? |
 |---|---|---|
-| Kernels read correct host memory | Locked and registered in code (in work) | yes |
-| Per-CPU lists | Serving: the main thread stays on one CPU. Start: in work | yes |
-| Memory in order at the start | `cluster start` | already code |
+| Kernels read correct host memory | Locked and registered in code (in candidate-91 r19; bounce rings locked on `fix/2026-12-29-lock-bounce-rings`; tool mapped-file copies closed on `fix/2026-12-29-mapped-file-gpu-copies`) | yes |
+| Per-CPU lists | Serving: the main thread stays on one CPU; API server trims heap and CPU lists after long texts (`exp/2026-12-29-api-memory-back`). Start: `memory-on-one-cpu` in r18 | yes |
+| Memory in order at the start | `cluster start` (with huge-page timeout abort guard on `fix/2026-12-29-start-memory-order-guard`) | already code |
 | Linux compacts memory before the large memory is taken | Nothing is done; costs next to nothing on one Spark | probably: take the large memory within 32 s of the tidying |
 | No swap, unlimited locked memory | Container flags that `bin/spark` sets | already ours |
 | 64 KiB pages and the memory saver | Kernel and driver module on the host | no; without them the 4 KiB profiles run with fewer slots |
@@ -486,22 +487,22 @@ they can take turns with one set:
 
 ## Open questions
 
-1. Two Sparks: turning unused memory and the four one-Spark memory savers into 660 more half-expert
-   slots (`10,240` to `10,900`, `2026-12-29-two-spark-memory-to-slots`), and measuring PyTorch's
-   retained blocks across many rising prompt lengths up to 4,096 rows on two to four Sparks.
+1. PyTorch's retained blocks across many rising prompt lengths up to 4,096 rows on three and four
+   Sparks (two Sparks passed 40 rising lengths without sinking, and `2026-12-29-two-spark-memory-to-slots`
+   qualified 10,900 half-expert slots in six boots on `dgx1` and `dgx2` with `+2.0` to `+8.4%` decode,
+   `-2.3` to `-25.2%` first token, and `MemAvailable >= 3.25 GiB` head / `5.70 GiB` peer across full 1M
+   context, three 1M `/tokenize` counts, and `TinyERC5` `ultra` LoRA).
 2. Extending file-backed `PositionTable`, host CUDA ELF paging (`move_program_copies`), and `[0, 3]`
    secondary graphs to profile configuration for `tp3-triangle-4k` and recalculating `tp1-4k` slots.
 3. A trace of GPU faults on two to four Sparks, with pictures and with LoRA.
-4. Timed speed boots of the current set of freed memory, and the KV pair with 64 KiB pages.
+4. Timed speed boots of the KV pair with 64 KiB pages on three and four Sparks.
 5. The 947 MiB of token rows: reading missing rows on demand from the drive without a kernel reading a
    mapped file (`token-rows-on-demand`).
 6. Why long prompts lose 0.7 to 0.9% on three Sparks when memory is in order.
 7. Lending the KV blocks that only a very long context needs: 52 more slots, written, never run.
-8. Slots the drive writes directly, without staging: built, never run in an engine.
-9. Proof of the driver fault (`uvm_ats_faults.c`), and whether to report it to NVIDIA.
-10. What 512 MiB block size is worth on three and four Sparks, where all experts are in memory and
-    broken-up blocks once cost 1.2% decode speed before free memory was put in order by halves.
-11. Whether steps get slower during Linux's compaction runs on a used node.
+8. Proof of the driver fault (`uvm_ats_faults.c`), and whether to report it to NVIDIA.
+9. What 512 MiB block size is worth on three and four Sparks, where all experts are in memory and
+   broken-up blocks once cost 1.2% decode speed before free memory was put in order by halves.
 
 ## Sources
 
