@@ -3188,11 +3188,12 @@ class GlobalExpertSlotPool:
         self._allocated = True
 
     def _register_file(self, reader: Any, view: PooledLayerSlotView) -> int:
-        """Let ``reader`` read a layer's experts, from its packed file if it has one."""
+        """Let ``reader`` read a layer's experts. If it has a packed file, calls for several
+        experts read that one."""
         held = packed.open_packed(view.pack_path)
-        path = view.pack_path if held is None else held.path
-        index = int(self._mod.register_pool_file(reader, str(path), view.num_experts))
+        index = int(self._mod.register_pool_file(reader, str(view.pack_path), view.num_experts))
         if held is not None:
+            packed_index = int(self._mod.register_pool_file(reader, str(held.path), view.num_experts))
             tables = self._packed_tables.get(view.view_id)
             if tables is None:
                 tables = torch.from_numpy(held.entries.view(np.uint8).reshape(-1)).to(self.device)
@@ -3208,7 +3209,8 @@ class GlobalExpertSlotPool:
                 packed.UNPACK_MOST,
             )
             self._mod.set_packed(
-                reader, index, held.at.tobytes(), held.entries.tobytes(), tables.data_ptr()
+                reader, packed_index, held.at.tobytes(), held.entries.tobytes(), tables.data_ptr(),
+                index, packed.PACKED_FROM,
             )
         return index
 
@@ -4202,7 +4204,7 @@ class GlobalExpertSlotPool:
         if not experts:
             return 0
         # The reader's byte count when these are all read.
-        self._ahead_end = int(self._mod.stats(self._reader)["total_bytes_read"]) + (
+        self._ahead_end = int(self._mod.stats(self._reader)["plain_bytes_read"]) + (
             len(experts) * view.meta.expert_stride
         )
         self._mod.submit_pool_reads(
@@ -4241,7 +4243,7 @@ class GlobalExpertSlotPool:
         self._ahead_view = -1
         # Go by the experts left to read, not by the wait: that takes some milliseconds even
         # with nothing left.
-        left_bytes = self._ahead_end - int(self._mod.stats(self._reader)["total_bytes_read"])
+        left_bytes = self._ahead_end - int(self._mod.stats(self._reader)["plain_bytes_read"])
         left = max(0, -(-left_bytes // self.meta.expert_stride))
         start = time.perf_counter_ns()
         self.wait_all_pending()

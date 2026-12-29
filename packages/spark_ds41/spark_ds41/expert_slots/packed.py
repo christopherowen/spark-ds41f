@@ -36,6 +36,9 @@ SUFFIX = ".packed"
 UNPACK_BATCH, UNPACK_BLOCKS = 8, 16  # as in _reader.c
 UNPACK_PIECES = 16  # of GPU memory for packed bytes
 UNPACK_MOST = 4  # pieces in one launch
+# A visit to a layer reads the packed file from that many missing experts on. With one or two the GPU has no
+# idle time to unpack in: layer 20 took 0.2 to 0.3 ms longer (2026-12-29).
+PACKED_FROM = 3
 
 # Reads pieces as unpack_piece in _packed.h does. Every block of threads has the tables in shared memory.
 KERNEL = r"""

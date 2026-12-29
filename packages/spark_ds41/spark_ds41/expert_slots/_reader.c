@@ -50,7 +50,7 @@
 #include "_packed.h"
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 15
+#define ABI_VERSION 16
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -239,6 +239,10 @@ typedef struct {
     uint32_t *packed_at[MAX_POOL_FILES];
     uint16_t *packed_entries[MAX_POOL_FILES];
     unsigned long long packed_tables[MAX_POOL_FILES];
+    /* For each registered file the one to use when a call reads at least packed_least experts:
+     * its packed form, or itself. */
+    unsigned packed_form[MAX_POOL_FILES];
+    unsigned packed_least[MAX_POOL_FILES];
     /* The kernel that unpacks on the copy stream, and GPU memory for the packed pieces: they
      * are used in turn, and the stream's order keeps a piece until it is unpacked. Without
      * that memory the kernel reads the staging. */
@@ -342,6 +346,7 @@ typedef struct {
     unsigned demand_w2_cap;
 
     uint64_t total_bytes_read;
+    uint64_t plain_bytes_read; /* the same reads, with what packed pieces hold */
     uint64_t w13_bytes_read;
     uint64_t w2_bytes_read;
     uint64_t bg_bytes_read;
@@ -827,6 +832,7 @@ static int consume_cqe(
     }
     bool wanted =
         !is_bg || r->slot_aborted == NULL || d >= r->dynamic_slots || r->slot_aborted[d] == 0u;
+    uint64_t plain = what == STAGE_TILE && r->tile_plain[mslot] != 0u ? r->tile_plain[mslot] : (uint64_t)res;
     if (land_read(r, what, mslot, d, (size_t)res, wanted) < 0) {
         snprintf(err_buf, err_cap, "copying an expert to its slot failed (kind=%u, slot=%u)", kind, d);
         return -1;
@@ -878,6 +884,7 @@ static int consume_cqe(
     }
 
     r->total_bytes_read += (uint64_t)res;
+    r->plain_bytes_read += plain;
     if ((size_t)res != expected) {
         snprintf(
             err_buf,
@@ -1692,6 +1699,7 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
         "inflight_bytes", (unsigned long long)r->inflight_bytes,
         "bg_inflight_bytes", (unsigned long long)r->bg_inflight_bytes,
         "total_bytes_read", (unsigned long long)r->total_bytes_read,
+        "plain_bytes_read", (unsigned long long)r->plain_bytes_read,
         "w13_bytes_read", (unsigned long long)r->w13_bytes_read,
         "w2_bytes_read", (unsigned long long)r->w2_bytes_read,
         "bg_bytes_read", (unsigned long long)r->bg_bytes_read,
@@ -2012,6 +2020,7 @@ static PyObject *py_register_pool_file(PyObject *self, PyObject *args) {
 
     unsigned fidx = r->pool_file_count;
     r->pool_fds[fidx] = fd;
+    r->packed_form[fidx] = fidx;
     r->pool_num_experts[fidx] = num_experts;
     if (fidx == 0) {
         r->o_direct = used_odirect;
@@ -2037,16 +2046,18 @@ static PyObject *py_register_pool_file(PyObject *self, PyObject *args) {
     return PyLong_FromUnsignedLong(fidx);
 }
 
-/* set_packed(reader, file_idx, at, entries, tables): the file's tiles are packed. at: where
- * the parts of its experts begin (packed_at), and the end; entries: the tables; tables: the
- * GPU's copy of them. */
+/* set_packed(reader, file_idx, at, entries, tables, plain, least): the file's tiles are
+ * packed. at: where the parts of its experts begin (packed_at), and the end; entries: the
+ * tables; tables: the GPU's copy of them. A call that reads at least `least` experts of the
+ * file `plain`, which holds the same ones, reads them from this one. */
 static PyObject *py_set_packed(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
     unsigned f = 0;
     Py_buffer at = {0}, entries = {0};
     unsigned long long tables = 0;
-    if (!PyArg_ParseTuple(args, "OIy*y*K", &capsule, &f, &at, &entries, &tables)) {
+    unsigned plain = 0, least = 0;
+    if (!PyArg_ParseTuple(args, "OIy*y*KII", &capsule, &f, &at, &entries, &tables, &plain, &least)) {
         return NULL;
     }
     PyObject *result = NULL;
@@ -2055,6 +2066,7 @@ static PyObject *py_set_packed(PyObject *self, PyObject *args) {
     size_t parts = (r->w13_tiles_slot_bytes + PIECE_BYTES - 1u) / PIECE_BYTES +
                    (r->w2_tiles_slot_bytes + PIECE_BYTES - 1u) / PIECE_BYTES + 2u;
     if (f >= r->pool_file_count || r->packed_at[f] != NULL || r->piece_bytes != PIECE_BYTES ||
+        plain >= r->pool_file_count || r->pool_num_experts[plain] != r->pool_num_experts[f] ||
         (size_t)at.len != (r->pool_num_experts[f] * parts + 1u) * sizeof(uint32_t) ||
         (size_t)entries.len != PACKED_ENTRIES * sizeof(uint16_t)) {
         PyErr_SetString(PyExc_ValueError, "not the parts and tables of a registered file");
@@ -2080,6 +2092,8 @@ static PyObject *py_set_packed(PyObject *self, PyObject *args) {
     memcpy(r->packed_at[f], at.buf, (size_t)at.len);
     memcpy(r->packed_entries[f], entries.buf, (size_t)entries.len);
     r->packed_tables[f] = tables;
+    r->packed_form[plain] = f;
+    r->packed_least[plain] = least;
     result = Py_NewRef(Py_None);
 done:
     PyBuffer_Release(&at);
@@ -2877,6 +2891,13 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
                     err = -1;
                 }
             }
+        }
+
+        /* Unpacking takes the GPU's time, reading the drive's: only a call that reads several
+         * experts gains. Those it takes over stay with the file they began with. */
+        for (unsigned i = 0; i < count; i++) {
+            unsigned f = (unsigned)reqs[i].file_idx;
+            if (count >= r->packed_least[f]) reqs[i].file_idx = (int32_t)r->packed_form[f];
         }
 
         for (unsigned i = 0; i < prom_count && err == 0; i++) {

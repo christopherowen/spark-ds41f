@@ -93,11 +93,11 @@ def test_a_damaged_piece_is_read_within_its_plain_size(reader, nbytes):
 
 
 class _PackedPool(_Pool):
-    """A pool of a few larger experts whose file is packed; what it should hold has one zero."""
+    """A pool of a few larger experts with a packed file beside the plain one. Calls for at least ``least`` experts read the packed one, and then the slots hold one zero."""
 
     tiles = MIB + (256 << 10)
 
-    def __init__(self, reader, disk, experts, slots, pieces, metas):  # noqa: F811
+    def __init__(self, reader, disk, experts, slots, pieces, metas, least=1):  # noqa: F811
         from spark_ds41.expert_slots import packed
 
         super().__init__(reader, disk, experts, slots, pieces, metas, stream=0)
@@ -112,16 +112,24 @@ class _PackedPool(_Pool):
         assert packed.open_packed(path) is None
         self.file = packed.write_packed(path, workers=2)
         assert self.file.info["packed_bytes"] < 0.98 * self.file.info["plain_bytes"]
-        self.layer = reader.register_pool_file(self.capsule, str(self.file.path), experts)
-        reader.set_packed(self.capsule, self.layer, self.file.at.tobytes(), self.file.entries.tobytes(), 0)
+        self.layer = reader.register_pool_file(self.capsule, str(path), experts)
+        form = reader.register_pool_file(self.capsule, str(self.file.path), experts)
+        reader.set_packed(self.capsule, form, self.file.at.tobytes(), self.file.entries.tobytes(), 0, self.layer, least)
         first = self.file.info["parts"]  # of expert 1
         assert self.file.at[first + 1] - self.file.at[first] == MIB // 4096
+        self.plain, self.unpacked = self.pack, self.pack.copy()
         for role in (0, self.tiles + self.meta):
-            tiles = self.pack[:, role : role + self.tiles]
-            plain = tiles[1, :MIB].copy()
+            tiles = self.unpacked[:, role : role + self.tiles]
             tiles[:] = packed.one_zero(tiles)
-            if role == 0:
-                tiles[1, :MIB] = plain  # stored as it is, with the signs of its zeros
+        self.unpacked[1, :MIB] = self.plain[1, :MIB]  # stored as it is, with the signs of its zeros
+        assert not np.array_equal(self.plain, self.unpacked)
+
+    def check_from(self, form, experts, slots, roles=("w13", "w2")):
+        self.pack = form
+        self.check(experts, slots, roles)
+
+    def pieces_unpacked(self) -> int:
+        return self.reader.stats(self.capsule)["pieces_unpacked"]
 
 
 @pytest.mark.parametrize("staging", [(64, 64), (2, 1)], ids=["ample-staging", "short-staging"])
@@ -132,20 +140,35 @@ def test_slots_hold_the_same_from_a_packed_file(reader, disk, staging):  # noqa:
         order = pool.rng.permutation(9)
         pool.read(order, slots, first=first)
         reader.wait_role(pool.capsule, reader.ROLE_W13, 0)
-        pool.check(order, slots, ["w13"])
+        pool.check_from(pool.unpacked, order, slots, ["w13"])
         reader.wait_role(pool.capsule, reader.ROLE_W2, 0)
-        pool.check(order, slots)
-    order = pool.rng.permutation(9)
+        pool.check_from(pool.unpacked, order, slots)
+    stats = reader.stats(pool.capsule)
+    assert stats["plain_bytes_read"] == 2 * pool.plain.nbytes > stats["total_bytes_read"]
+    order = pool.rng.permutation(9)  # a read for later has the plain file, also when it is taken over
     pool.read(order, slots, background=True)
     reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
     pool.read(order[:0], slots[:0], taken_over=slots)
     reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
-    pool.check(order, slots)
-    if staging[0] > 2:  # with room for a first half
+    pool.check_from(pool.plain, order, slots)
+    if staging[0] > 2:  # with room for a first half, which is read before the number of experts is known
         assert reader.start_first_half(pool.capsule, pool.layer, 4)
         pool.read([4], [2])
         reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
-        pool.check([4], [2])
+        pool.check_from(pool.plain, [4], [2], ["w13"])
+        pool.check_from(pool.unpacked, [4], [2], ["w2"])
+    reader.close_reader(pool.capsule)
+
+
+@pytest.mark.parametrize("staging", [(64, 64), (2, 1)], ids=["ample-staging", "short-staging"])
+def test_only_calls_for_several_experts_read_the_packed_file(reader, disk, staging):  # noqa: F811
+    pool = _PackedPool(reader, disk, 9, 9, *staging, least=3)
+    for count in (1, 2, 3, 2, 9):
+        before, order, slots = pool.pieces_unpacked(), pool.rng.permutation(9)[:count], pool.rng.permutation(9)[:count]
+        pool.read(order, slots)
+        reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
+        pool.check_from(pool.plain if count < 3 else pool.unpacked, order, slots)
+        assert (pool.pieces_unpacked() > before) == (count >= 3)
     reader.close_reader(pool.capsule)
 
 
@@ -168,5 +191,5 @@ def test_wrong_parts_are_refused(reader, disk):  # noqa: F811
     at = pool.file.at.copy()
     at[2] = at[1]
     with pytest.raises(ValueError, match="wrong size"):
-        reader.set_packed(pool.capsule, layer, at.tobytes(), pool.file.entries.tobytes(), 0)
+        reader.set_packed(pool.capsule, layer, at.tobytes(), pool.file.entries.tobytes(), 0, pool.layer, 1)
     reader.close_reader(pool.capsule)
