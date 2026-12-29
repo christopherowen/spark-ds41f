@@ -47,9 +47,9 @@ from spark_ds41.tilelang import pdl  # noqa: E402
 DEVICE = "cuda"
 REPLAYS = 20
 THREADS = 128
-# FMA steps a producer thread runs before it writes: tens of microseconds on GB10,
-# far longer than a launch.
-SPIN = 20000
+# FMA steps a producer thread runs before it writes: ~330 us on GB10 so eager
+# launches still overlap when -p tests.kernels.deepseek_v41_pdl_sources records calls.
+SPIN = 200000
 POISON = -1.0
 
 
