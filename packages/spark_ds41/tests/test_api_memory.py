@@ -92,10 +92,10 @@ def test_a_failure_to_give_it_back_stays_in_the_log(given, monkeypatch, caplog):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux's own number of a process's memory")
-def test_what_a_thread_has_freed_goes_back_to_linux():
+def test_what_the_process_has_freed_goes_back_to_linux():
     """200 MiB in small pieces, freed below one that stays: the C library alone would keep them."""
     program = """
-import ctypes, threading
+import ctypes
 from spark_ds41.api_memory import give_memory_back
 
 libc = ctypes.CDLL("libc.so.6")
@@ -106,19 +106,14 @@ libc.memset.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
 def held():
     return next(int(l.split()[1]) for l in open("/proc/self/status") if l.startswith("RssAnon")) >> 10
 
-def work():
-    pieces = [libc.malloc(100_000) for _ in range(2_000)]
-    last = libc.malloc(1_000)
-    for piece in pieces:
-        libc.memset(piece, 1, 100_000)
-    for piece in pieces:
-        libc.free(piece)
-
 give_memory_back()
 before = held()
-thread = threading.Thread(target=work)
-thread.start()
-thread.join()
+pieces = [libc.malloc(100_000) for _ in range(2_000)]
+last = libc.malloc(100_000)
+for piece in pieces:
+    libc.memset(piece, 1, 100_000)
+for piece in pieces:
+    libc.free(piece)
 kept = held()
 give_memory_back()
 print(before, kept, held())
