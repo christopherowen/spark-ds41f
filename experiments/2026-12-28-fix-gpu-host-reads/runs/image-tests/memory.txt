@@ -1,0 +1,28 @@
+test_a_failed_registration_raises (test_host_memory.LockedHostMemoryTest.test_a_failed_registration_raises) ... ok
+test_a_range_that_is_only_partly_locked_is_not_locked (test_host_memory.LockedHostMemoryTest.test_a_range_that_is_only_partly_locked_is_not_locked) ... ok
+test_a_shared_file_is_locked_and_stays_open (test_host_memory.LockedHostMemoryTest.test_a_shared_file_is_locked_and_stays_open) ... ok
+test_dropped_memory_is_unregistered (test_host_memory.LockedHostMemoryTest.test_dropped_memory_is_unregistered) ... ok
+test_memory_is_locked_before_it_is_registered (test_host_memory.LockedHostMemoryTest.test_memory_is_locked_before_it_is_registered) ... ok
+test_without_the_lock_nothing_is_registered (test_host_memory.LockedHostMemoryTest.test_without_the_lock_nothing_is_registered) ... ok
+test_only_the_allocator_registers_memory (test_host_memory.OneAllocatorTest.test_only_the_allocator_registers_memory) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.207s
+
+OK
+test_direct_mesh_exported_from_oneshot (test_direct_mesh.DirectMeshExportTest.test_direct_mesh_exported_from_oneshot) ... ok
+test_direct_mesh_timeout_honors_sparknet_roce_timeout_ms (test_direct_mesh.DirectMeshExportTest.test_direct_mesh_timeout_honors_sparknet_roce_timeout_ms) ... ok
+test_oneshot_init_declares_direct_mesh (test_direct_mesh.DirectMeshExportTest.test_oneshot_init_declares_direct_mesh) ... ok
+test_ranks_must_agree_on_every_setting_that_routes_a_collective (test_direct_mesh.DirectMeshExportTest.test_ranks_must_agree_on_every_setting_that_routes_a_collective) ... ok
+test_roce_all_reduce_all_to_all_rows_returns_3d (test_direct_mesh.DirectMeshExportTest.test_roce_all_reduce_all_to_all_rows_returns_3d) ... ok
+test_roce_mesh_header_declares_alltoallv_collectives (test_direct_mesh.DirectMeshExportTest.test_roce_mesh_header_declares_alltoallv_collectives) ... ok
+test_roce_mesh_header_declares_v2_collectives_and_worker (test_direct_mesh.DirectMeshExportTest.test_roce_mesh_header_declares_v2_collectives_and_worker) ... ok
+test_sparknet_distributed_exports_torch_backend (test_direct_mesh.DirectMeshExportTest.test_sparknet_distributed_exports_torch_backend) ... ok
+test_split_gather_and_broadcast_share_the_chunk_limit (test_direct_mesh.DirectMeshExportTest.test_split_gather_and_broadcast_share_the_chunk_limit) ... ok
+test_split_gather_never_reuses_the_block_before (test_direct_mesh.DirectMeshExportTest.test_split_gather_never_reuses_the_block_before) ... ok
+test_a_failed_setup_releases_the_slab (test_direct_mesh.DirectMeshFailedSetupTest.test_a_failed_setup_releases_the_slab) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 1.709s
+
+OK

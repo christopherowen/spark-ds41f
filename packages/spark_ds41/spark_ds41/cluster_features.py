@@ -79,6 +79,7 @@ _SETTLED: dict[str, Any] = {
     "expert_offload.lookahead_topk": 4,
     "expert_offload.lru_window_frac": 0.5,
     "expert_offload.slot_memory": "device",
+    "expert_offload.prefill_next_use": True,
     "l2_prefetch.enabled": True,
     "l2_prefetch.grid": 4,
     "scheduler.idle_burst_coalesce_ms": 20,
@@ -108,6 +109,29 @@ def refuse_other_paths(vllm_config: Any = None) -> None:
                 f"additional_config {name} is {value!r}, and this runtime only has {only!r}: "
                 "drop the setting, or run the image that profile was written for"
             )
+
+
+# Up to candidate-91 r14 one Spark fitted a drafted row's price to step times and the recipe's
+# price, 0.38, was where that fit began. Now the recipe's price is the price, and twice too
+# high a one drops drafts that pay, so a profile from before is refused.
+MOST_DRIVE_ROW_COST = 0.3
+
+
+def refuse_fitted_row_cost(vllm_config: Any = None) -> None:
+    """Refuse a row price that was meant as the start of the former fit (one Spark, experts in slots)."""
+    parallel = getattr(vllm_config, "parallel_config", None)
+    if int(getattr(parallel, "tensor_parallel_size", 1) or 1) != 1:
+        return
+    if not get_expert_offload_config(vllm_config).enabled:
+        return
+    speculative = getattr(vllm_config, "speculative_config", None)
+    price = getattr(speculative, "adaptive_verification_row_cost", None)
+    if price is not None and price > MOST_DRIVE_ROW_COST:
+        raise ValueError(
+            f"speculative adaptive_verification_row_cost is {price!r}: with experts in slots on "
+            "one Spark it is the price of a drafted row now, no longer the start of a fit. Set "
+            "0.2, or run the image that profile was written for"
+        )
 
 
 def get_display_carveout_weights(vllm_config: Any = None) -> bool | None:
@@ -256,121 +280,6 @@ def get_prefill_layer_segments_config(
 
 
 @dataclass(frozen=True, slots=True)
-class SparseKVPoolConfig:
-    enabled: bool = False
-    l20_gpu_slots: int = 8192
-    enc_gpu_slots: int = 12288
-    nvme_capacity_gb: float = 48.0
-    ring_dir: str = "/cache/ds41_kv_nvme"
-    read_qd: int = 64
-    write_qd: int = 2
-    verify_crc: bool = True
-    swa_block_size: int = 64
-
-
-_SPARSE_KV_POOL_KEYS = frozenset(
-    {
-        "enabled",
-        "l20_gpu_slots",
-        "enc_gpu_slots",
-        "nvme_capacity_gb",
-        "ring_dir",
-        "read_qd",
-        "write_qd",
-        "verify_crc",
-        "swa_block_size",
-    }
-)
-
-
-def get_sparse_kv_pool_config(vllm_config: Any = None) -> SparseKVPoolConfig:
-    """Resolve and strictly validate ``additional_config['sparse_kv_pool']``."""
-    raw = get_additional_config(vllm_config).get("sparse_kv_pool")
-    if raw is None or raw is False:
-        return SparseKVPoolConfig()
-    if not isinstance(raw, Mapping):
-        raise ValueError(
-            f"additional_config['sparse_kv_pool'] must be a mapping, got {type(raw).__name__}"
-        )
-    unknown = sorted(set(raw) - _SPARSE_KV_POOL_KEYS)
-    if unknown:
-        raise ValueError(
-            "sparse_kv_pool has unsupported keys: " + ", ".join(unknown)
-        )
-    defaults = SparseKVPoolConfig()
-    enabled = (
-        True
-        if raw.get("enabled") is None
-        else _require_strict_bool(raw["enabled"], "sparse_kv_pool.enabled")
-    )
-    if not enabled:
-        return SparseKVPoolConfig(enabled=False)
-    l20_slots = (
-        defaults.l20_gpu_slots
-        if raw.get("l20_gpu_slots") is None
-        else _require_strict_positive_int(
-            raw["l20_gpu_slots"], "sparse_kv_pool.l20_gpu_slots"
-        )
-    )
-    enc_slots = (
-        defaults.enc_gpu_slots
-        if raw.get("enc_gpu_slots") is None
-        else _require_strict_positive_int(
-            raw["enc_gpu_slots"], "sparse_kv_pool.enc_gpu_slots"
-        )
-    )
-    cap_raw = raw.get("nvme_capacity_gb")
-    if cap_raw is None:
-        cap_gb = defaults.nvme_capacity_gb
-    else:
-        if isinstance(cap_raw, bool) or not isinstance(cap_raw, (int, float)) or float(cap_raw) <= 0:
-            raise ValueError(
-                f"sparse_kv_pool.nvme_capacity_gb must be positive, got {cap_raw!r}"
-            )
-        cap_gb = float(cap_raw)
-    ring_dir = (
-        defaults.ring_dir
-        if raw.get("ring_dir") is None
-        else str(raw["ring_dir"]).strip()
-    )
-    if not ring_dir:
-        raise ValueError("sparse_kv_pool.ring_dir must be non-empty")
-    read_qd = (
-        defaults.read_qd
-        if raw.get("read_qd") is None
-        else _require_strict_positive_int(raw["read_qd"], "sparse_kv_pool.read_qd")
-    )
-    write_qd = (
-        defaults.write_qd
-        if raw.get("write_qd") is None
-        else _require_strict_positive_int(raw["write_qd"], "sparse_kv_pool.write_qd")
-    )
-    verify_crc = (
-        defaults.verify_crc
-        if raw.get("verify_crc") is None
-        else _require_strict_bool(raw["verify_crc"], "sparse_kv_pool.verify_crc")
-    )
-    swa_bs = (
-        defaults.swa_block_size
-        if raw.get("swa_block_size") is None
-        else _require_strict_positive_int(
-            raw["swa_block_size"], "sparse_kv_pool.swa_block_size"
-        )
-    )
-    return SparseKVPoolConfig(
-        enabled=True,
-        l20_gpu_slots=l20_slots,
-        enc_gpu_slots=enc_slots,
-        nvme_capacity_gb=cap_gb,
-        ring_dir=ring_dir,
-        read_qd=read_qd,
-        write_qd=write_qd,
-        verify_crc=verify_crc,
-        swa_block_size=swa_bs,
-    )
-
-
-@dataclass(frozen=True, slots=True)
 class ExpertOffloadConfig:
     """How much of the experts a one- or two-Spark deployment holds in memory. The rest
     are read from its SSD, into one pool that all layers share."""
@@ -382,8 +291,6 @@ class ExpertOffloadConfig:
     dspark_slots: int = 48
     # Evict with the counts of which experts run together. Off until it is tested with the engine.
     pair_eviction: bool = False
-    # Give a long prompt's slots to the layers its next chunks run, and read ahead for them.
-    prefill_next_use: bool = False
     # Keep a long prompt's scratch in the memory of the last slots, which hold experts
     # otherwise.
     prefill_scratch_in_slots: bool = False
@@ -410,7 +317,6 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         offload_dspark=_parse_bool(cfg.get("offload_dspark"), False),
         dspark_slots=max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48,
         pair_eviction=_parse_bool(cfg.get("pair_eviction"), False),
-        prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),
         prefill_scratch_in_slots=_parse_bool(cfg.get("prefill_scratch_in_slots"), False),
         prefill_memory_slots=int(cfg.get("prefill_memory_slots", 0) or 0),
     )
@@ -443,6 +349,7 @@ def configure_cluster_features(vllm_config: Any) -> None:
     add_cfg = dict(raw) if isinstance(raw, Mapping) else {}
     _ACTIVE_ADDITIONAL_CONFIG = add_cfg
     refuse_other_paths(vllm_config)
+    refuse_fitted_row_cost(vllm_config)
 
     # 1. Scheduler (prefill layer segments, and the name vLLM's engine core and model
     # runner read the late-admission layer from)
@@ -464,11 +371,10 @@ def configure_cluster_features(vllm_config: Any) -> None:
     if ced_mod is not None:
         ced_mod.configure_from_vllm_config(vllm_config)
 
-    # 6. L2 weight prefetch & sparse KV pool validation
+    # 6. L2 weight prefetch
     l2pf_mod = sys.modules.get("spark_ds41.model.l2_prefetch")
     if l2pf_mod is not None:
         l2pf_mod.configure_from_vllm_config(vllm_config)
-    get_sparse_kv_pool_config(vllm_config)
 
     # 7. Lite model selector policy
     from spark_ds41 import lite as lite_mod
@@ -498,7 +404,6 @@ def provenance_fingerprint(vllm_config: Any = None) -> str:
             "sp_prefill",
             "expert_offload",
             "sink",
-            "sparse_kv_pool",
             "lite",
         )
         if k in add_cfg
@@ -512,7 +417,6 @@ __all__ = [
     "LATE_ADMISSION_LAYER",
     "ExpertOffloadConfig",
     "PrefillLayerSegmentsConfig",
-    "SparseKVPoolConfig",
     "configure_cluster_features",
     "configure_expert_offload",
     "get_additional_config",
@@ -520,7 +424,6 @@ __all__ = [
     "get_expert_offload_config",
     "get_late_admission_layer",
     "get_prefill_layer_segments_config",
-    "get_sparse_kv_pool_config",
     "get_lite_feature_config",
     "provenance_fingerprint",
     "refuse_other_paths",

@@ -187,7 +187,6 @@ ADDITIONAL_FEATURE_KEYS = (
     "direct_roce",
     "expert_offload",
     "sink",
-    "sparse_kv_pool",
     "lite",
 )
 TYPED_FEATURE_KEYS = (*ADDITIONAL_FEATURE_KEYS, "kv_offload")
@@ -1035,7 +1034,6 @@ EXPERT_OFFLOAD_KEYS = frozenset({
     "lookahead_topk",
     "lru_window_frac",
     "pair_eviction",
-    "prefill_next_use",
     "prefill_protect_rows",
     "prefill_scratch_in_slots",
     "prefill_memory_slots",
@@ -1063,17 +1061,6 @@ KV_OFFLOAD_KEYS = frozenset({
     "failure_policy",
     "eviction_policy",
     "defer_stores_during_expert_io",
-})
-SPARSE_KV_POOL_KEYS = frozenset({
-    "enabled",
-    "l20_gpu_slots",
-    "enc_gpu_slots",
-    "nvme_capacity_gb",
-    "ring_dir",
-    "read_qd",
-    "write_qd",
-    "verify_crc",
-    "swa_block_size",
 })
 
 
@@ -1345,7 +1332,6 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
         "lookahead",
         "offload_dspark",
         "pair_eviction",
-        "prefill_next_use",
         "prefill_scratch_in_slots",
     ):
         if key in offload:
@@ -1935,56 +1921,6 @@ def validated_kv_offload(cluster: dict) -> dict[str, object] | None:
     return _validate_kv_offload(cluster.get("kv_offload"))
 
 
-def _validate_sparse_kv_pool(raw: object) -> dict[str, object] | None:
-    if raw is None or raw is False:
-        return None
-    if not isinstance(raw, dict):
-        raise SystemExit("sparse_kv_pool must be an object, false, or null")
-    unknown = sorted(set(raw) - SPARSE_KV_POOL_KEYS)
-    if unknown:
-        raise SystemExit(
-            f"sparse_kv_pool has unsupported keys: {', '.join(unknown)}"
-        )
-    enabled = raw.get("enabled", True)
-    if not isinstance(enabled, bool):
-        raise SystemExit(
-            f"sparse_kv_pool.enabled must be true or false, got {enabled!r}"
-        )
-    if not enabled:
-        return None
-    out: dict[str, object] = {"enabled": True}
-    for key in ("l20_gpu_slots", "enc_gpu_slots", "read_qd", "write_qd", "swa_block_size"):
-        if key in raw and raw[key] is not None:
-            val = raw[key]
-            if not _is_int(val) or val < 1:
-                raise SystemExit(
-                    f"sparse_kv_pool.{key} must be an integer >= 1, got {val!r}"
-                )
-            out[key] = val
-    if "nvme_capacity_gb" in raw and raw["nvme_capacity_gb"] is not None:
-        val = raw["nvme_capacity_gb"]
-        if not _is_finite_number(val) or float(val) <= 0:
-            raise SystemExit(
-                f"sparse_kv_pool.nvme_capacity_gb must be a positive finite number, got {val!r}"
-            )
-        out["nvme_capacity_gb"] = val
-    if "ring_dir" in raw and raw["ring_dir"] is not None:
-        val = raw["ring_dir"]
-        if not isinstance(val, str) or not val.strip():
-            raise SystemExit(
-                f"sparse_kv_pool.ring_dir must be a non-empty string, got {val!r}"
-            )
-        out["ring_dir"] = val
-    if "verify_crc" in raw and raw["verify_crc"] is not None:
-        val = raw["verify_crc"]
-        if not isinstance(val, bool):
-            raise SystemExit(
-                f"sparse_kv_pool.verify_crc must be true or false, got {val!r}"
-            )
-        out["verify_crc"] = val
-    return out
-
-
 def with_kv_identity(cluster: dict) -> list[str]:
     """``serve_args`` as the engine is started with them: ``--kv-transfer-config`` also says
     which boots may read each other's KV blocks from disk. Rendered at the start, not in the
@@ -2144,10 +2080,6 @@ def _with_additional_config(
         lite_out = _validate_lite(cluster["lite"])
         if lite_out is not None:
             additional["lite"] = lite_out
-    if "sparse_kv_pool" in cluster and cluster["sparse_kv_pool"] is not None:
-        sparse_out = _validate_sparse_kv_pool(cluster["sparse_kv_pool"])
-        if sparse_out is not None:
-            additional["sparse_kv_pool"] = sparse_out
 
     host = cluster.get("host")
     if isinstance(host, dict):
@@ -2611,8 +2543,6 @@ def overlay(arm: dict, base: dict) -> dict:
         cluster.pop("kv_offload", None)
     if "lite" in sets and sets["lite"] in (None, False):
         cluster.pop("lite", None)
-    if "sparse_kv_pool" in sets and sets["sparse_kv_pool"] in (None, False):
-        cluster.pop("sparse_kv_pool", None)
     if "ultra" in sets:
         raw_ultra = cluster.pop("ultra", None)
         norm_lora = _normalize_ultra_to_lora(raw_ultra, base.get("lora"))

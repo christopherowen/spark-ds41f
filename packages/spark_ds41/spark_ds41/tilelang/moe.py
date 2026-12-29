@@ -77,8 +77,11 @@ LATE_TRIGGER_WAVES = 28
 TALL_PREFILL_ROWS = 512
 # With a slot map the 32-row tiles start later, at 16 routes an expert (1,024 rows for
 # V4.1's 384 experts at top-6), and the 64-row ones at 24. The 96-row tiles are level with
-# those at 1,536 rows and faster from here on.
+# those at 1,536 rows and faster from here on. One Spark's wider experts have their own
+# starts: SLOT_WIDE_MID_ROWS, SLOT_WIDE_PREFILL_ROWS and, for the 96-row tiles, 1,280 rows,
+# from where they are never slower than the 64-row ones.
 TALL_SLOT_PREFILL_ROWS = 2048
+TALL_SLOT_WIDE_PREFILL_ROWS = 1280
 TALL_BLOCK_M = 96
 # Hidden-column strip count for prefill/tall down-projection + combine.
 # Streaming down + combine across disjoint hidden-column strips shrinks
@@ -101,6 +104,12 @@ def _column_strip_width(
 # (-10.2 / -6.1 / -5.7 ms/40L at 256 / 384 / 512 rows, -28.3 ms on 512-tok + template
 # = 568-row prefill encoder layers L0..19).
 DECODE_1BIT_MAX_ROWS = 768
+# With a slot map the 32-row and 64-row tiles start at 96 and 192 rows for one Spark's
+# 2,304-wide experts, above its decode and draft steps. A 16-row tile reads an expert again for
+# every 16 routes to it, and text routes unevenly: timed with the experts of recorded answers
+# (experiments/2026-12-29-expert-tiles-one-spark).
+SLOT_WIDE_INTER = 2048
+SLOT_WIDE_MID_ROWS, SLOT_WIDE_PREFILL_ROWS = 96, 192
 # GB10 exposes 18 MiB max persisting L2 out of 24 MiB, with a hard L2
 # way-partition cliff at >=14 MiB on concurrent prefill GEMMs/mHC; 12 MiB matches
 # mhc.l2_persist_scope so both share one persisting carve-out with zero per-layer
@@ -7984,18 +7993,33 @@ class MoeExpertsV41Plan:
             and _ws_gate_up_block_n(2 * intermediate) > 0
             and block_M in (32, 48, 64, 96)
         )
+        wide_slots = self.slot_map and intermediate >= SLOT_WIDE_INTER
+        wide_slot_tiles = (
+            wide_slots and self.narrow_codes and block_M != decode_block_M
+        )
         mid_min_routes = (
             min(decode_block_M * num_experts, _CHUNK + 1)
             if use_ws_mid
             else decode_block_M * num_experts
         )
+        if wide_slot_tiles:
+            mid_min_routes = min(mid_min_routes, SLOT_WIDE_MID_ROWS * topk)
         self.mid_min_routes = mid_min_routes
         prefill_routes_per_expert = (
             max(decode_block_M, block_M * 3 // 4)
             if (self.narrow_codes and prefill_block_M > block_M)
             else block_M
         )
+        self.decode_1bit_max_rows = (
+            min(DECODE_1BIT_MAX_ROWS, (mid_min_routes - 1) // topk)
+            if wide_slot_tiles
+            else DECODE_1BIT_MAX_ROWS
+        )
         self.prefill_min_routes = prefill_routes_per_expert * num_experts
+        if wide_slot_tiles and prefill_block_M > block_M:
+            self.prefill_min_routes = min(
+                self.prefill_min_routes, SLOT_WIDE_PREFILL_ROWS * topk
+            )
         prefill_min_routes = self.prefill_min_routes
         decode_max_routes = (
             mid_min_routes - 1
@@ -8020,7 +8044,11 @@ class MoeExpertsV41Plan:
         else:
             max_routes = None
         self.tall_min_rows = (
-            TALL_SLOT_PREFILL_ROWS if self.slot_map else TALL_PREFILL_ROWS
+            TALL_SLOT_WIDE_PREFILL_ROWS
+            if wide_slots
+            else TALL_SLOT_PREFILL_ROWS
+            if self.slot_map
+            else TALL_PREFILL_ROWS
         )
         tall_min_routes = self.tall_min_rows * topk
         has_tall = (
@@ -8030,7 +8058,8 @@ class MoeExpertsV41Plan:
             and self.prefill_block_M > self.block_M
             and self._has_prefill_tiles()
             and self._has_swiglu_fusion()
-            and tall_min_routes > mid_min_routes
+            and tall_min_routes
+            > (decode_block_M * num_experts if self.slot_map else mid_min_routes)
             and (max_routes is None or max_routes >= tall_min_routes)
         )
         if has_tall and tall_min_routes <= prefill_min_routes:
@@ -8107,7 +8136,7 @@ class MoeExpertsV41Plan:
             and (self.hidden // FP4_TMA_K) >= 2
             and (self.intermediate // FP4_TMA_K) >= 2
         )
-        decode_1bit_routes = DECODE_1BIT_MAX_ROWS * topk
+        decode_1bit_routes = self.decode_1bit_max_rows * topk
         if self.has_decode_1bit and decode_max_routes is not None:
             cap = (
                 min(max_routes, decode_1bit_routes)
@@ -8747,8 +8776,9 @@ class MoeExpertsV41Plan:
 
     def tile_height(self, rows: int) -> int:
         """The tile height of a call of ``rows`` tokens: 96-row ``tall_`` tiles from
-        ``self.tall_min_rows`` (512, with a slot map 2,048) when enabled, ``prefill_block_M`` once ``rows * topk >=
-        self.prefill_min_routes`` (1,536 tokens for V4.1's 384 experts at top-6),
+        ``self.tall_min_rows`` (512; with a slot map 1,280 on one Spark, 2,048 on two) when enabled,
+        ``prefill_block_M`` once ``rows * topk >= self.prefill_min_routes`` (1,536 tokens for V4.1's
+        384 experts at top-6; 192 on one Spark),
         ``block_M`` once ``rows * topk >= self.mid_min_routes`` (86 tokens for V4.1's
         warp-specialized 32-row W1/W3, else ``decode_block_M * num_experts``), else
         ``decode_block_M``."""
@@ -9103,7 +9133,7 @@ class MoeExpertsV41Plan:
             and sc2 is not None
             and (
                 self.tile_height(rows) == self.decode_block_M
-                or rows <= DECODE_1BIT_MAX_ROWS
+                or rows <= self.decode_1bit_max_rows
             )
             and hasattr(self, "decode_w13_1bit")
         ):

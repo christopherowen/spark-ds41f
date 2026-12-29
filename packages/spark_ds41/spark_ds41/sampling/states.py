@@ -5,10 +5,10 @@ import torch
 
 from vllm.sampling_params import SamplingParams
 from spark_ds41.sampling import tilelang_inputs
-from vllm.v1.worker.gpu.buffer_utils import UvaBackedTensor
 from spark_ds41.sampling.gumbel import apply_temperature
 from spark_ds41.sampling.min_p import apply_min_p
 from spark_ds41.sampling.tilelang_topk_topp import apply_top_k_top_p
+from spark_ds41.sampling.step_buffers import UvaBackedTensor
 
 NO_LOGPROBS = -1
 _NP_INT64_MIN = np.iinfo(np.int64).min

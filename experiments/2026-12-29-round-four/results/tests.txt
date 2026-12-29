@@ -1,0 +1,36 @@
+05:18:43 experts-2: exit 0, 79 passed
+05:20:36 kernels-2: exit 0, 214 passed, 1 skipped
+05:21:17 experts-1: exit 0, 361 passed
+05:30:00 kernels-1: exit 137, 
+05:30:18 prompt-memory: exit 0, 16 passed
+05:30:59 pdl: exit 0, 15 passed
+tip d6743208faf: 05:25:07 tip2-2: exit 0, 79 passed
+tip d6743208faf: 05:27:47 tip2-1: exit 0, 362 passed
+  tip2-1: kernels/moe/test_deepseek_v41_expert_slots.py: 16 passed, 0 failed, 0 skipped, 55.0 s
+  tip2-1: kernels/moe/test_deepseek_v41_tilelang_moe.py: 149 passed, 0 failed, 0 skipped, 76.2 s
+  tip2-1: kernels/moe/test_deepseek_v41_tilelang_router.py: 124 passed, 0 failed, 0 skipped, 10.1 s
+  tip2-1: kernels/moe/test_expert_first_fill.py: 6 passed, 0 failed, 0 skipped, 3.3 s
+  tip2-1: kernels/moe/test_expert_idle_reads.py: 8 passed, 0 failed, 0 skipped, 5.2 s
+  tip2-1: kernels/moe/test_expert_pool_fast_decode.py: 10 passed, 0 failed, 0 skipped, 5.6 s
+  tip2-1: kernels/moe/test_expert_pool_optimizations.py: 27 passed, 0 failed, 0 skipped, 4.8 s
+  tip2-1: kernels/moe/test_expert_pool_prefill_plan.py: 16 passed, 0 failed, 0 skipped, 30.6 s
+  tip2-1: kernels/moe/test_expert_start_without_reading.py: 6 passed, 0 failed, 0 skipped, 1.0 s
+  tip2-2: kernels/moe/test_expert_pool_moves.py: 2 passed, 0 failed, 0 skipped, 7.0 s
+  tip2-2: kernels/moe/test_missing_expert_arrival.py: 2 passed, 0 failed, 0 skipped, 4.0 s
+  tip2-2: kernels/moe/test_moe_output_outlives_workspace.py: 4 passed, 0 failed, 0 skipped, 0.0 s
+  tip2-2: kernels/moe/test_prompt_victims.py: 15 passed, 0 failed, 0 skipped, 2.4 s
+  tip2-2: kernels/moe/test_tilelang_moe_column_strips.py: 37 passed, 0 failed, 0 skipped, 24.6 s
+  tip2-2: kernels/moe/test_tp12_vision_and_mem.py: 2 passed, 0 failed, 0 skipped, 1.2 s
+  tip2-2: models/deepseek_v4_1/test_expert_hotlist_and_fast_lookahead.py: 3 passed, 0 failed, 0 skipped, 0.0 s
+  tip2-2: test_expert_guess.py: 14 passed, 0 failed, 0 skipped, 0.2 s
+  kernels-2: kernels/attention/test_deepseek_v41_candidate_blocks.py: 2 passed, 0 failed, 0 skipped, 0.7 s
+  kernels-2: kernels/test_deepseek_v41_tilelang_constant_reads.py: 7 passed, 0 failed, 0 skipped, 51.1 s
+  kernels-2: test_cluster_features.py: 7 passed, 0 failed, 0 skipped, 0.0 s
+  kernels-2: v1/spec_decode/test_adaptive_verification.py: 93 passed, 0 failed, 1 skipped, 3.3 s
+  kernels-2: v1/spec_decode/test_copy_drafts.py: 51 passed, 0 failed, 0 skipped, 38.8 s
+  kernels-2: v1/worker/test_gpu_logprob_ranks.py: 27 passed, 0 failed, 0 skipped, 48.1 s
+  kernels-2: v1/worker/test_gpu_prompt_scores_in_pieces.py: 18 passed, 0 failed, 0 skipped, 9.4 s
+  kernels-2: v1/worker/test_prepare_kernels.py: 9 passed, 0 failed, 0 skipped, 0.0 s
+  pdl: kernels/test_deepseek_v41_tilelang_pdl.py: 15 passed, 0 failed, 0 skipped, 30.8 s
+  prompt-memory: test_prompt_memory.py: 16 passed, 0 failed, 0 skipped, 12.9 s
+tip d6743208faf, dgx1, image r15-locked, 05:34 to 05:44 UTC, reported: kernels/attention/test_deepseek_v41_tilelang.py: 135 passed, 0 failed, 1 skipped, 612 s

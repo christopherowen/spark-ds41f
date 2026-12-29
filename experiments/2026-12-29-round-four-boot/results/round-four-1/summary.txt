@@ -1,0 +1,15 @@
+2026-12-29T06:24:54Z
+spark_ds41 of ef5ac573a1f2c9eac06d374abdcd90042816ba93, 5869 slots, 563 of them for prompts
+drive before: temperature : 49 °C (322 K) Thermal Management T1 Trans Count : 5 Thermal Management T2 Trans Count : 5 Thermal Management T1 Total Time : 165 Thermal Management T2 Total Time : 1
+start exit 0 after 117 s
+engram_rows ABI 9 wanted 9 /cache/spark-ds41f/jit/vllm/engram_rows/f0cb9021cc8fa3bcc2c7553d/_engram_rows_reader.cpython-314-aarch64-linux-gnu.so
+expert_slots ABI 14 wanted 14 /cache/spark-ds41f/jit/vllm/expert_slots/aba8f6e221086b89ec4b5cc7/_expert_slots_reader.cpython-314-aarch64-linux-gnu.so
+lowest MemAvailable while serving: 2.95 GiB, on the CPUs' lists then 0.16, lowest sum 3.09
+lowest MemAvailable while starting: 4.72 GiB, on the CPUs' lists then 0.27, lowest sum 4.99
+drive after: temperature : 57 °C (330 K) Thermal Management T1 Trans Count : 5 Thermal Management T2 Trans Count : 5 Thermal Management T1 Total Time : 165 Thermal Management T2 Total Time : 1
+2026-12-29T06:25:13.466295168Z (APIServer pid=1) INFO 12-29 06:25:13 [startup.py:96] non-default args: {'model_tag': '/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f477ea07125394e8be834696f6f9b13cfe', 'enable_auto_tool_choice': True, 'tool_call_parser': 'deepseek_v41', 'enable_prompt_tokens_details': True, 'enable_per_request_metrics': True, 'host': '0.0.0.0', 'model': '/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f477ea07125394e8be834696f6f9b13cfe', 'tokenizer_mode': 'deepseek_v41', 'dtype': 'bfloat16', 'max_model_len': 1048576, 'served_model_name': 
+2026-12-29T06:25:47.260171685Z (EngineCore pid=82) INFO 12-29 06:25:47 [display_carveout.py:1290] Display carve-out holds 1960.0 MiB of streamed weights in 3 buffers (3 pieces), loaded in place (language_model.model.embed_tokens.weight, language_model.lm_head.weight, model.markov_head.markov_w1.weight); debug integrity check off
+2026-12-29T06:26:47.826080425Z (EngineCore pid=82) INFO 12-29 06:26:47 [model_runner.py:1579] Graph capturing finished in 4 secs, took 0.97 GiB
+2026-12-29T06:26:49.279583322Z (EngineCore pid=82) INFO 12-29 06:26:49 [mixin.py:419] [memory_breakdown] rank=0 weights=8.41 GiB kv_cache=1.07 GiB workspace=0.68 GiB other_torch_allocated=0.0 GiB torch_allocated=9.96 GiB torch_reserved=10.09 GiB torch_allocator_slack=0.13 GiB peak_activation=0.0 GiB cudagraph=0.97 GiB non_torch_cuda=108.93 GiB free_memory=4.76 GiB
+2026-12-29T06:26:49.280081194Z (EngineCore pid=82) INFO 12-29 06:26:49 [core.py:460] init engine (profile, create kv cache, warmup model) took 61.12 s
+2026-12-29T06:26:50.339691122Z INFO:     Application startup complete.

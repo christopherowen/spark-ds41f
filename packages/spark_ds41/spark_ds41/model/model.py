@@ -2626,16 +2626,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 prefetch_fn = self._pending_engram_prefetch
                 self._pending_engram_prefetch = None
                 prefetch_fn()
-            if (
-                not is_non_final_exit
-                and not torch.cuda.is_current_stream_capturing()
-            ):
-                from spark_ds41.kv_offload.sparse_pool import GlobalSparseKVPool
-
-                _sparse_pool = GlobalSparseKVPool.get_active_pool()
-                if _sparse_pool is not None:
-                    _sparse_pool.end_step()
-
             if is_non_final_exit:
                 if isinstance(hidden_states, DirectRocePending):
                     hidden_states = hidden_states.materialize()
@@ -3126,7 +3116,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             allocate_on_init=False,
             defer_allocation=True,
             pair_eviction=eo.pair_eviction,
-            prefill_next_use=eo.prefill_next_use,
             prefill_scratch_in_slots=eo.prefill_scratch_in_slots,
             prefill_memory_slots=eo.prefill_memory_slots,
         )

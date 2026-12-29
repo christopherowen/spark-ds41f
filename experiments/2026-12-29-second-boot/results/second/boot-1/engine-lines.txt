@@ -1,0 +1,23 @@
+2026-12-29T02:19:32.098889308Z (EngineCore pid=83) INFO 12-29 02:19:32 [model.py:3210] Configured DS4.1 expert slot cache across 40 MoE layers (E=384, tp=0/1, total_slots=5640, init_min=120, init_max=124, dir=/cache/ds41_expert_slots/8108c1f477ea07125394e8be834696f6f9b13cfe/tp1-rank0)
+2026-12-29T02:19:32.601274046Z (EngineCore pid=83) INFO 12-29 02:19:32 [direct_loader.py:490] Buddy hugepage sponge soaked 4608.0 MiB (36 chunks) in 0.13 s so 10828.2 MiB of weights draw >= 64.0 MiB contiguous physical blocks (31296.0 MiB available)
+2026-12-29T02:19:37.159180218Z (EngineCore pid=83) INFO 12-29 02:19:37 [prepare.py:678] TileLang process compile: 4 of 4 kernels left, 9 worker(s)
+2026-12-29T02:19:40.855933710Z (EngineCore pid=83) INFO 12-29 02:19:40 [prepare.py:985] TileLang warm index: 0 fast-loaded, 4 compiled/missed (process) in 3.71 s (index=prepare-index-02c9ebc9777328e4.json)
+2026-12-29T02:19:42.865346886Z (EngineCore pid=83) INFO 12-29 02:19:42 [direct_loader.py:490] Buddy hugepage sponge soaked 5504.0 MiB (43 chunks) in 0.15 s so 834.7 MiB of weights draw >= 128.0 MiB contiguous physical blocks (4992.0 MiB available)
+2026-12-29T02:19:43.442822227Z (EngineCore pid=83) INFO 12-29 02:19:43 [prepare.py:678] TileLang process compile: 4 of 4 kernels left, 9 worker(s)
+2026-12-29T02:19:47.061348849Z (EngineCore pid=83) INFO 12-29 02:19:47 [prepare.py:985] TileLang warm index: 0 fast-loaded, 4 compiled/missed (process) in 3.63 s (index=prepare-index-02c9ebc9777328e4.json)
+2026-12-29T02:19:50.522938912Z (EngineCore pid=83) INFO 12-29 02:19:50 [display_carveout.py:1290] Display carve-out holds 1960.0 MiB of streamed weights in 3 buffers (8 pieces), loaded in place (language_model.model.embed_tokens.weight, language_model.lm_head.weight, model.markov_head.markov_w1.weight); debug integrity check off
+2026-12-29T02:19:50.523379346Z (EngineCore pid=83) INFO 12-29 02:19:50 [model_runner.py:554] Model loading took 8.93 GiB memory and 22.925825 seconds
+2026-12-29T02:19:53.685804540Z (EngineCore pid=83) INFO 12-29 02:19:53 [cpu_lists.py:148] Free memory on the lists of 8 CPUs is back in the shared free memory: 1.22 GiB in 56 ms
+2026-12-29T02:19:53.687879172Z (EngineCore pid=83) INFO 12-29 02:19:53 [prepare.py:678] TileLang process compile: 378 of 378 kernels left, 6 worker(s)
+2026-12-29T02:20:02.813890498Z (EngineCore pid=83) INFO 12-29 02:20:02 [prepare.py:678] TileLang process compile: 256 of 378 kernels left, 5 worker(s)
+2026-12-29T02:20:23.041595065Z (EngineCore pid=83) INFO 12-29 02:20:23 [prepare.py:985] TileLang warm index: 0 fast-loaded, 378 compiled/missed (process) in 30.92 s (index=prepare-index-02c9ebc9777328e4.json)
+2026-12-29T02:20:23.178790957Z (EngineCore pid=83) INFO 12-29 02:20:23 [cpu_lists.py:148] Free memory on the lists of 5 CPUs is back in the shared free memory: 1.33 GiB in 48 ms
+2026-12-29T02:20:23.799109851Z (EngineCore pid=83) INFO 12-29 02:20:23 [cpu_lists.py:148] Free memory on the lists of 1 CPUs is back in the shared free memory: 0.24 GiB in 14 ms
+2026-12-29T02:20:24.129582198Z (EngineCore pid=83) INFO 12-29 02:20:24 [prepare.py:678] TileLang process compile: 247 of 247 kernels left, 6 worker(s)
+2026-12-29T02:20:29.474878133Z (EngineCore pid=83) INFO 12-29 02:20:29 [prepare.py:678] TileLang process compile: 156 of 247 kernels left, 5 worker(s)
+2026-12-29T02:20:37.824271657Z (EngineCore pid=83) INFO 12-29 02:20:37 [prepare.py:985] TileLang warm index: 0 fast-loaded, 247 compiled/missed (process) in 13.94 s (index=prepare-index-02c9ebc9777328e4.json)
+2026-12-29T02:20:37.952769917Z (EngineCore pid=83) INFO 12-29 02:20:37 [cpu_lists.py:148] Free memory on the lists of 5 CPUs is back in the shared free memory: 1.28 GiB in 46 ms
+2026-12-29T02:20:38.125976233Z (EngineCore pid=83) INFO 12-29 02:20:38 [cpu_lists.py:148] Free memory on the lists of 1 CPUs is back in the shared free memory: 0.03 GiB in 3 ms
+2026-12-29T02:20:38.251149791Z (EngineCore pid=83) INFO 12-29 02:20:38 [kv_cache_utils.py:1242] GPU KV cache size: 1,108,769 tokens, Maximum concurrency for 1,048,576 tokens per request: 1.06x
+2026-12-29T02:20:51.090811362Z (EngineCore pid=83) INFO 12-29 02:20:51 [mixin.py:391] [memory_breakdown] rank=0 weights=8.93 GiB kv_cache=2.56 GiB workspace=0.66 GiB other_torch_allocated=0.0 GiB torch_allocated=11.97 GiB torch_reserved=12.1 GiB torch_allocator_slack=0.13 GiB peak_activation=0.0 GiB cudagraph=1.66 GiB non_torch_cuda=107.84 GiB free_memory=3.85 GiB
+2026-12-29T02:20:52.136518288Z INFO:     Application startup complete.

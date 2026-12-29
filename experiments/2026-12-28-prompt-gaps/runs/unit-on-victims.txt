@@ -1,0 +1,27 @@
+== test_prompt_victims.py, the change
+chunk 000: exit 0, 52 s
+1 files, 38 s of tests; 0 files not ok: 
+15 passed
+commit e5a7c9b3b9a1dab87033e81a7c404977caad5130, image spark-ds41f:exp-candidate-91-r12, exit 0, lowest available on the node 105 GiB
+
+== the same with the merge that Git makes (local commit: the doubled line put back)
+chunk 000: exit 1, 23 s
+1 files, 8 s of tests; 1 files not ok: fail: 1
+FAILED packages/spark_ds41/tests/kernels/moe/test_prompt_victims.py::test_a_prompt_step_counts_its_routes_once_for_all_who_ask[full-one-chunk] - NameError: name 'valid_flat' is not defined
+FAILED packages/spark_ds41/tests/kernels/moe/test_prompt_victims.py::test_a_prompt_step_counts_its_routes_once_for_all_who_ask[full-long-prompt] - NameError: name 'valid_flat' is not defined
+FAILED packages/spark_ds41/tests/kernels/moe/test_prompt_victims.py::test_a_prompt_step_counts_its_routes_once_for_all_who_ask[padded-one-chunk] - NameError: name 'valid_flat' is not defined
+FAILED packages/spark_ds41/tests/kernels/moe/test_prompt_victims.py::test_a_prompt_step_counts_its_routes_once_for_all_who_ask[padded-long-prompt] - NameError: name 'valid_flat' is not defined
+4 failed, 11 passed
+commit 2b25934c2090ebacc5ae0f39f4691d9043fb75c2, image spark-ds41f:exp-candidate-91-r12, exit 1, lowest available on the node 106 GiB
+
+== tests/test_undefined_names.py
+== names, as merged
+Ran 2 tests in 0.363s
+
+OK
+== names, as Git merges
+AssertionError: {'expert_slots/cache.py': ['valid_flat in run']} != {}
+- {'expert_slots/cache.py': ['valid_flat in run']}
++ {}
+Ran 2 tests in 0.360s
+FAILED (failures=1)

@@ -1,0 +1,70 @@
+.............s.......................................F..     [100%]
+=================================== FAILURES ===================================
+____________ TestNVMeSparseKVLevers.test_model_state_cudagraph_case ____________
+
+self = <tests.test_nvme_sparse_kv_levers.TestNVMeSparseKVLevers testMethod=test_model_state_cudagraph_case>
+
+    def test_model_state_cudagraph_case(self) -> None:
+        try:
+>           from spark_ds41.model.model_state import DeepseekV41ModelState
+
+tests/test_nvme_sparse_kv_levers.py:238: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model_state.py:16: in <module>
+    from spark_ds41.model import ced
+/usr/local/lib/python3.14/dist-packages/spark_ds41/model/ced.py:17: in <module>
+    from spark_ds41.tilelang import columns, prepare
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    # SPDX-License-Identifier: Apache-2.0
+    # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+    """Column blocks of row-major tensors, copied in 16-byte vectors.
+    
+    Prefill sequence parallelism gathers an attention layer's row-wise front (the
+    normalized Q and KV halves of the fused projection and the indexer's head weights)
+    in one all-gather: the norms write their halves into the gather's buffer in place,
+    ``copy_columns`` puts the head weights beside them, and ``split_columns`` cuts the
+    gathered rows into one contiguous tensor a part. Torch's cat and three contiguous
+    copies, as two TileLang launches. ``join_columns`` is the split reversed: the
+    DSpark drafter's eager context step joins the target's auxiliary hidden states side
+    by side (torch's cat). A thread copies 16 bytes; the block widths are whole vectors,
+    so no vector straddles two parts.
+    """
+    
+    # No `from __future__ import annotations`: TileLang reads the prim_func
+    # annotations eagerly, and the symbolic shapes must resolve.
+    from functools import cache
+    
+    import torch
+    
+    from spark_ds41.tilelang import pdl
+    from vllm.tilelang_utils import T, tilelang
+    
+    _THREADS = 128
+    _VECTOR_BYTES = 16
+    _DTYPES = {
+        torch.bfloat16: "bfloat16",
+        torch.float16: "float16",
+        torch.float32: "float32",
+    }
+    _PASS = {
+>       tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        ^^^^^^^^^^^^^^^^^^^^^^
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    }
+E   AttributeError: 'NoneType' object has no attribute 'PassConfigKey'
+
+/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/columns.py:33: AttributeError
+----------------------------- Captured stderr call -----------------------------
+W1229 03:03:06.662000 1 torch/utils/cpp_extension.py:184] No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'
+------------------------------ Captured log call -------------------------------
+WARNING  torch.utils.cpp_extension:cpp_extension.py:184 No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'
+=============================== warnings summary ===============================
+tests/test_kv_nvme_offload.py: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_nvme_sparse_kv_levers.py::TestNVMeSparseKVLevers::test_model_state_cudagraph_case
+1 failed, 54 passed, 1 skipped, 14 warnings, 12 subtests passed in 11.22s

@@ -2,13 +2,20 @@
 """What a prompt step evicts: experts that neither the layers to come nor the answer will miss."""
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 
 from spark_ds41.expert_slots import cache
-from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+from spark_ds41.expert_slots.cache import (
+    ExpertPackMeta,
+    GlobalExpertSlotPool,
+    pack_layer_experts,
+)
+from tests.kernels.moe.test_deepseek_v41_expert_slots import _make_random_weights
 
 LAYERS, HELD, EXPERTS = 4, 8, 32
 
@@ -152,7 +159,7 @@ def test_the_model_names_the_rows_of_a_prompt_step(monkeypatch):
 
     calls = []
     pool = SimpleNamespace(
-        pause_first_fill=lambda: None, memory_slots=0,
+        pause_first_fill=lambda: None, memory_slots=0, copied=None,
         set_step_requests=lambda *a: None,
         start_prompt=lambda *a, answering: calls.append((*a, answering)),
     )
@@ -181,3 +188,87 @@ def test_the_model_names_the_rows_of_a_prompt_step(monkeypatch):
     state.__dict__["_live_requests"].add("c")
     state._prepare_slot_memory(batch)
     assert [call[-1] for call in calls] == [True, False, True]
+
+
+@pytest.mark.parametrize("planned", [False, True], ids=["one-chunk", "long-prompt"])
+@pytest.mark.parametrize("padded", [False, True], ids=["full", "padded"])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_a_prompt_step_counts_its_routes_once_for_all_who_ask(
+    tmp_path: Path, monkeypatch, planned: bool, padded: bool
+):
+    """A prompt's steps as the model runs them, through ``view.run`` with half as many slots as
+    experts. One count of the routes serves the experts to read, the choice of victims and the
+    next chunk, and the output has the bits of a layer that holds all its experts.
+
+    The tests above call ``count_prompt_rows`` themselves and so do not see what ``run`` gives it.
+    """
+    from spark_ds41.tilelang import linear, moe
+
+    rows, topk, hidden, inter, slots = 1024, 4, 256, 128, LAYERS * EXPERTS // 2
+    # A layer of a long prompt that misses any expert starts with those it has.
+    monkeypatch.setattr(cache, "SPLIT_MIN_ROWS", rows)
+    monkeypatch.setattr(cache, "WAIT_FOR_EXPERTS", 0)
+    ref_plan = moe.MoeExpertsV41Plan(EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False)
+    plan = moe.MoeExpertsV41Plan(
+        EXPERTS, topk, hidden, inter, num_slots=slots, narrow_codes=False, slot_map=True
+    )
+    ref_plan.declare_kernels()
+    plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(plan)
+    refs, packs = [], []
+    for layer in range(LAYERS):
+        raw = _make_random_weights(EXPERTS, hidden, inter, seed=9500 + layer)
+        refs.append(ref_plan.prepare_weights(*raw))
+        packs.append(
+            pack_layer_experts(tmp_path / f"l{layer}.bin", meta, *plan.prepare_weights(*raw))
+        )
+    x = linear.cast_mxfp8(torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda"))
+    weights = torch.softmax(torch.randn(rows, topk, device="cuda"), dim=-1)
+    shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+
+    running, asked = [-1], []
+    prompt_order = GlobalExpertSlotPool._prompt_order
+
+    def watched(self, cand, layer):
+        asked.append((running[0], layer))
+        return prompt_order(self, cand, layer)
+
+    monkeypatch.setattr(GlobalExpertSlotPool, "_prompt_order", watched)
+    rng = np.random.default_rng(12)
+    likely = [rng.permutation(1.0 / np.arange(1, EXPERTS + 1)) for _ in range(LAYERS)]
+    pool = GlobalExpertSlotPool(meta, total_slots=slots, prefill_protect_rows=8)
+    try:
+        views = [pool.register_layer(meta=meta, pack_path=pack) for pack in packs]
+        pool.finalize_allocation()
+        run = LAYERS - 1 if planned else LAYERS
+        chunk_use = np.zeros((LAYERS, EXPERTS))
+        for chunk in range(4):
+            pool.start_prompt(chunk, np.array([rows]), LAYERS, np.array([rows]), answering=False)
+            pool.plan_prefill("a", run if planned else 0, 8192, alone=True)
+            assert (pool.prefill_layers > 0) == planned
+            for layer in range(run):
+                gumbel = rng.gumbel(size=(rows, EXPERTS)) + np.log(likely[layer])
+                ids = np.argsort(-gumbel, axis=1)[:, :topk].astype(np.int32)
+                if padded:
+                    ids[-100:] = -1
+                routed = torch.from_numpy(ids).cuda()
+                got, want = (
+                    torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda") for _ in "ab"
+                )
+                running[0] = layer
+                views[layer].run(plan, x, routed, weights, got, shared=shared)
+                ref_plan.run(x, routed, weights, refs[layer], want, shared=shared)
+                torch.cuda.synchronize()
+                assert torch.equal(got, want), (chunk, layer)
+                uses = np.array([(ids == e).sum() for e in range(EXPERTS)])
+                np.testing.assert_allclose(
+                    pool._prompt_need[layer], 1 - np.exp(-cache.ANSWER_ROWS * uses / rows), atol=1e-6
+                )
+                chunk_use[layer] = (chunk_use[layer] + uses) / 2
+                np.testing.assert_allclose(pool.prefill_use[layer], chunk_use[layer], rtol=1e-5)
+        assert sum(view.misses for view in views) + pool.ahead_reads > slots  # some had to go
+        # With a plan the next chunk decides who goes, without one the layer that runs.
+        assert bool(asked) != planned
+        assert all(ran == named for ran, named in asked)
+    finally:
+        pool.close()

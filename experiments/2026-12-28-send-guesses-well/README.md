@@ -1,7 +1,7 @@
 # One Spark: send guesses for the next layer well
 
 - **Date:** 2026-12-28
-- **Status:** steps 2 and 3 and a changed step 4 are kept (one request 19.22 to 20.04 tok/s). Still open: four requests with step 4 once more, the copy kernel, and the replays
+- **Status:** steps 2 and 3 and a changed step 4 are kept (one request 19.22 to 20.04 tok/s). Still open, on the DGX nodes: four requests with step 4 once more, the copy kernel, and the replays
 - **Base commit:** `36ea7f81485` (`exp/2026-12-28-start-kernels-before-reads`, one code commit on candidate-91 r10 `3110838d417`)
 - **Variable:** `spark_ds41`, in three steps that build on each other (below: 2, 3 and 4). Profile, image, model and requests stay the same.
 
@@ -57,12 +57,19 @@ Two boots of each step on spark-0016, 15:40 to 18:57 UTC, in the order r10-1, 1-
 - **Step 3 is kept.** Both boots beat both of step 2 with one request (+0.8%). With four requests the two steps are equal (means 27.57 and 27.47).
 - **Step 4 is kept in the changed form all-d.** Both boots beat both of step 3 with one request (+1.0%).
 - **All four steps** give 5.7% on the one boot of r10 with one request, and steps 2 to 4 give 4.3% on step 1. The replay's times would give 5.4% for steps 2 to 4.
-- **The slow run with four requests, all-d-2 (25.70 tok/s).** Its two prose groups were normal (27.58 and 27.73 tok/s; 27.31 and 27.61 in all-d-1). Its two code groups were
-  not (24.74 and 23.32; 29.86 and 26.66 in all-d-1). In each of them the drive gave only 7 to 9 GB/s while busy, for about 14 seconds (18:53:48 and 18:54:42 UTC), where it gives 13. The engine read
-  the same amount as in all-d-1, and no other phase like this fell into a decode group while the drive was sampled (from 17:54 UTC on). The kernel log has no message about it, and its cause is not known. So
-  the claim that all-d is not slower with four requests rests on one undisturbed boot. The two boots of all-d on spark-0014 this evening repeat it.
+- **The slow run with four requests, all-d-2 (25.70 tok/s).** Its two prose groups were normal (27.58 and 27.73 tok/s; 27.31 and 27.61 in all-d-1). Its two code groups were not (24.74 and
+  23.32; 29.86 and 26.66 in all-d-1): their last answers came 7.0 and 5.4 s later, with nearly the same GB read. In each of them the drive fell to a flat 6.3 to 6.5 GB/s, from 18:53:48 to 18:54:02 and from
+  18:54:42 to 18:54:54 UTC, where it gives 12 under the same load (`runs/disk-all-d-2.txt`). About 67 GB less in each phase is 5.5 s or more at 12 GB/s, so the phases explain the loss.
+  - It is not the engine asking for less or for more: the size of the reads stays at 127 KiB, almost nothing is written, and in the ten minutes before, the drive had read no more than in the other boots. No
+    other decode group shows such a phase while the drive was sampled (from 17:54 UTC on: all-d-1, 123-2, 12-2 and two screens).
+  - **Very likely heat.** The drive's own counters on spark-0016, read afterwards, show 14 slow-downs because of heat, 270 s in all; the drives of spark-0013 and spark-0015 show none. The counters have no
+    times, so they do not prove that these two phases are among the 14. But a flat cap at half the speed under load fits, and a few minutes after the boot the drive's sensors read 68 and 73 degrees C.
+    The kernel log has nothing.
+  - All requests in the engine's log come from the node itself. Short logins every 12 and every 32 s ran through the whole boot, also through the normal groups; they are not from this experiment, whose own
+    logins (18:49:46, 18:53:14 and 18:56:11) fall outside both phases.
+  - So the claim that all-d is not slower with four requests rests on one undisturbed boot, and needs one more.
 - **A small cost:** the first token of short prompts comes about 0.01 s (0.6%) later from step 3 on, with 0.2 to 0.4 GB more read before it. Of long prompts it is unchanged within the spread.
-- **Not run:** the second boots of r10, a reference only, and of step 4 as planned and all-b, which were replaced by all-d after one boot each: 19.800 and 19.792 tok/s with one request, 27.434 and 27.672 with
+- **Eleven full boots** are in `runs/`. Not run: the second boots of r10, a reference only, and of step 4 as planned and all-b, which were replaced by all-d after one boot each: 19.800 and 19.792 tok/s with one request, 27.434 and 27.672 with
   four, first tokens 7.73 and 7.70 s (400 to 3,500 tokens) and 14.27 and 14.19 s (30,000), 40 of 40 answers as in step 1.
 - `all-2` and the first tries of `all-b-1` and `123-2` were refused or stopped before they had a result, because the list of boots was changed while one started. `runs/` does not have them.
 
@@ -85,7 +92,7 @@ Step 4 as planned gained nothing. Short screens looked for the reason (one boot 
 | all-d, experts copied to their slots by a kernel | 20.111 | +1.3% |
 
 The last one is a change of its own (`3a775cc76bd` of `exp/2026-12-28-copies-during-prompts`), here on the branch `exp/2026-12-28-send-guesses-copy-kernel`. It is not part
-of the final state: its two full boots, and two of all-d on the same node, are still to come (`second-node.sh`).
+of the final state: its two full boots, and two of all-d on the same node, are still to come (see "Still open").
 
 Two more screens show that the parts of step 4 belong together, against step 1+2+3: a least chance of 0.35 alone gives +0.1%, and 8 MiB with the drive without
 sending while the CPU waits loses 2.4%, because the drive stands still sooner.
@@ -120,8 +127,13 @@ sending while the CPU waits loses 2.4%, because the drive stands still sooner.
 
 ## Still open
 
-- On spark-0014, four boots of all-d without, with, with and without the copy kernel (`second-node.sh`), then the replays of `2026-12-28-read-two-layers-ahead`: what step 3 gains if it also learns
-  from guesses for experts already in memory, what it gains if experts of rejected drafts are kept or dropped, and how many experts could be read for the first layers during the head and the drafter.
+- `second-node.sh` was meant to do the first two points on spark-0014. It was stopped at 19:25 UTC while it waited for the node, before any boot, because the Spaceport nodes are going away. The work moves to
+  the DGX nodes, and the script and its profile (`tp1-spark-0014.json`) have to be adapted to them.
+- Four boots of all-d without, with, with and without the copy kernel.
+- Replays of `2026-12-28-read-two-layers-ahead` that need a GPU or torch: what step 3 gains if it also learns from guesses for experts already in memory, what the engine gains if experts of rejected
+  drafts keep their slot until the next visit, and a correction that is fitted or learned in another way.
+- Answered since, by a replay in that folder: guesses for the first three layers, read in the 11 ms between two steps, would give 0.3 to 0.6% if they came from what each token used before (assumed quality), and 2.8% if all
+  were right. Not built.
 - Step 3 learns only from guesses for experts that are not in memory, row by row, also from those below the least chance.
 - **Guesses two layers ahead** are left for later: the replay gives 0.3 points more, with the time of the second router counted.
 

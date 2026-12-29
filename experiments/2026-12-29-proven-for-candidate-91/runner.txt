@@ -10,6 +10,7 @@ tests/v1/core/test_copy_drafts_scheduler.py
 tests/v1/core/test_decoder_rows_reach_every_node.py
 tests/v1/core/test_deep_prompt_pacing.py
 tests/v1/core/test_draft_depth.py
+tests/v1/core/test_ends_on_drive.py
 tests/v1/core/test_idle_burst_coalesce.py
 tests/v1/core/test_kv_cache_ds41_seams.py
 tests/v1/core/test_kv_offload_prefill_segments.py
@@ -25,6 +26,7 @@ tests/v1/core/test_repetition_detection_seams.py
 tests/v1/core/test_runaway_guard.py
 tests/v1/core/test_saved_ends.py
 tests/v1/core/test_scheduler_ds41_seams.py
+tests/v1/core/test_shared_window.py
 tests/v1/core/test_shortest_prompt_first.py
 tests/v1/core/test_sink_draft_zero.py
 tests/v1/core/test_waiting_prefix_hits.py
@@ -42,3 +44,4 @@ tests/v1/worker/test_prompt_rows.py
 tests/v1/worker/test_worker_and_cudagraph_seams.py
 tests/test_cpu_lists.py
 tests/kernels/test_prepare_memory_awareness.py
+tests/v1/worker/test_settings_buffers.py

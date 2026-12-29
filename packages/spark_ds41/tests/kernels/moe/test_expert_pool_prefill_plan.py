@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``prefill_next_use``: the slots serve the layers that a long prompt's next chunks run."""
+"""``plan_prefill``: the slots serve the layers that a long prompt's next chunks run."""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import torch
 
+from spark_ds41.expert_slots import cache
 from spark_ds41.expert_slots.cache import (
     ExpertPackMeta,
     GlobalExpertSlotPool,
@@ -18,11 +19,11 @@ from tests.kernels.moe.test_deepseek_v41_expert_slots import _make_random_weight
 EXPERTS = 64
 
 
-def _bare_pool(slots: int = 16, *, layers: int = 4, on: bool = True) -> GlobalExpertSlotPool:
+def _bare_pool(slots: int = 16, *, layers: int = 4) -> GlobalExpertSlotPool:
     """A pool without a GPU. Slot ``s`` holds expert ``s // layers`` of layer ``s % layers``."""
     pool = GlobalExpertSlotPool(
         SimpleNamespace(num_experts=EXPERTS), total_slots=slots, device="cpu",
-        allocate_on_init=False, defer_allocation=True, prefill_next_use=on,
+        allocate_on_init=False, defer_allocation=True,
     )
     pool.slot_ready_np = np.ones(slots, dtype=np.uint8)
     pool._free_slots = []
@@ -54,9 +55,6 @@ def test_a_plan_starts_with_enough_to_come_and_ends_with_a_decode_step():
     assert pool.prefill_layers == 0
     pool.plan_prefill("b", 4, 40000, alone=True)  # it runs every layer
     assert pool.prefill_layers == 0
-    off = _bare_pool(on=False)
-    off.plan_prefill("a", 2, 40000, alone=True)
-    assert off.prefill_layers == 0
 
 
 def test_victims_are_the_slots_the_prompt_misses_least():
@@ -120,10 +118,29 @@ def test_the_layers_share_the_slots_of_a_prompt_that_does_not_fit():
 
 def test_use_is_an_average_over_chunks():
     pool = _bare_pool()
-    pool.count_prefill_use(1, np.array([3, 3, 3, 3, 5]))
-    pool.count_prefill_use(1, np.array([5]))
+    pool.count_prefill_use(1, np.bincount([3, 3, 3, 3, 5], minlength=EXPERTS))
+    pool.count_prefill_use(1, np.bincount([5], minlength=EXPERTS))
     assert pool.prefill_use[1, 3] == 1.0 and pool.prefill_use[1, 5] == 0.75
     assert pool.prefill_use[0].sum() == 0.0
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+def test_one_count_tells_all_about_a_chunk_s_routes(dtype):
+    rng = np.random.default_rng(3)
+    ids = np.argsort(rng.random((3000, EXPERTS)), axis=1)[:, :6].astype(dtype)
+    ids[ids == 7] = 8  # an expert that nobody uses, and rows that name one twice
+    twice = (np.diff(np.sort(ids, axis=1), axis=1) == 0).any(axis=1)
+    assert twice.any() and not cache._topk_valid_distinct(ids)
+    distinct = ids[~twice]
+    assert cache._topk_valid_distinct(distinct)
+    ids[5:9, 2:] = -1
+    counts = cache._count_routes(ids, EXPERTS)
+    assert counts.size == EXPERTS + 1 and counts[0] == 16
+    assert (np.flatnonzero(counts[1:]) == np.unique(ids[ids >= 0])).all()
+    assert (counts[1:] == np.bincount(ids[ids >= 0], minlength=EXPERTS)).all()
+    distinct[-1, -1] = -1
+    assert not cache._topk_valid_distinct(distinct)
+    assert not cache._topk_valid_distinct(None)
 
 
 def test_lent_slots_hold_no_experts_until_they_come_back():
@@ -199,12 +216,18 @@ def test_at_most_half_of_the_slots_give_their_memory():
         )
 
 
+@pytest.mark.parametrize("split", [False, True], ids=["at-once", "split"])
 @pytest.mark.parametrize("lend", [False, True])
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path, lend: bool):
+def test_a_planned_prompt_reads_less_and_computes_the_same(
+    tmp_path: Path, lend: bool, split: bool, monkeypatch
+):
     from spark_ds41.tilelang import linear, moe
 
     layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
+    if split:  # a layer that misses any expert starts with those it has
+        monkeypatch.setattr(cache, "SPLIT_MIN_ROWS", rows)
+        monkeypatch.setattr(cache, "WAIT_FOR_EXPERTS", 0)
     if lend:
         hidden, inter = 1024, 512  # so that the scratch takes a quarter of the slots, not most
     ref_plan = moe.MoeExpertsV41Plan(
@@ -244,8 +267,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path, lend:
     def serve(on: bool) -> tuple[int, int]:
         pool = GlobalExpertSlotPool(
             meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
-            prefill_next_use=on, prefill_scratch_in_slots=lend,
-            prefill_memory_slots=away,
+            prefill_scratch_in_slots=lend, prefill_memory_slots=away,
         )
         try:
             views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
@@ -279,13 +301,16 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path, lend:
             for left, chunk in reversed(list(enumerate(reversed(chunks[:-1])))):
                 pool.prepare_memory(4096, prompt_under_way=True)
                 assert pool.mapped_slots == slots - away
-                pool.plan_prefill("a", planned, 4096 * left + 200, alone=True)
+                if on:
+                    pool.plan_prefill("a", planned, 4096 * left + 200, alone=True)
                 assert (pool.prefill_layers == planned) == on
                 for lid in range(planned):
                     step(lid, chunk[lid])
             reads += sum(v.misses for v in views) + pool.ahead_reads
             ahead = pool.ahead_reads
             assert (pool.lent_slots > 0) == lend
+            if on and split:
+                assert sum(v.prefill_windows for v in views[:planned]) >= 2 * planned
             if on:
                 assert int((pool.slot_owner_layer < planned).sum()) == slots
             for _ in range(8):  # a decode step between two chunks takes nothing back
