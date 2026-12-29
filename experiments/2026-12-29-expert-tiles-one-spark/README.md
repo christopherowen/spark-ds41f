@@ -1,9 +1,10 @@
 # One Spark: taller expert tiles from fewer rows
 
-**Status: kernels timed and package tests passed on dgx1 on 28 December 2026; the engine still to run.**
+**Status: kernels timed and package tests passed on dgx1 on 28 December 2026. In an engine only as a part of a test build, not compared yet.**
 
 **One variable:** from how many rows a step on one Spark uses the 32-, 64- and 96-row expert tiles: 96, 192 and 1,280 instead of 256, 1,024 and 2,048.
-Base commit: `3474b662da9` (`exp/2026-12-28-kernel-limits-on-gains`), which has the slot tiles' limits and the 96-row fix that this change moves.
+Base: `exp/2026-12-29-kernel-limits-for-candidate-91`, that is candidate-91 r16 at `3d00bb63515` with the slot tiles' limits that this change moves. The change was made on
+`3474b662da9`; `moe.py` differs from the one timed there only by a newer repair of the candidate (`Weights` without `__restrict__`).
 The timing ran on `6ab1cdbe870` with image `spark-ds41f:exp-candidate-91-r12`.
 
 ## Why
@@ -57,8 +58,13 @@ engine's gain is smaller than the table and still to be measured.
 
 A shape that gets expert slots later takes the limits of one Spark if its experts are at least 2,048 wide (`SLOT_WIDE_INTER`), otherwise those of two.
 
+## In an engine so far
+
+`exp/2026-12-29-one-spark-test-build` (`f9426257f90`) has these limits among many other changes. Its first boot runs on dgx3 since 01:50 UTC on 29 December: started in 140 s with 3.3 GiB free, six answers
+at temperature 0 the same twice, a prompt of 4,018 tokens and eight requests at once passed. That says that the tiles run in an engine. The gain and the comparison of answers with and without them are missing.
+
 ## For the integrator
 
-- The change is in `tilelang/moe.py` and two test files.
-- `exp/2026-12-28-one-spark-tile-starts` is the same change already resolved against the combined one-Spark branch. Merge that one there.
+- The change is in `tilelang/moe.py` and two test files. It needs `exp/2026-12-29-kernel-limits-for-candidate-91`, which is in this branch.
+- The two older versions, `exp/2026-12-29-expert-tiles-one-spark` and `exp/2026-12-28-one-spark-tile-starts`, stand on commits that let kernels read file pages. Do not merge those.
 - The package's identifiers (`spark_ds41` in the lock and in the profiles' labels) are not updated.
