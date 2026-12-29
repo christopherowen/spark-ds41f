@@ -1,7 +1,7 @@
 # One Spark: spread a long prompt's missing experts evenly over the layers
 
 - **Date:** 2026-12-28
-- **Status:** kept. Prompts of 100K, 108K and 350K tokens start 5.7, 4.5 and 8.1% sooner; everything else is level and all answers are the same.
+- **Status:** kept. Prompts of 100K, 108K and 350K tokens start 5.7, 4.6 and 8.2% sooner; everything else is level and all answers are the same.
 - **Base commit:** f952a8872d0 of `exp/2026-12-28-one-spark-gains-no-memory` (candidate-91 r13 with that day's decode changes and the 96-row prompt kernels). The change is 45182f57d33.
 - **One variable:** which experts give up their slots while a long prompt runs.
 
@@ -77,9 +77,10 @@ dgx4, 5,640 slots, boots in the order without, with, (prompt gaps twice), with, 
 |---:|---:|---:|---:|
 | 1,849 to 48,105 | 10.5 to 22.5 s | the same | -0.7 to +0.2% |
 | 100,360 | 37.8, 37.6, 37.8 s | 35.5, 35.6 s | -5.7% |
-| 108,287 | 38.8, 38.8, 38.9 s | 37.1, 37.1 s | -4.5% |
-| 349,550 | 106.1, 105.7, 106.3 s | 97.3, 97.4 s | -8.1% |
+| 108,287 | 38.8, 38.8, 38.9 s | 37.1, 37.1 s | -4.6% |
+| 349,550 | 106.1, 105.7, 106.3 s | 97.3, 97.4 s | -8.2% |
 
+- **base-3** shared the drive with a file search for some minutes. The 350K prompt may have been touched in its last seconds; without base-3 it is -8.1%. Details in `2026-12-28-prompt-gaps`.
 - **Other groups:** three prompts of 40K and four of 10K at once, decode with one and four requests, the start and the lowest memory available are level.
 - **The first 48 tokens** after the 100K prompt are 1.5% slower (18.1 and 18.2 against 18.5 and 18.4 tok/s, 0.04 s in all). After 108K and 350K tokens they are 1.6 and 2.5% faster.
 - **Reads:** 0.4 to 0.9% more before the first token of the long prompts.
