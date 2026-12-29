@@ -10,7 +10,7 @@ without=03bfb28891e with=b0af621d580
 checks=1ffb8e50a8ee881273cedb28b9cc40b099ae166f  # the check of a start
 test=test_pool_prefill_current_chunk_recency_prevents_cross_layer_ping_pong
 here=experiments/2026-12-29-eviction-boots first=experiments/2026-12-28-draft-price-boots tools=experiments/2026-12-28-pair-counts-by-row
-boots=(without-1 with-1 with-2 without-2)
+boots=(${BOOTS:-without-1 with-1 with-2 without-2})  # BOOTS: what is left of them after a stop, in the same OUTDIR
 cd ~/projects/draft-price || exit 1
 ours() { [[ $(python3 -c 'import json, os; print(json.load(open(os.path.expanduser("~/spark-hold.json")))["holder"])' 2>/dev/null) == "$holder" ]]; }
 stop() { echo "STOP $(date -u +%T): $*"; exit 1; }
@@ -33,8 +33,9 @@ move "$commit"; $tools/setup.sh $without $with || stop "setup"
 git cat-file -e "$checks^{commit}" 2>/dev/null || git fetch -q --depth 1 origin "$checks" || stop "the check of a start"
 mkdir -p "$out/check" && git archive "$checks" spark_ds41f scripts config | tar -x -C "$out/check" || stop "the check of a start"
 python3 $here/prove.py "$out/check" without=$first/without.json=$without with=$first/with.json=$with 2>&1 | tee "$out/proof.txt" || stop "an arm does not run the commit it is named after, see $out/proof.txt"
-mkdir "$out/tests"
+mkdir -p "$out/tests"
 for arm in without with; do
+    grep -qs "^2 passed" "$out/tests/$arm.txt" && continue
     move "${!arm}"; mkdir "$out/tests/$arm"
     docker run --rm --name "draft-price-test-$arm" --gpus all --ipc host --security-opt seccomp=unconfined --ulimit memlock=-1 --ulimit core=0 --memory=28g --network none \
         -e HF_HUB_OFFLINE=1 -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/b:/opt/spark-ds41f/candidate/vllm -e TILELANG_CACHE_DIR=/c/tilelang -v "$PWD/scripts/release_tests:/b:ro" -v "$out/tests/$arm:/c" \
@@ -47,7 +48,7 @@ done
 move "$commit"
 
 for name in "${boots[@]}"; do boot "$name" || stop "$name"; done
-of() { printf "%s\n" "${boots[@]}" | grep -E "^($1)-" | sort; }
+of() { (cd "$out" && for f in $1-*/client.txt; do [[ $(tail -1 "$f") == ok ]] && dirname "$f"; done) | sort; }
 python3 $tools/compare.py "$out" $(of without) $(of with) | tee "$out/compare.txt"
 python3 $first/check.py "$out" $(of without) $(of with) | tee "$out/check.txt"
 echo "TURN DONE $(date -u +%T)"

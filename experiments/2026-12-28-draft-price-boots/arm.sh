@@ -16,8 +16,9 @@ sudo -n rm -f cache/draft-price-kv/kv_slots.bin  # every boot begins without sav
 git archive "$commit:packages/spark_ds41/spark_ds41" | tar -x -C cache/draft-price/engine || stop "the package of $commit"
 [[ -z $(docker ps -q) ]] || stop "a container runs on this node"
 wait_free || stop "less than 110 GiB available"
+lists=$(python3 $here/cpu_lists.py) || stop "free memory still waits on the CPUs' own lists: $lists"
 drive() { sudo -n nvme smart-log /dev/nvme0 2>/dev/null | grep -iE "^temperature|Thermal Management" | tr -s ' \t' ' ' | tr '\n' ';'; echo; }
-{ date -u +%FT%TZ; hostname; uname -r; echo "scripts $(git rev-parse HEAD), engine $commit, profile $profile"; drive; } > "$out/summary.txt"
+{ date -u +%FT%TZ; hostname; uname -r; echo "scripts $(git rev-parse HEAD), engine $commit, profile $profile"; echo "$lists"; drive; } > "$out/summary.txt"
 python3 $tools/drive.py "$(ls ~/projects/spark-ds41f/cache/spark-ds41f/engram-264-v1/*-tp1-rank0-*.packed | head -1)" | tee -a "$out/summary.txt"
 sudo -n python3 $tools/guard.py --container $own 2.5 40 > "$out/guard.txt" 2>&1 &
 guard=$!

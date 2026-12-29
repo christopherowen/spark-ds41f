@@ -144,6 +144,10 @@ next 24 decode steps then miss 3% more experts. Prompts alone are the same. The 
 **Where 0.38 comes from** (`76e761076a0`, 26 December): from step time against rows, with the reads of every row counted in full. That was about 16 missing experts a row, 7.6 + 16 x 1.12 = 25 ms, on a fixed part of about 60 ms.
 But a draft that is right only brings its reads forward: the next step would have needed the same experts. An extra row therefore costs less than an average one.
 
+**In one sentence: 0.38 charged every added draft what an average row costs, 20 ms, and an added draft costs about 12, because its experts are mostly the ones that the next step needs anyway.** With today's step time, from the 20 single requests
+of `without-1` (warm-up, prose and code of 256 tokens; mean step of each request, weighted by its steps): 52.9 ms (± 1.0) + 1.18 ms (± 0.02) for each missing expert, R² 0.997. A term for the rows themselves comes out at 0.8 ± 1.8 ms, so a row costs
+nothing measurable beyond its reads. An average row misses 17 experts: 17 x 1.18 = 20 ms, 0.38 of the fixed part. An added draft misses about 10 more in the replay: 12 ms, 0.22 of it.
+
 **One request in the replay** (`replay/last.py`; 26 recorded answers, 5,380 slots for the model, step time 47.4 ms + 7.6 a row + 1.12 a missing expert + 0.47 a layer without one). "Last right" is the share of steps in which the last
 draft checked was right.
 
@@ -169,7 +173,8 @@ The old rule, which starts at 0.38 and fits while it runs, gives 2.31 rows in pr
 - **From 0.38 to 0.20 pays.** In prose 0.42 rows more a step bring 0.164 tokens and miss 4.2 experts, 10 an extra row instead of 16. That is about 21 tokens for each second added, against 17 on average.
 - **From 0.20 to 0.10 does not:** 0.44 rows more bring 0.108 tokens, about 15 tokens for each second added.
 - **Fewer missing experts, as in today's stack, make more drafts worth it, but hardly move the best price.** With 0.6 of the reads prose is best at 0.14, by 0.3% over 0.20, and code at 0.20. Between 0.14 and 0.24 everything
-  lies within 1.5% in prose and 0.4% in code. So no third setting is named from the replay.
+  lies within 1.5% in prose and 0.4% in code. So no third setting is named from the replay. With today's step time (52.9 + 1.18 a missing expert) the replay gives, against the old price, +2.7% in prose and
+  +2.4% in code for 0.20, +3.4% and +2.5% for 0.15, +3.5% and +1.7% for 0.12: 0.15 is at most 0.7% better than 0.20. It gets a boot only if the last draft checked is right clearly more often than the table says.
 - **Expected in the boots with one request**, `with` against `without`: rows from 2.3 to 2.7 in prose and from 3.7 to 4.3 in code, last right from 0.66 to 0.53 and from 0.78 to 0.68, +2% to +3%.
 
 **What the boots add:** each step's drafts and how many were right (`journal.json`, two answers a boot, not timed). If the last draft is right more often than this table says, a lower price is worth a boot; if less often, a higher one.

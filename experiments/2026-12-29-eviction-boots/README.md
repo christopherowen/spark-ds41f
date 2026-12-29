@@ -27,6 +27,11 @@ The hold keeps what has been used since the running layer ran before. A layer th
 the protection says nothing, and a layer evicts what the layer before it has just read. The repair is to use the old rule, the last ticks of as many layers as there are, for a layer that has not run yet. The hold waits for it.
 The price does not need the hold: `four.sh` (`RUN=four.sh start-eight.sh ...`) runs that test on the packages of `without` and `with`, then `without-1 with-1 with-2 without-2`. Rules 1 to 5 of the draft price hold unchanged, rules 6 to 8 are open.
 
+**03:32 UTC: the start of `with-1` was ended by the start's memory guard**, at 2.90 GiB available (limit 3), before it served anything. `without-1` had come to 3.42 GiB. Both logs show the same memory figures up to that point, so it is
+not the price. It is likely the free memory that waits on the CPUs' own lists after a process has ended, up to 0.8 GiB for each CPU: `with-1` started 23 seconds after `without-1` ended, and two and a half minutes later 0.15 GiB was left
+on the lists. They were not read at the failed start. Both arms lack the repair of this (`a34616dabea`, in candidate-91 since r18). From then on `arm.sh` waits before each start until less than 0.5 GiB is left on them
+(`cpu_lists.py`, reads only) and notes it in `summary.txt`; the arms are unchanged. The boots went on with `BOOTS="with-1 with-2 without-2"`; the ended start is kept as `with-1-start-ended`.
+
 ## Run
 
 One turn on dgx4 serves this record and `2026-12-28-draft-price-boots`: eight boots, `without-1 held-1 with-1 whole-1 whole-2 with-2 held-2 without-2`, the same read backwards. The two `held` boots are
