@@ -316,11 +316,29 @@ fitted a row's price to step times and counted any interval up to 1.5 s as a ste
 1,497 to 1,502 ms in the first group and 1,504 to 1,513 in the second, where it was looked up. Cause, repair and a fixed price are on `exp/2026-12-28-fix-draft-price`, their record on
 `exp/2026-12-28-draft-price-boots`.
 
-## Two, three and four Sparks
+## Cluster shapes
 
-Not booted there. By the timings of `experiments/2026-12-24-six-bit-head-screen` (four Sparks, slowest rank, 5 to 8 rows) the best four take 0.784 ms
-and the best one 0.776: they ask for four a rank today, and asking for one saves about 0.01 ms. But the 6-bit table of that experiment took 0.683 ms
-for the best one, 0.09 less than today, and 0.839 for the best four, and was dropped for the four. Nobody reads the four any more, so it is worth taking up again.
+| | One Spark | Two | Three and four |
+| --- | --- | --- | --- |
+| Head in two halves of 4 bits | acts | does not act: a rank does not know the best score of the others, which the second pass needs | does not act, the same reason |
+| One candidate a row | acts | acts, about 0.01 ms | acts, about 0.01 ms |
+| Measured on | recorded steps and boots | nothing | recorded steps on four, from an earlier test |
+| To test | a second boot | the unit tests | 6 bits with one candidate a row, below |
+
+**6 bits on three and four Sparks, on paper.** A test of 24 December (`experiments/2026-12-24-six-bit-head-screen`, 1,200 recorded steps on four Sparks, slowest rank) dropped a
+6-bit table in place of the 8-bit one, because the best *four* candidates a row took longer with it. Nobody reads the four any more. Its times for the best *one*:
+
+| Step | 8 bits, best four (today) | 8 bits, best one | 6 bits, best one | saved against best one |
+| --- | ---: | ---: | ---: | ---: |
+| 1 to 4 rows | 0.780 ms | 0.763 ms | 0.648 ms | 0.115 ms |
+| 5 to 8 rows | 0.784 ms | 0.776 ms | 0.683 ms | 0.093 ms |
+| 9 to 16 rows | 0.792 ms | 0.776 ms | 0.709 ms | 0.067 ms |
+| 5 to 8 rows, drawn tokens | - | 0.787 ms | 0.646 ms | 0.141 ms |
+
+A step with one request takes 25.9 ms there, so that is 0.3 to 0.4%, and 41 MB a rank are freed in the display carve-out. On three Sparks a rank reads a third more of the
+table, so about 0.12 ms by arithmetic; nothing was measured there. What can spoil it: at 5 to 8 rows and 6 bits one step in ten leaves 2,461 vocabulary rows or more to read
+exactly, one left 12,444, and 4 of 24 timed steps were slower. Steps of 17 to 127 rows have to be counted again for one candidate a row. Two boots with the next tests on four Sparks decide.
+The branch of that test has the kernels; it needs one candidate a row (`316556961ab`) on top.
 
 ## Conclusion
 
