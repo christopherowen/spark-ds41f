@@ -2999,26 +2999,23 @@ class GlobalExpertSlotPool:
                     and last != filled_after
                     and time.monotonic() - last >= IDLE_SECONDS
                 ):
+                    filled_after = last
                     reads = self._plan_idle_reads()
-                    if reads is not None:
-                        filled_after = last  # else the steps' own reads come first: look again
                     if reads:
                         self._idle_filling = True
                         self._start_first_fill(reads, IDLE_BATCH)
 
-    def _plan_idle_reads(self) -> list[tuple[int, int, int]] | None:
+    def _plan_idle_reads(self) -> list[tuple[int, int, int]]:
         """Give slots to the experts that most prompts use and that have none.
 
         Returns ``(layer, expert, slot)``, the most used first. The slots come from the
-        experts that decode misses least, but never from one that prompts use often. None
-        while reads that a step started are under way.
+        experts that decode misses least, but never from one that prompts use often.
         """
-        self.poll_completed_bg()  # no step will land what the last one read ahead
         reader = self._mod.stats(self._reader)
         if self.bg_inflight_map or any(
             int(reader[key]) for key in ("pending_w13", "pending_w2", "pending_bg", "bg_queue_active")
         ):
-            return None  # both readers would use the same staging
+            return []  # both readers would use the same staging
         wanted: list[tuple[float, int, int]] = []
         kept = np.zeros(self.total_slots, dtype=bool)
         for view in self.views:
