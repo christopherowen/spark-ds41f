@@ -2,7 +2,7 @@
 
 Base: `ae5f6e51511` (candidate-91 r15); candidate-91 r16 (`3e4970b73d0`) is merged. One variable: how `worker/display_carveout.py` takes its memory
 from the display's reserve. Runs on dgx1 (a screen on HDMI-A-1, 800x600) and dgx2 (no screen), 29 December 2026, 01:36 to 02:03 UTC, image
-`spark-ds41f:exp-candidate-91-r12`. No engine has started with this change yet.
+`spark-ds41f:exp-candidate-91-r12`. An engine started with it on dgx1 the same night, see "In an engine".
 
 ## Cause
 
@@ -43,6 +43,16 @@ Enough was free in total, but not in one piece. A refused table went to ordinary
 
 Which table fell out before depends on where the free blocks lie: the engine on dgx1 lost the head, this test on dgx1 the drafter's table.
 
+## In an engine
+
+One Spark on dgx1, its screen connected, build `cf5b716ca9b` (this change, the memory of the start and the order of victims on the proven branch), two starts:
+
+- The log: "holds 1960.0 MiB of streamed weights in 3 buffers (8 pieces)", with the embedding, the head and the drafter's table, and no line about ordinary memory.
+- Weights in ordinary memory: 8.93 GiB instead of 9.44, as on a node without a screen.
+- 36 of 36 answers at temperature 0 as recorded, no errors.
+
+The record of these starts is `experiments/2026-12-29-second-boot` on `exp/2026-12-29-second-boot`.
+
 ## Can a screen write into the tables?
 
 No, by this test. `screen.sh` on dgx1 at 02:02 UTC filled the three tables with a pattern and compared all 512,983,040 words after every step, after
@@ -81,6 +91,5 @@ screen.sh no-screen
 
 - Acts on: shapes with `display_carveout_weights`. One Spark for the packed head, which one block could not hold beside a screen; two and three Sparks
   have smaller tables in the same reserve and fell back to ordinary memory just as silently. Off for four Sparks and more.
-- Measured on: one Spark, without an engine.
-- To test: one engine start on one Spark with a screen connected; the log should say 1956.9 MiB. On two and three Sparks one start each, best with a
-  screen on one node.
+- Measured on: one Spark, two starts of an engine with a screen connected.
+- To test: two and three Sparks, one start each, best with a screen on one node.

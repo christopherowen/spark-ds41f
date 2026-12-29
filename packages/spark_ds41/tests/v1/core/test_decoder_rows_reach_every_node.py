@@ -42,8 +42,13 @@ def test_a_local_and_a_remote_worker_hear_of_it(length):
     readers = [MessageQueue.create_from_handle(queue.export_handle(), r) for r in (0, 1)]
     with ThreadPoolExecutor(3) as pool:
         list(pool.map(lambda q: q.wait_until_ready(), (queue, *readers), timeout=30))
-    queue.enqueue(("execute_model", (output,), {}, None))
-    for reader in readers:
-        _, (got,), _, _ = reader.dequeue(timeout=30)
-        assert [n.decoder_rows_from for n in got.scheduled_new_reqs] == [17, None]
-        assert [n.prompt_len for n in got.scheduled_new_reqs] == [length] * 2
+    try:
+        queue.enqueue(("execute_model", (output,), {}, None))
+        for reader in readers:
+            _, (got,), _, _ = reader.dequeue(timeout=30)
+            assert [n.decoder_rows_from for n in got.scheduled_new_reqs] == [17, None]
+            assert [n.prompt_len for n in got.scheduled_new_reqs] == [length] * 2
+    finally:
+        # The remote reader's watchdog ends its process 30 s after the writer has gone.
+        for q in (*readers, queue):
+            q.shutdown()

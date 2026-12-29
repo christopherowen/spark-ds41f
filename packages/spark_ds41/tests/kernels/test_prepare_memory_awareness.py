@@ -438,7 +438,7 @@ def test_worker_helper_threads_run_on_efficiency_cores(monkeypatch, tmp_path: Pa
             (cdir / "cache" / "index3" / "size").write_text("16384K\n")
             (cdir / "cache" / "index3" / "shared_cpu_list").write_text("10-19\n")
 
-    monkeypatch.delenv("SPARKNET_ROCE_PROXY_CPU", raising=False)
+    monkeypatch.setenv("SPARKNET_ROCE_PROXY_CPU", "big")  # as the recipe sets it; without it a single node has no proxy
     plan_eff = cpu_affinity.partition_cpu_affinity(
         allowed=set(range(20)), sysfs_root=tmp_path
     )

@@ -141,12 +141,33 @@ ran after a clean checkout of `9fb8e9b23e8`, which has the same engine code. The
 of the expected 4, and another run waited for the node. `threads.py` printed nothing in the boots, because Linux cuts the process name to 15
 characters; it is corrected.
 
+## Another node: without it a first start did not come up
+
+dgx1, 29 December, 02:09 to 02:30 UTC, 5,640 slots, a screen connected. "Without" is `33c4fb8b685`, the proven changes on candidate-91 r16. "With" is
+`cf5b716ca9b`, which has this change and also the display's reserve in pieces and the order of victims.
+
+| Start | Kernel cache | Result | Available at graph 32 of 52 | Lowest before ready | Compile time |
+|---|---|---|---:|---:|---:|
+| without | empty, 633 kernels | **stopped by the guard at 2.98 GiB, graph 32 of 52** | 2.98 GiB | | 90.5 s |
+| without, again | filled | stopped at 2.99 GiB, last group of graphs | about 4.1 GiB | 2.99 GiB | |
+| with | empty, 633 kernels | ready after 115 s | about 5.2 GiB | 3.72 GiB | 52.2 s |
+| with, again | filled | ready | | 3.75 GiB | |
+
+The figures with "about" are read from samples every half second and the counter of the graphs, plus or minus 0.2 GiB. The lists gave back 1.22 GiB from 8 CPUs, 1.33 from 5, 0.24
+from 1, 1.28 from 5 and 0.03 from 1.
+
+**The parts:** 0.51 GiB of the gain is the display's reserve (weights 9.44 to 8.93 GiB), on this node only, because of its screen. Between the two starts with an empty cache the
+difference at the same graph is about 2.2 GiB, so about 1.7 are left for the lists. No start had this change alone.
+
+On dgx2 (no screen) the first start of `f56dd19caed`, with an empty cache and without this change, was stopped too: 2.98 GiB, after about 50 of 52 graphs. With the kernels built it came up,
+lowest 3.90 GiB.
+
 ## Cluster shapes
 
 - **Acts on:** all shapes. The compile processes and `release_host_memory` are the same everywhere. What it can give elsewhere depends on how
   much lies on the lists when a start is at its lowest point, and on what the profile does with it: slots on one and two Sparks, the KV cache on
   three and four. Both have a fixed size in the profile and have to be raised by hand.
-- **Measured on:** one Spark.
+- **Measured on:** one Spark, on two nodes.
 - **To test on two, three and four:** the lowest free memory of a start, before and after, with an empty kernel cache:
 
   ```

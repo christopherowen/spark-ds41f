@@ -1,0 +1,33 @@
+== before
+the model's own code, every layer                            0 of 15 differ | 1064: 937..1064, 1071: 944..1071, 1078: 951..1078
+  rows of the answer that it computes again                  0 of 40 differ
+layers 0 to 19, next turn from the answer's end              0 of 15 differ | 1064: 937..1064, 1071: 944..1071, 1078: 951..1078
+layers 0 to 19, the whole text as a prompt                   0 of 15 differ | 1064: 937..1064, 1071: 944..1071, 1078: 951..1078
+  rows of the answer that it computes again                  0 of 40 differ
+layers 20 to 39, the whole text as a prompt                 14 of 15 differ | 1064: 951..1064, 1071: 951..1071, 1078: 951..1078
+  rows of the answer that it computes again                 40 of 40 differ
+layers 20 to 39, next turn from 0 before the answer's end   14 of 15 differ | 1064: 951..1064, 1071: 951..1071, 1078: 951..1078
+layers 20 to 39, next turn from 2 before the answer's end   14 of 15 differ | 1064: 951..1064, 1071: 951..1071, 1078: 951..1078
+  rows of the answer that it computes again                  2 of 2 differ
+layers 20 to 39, next turn from 16 before the answer's end  14 of 15 differ | 1064: 951..1064, 1071: 951..1071, 1078: 951..1078
+  rows of the answer that it computes again                 16 of 16 differ
+layers 20 to 39, next turn from 46 before the answer's end  14 of 15 differ | 1064: 951..1064, 1071: 951..1071, 1078: 951..1078
+  rows of the answer that it computes again                 40 of 40 differ
+tests/kernels/attention/test_deepseek_v41_ced_replay.py:496: AssertionError
+18 failed, 32 passed, 18 warnings in 33.06s
+== after
+the model's own code, every layer                            0 of 15 differ | 1064: 937..1064, 1071: 944..1071, 1078: 951..1078
+  rows of the answer that it computes again                  0 of 40 differ
+layers 0 to 19, next turn from the answer's end              0 of 15 differ | 1064: 937..1064, 1071: 944..1071, 1078: 951..1078
+layers 0 to 19, the whole text as a prompt                   0 of 15 differ | 1064: 937..1064, 1071: 944..1071, 1078: 951..1078
+  rows of the answer that it computes again                  0 of 40 differ
+layers 20 to 39, the whole text as a prompt                 14 of 15 differ | 1064: 951..1064, 1071: 951..1071, 1078: 951..1078
+  rows of the answer that it computes again                 40 of 40 differ
+layers 20 to 39, next turn from 0 before the answer's end    0 of 15 differ | 1064: 937..1064, 1071: 944..1071, 1078: 951..1078
+layers 20 to 39, next turn from 2 before the answer's end    0 of 15 differ | 1064: 937..1064, 1071: 944..1071, 1078: 951..1078
+  rows of the answer that it computes again                  0 of 2 differ
+layers 20 to 39, next turn from 16 before the answer's end   0 of 15 differ | 1064: 937..1064, 1071: 944..1071, 1078: 951..1078
+  rows of the answer that it computes again                  0 of 16 differ
+layers 20 to 39, next turn from 46 before the answer's end   0 of 15 differ | 1064: 937..1064, 1071: 944..1071, 1078: 951..1078
+  rows of the answer that it computes again                  0 of 40 differ
+50 passed, 18 warnings in 29.32s

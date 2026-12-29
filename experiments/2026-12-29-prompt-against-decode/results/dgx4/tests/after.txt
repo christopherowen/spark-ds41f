@@ -1,0 +1,14 @@
+.............                                                            [100%]
+=============================== warnings summary ===============================
+tests/kernels/attention/test_deepseek_v41_ced_replay.py: 18 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 5 durations ==============================
+18.16s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_chunkings_give_the_same_decoder_rows[1]
+0.64s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[80-300]
+0.60s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[15-300]
+0.56s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[2-300]
+0.17s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[80-40]
+13 passed, 28 deselected, 18 warnings in 23.20s
