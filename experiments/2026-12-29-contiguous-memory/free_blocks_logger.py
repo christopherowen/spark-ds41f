@@ -12,7 +12,7 @@ and ends by itself after HOURS (24).
 Each line: `t` (Unix time), `free` (blocks per order for each zone and page type, only rows that are not empty),
 `types` (512 MiB blocks per page type), `kib` (fields of /proc/meminfo), `vm` (the counters of /proc/vmstat for pages
 taken, freed, moved, reclaimed and compacted, as they stand) and `ticks` (processor time of the kernel's threads that
-compact and reclaim, in 1/100 s, user and system together).
+compact and reclaim, in 1/100 s, user and system together), `core` (the core each of them ran on last).
 """
 
 import json
@@ -68,13 +68,14 @@ def main() -> None:
                     types[name] = dict(zip(KINDS, (int(count) for count in counts.split())))
             counters = {name: int(count) for name, count in (line.split() for line in vmstat.splitlines())
                         if name.startswith(COUNTERS)}
-            ticks = {name: sum(map(int, os.pread(file, 4096, 0).decode().rsplit(")", 1)[1].split()[11:13]))
-                     for name, file in threads.items()}
+            stats = {name: os.pread(file, 4096, 0).decode().rsplit(")", 1)[1].split() for name, file in threads.items()}
+            ticks = {name: int(stat[11]) + int(stat[12]) for name, stat in stats.items()}
+            cores = {name: int(stat[36]) for name, stat in stats.items()}
             values = dict(line.split(":", 1) for line in meminfo.splitlines())
             log.write(json.dumps({"t": round(time.time(), 2), "ms": round((time.monotonic() - begin) * 1e3, 2),
                                   "free": free, "types": types,
                                   "kib": {name: int(values[name].split()[0]) for name in FIELDS if name in values},
-                                  "vm": counters, "ticks": ticks}) + "\n")
+                                  "vm": counters, "ticks": ticks, "core": cores}) + "\n")
             now_free = int(values["MemFree"].split()[0])
             if abs(now_free - last_free) >= 1 << 20:
                 quick_until = begin + 60

@@ -131,10 +131,23 @@ only movable pages, see above), so it tries again every 32 seconds for ever, and
 pieces. No allocation asks for it: the counter for that (`compact_daemon_wake`) did not change during any of these runs, and no allocation
 stalled. So it is neither the loader nor the driver, and asking for memory in another order does not prevent the run itself.
 
-**Why it hits the slots.** The start's tidying ends with such a run. The next one comes 32 seconds later, and the slots are allocated about 47
-seconds after the tidying (08:05:40). So one run always falls in between; in `slots-first-1` it fell on the second in which the drafter
-loads, which is why the drafter looked guilty. That boot was logged without the counters, so for it this is a conclusion, not a measurement;
-there the pieces grew within one second instead of 4.5, and I have not explained that difference.
+**Why it hits the slots.** The start's own tidying sets the timer: taking all free memory as huge pages wakes `kcompactd` (counted once, at
+08:04:54.2), a wake sets its pause back to half a second, the run follows at 08:04:54.6, and the next one comes 32 seconds after that. The slots
+are allocated 45 to 47 seconds after the tidying (08:05:40), so one run always falls in between. At that moment the programs' memory and page
+cache are 6 GiB; right after the tidying they were 0.9, which is why the first run is short and the second long.
+In `slots-first-1` the runs lie on the same beat (07:41:07, 07:41:39, 07:42:11, 07:42:44, 07:43:48, 07:44:20): the first of these is the second in
+which the drafter loads, and that is why the drafter looked guilty. That boot has no counters, so there the runs are read from the free lists
+alone; its first run took one second instead of 4.5, and I have not explained that difference.
+
+**While the engine serves** the runs go on, every 32 seconds, and they are short:
+
+| node | how measured | one run |
+|---|---|---|
+| dgx3, restarted, serving 08:03:40 to 08:07:37 | counters | 0 to 20 ms of processor time, 1 to 124 MiB moved |
+| dgx4, in use, `slots-first-1`, 07:42 to 07:46 | free lists only | shorter than one reading (0.25 s), 0 to 0.4 GiB of blocks changed |
+
+So at most 0.25 of 32 seconds on a used node, 0.8%, and it is one core and some memory traffic, not a stop of the GPU. Whether single steps get
+slower is not measured: that boot has no times per step. Nor is it known on which core it ran; the logger notes the core from now on.
 
 **On a freshly restarted node** (dgx3, 08:02 UTC, 233 free blocks of 512 MiB) more than 10% of the free memory is in whole blocks, and no run
 came until the slots were taken. What the slots got, in GiB:
@@ -144,11 +157,17 @@ came until the slots were taken. What the slots got, in GiB:
 | dgx3, restarted | 0.06 | 0.9 | 1.8 | 0.3 | **84.5** |
 | dgx4, in use | 3.1 | 34.2 | 38.1 | 9.6 | 0 |
 
-**What would prevent it.** (a) In code: take the slots before the weights. The engine reaches the GPU about 18 seconds after the tidying, inside
-the 32 seconds. (b) As a setting: the start already writes to `/proc/sys/vm` as root and could stop the timer until the slots are taken. Neither
-is built. Whether 3 to 4 GiB of small pieces cost any speed at all is what the test below is for.
+**What would prevent it.** Neither is built; whether 3 to 4 GiB of small pieces cost any speed is what the test below is for.
 
-Once an engine runs, the runs are short (0 to 20 ms every 32 seconds on dgx3, a few MiB moved).
+| | slots before the weights, in code | the tidying pauses the timer |
+|---|---|---|
+| what changes | the loader's order on one and two Sparks: the slot table is allocated as soon as the engine has the GPU, 18 to 21 s after the tidying | two writes to `/proc/sys/vm/compaction_proactiveness` in `cluster start`: 0 before the launch, the old value once the engine answers |
+| effect on the slots (read from the log) | 1.5 GiB of small pieces are left at that moment instead of 3.7, and no run comes before | the 4 GiB of new pieces do not arise; what is left at 08:05:27 is 0.7 GiB |
+| margin | 11 to 14 s to the next run; a slow start (cold drive, first compile) can use it up | none needed |
+| memory while loading (calculated) | lowest available 99.3 GiB before the slots, so 14 GiB with them in place; the guard stops at 3 to 5 | unchanged |
+| what can go wrong | a change in the most delicate part of the start | an aborted start leaves the host with the timer off until the next start; harmless for the engine, but it is host state |
+
+The pause is less code and does more. It is also a Linux setting, and the owner prefers code.
 
 ## Plan: does the size of the blocks alone change speed? (written 29 December, 08:05 UTC, before the run)
 
