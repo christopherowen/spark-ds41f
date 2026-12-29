@@ -14,7 +14,7 @@ OLD = Path(__file__).resolve().parent.parent / "2026-12-28-better-draft-choice" 
 # --- the pool: taken from the older replay as it is
 want = {"DECAY", "MAXS", "pair_gain", "victims", "install", "prefill_layer", "tick_step"}
 # one thing is new in it: ``need`` [40, 384], uses that are expected soon, count in the choice of victims like uses that were
-_src = OLD.read_text(); _n = _src.count("misc = pool"); _src = _src.replace("misc = pool", "misc, need, past, hold, often, own, own_par, mine_, when, gone, sums, lg, total, fresh = pool"); _old = "q = min(1.0, (v + 0.05) / 32.05)"; assert _n >= 3 and _src.count(_old) == 1
+_src = OLD.read_text(); _n = _src.count("misc = pool"); _src = _src.replace("misc = pool", "misc, need, past, hold, often, own, own_par, mine_, when, gone, sums, lg, total, fresh, common = pool"); _old = "q = min(1.0, (v + 0.05) / 32.05)"; assert _n >= 3 and _src.count(_old) == 1
 _src = _src.replace(_old, "q = min(1.0, (v + need[o, oe[s]] + 0.05) / 32.05)")
 tree = ast.parse(_src); exec(compile(ast.Module([n for n in tree.body if getattr(n, "name", None) in want or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) in want)], []), str(OLD), "exec"))
 def new_pool(slots, hot):
@@ -28,11 +28,12 @@ def new_pool(slots, hot):
         cnt[l] = k
     return (e2s, esc, ol, oe, ss, lc, pr, cnt, np.ones((L, E), np.float32), np.zeros((L, E, E), np.uint16), np.zeros((L, E), np.int32), np.zeros((L, E), np.uint16), np.array([L, min(48, max(1, slots // (2 * L)))] + [0] * L, np.int64), np.zeros((L, E), np.float32),
             np.full((L, SEATS, BACK, 6), -1, np.int64), np.full(L, 1 << 60), np.zeros((L, E), np.uint8), np.zeros((SEATS, L, E), np.float32), np.array([0.0, 32.0, 1.0] + [0.0] * 7), np.zeros((L, E), np.float32),
-            np.full((2, L, E), -1, np.int32), np.full((L, E), NEVER, np.int64), np.zeros(len(SUMS)), np.zeros((L, E + 1)), np.zeros((L, E), np.int32), np.zeros((2, slots), np.int64))
+            np.full((2, L, E), -1, np.int32), np.full((L, E), NEVER, np.int64), np.zeros(len(SUMS)), np.zeros((L, E + 1)), np.zeros((L, E), np.int32), np.zeros((2, slots), np.int64), np.zeros((L, E), np.float32))
 # own_par[3]: so many rows to come count with each expert's long-run uses a row x its pair weight, in units of past uses, also for an expert that this text has not used yet. own_par[4]: the share of the pair weights' logarithm that
 # stays from step to step (lg [40, 384], and the sum of the shares), so that they rest on the whole answer and not on the last step. own_par[5]: ``when`` knows this answer only: what it still uses goes last, today's rule chooses among the rest
 # own_par[6]: an expert that was read, used in one step and not used again for so many steps goes before all others. fresh [2, slots]: in how many steps a slot's expert was used since it was read (0: held from the start), and the last of them
 # own_par[7]: the least number of own uses that an expert counts with that most prompts use. own_par[8] > 0: ``when`` only protects what is used in so many layers or fewer from now on; own_par[9]: the number of the step, as ``when`` counts
+# common [40, 384]: the least number of uses that an expert counts with when a victim is chosen, by how many of the recent prompts used it (walk.py): its value is the largest of score x pair weight, the score and this; with each request's own uses, own_par[7] x as much
 # total [40, 384]: in how many steps the whole answer uses each expert, for the counts only
 # when [2, 40, 384]: an oracle: the number of the step that uses each expert next, this step included (0) or not (1); -1 at the very first place: not in use. With it the victim is the expert whose next use is the latest.
 # gone: the number of the step in which each expert left the memory for another one. sums: SUMS, over the steps so far; sums[0] is the number of the step
@@ -107,7 +108,7 @@ def count_pairs(counts, uses, past, steps, ids, ends, seats):
     return steps
 @J
 def victims_stack(pool, take, l, prot):
-    e2s, esc, ol, oe, ss, lc, pr, cnt, gain, counts, uses, prev, misc, need, past, hold, often, own, own_par, mine_, when, gone, sums, lg, total, fresh = pool
+    e2s, esc, ol, oe, ss, lc, pr, cnt, gain, counts, uses, prev, misc, need, past, hold, often, own, own_par, mine_, when, gone, sums, lg, total, fresh, common = pool
     if when[0, 0, 0] >= 0 and own_par[5] == 0:
         o = np.empty(len(ol))
         for s in range(len(ol)):
@@ -131,7 +132,7 @@ def victims_stack(pool, take, l, prot):
         elif a < 0: o[s] = -2e6 + s * 1e-9
         elif pr[s]: o[s] = -1e6 + lc[s] * 1e-9
         else:
-            v = (max(0.0, float(ss[s])) * own_par[2] + 0.05) * float(gain[a, oe[s]]) - 0.05; q = min(1.0, (v + need[a, oe[s]] + mine_[a, oe[s]] + 0.05 + (own_par[3] * uses[a, oe[s]] / max(1, misc[2 + a]) * float(gain[a, oe[s]]) if own_par[3] > 0 else 0.0)) / 32.05); d = a - l
+            v = (max(0.0, float(ss[s])) * own_par[2] + 0.05) * float(gain[a, oe[s]]) - 0.05; v = max(v, float(common[a, oe[s]]), float(ss[s])) if common[a, oe[s]] > 0 and own_par[2] > 0 else v; q = min(1.0, (v + need[a, oe[s]] + mine_[a, oe[s]] + 0.05 + (own_par[3] * uses[a, oe[s]] / max(1, misc[2 + a]) * float(gain[a, oe[s]]) if own_par[3] > 0 else 0.0)) / 32.05); d = a - l
             if d <= 0: d += L
             o[s] = 100.0 / (d / L + 1.0 / q) + lc[s] * 1e-12 + (1e3 if use and lc[s] > cut else 0.0) + (2e3 if held[s] else 0.0) + (1e4 if cnt[a] <= fl else 0.0)
             if own_par[6] > 0 and fresh[0, s] == 1 and sums[0] - fresh[1, s] > own_par[6]: o[s] = -1e5 + fresh[1, s]
@@ -232,7 +233,7 @@ def offer(pool, rd, queue, nq, l, T, ex, ch, low, most, who, prot, stat):
 @J
 def layer_pool(pool, rd, l, routes, until, prot, seen, miss, ends, seats):
     """The pool's part of a decode layer (``layer`` of the older replay without its journal): returns the number of missing experts, in ``miss``, now installed."""
-    e2s, esc, ol, oe, ss, lc, pr, cnt, gain, counts, uses, prev, misc, need, past, hold, often, own, own_par, mine_, when, gone, sums, lg, total, fresh = pool
+    e2s, esc, ol, oe, ss, lc, pr, cnt, gain, counts, uses, prev, misc, need, past, hold, often, own, own_par, mine_, when, gone, sums, lg, total, fresh, common = pool
     tick = tick_step(pool, l); hold[l] = tick; cur = np.empty(routes.shape[0] * 6, np.int64); nc = 0; nm = 0; seen[:] = 0
     for r in range(routes.shape[0]):
         if until[r] <= l: continue
@@ -253,6 +254,7 @@ def layer_pool(pool, rd, l, routes, until, prot, seen, miss, ends, seats):
             for e in range(E): lg[l, e] = own_par[4] * lg[l, e] + (1 - own_par[4]) * np.log2(float(gain[l, e])); gain[l, e] = np.float32(2.0 ** (lg[l, e] / lg[l, E]))
         for e in range(E):
             if often[l, e]: gain[l, e] = max(gain[l, e], FLOOR); mine_[l, e] = max(mine_[l, e], np.float32(own_par[7]))
+            if own_par[0] > 0 and common[l, e] > 0: mine_[l, e] = max(mine_[l, e], np.float32(own_par[7]) * common[l, e])
     elif nc: misc[2 + l] = pair_gain(gain[l], counts[l], uses[l], prev[l], misc[2 + l], cur[:nc])
     if nm:
         miss[:nm] = np.sort(miss[:nm]); v = np.sort(choose(pool, nm, l, prot, tick))
