@@ -1,6 +1,6 @@
 # The hold of the step before on rounds four to six, four boots of one Spark
 
-**State: prepared, not run. A recording in the engine comes first (next section) and decides whether the boots are worth it.** This branch is for the boots only and is not merged anywhere; the change has its own branch.
+**State: live engine recording passed (`copy-two` saves up to `17.6%` and `12.8%` of reads, `106.8` and `69.8` experts/step, above the `8%` / `50` threshold) and 56 GPU unit tests passed on `dgx1`; ready for the four boots (`base-1 hold-1 hold-2 base-2`).** This branch is for the boots only and is not merged anywhere; the change has its own branch.
 
 ## First a recording: what can the hold save?
 
@@ -20,6 +20,14 @@ Groups: eight new questions with code, two pairs of copies, four copies.
 | `copy-two` | 32 rows and about 640 experts a step; the hold saves 13.7% of them | 8% or more in the last column: the boots run. Below 4%: they are off. Between: only if the drive's reads ahead explain the rest |
 | `copy-four` | mostly more than 32 rows, where the prompt's rule holds already: 0.7% | nothing may be lost |
 | `eight-code` | 1% while steps read about 350 experts, 2.4% if they drift apart to 550 and more | information only |
+
+**Live `r20` recording (`dgx2`, `089189ffbb9`, `runs/hold-evictions.txt`, `adaptive_verification_row_cost = 0.20`, `prefill_protect_rows = 32`):**
+
+- `copy-two`, pair 1 (34 steps, 27.5 rows/step, 607 experts read/step): **the hold saves up to `17.6%` (`106.8` experts/step: `45.5` evicted by the step before + `61.3` evicted earlier in the same step)**.
+- `copy-two`, pair 2 (33 steps, 27.5 rows/step, 546 experts read/step): **the hold saves up to `12.8%` (`69.8` experts/step: `37.9` + `31.9`)**.
+- `copy-four` (30 steps, 51.1 rows/step, 907 experts read/step): up to `23.8%` (`216.2` experts/step).
+- `eight-code` (85 steps, 21.9 rows/step, 435 experts read/step): up to `6.6%` (`28.8` experts/step).
+- Both `copy-two` pairs exceed the `8%` / `50` experts-a-step threshold, and 56 GPU unit tests of `exp/2026-12-29-hold-last-step-for-candidate-91` (`91e6ca79e9a`) passed on `dgx1`, so the four boots run next.
 
 **Why the first estimate for eight questions (+2.2 to +3.0%) was too high.** What a step evicts before its own layers run depends on the experts it reads, not on its rows. At equal reads the replay and the engine agree (recording of `2026-12-29-gap-to-the-candidate`, former price):
 
