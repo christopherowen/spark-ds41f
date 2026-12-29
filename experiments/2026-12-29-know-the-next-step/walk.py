@@ -47,23 +47,41 @@ class Policy:
     sight: ((layer, [position, 7] log odds seen there), ...), with worth > 0: every layer weighs the rows anew (sim.weigh_rows).
     own: (g, half, share): each request's own uses, halved every so many rows, x its own pair weights x g count for the choice of victims; the pool's common score keeps this share (sim.weigh_pairs).
     known: an oracle: the true experts of the step after this one, for the rows that it will have, are offered while this one runs (next_low, next_most, next_from).
+    perfect: an oracle: the victim is the expert whose next use is the latest, over all steps of the walk. honest: an oracle: of the look-ahead's guesses only those that the step's rows use.
     ahead: [distance, position, row, 40, K] names from running the next layer on a partial result while this one waits (sim.step, ahead_low)."""
-    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, own=(0., 32., 1.), known=False, **par):
-        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead, s.own, s.known = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead, own, known
+    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, own=(0., 32., 1.), known=False, perfect=False, honest=False, **par):
+        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead, s.own, s.known, s.perfect, s.honest = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead, own, known, perfect, honest
         s.par = dict(window=8, near_low=.2, near_most=2, far_low=9., far_most=0, next_low=9., next_most=0, next_from=0, gpu=0., extra=0., worth=0., per_miss=1., per_layer=.3, stop_from=0, rows_run=0, ahead_low=9., ahead_most=8, ahead_gpu=.6, ahead_early=0., ahead_hold=0., ahead_keep=0) | par
 def survival(lo, p, m): return np.cumprod(sig(lo[p, :m].astype(float)))
 
+def course(pol, off):
+    """The steps of a walk, which do not depend on what is in memory: (position, drafts). Rows that stop partway are not in it."""
+    out = []
+    for _, first, m in ANSWERS:
+        p, end = first + min(off, m - 40), first + m - 1
+        while p < end: k = int((survival(pol.chance, p, min(pol.most, end - p, int(n_rows[p]) - 1)) >= pol.cut).sum()); out.append((p, k)); p += 1 + min(k, int(ACC[p]))
+    return out
+def next_uses(steps):
+    """[step + 1, 40, 384]: the number of the first step from this one on that uses an expert."""
+    far = 32000; out = np.full((len(steps) + 1, L, E), far, np.int16); assert len(steps) < far; ls = np.arange(L)[:, None]
+    for n in range(len(steps) - 1, -1, -1):
+        p, k = steps[n]; out[n] = out[n + 1]; e = R[p][:, :k + 1, :6].reshape(L, -1); a, b = np.nonzero(e >= 0); out[n][a, e[a, b]] = n
+    return out
 def walk(pol, off=0, each=None):
     """Per answer: tokens, steps, drafts verified, accepted, then STAT, MiB read, ms in which the drive stands still between needed reads."""
     pool = new_pool(pol.slots, HOT); pool[18][:] = pol.own; d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); out = []
+    after = next_uses(course(pol, off)) if pol.perfect else None; sums = pool[22]; number = 0; assert not (pol.perfect and (pol.stops or pol.par["worth"]))
     prompts = Prompts(pool, rd, pol.slots); seat0 = np.zeros(1, np.int64); ne, np_ = (np.full((1, L, pol.K), -1, np.int64), np.zeros((1, L, pol.K))) if pol.near is None else (np.full((len(pol.near[0]), L, pol.K), -1, np.int64), np.zeros((len(pol.near[0]), L, pol.K)))
     fe, fp, xe, xp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)), np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)); DA = 1 if pol.ahead is None else len(pol.ahead[0]); ae, ap = np.full((DA, L, pol.K), -1, np.int64), np.zeros((DA, L, pol.K))
     for i, first, m in ANSWERS:
         while nq: nq = drop(pool, rd, queue, nq, 0)
         rd[:, 1:3] = -1e9; rd[:, 3] = 0
         prompts.enter(i, 0, True)
-        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); part = np.zeros((3, 2)); mib = d[MIB]; idle = d[IDLE]; d[FREE] = max(d[FREE], d[CLOCK])
+        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); part = np.zeros((3, 2)); mib = d[MIB]; idle = d[IDLE]; d[FREE] = max(d[FREE], d[CLOCK]); sums[:] = 0; pool[21][:] = sim.NEVER
         while p < end:
+            sums[0] += 1
+            if after is not None: pool[20][0] = after[number]; pool[20][1] = after[number + 1]
+            number += 1
             most = min(pol.most, end - p, int(n_rows[p]) - 1); s = survival(pol.chance, p, most); k = int((s >= pol.cut).sum()); until = np.full(k + 1, L); keep = k
             for l, lo, c in pol.stops:
                 if keep:
@@ -72,6 +90,8 @@ def walk(pol, off=0, each=None):
             held = pool[0]
             if pol.near is not None:
                 for q in range(len(ne)): join(pol.near[0][q][p, :k + 1], pol.near[1][q][p, :k + 1], until, np.ones(k + 1), held, ne[q], np_[q])
+                if pol.honest:
+                    for T in range(L): ne[:, T][~np.isin(ne[:, T], R[p][T, :k + 1, :6])] = -1
             if pol.far is not None:
                 a = min(k + 1, pol.far[0].shape[1]); join(pol.far[0][p, :a], pol.far[1][p, :a], until[:a], np.ones(a), held, fe, fp)
                 if pol.nexts and a < pol.far[0].shape[1]:
@@ -93,7 +113,8 @@ def walk(pol, off=0, each=None):
             b = 0 if t[1] <= 12 else 1 if t[1] <= 32 else 2; part[b] += (1 + good, stat[0] - part[:, 1].sum())
             if each is not None: each.append((p, k, keep, good, *stat, d[IDLE]))
             p += 1 + good
-        out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle], part.ravel()]))
+        if after is not None: pool[20][0, 0, 0] = -1  # a prompt chooses its victims as today
+        out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle], part.ravel(), sums]))
     return np.array(out)
 JOIN = int(os.environ.get("JOIN", 1))  # several at once: 1: the next answer enters when one ends; 0: they start together, and the group ends with the first of them (the table by step number says something only then)
 def walk_many(pol, off=0, many=4):
@@ -152,4 +173,6 @@ def compare(policies, ref, off=OFF, workers=18, quiet=False):
         g = np.array([100 * (score(res[n, o]) / base[o] - 1) for o in off]); s = sum(res[n, o].sum(0) for o in off); st = s[1]; table[n] = g.mean(0); s0 = sum(res[ref, o].sum(0) for o in off); steps_ = "" if len(s) < 20 else " | steps 1-12, 13-32, later " + " ".join(f"{100 * (s[14 + 2 * b] / s[15 + 2 * b] / (s0[14 + 2 * b] / s0[15 + 2 * b]) - 1):+.1f}" for b in range(3))
         if not quiet: print(f"{n:58s} {np.mean([score(res[n, o])[0] for o in off]):6.2f} tok/s {g[:, 0].mean():+6.2f}% ±{g[:, 0].std(ddof=1) / len(off) ** .5:.2f} prose {g[:, 1].mean():+6.2f} code {g[:, 2].mean():+6.2f} folds {' '.join(f'{v:+5.1f}' for v in g[:, 3:].mean(0))} | "
               f"ms {s[4] / st:5.1f} tokens {s[0] / st:.2f} drafts {s[2] / st:.2f} right {s[3] / max(1, s[2]):.2f} missing {s[5] / st:4.1f} late {s[9] / st:4.1f} in time {s[7] / st:4.1f} named {s[8] / st:4.1f} rows {s[10] / st / 40:.2f} GiB {s[12] / st / 1024:.2f} idle {s[13] / st:4.1f} ms{steps_}", flush=True)
+        if os.environ.get("READS") and len(s) > 20:
+            u = s[20:] / st; mb = S13 * N13 + S2 * N2; total = s[12] / st; print(f"      MiB a step {total:.0f}: missing {u[1] * mb:.0f}, used guesses {(u[2] + u[3]) * mb:.0f}, unused {total - u[1:4].sum() * mb:.0f} | experts a step: " + ", ".join(f"{n} {v:.1f}" for n, v in zip(sim.SUMS[1:], u[1:])), flush=True)
     return table
