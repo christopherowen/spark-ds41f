@@ -1,6 +1,6 @@
 # Round four: late slots, prompt scores in pieces, the index over all positions, taller expert tiles, the price of an added draft
 
-Status: merged; tests passed but for one file that did not finish; boot to come (`exp/2026-12-29-round-four-boot`). Base: `84301477269` (`exp/2026-12-29-proven-next`, candidate-91 r18 with the shared window blocks, the prompt gaps and 5,869 slots). Branch: `exp/2026-12-29-round-four`, one merge each.
+Status: merged; all tests passed; boot to come (`exp/2026-12-29-round-four-boot`). Base: `84301477269` (`exp/2026-12-29-proven-next`, candidate-91 r18 with the shared window blocks, the prompt gaps and 5,869 slots). Branch: `exp/2026-12-29-round-four`, one merge each.
 
 | Part | Branch, commit | File it changes | On one Spark it should |
 | --- | --- | --- | --- |
@@ -47,7 +47,7 @@ dgx3, 29 December, 05:17 to 05:32 UTC, r12 image, no engine (`results/tests.txt`
 | constant reads, prepared kernels, candidate blocks | `776f662e905` | 7, 9 and 2 passed |
 | launch order and waits, alone on the node | `776f662e905` | 15 passed |
 | `test_prompt_memory.py`, with the late slots' test, alone on the node | `776f662e905` | 16 passed |
-| **the sparse index: `test_deepseek_v41_tilelang.py`** | `776f662e905` | **no result**: still compiling its kernels after 12 minutes, stopped when the time was up |
+| the sparse index: `test_deepseek_v41_tilelang.py` | `d6743208faf` | 135 passed, 1 skipped, in 612 s, on dgx1, image r15-locked, with an empty kernel cache. In the run on dgx3 it was still compiling after 12 minutes and was stopped |
 
 `d6743208faf` differs from `776f662e905` in the package only by the error line of the idle thread and its test. Tests of the repository (topology, recipe, KV capacity): 100 passed.
 
