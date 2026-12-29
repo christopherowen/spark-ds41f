@@ -35,8 +35,9 @@ Read from the code; the native engine's part also by a run (below):
 - The package starts seven more threads in Python (writing expert files, the first fill of the expert slots, idle reads, the record of saved slots, the check of the display memory, two watchers, the
   start's heartbeat). Three of them import one small module when they begin (`worker/cpu_affinity.py`: `expert_slots/cache.py` `_worker_loop`, `worker/display_carveout.py` `_run`, `worker/mixin.py`
   `_watch_loop`).
-- 734 imports stand inside functions, many of them on the path of a step. Which of them the first requests run is measured: the boots of `exp/2026-12-28-shared-kv-blocks-no-memory` start with
-  `PYTHONPROFILEIMPORTTIME=1`, and `late_imports.py` lists what was imported after the server was ready, with times.
+- 734 imports stand inside functions, many of them on the path of a step. Which of them the first requests run was measured on 2026-12-28 in the four one-Spark boots of
+  `exp/2026-12-28-shared-kv-blocks-no-memory`, which log every import: after the server was ready 7 modules were imported, 5.8 to 7.2 ms together, six of them with the first request and `zmq.utils.garbage`
+  after about 465 s. None is imported by the save path.
 
 ## The fix
 
@@ -91,6 +92,12 @@ the six cases ran a second time with the file of the checkout, and `run.sh` now 
 | 7.6 GiB/s, the flag always on | 1,604 and 1,608 ms | 1.0 and 1.2 ms |
 
 The flag and the reads are simulated; no expert pool ran.
+
+## Cluster shapes
+
+- **Acts on:** the Python drive engine only, which the tests use. Every served shape uses the native engine, and there the two questions give the same answers as before.
+- **Measured on:** one Spark (the native engine alone, and the four boots above).
+- **To test on the others:** nothing of its own.
 
 ## Conclusion
 
