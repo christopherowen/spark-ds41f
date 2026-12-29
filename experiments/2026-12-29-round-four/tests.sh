@@ -13,7 +13,7 @@ warm=$(du -s ~/*/cache/unit-work/tilelang ~/*/*/cache/unit-work/tilelang 2> /dev
 run() {  # run NAME CPUS FILE...
     local name=$1 cpus=$2; shift 2
     local left=$(( until - $(date +%s) )); (( left > 20 )) || { say "$name: no time"; touch "$bad"; return; }
-    CPUS=$cpus MEMORY=16g timeout --signal=INT --kill-after=20 "$left" bash $proven/unit.sh "$out/$name" "$commit" "$@" > "$out/$name.txt" 2>&1; local code=$?
+    CPUS=$cpus MEMORY=16g timeout --kill-after=30 "$left" bash $proven/unit.sh "$out/$name" "$commit" "$@" > "$out/$name.txt" 2>&1; local code=$?
     say "$name: exit $code, $(grep -E ' passed| failed' "$out/$name.txt" | tail -1)"; [[ $code == 0 ]] || touch "$bad"
 }
 mapfile -t experts < $proven/experts.txt; mapfile -t kernels < $proven/round-four.txt
@@ -24,7 +24,8 @@ wait
 run prompt-memory 0-19 tests/test_prompt_memory.py
 run pdl 0-19 tests/kernels/test_deepseek_v41_tilelang_pdl.py
 model=models--deepseek-ai--DeepSeek-V4.1-Flash-1214 hub=~/.cache/huggingface/hub
-(( until - $(date +%s) < 60 )) || timeout 90 docker run --rm --name round-four-tokenizer --pull=never --network=none --memory=12g -e MALLOC_ARENA_MAX=2 -e MALLOC_MMAP_THRESHOLD_=1048576 -e HF_HUB_OFFLINE=1 -v "$hub/$model:/hub/$model:ro" -v "$PWD:/r:ro" \
+(( until - $(date +%s) < 60 )) || timeout 90 docker run --rm --init --name round-four-tokenizer --pull=never --network=none --memory=12g -e MALLOC_ARENA_MAX=2 -e MALLOC_MMAP_THRESHOLD_=1048576 -e HF_HUB_OFFLINE=1 -v "$hub/$model:/hub/$model:ro" -v "$PWD:/r:ro" \
     --entrypoint python3 spark-ds41f:exp-candidate-91-r12 /r/experiments/2026-12-29-round-four/tokenizer_memory.py "/hub/$model/snapshots/$(basename "$(ls -d $hub/$model/snapshots/* | head -1)")" /r/docs > "$out/tokenizer-memory.txt" 2>&1
-grep -E "MiB|after" "$out/tokenizer-memory.txt" | tee -a "$out/tests.txt"
+[[ -z $(docker ps -aq -f name=^round-four-tokenizer$) ]] || docker rm -f round-four-tokenizer > /dev/null
+grep -hE "MiB|after|cache" "$out/tokenizer-memory.txt" 2> /dev/null | tee -a "$out/tests.txt"
 [[ ! -e $bad ]] && say "all passed" || { say "NOT ALL PASSED"; exit 1; }
