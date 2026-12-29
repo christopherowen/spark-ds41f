@@ -40,13 +40,13 @@ extern "C" __global__ void unpack(const unsigned *in, const unsigned *heads, con
 
 
 def compiled(limit):
-    rtc = ctypes.CDLL("libnvrtc.so.13"); program = ctypes.c_void_p(); options = [f"-DL={limit}".encode(), b"--gpu-architecture=compute_121", b"-O3"]
+    rtc = ctypes.CDLL("libnvrtc.so.13"); program = ctypes.c_void_p(); options = [f"-DL={limit}".encode(), b"--gpu-architecture=sm_121"]
     rtc.nvrtcCreateProgram(ctypes.byref(program), SOURCE.encode(), b"unpack.cu", 0, None, None); code = rtc.nvrtcCompileProgram(program, len(options), (ctypes.c_char_p * len(options))(*options))
     size = ctypes.c_size_t()
     if code: rtc.nvrtcGetProgramLogSize(program, ctypes.byref(size)); log = ctypes.create_string_buffer(size.value); rtc.nvrtcGetProgramLog(program, log); raise SystemExit(log.value.decode())
     rtc.nvrtcGetCUBINSize(program, ctypes.byref(size)); image = ctypes.create_string_buffer(size.value); rtc.nvrtcGetCUBIN(program, image)
     cuda = ctypes.CDLL("libcuda.so.1"); mod, function = ctypes.c_void_p(), ctypes.c_void_p()
-    assert cuda.cuModuleLoadData(ctypes.byref(mod), image) == 0 and cuda.cuModuleGetFunction(ctypes.byref(function), mod, b"unpack") == 0
+    code = cuda.cuModuleLoadData(ctypes.byref(mod), image) or cuda.cuModuleGetFunction(ctypes.byref(function), mod, b"unpack"); assert code == 0, f"error {code}, {size.value} bytes"
     return cuda, function
 
 
