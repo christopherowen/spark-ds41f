@@ -569,7 +569,7 @@ def sparse_mla_fwd_v41(
         and threads == 256
         and not pad_heads
     )
-    throughput = use_smla4_qk or (
+    throughput = (use_smla4_qk and heads == 64) or (
         (heads, swa_width, idx_width, idx_page_size, schedule)
         + (block_H, threads, compact_smem)
         in THROUGHPUT_SPARSE_MLA
