@@ -13,8 +13,8 @@ MIB = 1 << 20
 
 
 def _tiles(rng, nbytes: int) -> np.ndarray:
-    """Pairs of 4-bit codes like an expert's: a scale for 32 weights, so that some blocks have small numbers and others large ones."""
-    spread = np.repeat(rng.choice([0.8, 1.5, 2.5, 4.0], nbytes // 16), 32)
+    """Pairs of 4-bit codes like an expert's: a scale for 32 weights, so that some blocks have smaller numbers than others."""
+    spread = np.repeat(rng.choice([1.6, 1.9, 2.3, 2.8], nbytes // 16), 32)
     size = np.minimum(np.abs(rng.normal(0, spread)), 7).astype(np.uint8)
     codes = size | rng.integers(0, 2, size.size, np.uint8) << 3
     return codes[::2] | codes[1::2] << 4
@@ -49,11 +49,15 @@ def test_tiles_are_the_same_after_packing(reader, nbytes, keep_sign):
         at += size
 
 
-def test_tiles_that_do_not_get_smaller_stay_as_they_are(reader):
+@pytest.mark.parametrize("kind", ["random", "half-zero"])
+def test_tiles_that_do_not_suit_the_form_stay_as_they_are(reader, kind):
     from spark_ds41.expert_slots import packed
 
     rng = np.random.default_rng(5)
-    tiles = rng.integers(0, 256, MIB, np.uint8)
+    tiles = rng.integers(0, 256, MIB, np.uint8)  # these get no smaller
+    if kind == "half-zero":  # and these have chunks too different in length
+        tiles = _tiles(rng, MIB)
+        tiles[: MIB // 2] = 0
     out = np.zeros(MIB, np.uint8)
     table = packed.fit_tables(_tiles(rng, MIB)).tobytes()
     assert reader.pack_tiles(table, True, tiles, out) == (MIB,)
