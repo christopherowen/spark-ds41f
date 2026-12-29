@@ -1,0 +1,30 @@
+{
+  "notes": "ring-before.json, and this checkout's attention kernel file over the image's: only the row counts at which the routes change differ.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp4-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/attention-route/kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/tilelang/sparse_mla.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/sparse_mla.py",
+          "ro"
+        ]
+      ]
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    }
+  }
+}
