@@ -12,6 +12,9 @@
   138K       a prompt of 138,000 tokens that contains the 41,227, then those again (41K-after)
   next turns ../2026-12-29-proven-for-candidate-91/next_turns.py first, if five minutes are left
 
+With COUNT_FIRST in the environment, for ../2026-12-29-cache-back-when-low: the server counts the full text's tokens before the ten rising prompts, and after "mid" come 25 prompts of
+40 to 1,000 tokens, each longer than the one before (short). Everything then waits longer for its place, and the next turns may find no time.
+
 Notes for each request the lowest available memory while it runs, without and with the free pages on the CPUs' lists, and at its end; for each prompt above 4,096
 tokens how long the expert slots lent to it stayed without memory. After each part it writes who holds the node's memory to memory-PART.txt beside OUT. Sends nothing more after LIMIT_S seconds or below STOP_GIB, so that the guard is not what ends
 the boot. Runs on the serving node, in a folder with the docs/ whose text the recorded prompts take."""
@@ -169,6 +172,8 @@ def main():
     for n in (330, 560, 800, 400, 450, 500, 630, 700, 900, 1010, 3020, 4050):  # no two begin alike
         parts[n] = ids[cursor : cursor + n]; cursor += n
         assert len(parts[n]) == n, "not enough text"
+    if os.environ.get("COUNT_FIRST"):
+        full = full_text(); point("before the server counts the full text's tokens"); tokens_of(full); point("after")
     for n in (330, 400, 450, 500, 560, 630, 700, 800, 900, 1010):
         if not note("rising", scores(parts[n])): return
     holders("rising")
@@ -195,12 +200,18 @@ def main():
         result["groups"].append(dict(name="mid", ttft=r["first_s"], tps=r["tok_s"], requests=[dict(prompt=r["prompt"], out=r["out"], sha=r["sha"])]))
         if not note("mid", r): return
     holders("mid")
+    if os.environ.get("COUNT_FIRST"):
+        for n in range(40, 1001, 40):
+            if not note("short", ask("/v1/completions", dict(prompt=ids[cursor : cursor + n], max_tokens=4))): return
+            cursor += n
+        holders("short")
     for n in (3020, 4050):
         if not note("edge", ask("/v1/completions", dict(prompt=parts[n], max_tokens=16))): return
     for group, prompt in (("138K", "Part 0. " + about + source[:480000]), ("41K-after", long)):
         if not note(group, chat(prompt, 16)): return
     holders("41K-after")
-    point("before the server counts the full text's tokens"); tokens_of(full); point("after"); tokens_of(full); point("after once more")
+    if not os.environ.get("COUNT_FIRST"):
+        point("before the server counts the full text's tokens"); tokens_of(full); point("after"); tokens_of(full); point("after once more")
     if time.time() - began > LIMIT_S - 300: print("no time for the next turns"); return
     turns = subprocess.run([sys.executable, REPO + "/experiments/2026-12-29-proven-for-candidate-91/next_turns.py", "first", URL, ".", OUT + ".saved"], capture_output=True, text=True, timeout=400)
     result["next_turns"] = (turns.stdout + turns.stderr[-2000:]).splitlines(); print(turns.stdout + turns.stderr[-2000:], "next turns: exit", turns.returncode, flush=True)
