@@ -3,7 +3,8 @@
 - **Date:** 2026-12-29
 - **Status:** works in the engine: first token 16% sooner at 41,400 tokens and 8% at 138,400, all answers the same ("Results"). A second pair of boots is to confirm it, then two Sparks.
 - **Branch:** `exp/2026-12-29-read-ahead-in-attention-for-candidate-91`. The change alone, on the common boot's tip and line 3 of the proven changes (84301477269), with the L2 marks taken off inside the stream, ends at cfe81d9cc81. After it the
-  branch contains rounds four and five (ccfd78ff9b5), where a plan for long prompts is the only way: one line met, `read_ahead` no longer asks whether there is a plan. That joined code is what the boots measure. The first version, on
+  branch contains rounds four and five (ccfd78ff9b5), where a plan for long prompts is the only way: one line met, `read_ahead` no longer asks whether there is a plan. The first boot measured that. Then it was merged with
+  rounds four to six (ac488f6223c) without a conflict; the second pair and the hand-over are of that. The first version, on
   `1ffdec0efaa` (`exp/2026-12-28-even-misses-r13`), is `exp/2026-12-29-read-ahead-in-attention`
 - **One variable:** how many of a prompt's next layer's missing experts the drive reads during that layer's attention, and what happens to those that are not there in time.
 
