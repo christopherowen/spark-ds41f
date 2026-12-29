@@ -1,8 +1,8 @@
 # The expert slots are in GPU memory on every shape
 
-Status: TESTS_PENDING
+Status: the unit tests pass, but for the kernels' own tests, which were stopped (see Tests). No engine has run it yet.
 
-Base: `ae5f6e51511` (`exp/2026-12-27-candidate-91`, r15). Two commits, both removals. What is served stays the same: every profile that keeps experts in slots already has them in GPU memory.
+Base: `ae5f6e51511` (`exp/2026-12-27-candidate-91`, r15). Two commits with the removals, and three that correct tests and this record. What is served stays the same: every profile that keeps experts in slots already has them in GPU memory.
 
 ## Commit 1: the setting `slot_memory` and the slots in locked host memory are gone
 
@@ -55,21 +55,40 @@ The other shapes keep all experts in memory and have no such block.
 
 ## Tests
 
-`run.sh DIRECTORY [COMMIT]` on a node without another container. It fits no timing; nothing in a served profile was sped up or slowed down.
+`run.sh DIRECTORY [COMMIT]` on a node without another container. Nothing was timed: a served profile runs the same code as before.
 
-TESTS_RESULT
+dgx4, 2026-12-29, 01:17 to 01:29 UTC, image r12 with the code of each commit mounted. The change has fewer tests because the ones that ran for both kinds of slots now run once.
+
+| Tests | Base `ae5f6e51511` | Change |
+| --- | --- | --- |
+| slots and reader (`test_deepseek_v41_expert_slots.py`) | 34 passed | 15 passed, 1 failed; that one passes at `a1aa7372ee8` |
+| pool: first fill, idle reads, fast decode, eviction, prompt plan, start without reading (8 files) | 101 passed, 1 skipped | 60 passed, 1 failed; its file passes at `8ef009ec35a` (15 passed) |
+| settings, model, Engram, runner, native reader | 197 passed, 2 failed | 190 passed, 3 failed |
+| of these `test_prompt_memory.py` again, with nothing beside it | 11 passed | 11 passed |
+| recipe and undefined names, on the host | not run | OK |
+
+- **The failures in `test_prompt_memory.py`, on the base as well,** come from how it was run. It compares the free memory of the whole node before and after a step (`torch.cuda.mem_get_info`, the same memory that the CPU uses), and ten containers with other tests took and gave back memory meanwhile. Alone, all its tests pass on both.
+- **The two tests that failed only with the change** counted on what is gone. One built its layer with vLLM's own method, which goes by the removed variable; it now uses ours, which is served. The other gave the pool a CPU as its device, and with slots in host memory the pool never asked for a GPU stream. No code that is served changed for either.
+- **Not finished:** the kernels' own tests (`test_deepseek_v41_tilelang_moe.py`, `_router.py`, `test_tilelang_moe_column_strips.py`) were stopped at about 38%, base and change without a failure up to there, to free the node. The change touches none of the files that they test.
 
 ## For the merge
 
-Of about 90 open branches that change the same files, most merge as well with this one as with candidate-91 alone. `git merge-tree`, 01:13 UTC:
+Most open branches that change the same files merge as well with this one as with candidate-91 alone, `exp/2026-12-29-proven-for-candidate-91` among them. `git merge-tree`, 01:13 UTC, conflicts that come from this branch:
 
-MERGE_RESULT
+| Branch | Files | How |
+| --- | --- | --- |
+| `expert-slots-one-way`, `pair-eviction-only-way`, `prompt-plan-only-way` | `cluster_features.py`, `cache.py`, `model.py`, `test_expert_pool_optimizations.py` | take both deletions; `_open_reader` in the test has to give the reader one staging piece instead of `S, 0, 0, 0` |
+| `two-chunks-a-layer`, `two-chunks-on-read-ahead`, `prompt-stack`, `prompt-stack-r13`, `copies-during-prompts` | `model.py`, `recipe.py`, `_reader.c`, tests | keep their change, without the branch for pinned slots |
+| `late-copies`, `prompt-gaps`, `two-spark-test-build`, `one-eviction-rule`, `wide-steps-by-answer-rule`, `window-by-step-width`, `hold-last-step`, `kv-memory-for-experts`, `send-guesses-well` | tests, `recipe.py` | the tests' pools have one kind of slots |
+| `draft-price-boots`, `eviction-boots`, `fix-draft-price` | `adaptive_verification.py` | the check whether the offload is on goes by `global_slots` |
+
+**Order:** `expert-slots-one-way` first if both are ready, since it removes more of the same lines; else either way round.
 
 Taking the setting out of a profile changes the fingerprint that names its kernel cache, so the first start after that compiles its kernels again. Leaving it in costs nothing.
 
 ## Cluster shapes
 
 - **Acts on:** one and two Sparks, the only shapes with expert slots.
-- **Measured on:** no shape; the tests use one GPU. BOOT_RESULT
+- **Measured on:** no shape; the tests use one GPU. One Spark needs one boot: the engine starts, its log names 5,640 slots, and the answers equal those of candidate-91.
 - **To test on two Sparks:** one boot of `tp2-direct` and one of `tp2-switched`, with the profile as it is: the engine starts, its log names the same number of slots as before, and the answers of a fixed set of prompts at temperature 0 equal those of candidate-91.
 - **Three and more Sparks:** nothing to test, they hold every expert in memory.
