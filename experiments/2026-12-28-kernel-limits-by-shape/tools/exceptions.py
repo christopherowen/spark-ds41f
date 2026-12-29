@@ -19,7 +19,7 @@ for kind, members in sorted(by_kind.items()):
     lines = []
     for name in sorted(members, key=lambda n: [int(p) for p in n.split(".") if p.isdigit()]):
         with safe_open(folder / names[name], "pt") as f:
-            w = f.get_tensor(name)
+            w = f.get_tensor(name).clone()  # not from file pages to the GPU, which can hang on 64 KiB pages
         if w.dtype != torch.bfloat16 or w.ndim != 2 or w.shape[1] % 128:
             continue
         exponent = ((w.to(device).view(torch.int16).int() >> 7) & 0xFF).long()
