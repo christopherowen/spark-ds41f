@@ -38,7 +38,7 @@ def scorers(width):
     for k, v in VARIANTS.items():  # the first build of a kernel takes 20 to 80 s: say so, or it looks like a hang
         kernels[k] = new.indexer_score_blockmax_v41(width, PAGE, publishes, **v)
         print(f"{width} {k} built after {time.time() - start:.0f} s", flush=True)
-    print(width, sources(kernels), fit(kernels), flush=True)
+    print(width, sources(kernels), fit(kernels) if {"build", "tune"} & set(sys.argv) else "", flush=True)  # `fit` compiles each kernel again
     return kernels
 
 
