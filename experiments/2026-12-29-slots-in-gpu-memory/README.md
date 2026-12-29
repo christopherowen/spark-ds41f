@@ -69,7 +69,7 @@ dgx4, 2026-12-29, 01:17 to 01:29 UTC, image r12 with the code of each commit mou
 
 - **The failures in `test_prompt_memory.py`, on the base as well,** come from how it was run. It compares the free memory of the whole node before and after a step (`torch.cuda.mem_get_info`, the same memory that the CPU uses), and ten containers with other tests took and gave back memory meanwhile. Alone, all its tests pass on both.
 - **The two tests that failed only with the change** counted on what is gone. One built its layer with vLLM's own method, which goes by the removed variable; it now uses ours, which is served. The other gave the pool a CPU as its device, and with slots in host memory the pool never asked for a GPU stream. No code that is served changed for either.
-- **Not finished:** the kernels' own tests (`test_deepseek_v41_tilelang_moe.py`, `_router.py`, `test_tilelang_moe_column_strips.py`) were stopped at about 38%, base and change without a failure up to there, to free the node. The change touches none of the files that they test.
+- **Not finished:** the kernels' own tests (`test_deepseek_v41_tilelang_moe.py`, `_router.py`, `test_tilelang_moe_column_strips.py`) were stopped after a good third, base and change without a failure up to there, to free the node. The change touches none of the files that they test.
 
 ## For the merge
 
