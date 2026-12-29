@@ -13,7 +13,10 @@ J = nb.njit(cache=True, nogil=True)
 OLD = Path(__file__).resolve().parent.parent / "2026-12-28-better-draft-choice" / "replay" / "sim.py"
 # --- the pool: taken from the older replay as it is
 want = {"DECAY", "MAXS", "pair_gain", "victims", "install", "prefill_layer", "tick_step"}
-tree = ast.parse(OLD.read_text()); exec(compile(ast.Module([n for n in tree.body if getattr(n, "name", None) in want or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) in want)], []), str(OLD), "exec"))
+# one thing is new in it: ``need`` [40, 384], uses that are expected soon, count in the choice of victims like uses that were
+_src = OLD.read_text(); _n = _src.count("misc = pool"); _src = _src.replace("misc = pool", "misc, need = pool"); _old = "q = min(1.0, (v + 0.05) / 32.05)"; assert _n >= 3 and _src.count(_old) == 1
+_src = _src.replace(_old, "q = min(1.0, (v + need[o, oe[s]] + 0.05) / 32.05)")
+tree = ast.parse(_src); exec(compile(ast.Module([n for n in tree.body if getattr(n, "name", None) in want or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) in want)], []), str(OLD), "exec"))
 def new_pool(slots, hot):
     """hot: [40, 384] the experts of each layer in the order of the engine's start list."""
     e2s = np.full((L, E), -1, np.int32); esc = np.zeros((L, E), np.float32); ol = np.full(slots, -1, np.int32); oe = np.full(slots, -1, np.int32)
@@ -23,7 +26,7 @@ def new_pool(slots, hot):
         for i, e in enumerate(hot[l][:k]):
             esc[l, e] = 0.01 + 0.08 * (1 - i / k); ss[s] = esc[l, e]; e2s[l, e] = s; ol[s] = l; oe[s] = e; s += 1
         cnt[l] = k
-    return (e2s, esc, ol, oe, ss, lc, pr, cnt, np.ones((L, E), np.float32), np.zeros((L, E, E), np.uint16), np.zeros((L, E), np.int32), np.zeros((L, E), np.uint16), np.array([L, min(48, max(1, slots // (2 * L)))] + [0] * L, np.int64))
+    return (e2s, esc, ol, oe, ss, lc, pr, cnt, np.ones((L, E), np.float32), np.zeros((L, E, E), np.uint16), np.zeros((L, E), np.int32), np.zeros((L, E), np.uint16), np.array([L, min(48, max(1, slots // (2 * L)))] + [0] * L, np.int64), np.zeros((L, E), np.float32))
 
 # --- the constants of runs/analysis/replay.json of 2026-12-28-read-two-layers-ahead
 RES = np.array([3.1458, 1.4889, 1.3569, 1.2999, 1.2362, 1.2190, 1.1882, 1.3028, 1.1861, 1.1588, 1.1553, 1.1509, 1.2068, 2.0070, 1.2110, 1.3362, 1.2646, 1.1910, 1.1695, 1.4648, 1.2085, 1.1883, 1.2063, 1.2804, 1.1794, 1.1056,
@@ -99,7 +102,7 @@ def offer(pool, rd, queue, nq, l, T, ex, ch, low, most, who, prot, stat):
 @J
 def layer_pool(pool, rd, l, routes, until, prot, seen, miss):
     """The pool's part of a decode layer (``layer`` of the older replay without its journal): returns the number of missing experts, in ``miss``, now installed."""
-    e2s, esc, ol, oe, ss, lc, pr, cnt, gain, counts, uses, prev, misc = pool
+    e2s, esc, ol, oe, ss, lc, pr, cnt, gain, counts, uses, prev, misc, need = pool
     tick = tick_step(pool, l); cur = np.empty(routes.shape[0] * 6, np.int64); nc = 0; nm = 0; seen[:] = 0
     for r in range(routes.shape[0]):
         if until[r] <= l: continue
@@ -199,3 +202,13 @@ def join(ne, np_, until, w, held, out_e, out_p):
             k = K - 1
             while k > 0 and out_p[T, k - 1] < p: out_p[T, k] = out_p[T, k - 1]; out_e[T, k] = out_e[T, k - 1]; k -= 1
             out_p[T, k] = p; out_e[T, k] = e
+
+@J
+def expect(need, dense, w, until, soon, g_now, g_soon):
+    """need = g_now x the chance that one of the rows uses an expert + g_soon x the chance that the answer uses it soon. dense [row, 40, 384] and soon [40, 384]: chances x 255; w: a factor for each row."""
+    for l in range(L):
+        for e in range(E):
+            m = 1.0
+            for r in range(dense.shape[0]):
+                if until[r] > l: m *= 1 - w[r] * dense[r, l, e] / 255.0
+            need[l, e] = g_now * (1 - m) + (g_soon * soon[l, e] / 255.0 if g_soon > 0 else 0.0)

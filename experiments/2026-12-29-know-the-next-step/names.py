@@ -77,10 +77,11 @@ def numbers(kind, p, r, T):
         m = margin(score((far if name == "far" else near[name])[p, r, T].float(), T)); got += [(m * 10).clamp(-6, 6), (m * 10).clamp(-1.5, 1.5), (m * 3).clamp(-6, 6)]
     return torch.stack(got, -1)
 rng = torch.Generator(device=DEV).manual_seed(0)
-def fit_kind(tag, kind, first):
+def fit_kind(tag, kind, first, dense=False):
     """first: the first layer this kind can name."""
     P16, E16 = np.zeros((P, ROWS, L, 16), np.float16), np.full((P, ROWS, L, 16), -1, np.int16); bins = np.zeros((20, 3)); six = [0, 0]; n_in = numbers(kind, torch.zeros(1, dtype=torch.long, device=DEV), torch.zeros(1, dtype=torch.long, device=DEV), first).shape[-1]
     by = np.zeros((L, 4))
+    every = np.lib.format.open_memmap(f"{OUT}/{tag}-all.npy", "w+", np.uint8, (P, ROWS, L, E)) if dense else None  # every expert's chance x 255, for the choice of victims
     for k in range(FOLDS):
         torch.manual_seed(k); net = Chance(n_in).to(DEV); opt = torch.optim.AdamW(net.parameters(), lr=3e-3); pr = (alive & (tfold != k)[:, None]).nonzero()
         with torch.enable_grad():
@@ -91,7 +92,7 @@ def fit_kind(tag, kind, first):
         for T in range(first, L):
             for i in (tfold == k).nonzero()[:, 0].split(1024):
                 for r in range(ROWS):
-                    q = net(numbers(kind, i, torch.full_like(i, r), T), torch.full((len(i), E), T, device=DEV)).sigmoid(); y = torch.zeros_like(q, dtype=torch.bool).scatter_(1, RT[i, T, r].clamp_min(0), True) & alive[i, r, None]; absent = ~held[i, T] & alive[i, r, None]
+                    q = net(numbers(kind, i, torch.full_like(i, r), T), torch.full((len(i), E), T, device=DEV)).sigmoid(); every is not None and every.__setitem__((i.cpu().numpy(), r, T), (q * alive[i, r, None] * 255).round().byte().cpu().numpy()); y = torch.zeros_like(q, dtype=torch.bool).scatter_(1, RT[i, T, r].clamp_min(0), True) & alive[i, r, None]; absent = ~held[i, T] & alive[i, r, None]
                     v = torch.where(held[i, T], -1.0, q).topk(16); E16[i.cpu().numpy(), r, T] = torch.where(v.values > 0, v.indices, -1).cpu().numpy(); P16[i.cpu().numpy(), r, T] = v.values.clamp_min(0).cpu().numpy()
                     if r < 3:
                         six[0] += (y & (q >= q.topk(6).values[:, -1:])).sum().item(); six[1] += y.sum().item(); b = (q[absent] * 20).long().clamp_max(19); bins[:, 0] += torch.bincount(b, minlength=20).cpu().numpy(); bins[:, 1] += torch.bincount(b, y[absent].float(), minlength=20).cpu().numpy(); bins[:, 2] += torch.bincount(b, q[absent], minlength=20).cpu().numpy()
@@ -99,5 +100,5 @@ def fit_kind(tag, kind, first):
     np.savez(f"{OUT}/{tag}.npz", e=E16, p=P16); up = bins[::-1].cumsum(0)[::-1]; total = bins[:, 1].sum()
     say(f"{tag:12s} of a row's experts among its first six {six[0] / six[1]:.3f}; of the missing ones named / right from a chance of", "; ".join(f"{lo / 20:.1f}: {up[lo, 1] / total:.2f} / {up[lo, 1] / max(1, up[lo, 0]):.2f}" for lo in (2, 4, 6, 10, 14)),
         "; by layers, from 0.5:", " ".join(f"{lo}-{lo + 7}: {by[lo:lo + 8, 1].sum() / max(1, by[lo:lo + 8, 2].sum()):.2f}/{by[lo:lo + 8, 1].sum() / max(1, by[lo:lo + 8, 0].sum()):.2f}" for lo in range(0, L, 8)))
-for tag, kind, first in (("near1", (1,), 1), ("use", ("use",), 0), ("far", ("far",), 0), ("far+use", ("far", "use"), 0), ("near1+far", (1, "far", "use"), 1), ("near2+far", (2, "far", "use"), 2), ("near3+far", (3, "far", "use"), 3), ("near2", (2,), 2), ("near3", (3,), 3)): fit_kind(tag, kind, first)
+for tag, kind, first in (("near1", (1,), 1), ("use", ("use",), 0), ("far", ("far",), 0), ("far+use", ("far", "use"), 0), ("near1+far", (1, "far", "use"), 1), ("near2+far", (2, "far", "use"), 2), ("near3+far", (3, "far", "use"), 3), ("near2", (2,), 2), ("near3", (3,), 3)): fit_kind(tag, kind, first, tag == "far+use")
 say("written")

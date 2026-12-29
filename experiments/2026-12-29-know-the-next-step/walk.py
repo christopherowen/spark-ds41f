@@ -21,15 +21,16 @@ for i in sorted(set(ask)):
     if m >= 48: ANSWERS.append((int(i), int(x[0]), m))
 ACC = right.cumsum(1).max(1)  # drafts that are right in a row
 SLOTS = 5640
-NOBODY = (np.full((1, L, 1), -1, np.int64), np.zeros((1, L, 1)))
+ROWS_NEED, NONE = 6, np.zeros((1, L, E), np.uint8)
 sig = lambda x: 1 / (1 + np.exp(-x))
 
 class Policy:
     """What is verified, where rows stop, and what is read ahead. chance: [position, 7] log odds of each draft; cut: the least survival that is verified; most: drafts a step.
     stops: ((layer, [position, 7] log odds seen there, cut), ...): after that layer a row whose survival is below the cut runs no further.
-    near: (experts, chances) of the running look-ahead [distance, position, row, 40, K]; far: names made before the step [position, row, 40, K]; nexts: use far's names also for drafts that are not verified."""
-    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, **par):
-        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K = chance, cut, most, stops, near, far, nexts, slots, K
+    near: (experts, chances) of the running look-ahead [distance, position, row, 40, K]; far: names made before the step [position, row, 40, K]; nexts: use far's names also for drafts that are not verified.
+    need: [position, row, 40, 384] chances x 255 of every expert for every row; soon: [position, 40, 384] of its use in the next tokens; g_now, g_soon: how many past uses such a one is worth when a victim is chosen."""
+    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., **par):
+        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon
         s.par = dict(window=8, near_low=.2, near_most=2, far_low=9., far_most=0, next_low=9., next_most=0, gpu=0., extra=0.) | par
 def survival(lo, p, m): return np.cumprod(sig(lo[p, :m].astype(float)))
 
@@ -59,6 +60,9 @@ def walk(pol, off=0, each=None):
                 a = min(k + 1, pol.far[0].shape[1]); join(pol.far[0][p, :a], pol.far[1][p, :a], until[:a], np.ones(a), held, fe, fp)
                 if pol.nexts and a < pol.far[0].shape[1]:
                     b = min(pol.far[0].shape[1], int(n_rows[p])); w = np.ones(b - a); w[:] = survival(pol.chance, p, 7)[a - 1:b - 1]; join(pol.far[0][p, a:b], pol.far[1][p, a:b], np.full(b - a, L), w, held, xe, xp)
+            if pol.g_now or pol.g_soon:
+                b = min(ROWS_NEED, int(n_rows[p])) if pol.need is not None else 1; ws = np.ones(b); ws[k + 1:] = survival(pol.chance, p, 7)[k:b - 1] if b > k + 1 else ws[k + 1:]; ul = np.full(b, L); ul[:min(b, k + 1)] = until[:min(b, k + 1)]
+                sim.expect(pool[13], NONE if pol.need is None else np.ascontiguousarray(pol.need[p, :b]), ws, ul, NONE[0] if pol.soon is None else np.ascontiguousarray(pol.soon[p]), pol.g_now, pol.g_soon)
             nq = sim.step(pool, d, rd, queue, nq, np.ascontiguousarray(R[p][:, :k + 1]), until, ne, np_, fe, fp, xe, xp, par, stat)
             good = min(keep, int(ACC[p])); t += (1 + good, 1, k, good)
             if each is not None: each.append((p, k, keep, good, *stat, d[IDLE]))
