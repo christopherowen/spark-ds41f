@@ -14,4 +14,4 @@ docker run --rm --name "${NAME:-index-scorer}" --gpus all --network none --ipc h
     -v "$PWD:/w:ro" -v "$PWD/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" -v "$PWD/experiments:/n:ro" -v "$work/method:/b:ro" -v "$work/base:/base:ro" \
     -v "$(dirname "$out"):/out" -v "$work/tilelang:/c" -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -e TILELANG_CACHE_DIR=/c -e AB_BLOCKS="${AB_BLOCKS:-6}" \
     -e AB_OUT="/out/$(basename "$out")" -e PYTHONPATH=/n/2026-12-29-index-scorer:/b:/w/packages/spark_ds41:/opt/spark-ds41f/candidate/vllm -w /w/packages/spark_ds41 --entrypoint python3 "$image" "/n/$tool" "$@" 2>&1 \
-    | grep -v TileLang | tee "${out%.jsonl}.txt"
+    | grep --line-buffered -v TileLang | tee "${out%.jsonl}.txt"
