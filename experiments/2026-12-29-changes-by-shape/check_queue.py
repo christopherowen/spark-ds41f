@@ -33,6 +33,9 @@ IDLE = "Read the idle time's experts also after an answer that read ahead"
 FAULTS = [  # commits with a known fault, by the start of their titles; what cures a branch that has one, also by title
     # 5aff3c52cf7, bc9c20312fd: the thread that reads in idle times ends with "io_uring_submit failed: File exists". Cure: 338894b2e36
     ("5aff3c52cf7, the idle thread ends", IDLE, ("Take back the landing of reads by the idle thread", f'Revert "{IDLE}')),
+    # 078a99576d2, fb42429453e: in steps of more than 32 rows the pair weights of copied text's experts grow without end, and those experts
+    # cannot leave their slots until the next ordinary step. Speed only. Cure: 917f98738c9
+    ("078a99576d2, weights of copied text grow without end", "Name the experts of copied text from where it was first", ("Copied text: leave the pair weights alone in steps that run as prompts",)),
 ]
 # 569d197ceb2, 493b8aaeda6, ca44cd5547e: kernels read host memory that is a file's or not locked. The cure is the form of
 # 2026-12-29-freed-memory-for-candidate-91, so this is judged by content: no MappedTable, the others only with lock_for_kernels.
