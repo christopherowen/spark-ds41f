@@ -252,10 +252,11 @@ minute more a boot. `compare.py` gives both parts apart. The speeds of these thr
 
 New work waits until the finished work is in the candidate.
 
+Looking 8 rows ahead instead of 60 is no longer parked: `exp/2026-12-29-prompt-victims-last-step`, for one Spark, against the slower start of the answers after long prompts.
+
 | what | where | figure | missing |
 | --- | --- | --- | --- |
 | the shares of the parts, `halved-1` and `weighted-1` | `602feeb9b19`, `840ec68f5be` | none | one boot each |
-| look 8 rows ahead instead of 60 | one constant, no branch | simulated: single prompts of 1,500 to 1,900 tokens 1% fewer misses in the prompt, 2% fewer in each later step; 5 and 4% at 4,000, put together from recorded prompts; all groups under 0.1%; one request that copies up to 0.4% more | code, tests, boots |
 | rows of copied text counted apart | `exp/2026-12-29-counts-of-copies`, `144b9460a3f` | simulated: four code requests after copying 7% fewer misses, all after it 3 to 4% | unit tests, boots |
 | length of a copy | `exp/2026-12-29-copy-length`, `23ceb0d4cad` | 27 December, 30 against 15: copying 4 to 6% faster, four code requests after it 7 to 11% slower | two hours on a node |
 | reads left under way by an answer, landed properly | `exp/2026-12-29-idle-thread-off-the-ring` | 3 of 56 idle times | a repair, and a test with a real ring |
