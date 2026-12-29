@@ -1,0 +1,22 @@
+== the change
+chunk 000: exit 0, 150 s
+1 files, 142 s of tests; 0 files not ok: 
+277 passed
+commit 62273748fbb78b99d3e19a159db4c076d0a62168, image spark-ds41f:exp-candidate-91-r12, exit 0, lowest available on the node 104 GiB
+
+== the new tests with mhc.py from 9c67e1da332
+chunk 000: exit 1, 16 s
+1 files, 8 s of tests; 1 files not ok: fail: 1
+FAILED packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py::test_prefill_entry_leaves_no_line_marked[512] - AttributeError: module 'spark_ds41.tilelang.mhc' has no attribute '_L2_PERSISTING'
+FAILED packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py::test_prefill_entry_leaves_no_line_marked[513] - AttributeError: module 'spark_ds41.tilelang.mhc' has no attribute '_L2_PERSISTING'
+FAILED packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py::test_prefill_entry_leaves_no_line_marked[1023] - AttributeError: module 'spark_ds41.tilelang.mhc' has no attribute '_L2_PERSISTING'
+FAILED packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py::test_prefill_entry_leaves_no_line_marked[1024] - AttributeError: module 'spark_ds41.tilelang.mhc' has no attribute '_L2_PERSISTING'
+FAILED packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py::test_prefill_entry_leaves_no_line_marked[2560] - AttributeError: module 'spark_ds41.tilelang.mhc' has no attribute '_L2_PERSISTING'
+FAILED packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py::test_prefill_entry_leaves_no_line_marked[2660] - AttributeError: module 'spark_ds41.tilelang.mhc' has no attribute '_L2_PERSISTING'
+FAILED packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py::test_prefill_entry_takes_marks_off_after_an_error[1] - AttributeError: module 'spark_ds41.tilelang.mhc' has no attribute '_L2_PERSISTING'
+FAILED packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py::test_prefill_entry_takes_marks_off_after_an_error[3] - AttributeError: module 'spark_ds41.tilelang.mhc' has no attribute '_L2_PERSISTING'
+FAILED packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py::test_prefill_entry_takes_marks_off_after_an_error[5] - AttributeError: module 'spark_ds41.tilelang.mhc' has no attribute '_L2_PERSISTING'
+FAILED packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py::test_entries_below_a_chunk_mark_nothing[511] - AttributeError: module 'spark_ds41.tilelang.mhc' has no attribute '_L2_PERSISTING'
+FAILED packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py::test_prefill_entry_does_not_hold_up_other_streams - AssertionError: the copy waited for the compute stream
+11 failed, 266 passed
+commit ef1925bb971aaad7a106795cbedf1aa55ddf1737, image spark-ds41f:exp-candidate-91-r12, exit 1, lowest available on the node 104 GiB

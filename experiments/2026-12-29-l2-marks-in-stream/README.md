@@ -1,7 +1,7 @@
 # Take the L2 cache's marks off inside the stream
 
 - **Date:** 2026-12-29
-- **Status:** written, tests and timings pending
+- **Status:** unit tests passed, timings and an engine pending
 - **Base commit:** 9c67e1da332 (`exp/2026-12-29-proven-next`: candidate-91 r17 with the proven changes)
 - **One variable:** how mHC takes the persisting mark off its scratch lines in the L2 cache at the end of a prompt entry.
 
@@ -38,6 +38,9 @@ In `test_deepseek_v41_tilelang_mhc.py`, already a release test:
 - `test_entries_below_a_chunk_mark_nothing`: 8 and 511 rows
 - `test_prefill_entry_bits_do_not_depend_on_the_cache_window`: equal to the bit with and without the window
 - `test_prefill_entry_does_not_hold_up_other_streams`: a copy on another stream is done while kernels queued before the entry still run. It fails with the call
+
+dgx2, 03:15 to 03:20 UTC, image `spark-ds41f:exp-candidate-91-r12` (`runs/unit-tests.txt`): **277 passed, none failed.** With `mhc.py` from before, the last test fails with "the copy waited for the compute stream": the
+entry of the engine itself holds the copy up, not only the probe. The other failures there are of tests that follow the new window's names.
 
 ## Timings
 
