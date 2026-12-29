@@ -41,7 +41,7 @@ stop() {  # stop NAME
     docker logs --timestamps $name > "$out/$1/engine.log" 2>&1; say "$1: the engine still runs: $(docker ps -q --filter "name=^$name\$" | wc -l)"
     for unit in $(systemctl list-units --all --plain --no-legend '*memguard*' | awk '{print $1}'); do journalctl -u "$unit" --since "-45 min" --no-pager; done > "$out/$1/guard.txt" 2>&1  # before the stop, which ends the guard
     spark cluster stop --apply > "$out/$1/stop.txt" 2>&1
-    say "$1: slots without memory $(grep -c 'stay without memory' "$out/$1/engine.log"), errors $(grep -cE ' ERROR |Traceback' "$out/$1/engine.log")"
+    say "$1: slots without memory $(grep -c 'stay without memory' "$out/$1/engine.log"), errors $(grep -cE ' ERROR |Traceback' "$out/$1/engine.log"), io_uring_submit failed $(grep -c 'io_uring_submit failed' "$out/$1/engine.log")"
 }
 client() {  # client NAME GROUPS
     ( cd $work/client && timeout $(( $(left) > 10 ? $(left) : 10 )) python3 client.py $url "$out/$1/client.json" "$2" ) > "$out/$1/client.txt" 2>&1
@@ -52,7 +52,7 @@ client() {  # client NAME GROUPS
 (while sleep 0.5; do echo "$(date -u +%T) $(awk '/MemAvailable/{print $2}' /proc/meminfo)"; done > "$out/available.txt") & sampler=$!
 trap 'kill $sampler 2> /dev/null' EXIT
 finish() {
-    python3 $proven/speeds.py "$out"/recorded-{2,3}.json $(ls "$out"/boot-{1,2}/client.json 2> /dev/null) | tee "$out/speeds.txt"
+    python3 $proven/speeds.py "$out"/recorded-{2,3}.json experiments/2026-12-29-second-boot/results/second/boot-{1,2}/client.json $(ls "$out"/boot-{1,2}/client.json 2> /dev/null) | tee "$out/speeds.txt"
     say "lowest memory available: $(sort -n -k2 "$out/available.txt" | head -1 | awk '{printf "%.2f GiB at %s", $2 / 1048576, $1}')"
     say "KV and slots: $(grep -hoE 'GPU KV cache size: [0-9,]+ tokens|global_slots=[0-9]+' "$out"/boot-1/engine.log | sort -u | xargs)"
     docker rm $name > /dev/null 2>&1; sudo -n rm -rf $work/kv; say DONE
