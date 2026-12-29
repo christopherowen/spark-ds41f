@@ -208,6 +208,73 @@ def test_memory_goes_and_comes_back():
     assert calls == ["back", "back", "release"]
 
 
+def test_the_cache_goes_back_before_the_guards_limit(monkeypatch):
+    """The limit follows from the guard and from what one prompt step took, and each prompt step
+    makes at most one return."""
+    gib, mib = 1 << 30, 1 << 20
+    pool = _bare_pool()
+    pool.memory_slots, pool._allocated, pool.mapped_slots = 4, True, pool.total_slots
+    pool.guard_bytes = 2 * gib
+    held, free, given = [0], [4 * gib], []
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *_: held[0])
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: held.__setitem__(0, 0))
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: free[0])
+    pool._give_cache_back = lambda available, limit: given.append((available, limit))
+
+    def step(rows: int, takes: int = 0, prompt: bool = True) -> None:
+        pool.prepare_memory(rows, prompt_under_way=False, prompt=prompt)
+        held[0] += takes
+
+    step(1, prompt=False)
+    free[0] = gib  # below the guard already, but PyTorch keeps nothing of a prompt
+    step(1, prompt=False)
+    assert given == []
+    free[0] = 4 * gib
+    step(300, 200 * mib)
+    step(1, prompt=False)
+    assert given == [] and pool._cache_need == 200 * mib
+    free[0] = 2 * gib + 300 * mib
+    step(300)  # fits the blocks it finds
+    assert given == []
+    step(500, 100 * mib)  # more rows than any before: it may take more
+    assert given == [(free[0], 2 * gib + 400 * mib)]
+    step(1, prompt=False)
+    assert pool._cache_need == 200 * mib and len(given) == 1
+    free[0] = 2 * gib + 100 * mib  # another process takes memory while the engine decodes
+    step(1, prompt=False)
+    assert given[1:] == [(free[0], 2 * gib + 200 * mib)]
+    for _ in range(3):  # nothing more to give until the next prompt step
+        step(1, prompt=False)
+    assert len(given) == 2
+    step(4095, 560 * mib)  # emptied before the step, which counts from there
+    step(1, prompt=False)
+    assert pool._cache_need == 560 * mib and len(given) == 3
+    # A long prompt has the slots' memory: nothing to watch until they have it back.
+    pool.mapped_slots = pool.total_slots - 4
+    step(9000, 4 * gib)
+    step(1, prompt=False)
+    assert pool._cache_need == 560 * mib and len(given) == 3
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_a_return_frees_only_what_nobody_uses():
+    pool = _bare_pool()
+    pool.device = torch.device("cuda", torch.cuda.current_device())
+    torch.cuda.empty_cache()
+    slots = cache._MappedDeviceArray(64 << 20, 32 << 20, pool.device.index)
+    slots.map_tail()
+    memory = torch.as_tensor(slots, device=pool.device)
+    memory.fill_(7)
+    used = torch.full((64 << 20,), 3, dtype=torch.uint8, device=pool.device)
+    where, before = used.data_ptr(), torch.cuda.memory_reserved()
+    for n in (100, 150, 200):
+        torch.zeros(n << 20, dtype=torch.uint8, device=pool.device).add_(1)
+    assert torch.cuda.memory_reserved() >= before + (450 << 20)
+    pool._give_cache_back(0, 0)
+    assert torch.cuda.memory_reserved() == before
+    assert used.data_ptr() == where and bool((used == 3).all()) and bool((memory == 7).all())
+
+
 def test_at_most_half_of_the_slots_give_their_memory():
     with pytest.raises(ValueError, match="at most half"):
         GlobalExpertSlotPool(
