@@ -2,13 +2,13 @@
 from common import *
 OUT, H = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 32
 TURN = int(1200 * TURNS); torch.set_grad_enabled(False); RT = at_(routes[:, :, 0].astype(np.int64)); tfold, inner = at_(fold), at_(ask % 7 == 3)
-use = torch.zeros((P, L, E), dtype=torch.bool, device=DEV); late, slow, last = (torch.zeros((P, L, E), dtype=torch.float16, device=DEV) for _ in range(3)); u = torch.zeros((L, E), device=DEV); v = u.clone()
+use = torch.zeros((P, L, E), dtype=torch.bool, device=DEV); late, slow, last = (torch.zeros((P, L, E), dtype=torch.float16, device=DEV) for _ in range(3)); u = torch.zeros((L, E), device=DEV); v = u.clone(); w_ = u.clone(); own = torch.zeros((P, L, E), dtype=torch.bool, device=DEV)
 one = lambda p: torch.zeros((L, E), device=DEV).scatter_(1, RT[p], 1.0)
 for p in range(P):
-    if p and ask[p] != ask[p - 1]: u.zero_(); v.zero_()
-    x = one(p); u = u * .5 ** (1 / 8) + x; v = v * .5 ** (1 / 64) + x; late[p], slow[p], last[p] = u.half(), v.half(), x.half()  # with position p's own row, which the coming step runs
+    if p and ask[p] != ask[p - 1]: u.zero_(); v.zero_(); w_ = torch.zeros_like(u)
+    x = one(p); own[p] = x > 0; late[p], slow[p], last[p] = u.half(), v.half(), w_.half(); u = u * .5 ** (1 / 8) + x; v = v * .5 ** (1 / 64) + x; w_ = x  # only what ran before: the routes of position p's own row are not known when its step begins
 for h in range(1, H + 1):
-    p = torch.from_numpy(np.flatnonzero(run >= h)).to(DEV); use[p] |= last[p + h] > 0
+    p = torch.from_numpy(np.flatnonzero(run >= h)).to(DEV); use[p] |= own[p + h]
 full = at_(run >= H); state, target = bf(np.load(f"{DATA}/state.npy")), bf(np.load(f"{DATA}/target.npy")).float()
 mean8 = torch.zeros_like(target); m = None
 for p in range(P): m = target[p] if p == 0 or ask[p] != ask[p - 1] else .8 * m + .2 * target[p]; mean8[p] = m
@@ -18,7 +18,7 @@ said = torch.zeros((P, L * E), dtype=torch.float16, device=DEV)
 for k in range(FOLDS):
     a, h, b = full & (tfold != k) & ~inner, full & (tfold != k) & inner, tfold == k; Y = lambda i: (use[i].float() - base[k]).flatten(1); mu = X[a].mean(0)
     K_ = ((X[a] - mu) @ (X[a] - mu).T).double(); n = len(K_); best = None; Ya = Y(a)  # fewer positions than numbers: solve for the positions
-    for pen in (.01, .03, .1, .3, 1., 3.):
+    for pen in (.3, 1., 3., 10., 30.):
         A = torch.linalg.solve(K_ + torch.eye(n, device=DEV, dtype=torch.float64) * pen * K_.diagonal().mean(), Ya.double()).float(); err = float((((X[h] - mu) @ (X[a] - mu).T @ A - Y(h)) ** 2).mean())
         if best is None or err < best[0]: best = (err, pen, A)
     said[b] = ((X[b] - mu) @ (X[a] - mu).T @ best[2]).half(); say("fold", k, "penalty", best[1], "error", best[0], "without states", float((Y(h) ** 2).mean()))
