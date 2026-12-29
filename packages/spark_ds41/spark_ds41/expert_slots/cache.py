@@ -576,6 +576,11 @@ class _MappedDeviceArray:
             self.body = nbytes
 
     def __del__(self) -> None:
+        # Kernels may still use the memory of a buffer that is dropped, and unlike PyTorch's own
+        # memory it goes at once.
+        with contextlib.suppress(Exception):
+            if self._handles:
+                torch.cuda.synchronize(self.device_id)
         with contextlib.suppress(Exception):
             for start in list(self._handles):
                 self._unmap(start)
