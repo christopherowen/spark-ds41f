@@ -45,8 +45,24 @@ saves 0.5 s if 128 tokens are left, 0.2 s with 256 and nothing from 1,000 on.
 
 **No new setting.** Where a profile gives long prompts the memory of expert slots (`prefill_memory_slots`), the engine works out the rest: the longest chunk is 28,672 tokens more than a usual one, the step budget rises by as much
 (`make_room_for_long_chunks`, before vLLM derives anything from it), and the slots that give memory follow from the slot's size and 414,720 bytes a token, as measured with chunks of 61,440 (`2026-12-28-prompt-buffers`: 679 slots of 17.5 MB
-for 28,672 tokens). `sizing.max_num_batched_tokens` stays the budget of a usual step, and the KV cache is sized by it. Some buffers have a row for every token of the budget at all times. They take what 21 slots hold, so the two profiles
-of one Spark have 21 slots less: 5,848 instead of 5,869 and, with 4 KiB pages, 5,451 instead of 5,472.
+for 28,672 tokens). `sizing.max_num_batched_tokens` stays the budget of a usual step, and the KV cache is sized by it.
+
+**No slots are given up for it.** `tp1` keeps 5,869 slots and `tp1-4k` 5,472. An earlier version of this branch took 21 away. That number was no sum of buffers but what two older profiles with slot counts set by hand differed in, after the
+KV cache was taken off. The sum, from the source:
+
+| Buffer with an entry for every token of the budget | Bytes a token | 32,816 tokens | 61,488 tokens | Written, read | Memory |
+| --- | ---: | ---: | ---: | --- | --- |
+| Engram's rows (12,288), input and draft hidden states, output of a chunk that is not the last (10,240 each), attention candidates, compressor, the experts' scratch, vLLM's workspaces, Engram's rows for the GPU | about 414,000 with what PyTorch takes during the pass | | | in the step only | lent by the slots, past the first 4,096 tokens |
+| Engram's row numbers for the GPU, two layers | 384 | 12.0 MiB | 22.5 MiB | when the step is prepared, which can be while the one before it runs | always |
+| Engram's row numbers for the reader, two layers, pinned | 384 | 12.0 MiB | 22.5 MiB | the same | always |
+| positions, requests, slots and lengths of each cache group | about 144 | 4.5 MiB | 8.4 MiB | step preparation, the step | always |
+| slot numbers of each cache group, for the target and the drafter | about 90 | 2.8 MiB | 5.3 MiB | step preparation, the step | always |
+| mHC's constant mixes | 32 | 1.0 MiB | 1.9 MiB | once at the start, every step | always |
+| token ids, positions, masks, rows of the last layers, sink columns, tickets and other single columns | about 110 | 3.4 MiB | 6.5 MiB | step preparation or the step | always |
+
+What is always there grows by about 1.1 KB a token: 33 MB, or what two slots hold. Everything large is lent already. The 33 MB cannot come from the slots for one pass only: the row numbers are written before the pass, partly while the step
+before it runs, pinned memory cannot come and go in parts, the constant mixes are read in every step, and the rest is many arrays of 0.03 to 0.5 MiB, each less than a mapping call is worth. So they come out of the memory that stays free
+(2.47 GiB at the lowest in the boot with 5,869 slots). Calculated; the boot lists every such buffer with its size (`[buffer]` in its log) and says what stays free.
 
 ## Rule, written before any run
 

@@ -26,3 +26,55 @@ index 5c25d694156..0536833f64d 100644
                  self.longest = self._room(scheduler, self.sizes.long)
                  left = request.num_tokens - request.num_computed_tokens
                  if (
+diff --git a/packages/spark_ds41/spark_ds41/prompt_memory.py b/packages/spark_ds41/spark_ds41/prompt_memory.py
+index 7705c348bf3..0c599185e55 100644
+--- a/packages/spark_ds41/spark_ds41/prompt_memory.py
++++ b/packages/spark_ds41/spark_ds41/prompt_memory.py
+@@ -259,7 +259,47 @@ def trim_after_prompts(trim: Callable[[], None]) -> None:
+         _trimmers.append(weakref.WeakMethod(trim))
+ 
+ 
++_listed = False
++
++
++def _list_buffers() -> None:
++    """Measurement only: every tensor with an entry for each token of the step budget, once."""
++    global _listed
++    if _listed:
++        return
++    _listed = True
++    import gc
++
++    from spark_ds41.cluster_features import get_chunk_sizes
++
++    most = get_chunk_sizes().most_rows
++    arrays = (buffer.array() for buffer in _buffers)
++    lent = {a.__cuda_array_interface__["data"][0] for a in arrays if a is not None}
++    seen, total = set(), {True: 0, False: 0}
++    for o in gc.get_objects():
++        if not issubclass(type(o), torch.Tensor):
++            continue
++        try:
++            storage = o.untyped_storage()
++            key, nbytes = storage.data_ptr(), storage.nbytes()
++            per, rest = divmod(nbytes, most)
++            if not key or key in seen or rest or not per or most not in (*o.shape, o.numel() // 24):
++                continue
++            where = "GPU" if o.is_cuda else "pinned" if o.is_pinned() else "host"
++        except Exception:  # a tensor without storage
++            continue
++        seen.add(key)
++        total[key in lent] += nbytes
++        logger.info(
++            "[buffer] %s %s %s %s: %d bytes a token, %.2f MiB",
++            "lent" if key in lent else "always", where, tuple(o.shape), o.dtype, per, nbytes / 2**20,
++        )
++    logger.info("[buffer] of %d tokens: always %.1f MiB, lent %.1f MiB",
++                most, total[False] / 2**20, total[True] / 2**20)
++
++
+ def trim() -> None:
++    _list_buffers()
+     for trimmer in _trimmers:
+         if (call := trimmer()) is not None:
+             call()
