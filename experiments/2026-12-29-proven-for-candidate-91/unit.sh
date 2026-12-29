@@ -27,7 +27,7 @@ docker run -d --name "$name" --pull=never --network=none --gpus all --ipc host -
     --security-opt seccomp=unconfined --cpuset-cpus="$cpus" --memory="$memory" --memory-swap="$memory" --pids-limit=4096 \
     -v "$from/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" \
     -v "$from/packages/spark_ds41:/opt/spark-ds41f/candidate/spark_ds41:ro" -v "$from/scripts/release_tests:/b:ro" \
-    -v "$out:/out" -v "$PWD/cache/unit-work:/c" -v /c/pytest-tmp-release -v "$hub/$model:/hub/$model:ro" -w /opt/spark-ds41f/candidate/vllm \
+    -v "$out:/out" -v "$PWD/cache/unit-work:/c" -v /c/pytest-tmp-release -v "$hub/$model:/hub/$model:ro" -v "$hub/blobs:/hub/blobs:ro" -w /opt/spark-ds41f/candidate/vllm \
     -e HF_HUB_OFFLINE=1 -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/b:/opt/spark-ds41f/candidate/vllm \
     -e TILELANG_CACHE_DIR=/c/tilelang -e ENGRAM_ROWS_TEST_DIR=/c/engram-rows -e DIRECT_IO_TEST_DIR=/c/direct-io -e READER_TEST_DIR=/c \
     -e DS41F_SNAPSHOT="/hub/$model/snapshots/$snapshot" -e OMP_NUM_THREADS=8 \
