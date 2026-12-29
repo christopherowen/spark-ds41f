@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# confirm.sh OUTDIR HOLDER   One boot of one Spark with this checkout's code, 0.2 as the price of a drafted row: answers and speed with one and four requests,
+# and each step's drafts. About ten minutes. HOLDER is the exact `holder` of ~/spark-hold.json. No container may run; it stops only its own engine.
+# The client, the guard and the evaluation come from the boots that measured the price (exp/2026-12-29-eviction-boots, fetched as $tools).
+set -uo pipefail
+out=$(realpath -m "$1") holder=$2 tools=36dc4adb532 own=spark-ds41f-draft-price work=~/draft-price-r18 main=~/projects/spark-ds41f
+here=experiments/2026-12-29-draft-price-for-candidate-91; cd "$(git rev-parse --show-toplevel)" || exit 1
+stop() { echo "STOP $(date -u +%T): $*"; exit 1; }
+[[ $(python3 -c 'import json, os; print(json.load(open(os.path.expanduser("~/spark-hold.json")))["holder"])') == "$holder" ]] || stop "the hold does not name $holder"
+[[ -z $(docker ps -q) && -z $(docker ps -aq --filter "name=^$own\$") ]] || stop "a container runs or is left"
+[[ ! -e $out ]] || stop "$out is there from before"
+(( $(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) > 40 )) || stop "less than 40 GiB of the disk are free"
+mkdir -p "$out/r18-1"; sudo -n rm -rf $work; mkdir -p $work/arm $work/kv $work/tools
+git archive HEAD:packages/spark_ds41 | tar -x -C $work/arm && git archive $tools experiments/2026-12-28-draft-price-boots experiments/2026-12-28-pair-counts-by-row | tar -x -C $work/tools || stop "the package or the tools"
+P=$work/tools/experiments/2026-12-28-draft-price-boots G=$work/tools/experiments/2026-12-28-pair-counts-by-row
+ip=$(jq -r --arg n "$(hostname)" '.nodes[] | select(.name == $n) | .management_ip' $main/config/nodes.json)
+printf '{"schema_version": 1, "ssh_user": "%s", "nodes": [{"name": "%s", "rank": 0, "management_ip": "%s", "head": true}]}\n' "$USER" "$(hostname)" "${ip:?}" > config/nodes-tp1.local.json
+for i in {1..300}; do (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )) && break; sleep 2; done
+python3 $P/cpu_lists.py > "$out/r18-1/summary.txt" || stop "free memory still waits on the CPUs' own lists"
+{ git log -1 --format='%H %s'; hostname; uname -r; } >> "$out/r18-1/summary.txt"
+sudo -n python3 $G/guard.py --container $own 2.5 40 > "$out/r18-1/guard.txt" 2>&1 & guard=$!
+bin/spark --cluster-config $here/boot.json cluster start --apply --change-shape --unqualified-shape > "$out/r18-1/start.txt" 2>&1; code=$?
+grep -m1 '^ *code:' "$out/r18-1/start.txt" | tee -a "$out/r18-1/summary.txt"; echo "start exit $code" | tee -a "$out/r18-1/summary.txt"
+if [[ $code == 0 ]]; then
+    docker inspect $own --format '{{json .Args}} {{json .Config.Cmd}}' | grep -oE 'adaptive_verification_row_cost[^,}]{1,12}' | sort -u | tee -a "$out/r18-1/summary.txt"
+    timeout 900 python3 $P/client.py http://127.0.0.1:8000 "$out/r18-1/client.json" straight,four 2>&1 | tee "$out/r18-1/client.txt"
+fi
+docker logs --timestamps $own > "$out/r18-1/engine.log" 2>&1
+bin/spark --cluster-config $here/boot.json cluster stop --apply > "$out/r18-1/stop.txt" 2>&1; docker rm $own >> "$out/r18-1/stop.txt" 2>&1
+sleep 1; left=$(pgrep -P $guard) && sudo -n kill $left
+cat "$out/r18-1/guard.txt" >> "$out/r18-1/summary.txt"; echo "errors in the log: $(grep -cE ' ERROR |Traceback' "$out/r18-1/engine.log")" | tee -a "$out/r18-1/summary.txt"
+sudo -n rm -rf $work/kv $work/arm
+[[ $code == 0 && $(tail -1 "$out/r18-1/client.txt") == ok ]] || stop "the boot did not finish"
+git show origin/exp/2026-12-29-eviction-boots:experiments/2026-12-28-draft-price-boots/steps.py > $work/steps.py && python3 $work/steps.py "$out" r18-1 | tee "$out/steps.txt"
+python3 $G/compare.py "$out" r18-1 | tee "$out/compare.txt"; echo "DONE $(date -u +%T)"
