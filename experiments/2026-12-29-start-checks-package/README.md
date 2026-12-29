@@ -1,6 +1,6 @@
 # A start checks which code it runs
 
-Status: written and unit-tested. No engine was started with it. Nothing promoted.
+Status: written, unit-tested, and used for its first start on two Sparks. Nothing promoted.
 
 - **Base commit:** `ae5f6e51511` (candidate-91 r15).
 - **One change:** `cluster start` compares the checkout's `spark_ds41` with the image's, and records the code that runs.
@@ -48,6 +48,14 @@ The first two found a fault of the first version of the check: these arms put th
 
 Tests: `tests/test_image_code.py`, and all host tests, in a scratch copy on a machine without a GPU.
 
+## First start with it
+
+Two Sparks, 29 December, 03:50 UTC, `base-1` of `2026-12-29-two-spark-window`: the image of candidate-91 r15 with the locked host memory, and the package mounted from a copy on each node. The plan said (home directory shortened)
+
+    code:    spark_ds41 6997a0a2661c mounted from ~/projects/two-spark-window/cache/two-spark-engine, as in commit 66895069beb3
+
+The boot was meant to run the package of `5a3b86bea1e`. That is right: both commits have the package tree `6997a0a2661c`, and the check names the older one. The label `spark.code` was the same on both nodes, and the engine served.
+
 ## Cluster shapes
 
-Acts on every shape, before the engine starts; nothing changes in the engine. With mounts, every node names its files over SSH. Measured on none: the first start with it on more than one node should show the `code:` line and the label on each node.
+Acts on every shape, before the engine starts; nothing changes in the engine. With mounts, every node names its files over SSH. Used so far on two Sparks, for one start.
