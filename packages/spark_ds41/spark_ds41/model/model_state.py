@@ -645,6 +645,7 @@ class DeepseekV41ModelState(DefaultModelState):
             int(rows.sum()),
             prompt_under_way=bool((ends < np.asarray(batch.prefill_len_np[:n])).any())
             or bool(callable(paused) and paused()),
+            served=served,
         )
 
     def _plan_expert_slots(self, batch, encoder_only: bool) -> None:
