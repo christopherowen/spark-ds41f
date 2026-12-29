@@ -15,6 +15,32 @@ rows: 36 tiles for 6 rows, of which 6 have work when one row is live. A block of
 the launch need. With four Sparks that is 270 of 324 blocks in the first kernel and 1,200 of 1,440 in the second. On 28 December a pipeline of two stages instead of three, whose blocks need less
 shared memory, took 136.1 us at one live row, and was no faster at six. That fits this explanation, but it does not prove it.
 
+## Which kernels pay for padding rows
+
+From the timings of 28 December (`2026-12-28-kernel-limits-by-shape/runs`), us a launch, inputs in the cache, weights from memory. "6: 1" means six rows launched, one live.
+
+| Kernel | Sparks | 1 row alone | 6: 1 | 6: 2 | 6: 6 | 48: 16 live | 48: 48 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Routed experts, both kernels | 4 | 130.9 | 148.5 | (2 alone: 252.1) | 699.7 | | |
+| Routed experts, both kernels | 1 | 469.5 | 459.9 | (2 alone: 903.4) | 2,502.9 | | |
+| Attention, the kernel chosen on 28 December | 4 | | 16.8 | 17.9 | 22.7 | 39.5 | 45.9 |
+| the same, segments spread over the GPU (`decode`) | 4 | | | | | **28.5** | 63.6 |
+| Attention, `decode` | 1 | | 17.5 | 19.4 | 34.7 | 97.0 (`extend` 53.2) | 369 (97.9) |
+| Index over all positions, 4K / 128K of text, 524,288 wide | all | | | 11.0 / 49.9 | 12.5 / 62.4 | 26.5 / 226.9 | 33.3 / 301.8 |
+| `mhc_finalize` | all | 2.6 | | | 2.7 to 2.8 | (16 alone: about 3.3) | 6.1 to 6.3 |
+| Norm of a whole state, with bf16 | all | 1.8 | | | 1.9 | (16 alone: about 2.8) | 5.8 |
+| Engram gate | 4 | 5.2 | | | 5.9 | (16 alone: about 9) | 22.2 |
+| Look-ahead's top experts | all | 4.3 | | | 4.3 | | 4.3 |
+| Weight products of a decode step, up to 16 rows | 1, 4 | the same time at 1 to 16 rows, because they read their weights once | | | | | |
+
+"About" is read between the rows that were timed (12 and 24). Empty cells were not timed.
+
+- **At one request only the experts pay,** and only on four Sparks: 17.6 us a layer. One Spark is level (459.9 against 469.5).
+- **At eight requests attention on four Sparks pays more:** the choice of the kernel follows the launched rows, and at 48 rows it takes the one that is right for 48 live rows. With 16 of them live the other one takes 11 us less,
+  over 40 layers about 0.4 ms of a step of 30.7 ms; with 24 live 2 us less, with 48 live 18 us more. The host does not know how many rows are live when it launches. So this needs a kernel that is good at both, for instance
+  blocks that take the live segments in turn, as below. Not written; one thing to look at after the experts.
+- `mhc_finalize`, the norm and the Engram gate calculate their padding rows. At 48 rows with 16 live that is about 3 us a launch for the first two, which run several times a layer. They would have to know which rows are live.
+
 ## Question and rule, before the first run
 
 1. How much of the 17.6 us do the empty tiles of each kernel take? `dead_rows.py` launches the same kernels for the tiles with routes only.
