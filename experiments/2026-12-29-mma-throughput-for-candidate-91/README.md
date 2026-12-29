@@ -7,7 +7,7 @@
 
 ## Why again
 
-The 38 kernels were chosen on r12. Since then some kernels have changed and others are new. A kernel that was never timed with the directive does not get it, so the changed and the missing ones were timed here. The rest of the 38 were not timed again. The compile check on the joined branch (`05dae73fabe`) finds the directive in all 38, each with the machine code that was timed, and in no other kernel that one or four Sparks launch.
+The 38 kernels were chosen on r12. Since then some kernels have changed and others are new. A kernel that was never timed with the directive does not get it, so the changed and the missing ones were timed here. The rest of the 38 were not timed again. The compile check on the joined branch (`05dae73f902`) finds the directive in all 38, each with the machine code that was timed, and in no other kernel that one or four Sparks launch.
 
 ## What changes against the list of 38
 
