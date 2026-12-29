@@ -16,8 +16,10 @@ both "rm -rf cache/two-spark-engine && mkdir -p cache/two-spark-engine && git ar
 [[ -d cache/two-spark-source ]] || { mkdir -p cache/two-spark-source && git archive 5a3b86bea1e docs spark_ds41f scripts packages/spark_ds41 | tar -x -C cache/two-spark-source; } || stop "the text for the prompts"
 # An engine that was stopped gives its memory back over some seconds; a start on top of it has taken nodes down.
 both 'for i in $(seq 300); do [ $(awk "/MemAvailable/{print \$2}" /proc/meminfo) -gt $((110 * 1048576)) ] && exit 0; sleep 2; done; exit 1' || stop "less than 110 GiB available"
+# Nor on the free memory that still waits on the CPUs' own lists: on one Spark such a start was ended by the memory guard. Notes it and goes on after five minutes.
+bash -c "python3 $here/cpu_lists.py" > "$out/lists.txt" 2>&1 & lists=$!; far "python3 $here/cpu_lists.py" > "$out/peer-lists.txt" 2>&1; wait $lists
 drive='sudo -n nvme smart-log /dev/nvme0 2>/dev/null | grep -iE "^temperature|Thermal Management" | tr -s " \t" " " | tr "\n" ";"; echo'
-{ date -u +%FT%TZ; echo "scripts $(git rev-parse HEAD), engine $commit, profile $profile"; bash -c "$drive"; far "$drive"; } | tee "$out/summary.txt"
+{ date -u +%FT%TZ; echo "scripts $(git rev-parse HEAD), engine $commit, profile $profile"; cat "$out/lists.txt" "$out/peer-lists.txt"; bash -c "$drive"; far "$drive"; } | tee "$out/summary.txt"
 python3 $here/sample.py "$out/head.samples" & sampler=$!
 far "exec python3 $here/sample.py /tmp/two-spark-window.samples" & remote=$!
 # Ends the engine on a node below 2 GiB, before the node goes down. The other node's engine then fails, and with it this boot and the window.

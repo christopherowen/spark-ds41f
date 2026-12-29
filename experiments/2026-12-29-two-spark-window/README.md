@@ -106,6 +106,9 @@ When `~/spark-hold.json` on both nodes names "one-spark work: two-spark-window" 
     B=origin/exp/2026-12-29-two-spark-test-build; git show $B:experiments/2026-12-29-two-spark-window/window.sh | ssh dgx1 'cat > ~/one-spark-work/two-spark-window.sh'
     ssh dgx1 "nohup bash ~/one-spark-work/two-spark-window.sh $(git rev-parse $B) > ~/two-spark-window.txt 2>&1 < /dev/null &"
 
+Before each boot `arm.sh` waits on both nodes, five minutes at most, until less than 0.5 GiB of free memory is left on the CPUs' own lists (`cpu_lists.py`, reads only; in `summary.txt`). It was added at 03:44 UTC, during the unit tests: on one
+Spark the memory guard had ended a start 23 seconds after another engine had stopped, and `base` and `all` do not have the start's repair of this (`a34616dabea`) either.
+
 It copies the image from dgx2 to dgx1 if needed, makes `~/projects/two-spark-window` on both nodes, runs the unit tests on both (about 10 minutes) and then the arms, about 18 minutes each. It starts no boot
 with less than 23 minutes left, checks both holds before each, compares after each, and ends with no engine running. The eight boots need about two and a half hours. `touch ~/two-spark-out/stop` on dgx1 ends it after the running boot.
 
