@@ -24,7 +24,7 @@ if __name__ == "__main__":
             if not k.startswith("layer"): verdict(t, best(t, k + ", cut"), best(t, "engine"), k)
     if what == "stop":
         kind = sys.argv[4] if len(sys.argv) > 4 else ""; pol = {f"engine, cut {x}": Policy(c, x, near=NEAR1) for x in cuts}; seen = sorted(int(k.split()[1]) for k in C.files if k.startswith("layer") and k.split()[2:] == []); G = lambda l: C[f"layer {l}{kind}"]
-        X, Y = (.1, .15, .2, .25, .3), (.1, .2, .3, .4); some = [t for t in ((8, 16), (6, 10, 16), (8, 12, 16, 20), (4, 8, 12, 16, 20, 24)) if set(t) <= set(seen)]
+        X, Y = (.1, .2, .25), (.15, .3); only = {int(v) for v in os.environ.get("LAYERS", "").split(",") if v}; seen = [l for l in seen if not only or l in only]; some = [t for t in ((8, 16), (14, 20), (8, 14, 20), (8, 12, 16, 20)) if set(t) <= set(seen)]
         pol |= {f"after layer {l}, start {x}, below {y}": Policy(c, x, most=7 if x < .15 else 5, near=NEAR1, stops=((l, G(l), y),)) for l in seen if 0 < l < 39 for x in X for y in Y}
         pol |= {f"after layers {t}, start {x}, below {y}": Policy(c, x, most=7 if x < .15 else 5, near=NEAR1, stops=tuple((l, G(l), y) for l in t)) for t in some for x in X for y in Y}
         t = compare(pol, "engine, cut 0.3", quiet=True, off=(0, 5)); b = best(t, "engine")
