@@ -51,7 +51,7 @@ UNSAFE_CLASS, LOCKED_CLASS, LOCK = "class MappedTable", "class (HostRows|Positio
 # by the start of its title; and a tip with the look has to have the call and its test.
 WATCH = "Cache back when low: also look while the engine is idle"
 NO_THREAD = "Reads in idle times: start when the last request has gone"  # 37c778fd186
-JOINT: tuple[str, ...] = ()
+JOINT = ("Reads in a pause together with the return of PyTorch's cache",)  # b38ffc5f96a
 WATCH_CALL, WATCH_TEST = r"self\._watch_(cache|memory)\(\)", "def test_the_available_memory_is_watched_while_idle"
 # Late moves overwrite experts just read (one Spark). r15 and r16 have the fault, 16c1ccecd16 cures it.
 MOVES = "Read new experts into a slot only after a move has filled it"
@@ -59,6 +59,7 @@ BUILDS = ("bc9c20312fd", "f9426257f90")  # the recorded stack and the test build
 STAYS = "Stays parked:"
 PLANNED = (  # the next rounds for the candidate, in order; a row that conflicts with one gets one warning
     "origin/exp/2026-12-29-rounds-four-to-six",
+    "origin/exp/2026-12-29-read-ahead-in-attention-for-candidate-91",
     "origin/exp/2026-12-29-slots-leave-room",
     "origin/exp/2026-12-29-pair-counts-on-round-six",
     "origin/exp/2026-12-29-kernels-for-the-ring",
@@ -149,7 +150,7 @@ def lost_watch(tip: str) -> str | None:
     held = git("log", "--since-as-filter=2026-12-27T00:00:00Z", "--format=%s", tip).splitlines()
     if not any(title.startswith(WATCH) for title in held):
         return None
-    if any(title.startswith(NO_THREAD) for title in held) and not (JOINT and any(title.startswith(JOINT) for title in held)):
+    if any(title.startswith(NO_THREAD) for title in held) and not any(title.startswith(JOINT) for title in held):
         return "it has the idle reads (37c778fd186) and the return of the cache (1cbaaf21188) without their joint form"
     call = run("grep", "-qE", WATCH_CALL, tip, "--", "packages/spark_ds41/spark_ds41").returncode == 0
     if call and run("grep", "-q", WATCH_TEST, tip, "--", "packages/spark_ds41/tests").returncode == 0:
