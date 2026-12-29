@@ -25,7 +25,8 @@ from vllm.config import VllmConfig, set_current_vllm_config
 K = 1024
 VARIANTS = {"five": dict(row_group=4, min_blocks=5), "four": dict(row_group=4), "six": dict(row_group=6), "six96": dict(row_group=6, max_ctas=96),
             "requests": dict(row_group=6, request_blocks=192)}
-TRIED = {f"b{blocks}u{unit}": dict(row_group=6, request_blocks=blocks, request_unit=unit) for blocks, unit in ((192, 1), (192, 2), (144, 2), (128, 2))}
+TRIED = {"b192s4": dict(row_group=6, request_blocks=192, request_spread=4), "b192s16": dict(row_group=6, request_blocks=192, request_spread=16),
+         "r4s4": dict(row_group=4, request_blocks=192, request_spread=4), "r4s1": dict(row_group=4, request_blocks=192, request_spread=1)}
 gen, start = torch.Generator(device=DEVICE).manual_seed(29), time.time()
 
 
@@ -110,8 +111,8 @@ def tune():
     VARIANTS.clear()
     VARIANTS.update({"four": dict(row_group=4), "six96": dict(row_group=6, max_ctas=96)}, **TRIED)
     scorers.cache_clear()
-    contexts = (4 * K, 16 * K, 32 * K, 64 * K, 128 * K, 256 * K)
-    for step in (whole(1), whole(8), whole(2), whole(8, 2), [(24, 24)] * 2, [(6, 6)] * 7 + [(16, 16)], [(16, 16)]):
+    contexts = (128 * K, 64 * K, 256 * K, 32 * K, 4 * K)
+    for step in ([(16, 16)], whole(1), whole(8), [(24, 24)] * 2, whole(2), whole(8, 2)):
         score(step, contexts, ("cold", "served"))
 
 
