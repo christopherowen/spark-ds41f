@@ -1,6 +1,6 @@
 # Index scorer with block maxima: three faults, then four blocks an SM
 
-**Status: unit tests running; the timing of this branch has not run yet.**
+**Status: unit tests passed; the timing of this branch has not run yet.**
 
 **Base:** `ae5f6e51511` (candidate-91, r15). Two changes, one commit each:
 
@@ -33,9 +33,9 @@ faster in 136 of 154 cases. To explain:
 
 On a node held for it:
 
-    experiments/2026-12-29-index-scorer/run.sh OUT.jsonl scorer.py score [quick]
-    experiments/2026-12-29-index-scorer/run.sh OUT.jsonl scorer.py plan 524288 [quick]
-    experiments/2026-12-29-index-scorer/run.sh OUT.jsonl scorer.py plan 1048576 [quick]
+    experiments/2026-12-29-index-scorer/run.sh OUT.jsonl 2026-12-29-index-scorer/scorer.py score [quick]
+    experiments/2026-12-29-index-scorer/run.sh OUT.jsonl 2026-12-29-index-scorer/scorer.py plan 524288 [quick]
+    experiments/2026-12-29-index-scorer/run.sh OUT.jsonl 2026-12-29-index-scorer/scorer.py plan 1048576 [quick]
 
 `score` times the scorer alone, `plan` a layer's whole selection and also the route over all positions. Trains of about 500 us, because the GPU's timer moves in steps of 1.024 us.
 
@@ -43,6 +43,8 @@ On a node held for it:
 
 `test_block_scorer_on_decode_steps` in `test_deepseek_v41_tilelang.py`: steps of 1 to 8 requests with pages of their own, a common beginning, dead rows and an infinite query scale,
 against the reference arithmetic. Groups of four and six rows; 65,536, 524,288 and 1,048,576 positions.
+
+On dgx2 in image `spark-ds41f:exp-candidate-91-r15-locked`, commit `b40975f301b`, all index tests of that file: 65 passed, 1 skipped (01:10 UTC, 29 December).
 
 ## How often it runs
 
