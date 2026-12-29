@@ -25,9 +25,9 @@ def load(l, e): return [raw(f"layers.{main[l]}.ffn.experts.{e}.{w}.{k}") for w i
 for l in only:
     x = inputs(l)[P_, R_].float(); r = RT[P_, l, R_]; lg = x @ gate[l].T; g = torch.sqrt(F.softplus(lg)).gather(1, r); g = g / g.sum(1, keepdim=True) * SCALE; gone = ~held[P_, l].gather(1, r)
     G1 = gate[l + 1] * norm[l + 1]; sh = [raw(f"layers.{main[l]}.ffn.shared_experts.{w}.{k}") for w in ("w1", "w2", "w3") for k in ("weight", "scale")]; w1, w2, w3 = eight(*sh[:2]), eight(*sh[2:4]), eight(*sh[4:]); shared = torch.cat([mlp(v, w1, w2, w3) for v in x.split(8192)])
-    known, missing = shared.clone(), torch.zeros_like(shared); mean = torch.zeros((FOLDS, E, W), device=DEV); order = r.flatten().argsort(); ends = torch.bincount(r.flatten(), minlength=E).cumsum(0).tolist(); left = [pool.submit(load, l, e) for e in range(E)]
+    known, missing = shared.clone(), torch.zeros_like(shared); mean = torch.zeros((FOLDS, E, W), device=DEV); order = r.flatten().argsort(); ends = torch.bincount(r.flatten(), minlength=E).cumsum(0).tolist(); left = {}
     for e in range(E):
-        at = order[(ends[e - 1] if e else 0):ends[e]]; w = left[e].result(); left[e] = None
+        at = order[(ends[e - 1] if e else 0):ends[e]]; [left.setdefault(v, pool.submit(load, l, v)) for v in range(e, min(e + 16, E)) if v not in left]; w = left.pop(e).result()  # a few ahead, a layer is 6.4 GB
         if not len(at): continue
         row, k = at // 6, at % 6; w1, w2, w3 = four(*w[:2]), four(*w[2:4]), four(*w[4:]); o = mlp(x[row], w1, w2, w3, g[row, k, None]); m = gone[row, k]
         known.index_add_(0, row[~m], o[~m]); missing.index_add_(0, row[m], o[m])
