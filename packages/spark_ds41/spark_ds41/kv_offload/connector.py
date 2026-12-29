@@ -14,6 +14,7 @@ changes to core vLLM:
 from __future__ import annotations
 
 from collections.abc import Callable
+import math
 from typing import TYPE_CHECKING, Any
 
 from vllm.distributed.kv_transfer.kv_connector.v1 import KVConnectorRole
@@ -86,6 +87,15 @@ class SparkNVMeKVConnector(OffloadingConnector):
             ),
             default=0,
         )
+        block_sizes = [
+            int(bs)
+            for g in (getattr(kv_cache_config, "kv_cache_groups", None) or ())
+            if (bs := getattr(getattr(g, "kv_cache_spec", None), "block_size", 0))
+            and int(bs) > 0
+        ]
+        self._load_alignment_tokens: int = (
+            math.lcm(*block_sizes) if block_sizes else 1
+        )
 
         # Every Spark node owns a local NVMe ring file; never suppress writers.
         if self.connector_worker is not None:
@@ -109,7 +119,45 @@ class SparkNVMeKVConnector(OffloadingConnector):
     ) -> tuple[int | None, bool]:
         if self._ends_waiting is not None and self._ends_waiting(request.request_id):
             return None, False
-        return super().get_num_new_matched_tokens(request, num_computed_tokens)
+        ext_tokens, async_load = super().get_num_new_matched_tokens(
+            request, num_computed_tokens
+        )
+        sched = getattr(self, "connector_scheduler", None)
+        cfg = getattr(sched, "config", None)
+        if (
+            ext_tokens
+            and sched is not None
+            and not getattr(self, "supports_partial_tail", False)
+            and not getattr(cfg, "supports_partial_tail", False)
+        ):
+            align = self._effective_load_alignment_tokens()
+            while (
+                ext_tokens
+                and align > 1
+                and (num_computed_tokens + ext_tokens) % align != 0
+            ):
+                req_id = request.request_id
+                if req_id in getattr(sched, "_current_batch_sync_loads", ()):
+                    sched._current_batch_sync_loads.discard(req_id)
+                    kv_bpt = int(getattr(cfg, "kv_bytes_per_token", 0) or 0)
+                    sched._current_batch_sync_load_bytes = max(
+                        0,
+                        int(getattr(sched, "_current_batch_sync_load_bytes", 0))
+                        - ext_tokens * kv_bpt,
+                    )
+                aligned_total = ((num_computed_tokens + ext_tokens) // align) * align
+                cap_new = max(0, aligned_total - num_computed_tokens)
+                if cap_new == 0:
+                    req_status = getattr(sched, "_req_status", {}).get(req_id)
+                    if req_status is not None and hasattr(sched, "_release_plan"):
+                        sched._release_plan(req_status)
+                    return 0, False
+                ext_tokens, async_load = sched.get_num_new_matched_tokens(
+                    request,
+                    num_computed_tokens,
+                    max_num_new_tokens=cap_new,
+                )
+        return ext_tokens, async_load
 
     def build_connector_meta(self, scheduler_output: Any) -> KVConnectorMetadata:
         meta = super().build_connector_meta(scheduler_output)
@@ -144,19 +192,51 @@ class SparkNVMeKVConnector(OffloadingConnector):
 
         return WorkerMetadata.of(meta, {job: (1, ok) for job, ok in done.items()})
 
+    def _effective_load_alignment_tokens(self) -> int:
+        align = int(getattr(self, "_load_alignment_tokens", 1) or 1)
+        sched = getattr(self, "connector_scheduler", None)
+        cfg = getattr(sched, "config", None)
+        cfg_align = int(getattr(cfg, "alignment_tokens", 0) or 0)
+        if cfg_align > 0:
+            align = math.lcm(align, cfg_align)
+        group_cfgs = getattr(cfg, "kv_group_configs", None) or ()
+        chunk_sizes = [
+            int(tpc)
+            for gc in group_cfgs
+            if (tpc := getattr(gc, "tokens_per_chunk", 0)) and int(tpc) > 0
+        ]
+        if chunk_sizes:
+            align = math.lcm(align, *chunk_sizes)
+        return align
+
     def _max_loadable_tokens(
         self, request: Any, num_computed_tokens: int
     ) -> int | None:
         parent = getattr(super(), "_max_loadable_tokens", None)
         bound = parent(request, num_computed_tokens) if callable(parent) else None
-        if self._prefix_replay_tokens > 0:
+        prefix_replay = int(getattr(self, "_prefix_replay_tokens", 0) or 0)
+        if prefix_replay > 0:
             fixed_prompt = getattr(request, "streaming_queue", None) is None
             replay_end = (
                 request.num_prompt_tokens if fixed_prompt else request.num_tokens
             )
-            replay_cap = max(0, replay_end - self._prefix_replay_tokens)
+            replay_cap = max(0, replay_end - prefix_replay)
             cap_new = max(0, replay_cap - num_computed_tokens)
             bound = cap_new if bound is None else min(bound, cap_new)
+        if not getattr(self, "supports_partial_tail", False):
+            align = self._effective_load_alignment_tokens()
+            if align > 1:
+                sched = getattr(self, "connector_scheduler", None)
+                has_swa = bool(getattr(sched, "_sliding_window_groups", None))
+                if bound is not None:
+                    target_end = num_computed_tokens + bound
+                    aligned_end = (max(0, target_end) // align) * align
+                    bound = max(0, aligned_end - num_computed_tokens)
+                elif has_swa:
+                    target_end = max(0, int(request.num_tokens) - 1)
+                    if target_end % align != 0:
+                        aligned_end = (target_end // align) * align
+                        bound = max(0, aligned_end - num_computed_tokens)
         return bound
 
     def get_loaded_kv_cache_group_ids(self, request: Any) -> tuple[int, ...]:
