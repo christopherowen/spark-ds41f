@@ -180,7 +180,7 @@ In this order.
 
 ### 1. Every request's own use counts (replayed: +7.3% with four requests; nothing fitted)
 
-Build on the tip of the proven branch, on a branch of its own. The change is in `expert_slots/cache.py` (`update_pair_gain`, `set_step_requests`, the Python form of the choice) and `_reader.c` (`update_pair_gain`, `pool_select_victims`).
+Build on the tip of the proven branch, on a branch of its own. If the eviction rule is not in it yet, take `1e68e7e569d` or later of `exp/2026-12-29-one-eviction-rule`, not `dd9dd25024d`: that one carries `5aff3c52cf7`, with which the thread that reads experts in idle times ends some minutes after the start. The rule itself is the same in both, so the replays stay valid. The change is in `expert_slots/cache.py` (`update_pair_gain`, `set_step_requests`, the Python form of the choice) and `_reader.c` (`update_pair_gain`, `pool_select_victims`).
 
 For request s, layer l, expert e, when layer l has its routes in a decode step:
 
