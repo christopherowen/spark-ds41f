@@ -1,0 +1,22 @@
+Replays (simulations): the routes of two recorded boots of one Spark with 10,240 slots and prefill_protect_rows 64. Missing experts, first step / each later step.
+Groups as in ../../2026-12-28-pair-counts-by-row/runs/replays-prompt-victims.txt. rec-base = recording 1, rec-a2 = recording 2 ('recorded' is the boot itself, with 5,212 slots).
+
+== without pair_eviction, as two Sparks run: victims in prompts as today, and with this change ==
+                              warm      prose<       code<     4prose<      4code<         ask       copy1       copy4     4prose>      4code>      prose>       code>           8        ask4
+recorded                 777/ 66.8  1086/ 41.4  1023/ 67.7  2967/102.0  2779/181.6  6406/ 60.6  5932/249.0  8616/758.2  3039/ 94.0  2758/161.7  1233/ 35.8  1218/ 61.8  4337/366.2  9817/168.0 | first 92673 steps 432764 sum 525437
+10,240: today            221/ 19.8   226/  9.8   208/ 14.3   448/ 20.0   571/ 38.7  2781/ 11.9  1943/ 29.5  4833/ 79.4  1181/ 37.7   631/ 31.7   287/  9.3   247/ 12.2   874/ 40.3  5214/ 25.0 | first 32681 steps 73721 sum 106402
+10,240: with             221/ 19.8   226/  9.8   208/ 14.3   428/ 20.0   516/ 38.8  1990/ 10.0  1500/ 30.2  2548/ 76.9  1044/ 37.7   600/ 31.7   287/  9.3   247/ 12.2   742/ 40.3  3560/ 25.6 | first 24664 steps 73254 sum 97918
+                              warm      prose<       code<     4prose<      4code<         ask       copy1       copy4     4prose>      4code>      prose>       code>           8        ask4
+recorded                 849/ 60.6  1258/ 35.9  1268/ 63.9  2873/195.1  2686/263.0  6396/ 55.4  5765/233.4  8863/857.0  2948/249.6  2546/245.6  1188/ 38.2  1243/ 64.2  4266/497.9  9718/302.6 | first 93606 steps 510585 sum 604191
+10,240: today            221/ 19.4   227/  9.5   209/ 14.4   453/ 18.4   572/ 31.1  2771/ 11.6  1937/ 29.2  4838/ 86.9  1174/ 43.7   626/ 43.4   289/  9.4   258/ 12.4   887/ 43.9  5156/ 40.6 | first 32643 steps 74030 sum 106673
+10,240: with             221/ 19.4   227/  9.5   209/ 14.4   433/ 18.4   514/ 31.1  1989/  9.8  1494/ 29.7  2544/ 83.9  1040/ 43.7   592/ 43.4   289/  9.4   258/ 12.4   738/ 43.9  3543/ 42.1 | first 24666 steps 73583 sum 98249
+
+== with pair_eviction and the pair counts' changes 1 to 6: as today, and with this change ==
+                              warm      prose<       code<     4prose<      4code<         ask       copy1       copy4     4prose>      4code>      prose>       code>           8        ask4
+recorded                 777/ 66.8  1086/ 41.4  1023/ 67.7  2967/102.0  2779/181.6  6406/ 60.6  5932/249.0  8616/758.2  3039/ 94.0  2758/161.7  1233/ 35.8  1218/ 61.8  4337/366.2  9817/168.0 | first 92673 steps 432764 sum 525437
+10,240: pairs            222/ 19.4   234/  9.2   217/ 13.3   587/ 14.7   941/ 23.9  2617/ 11.3  1890/ 26.6  4741/ 77.0  1195/ 19.0   665/ 21.4   302/  7.9   193/ 10.8  1015/ 34.3  5334/ 23.8 | first 32671 steps 61822 sum 94493
+pairs, with              222/ 19.4   234/  9.2   217/ 13.3   544/ 14.8   751/ 23.8  1793/  9.4  1381/ 25.0  2535/ 75.7  1067/ 19.0   568/ 21.2   302/  7.9   194/ 10.8   878/ 34.3  3588/ 24.1 | first 24130 steps 60747 sum 84877
+                              warm      prose<       code<     4prose<      4code<         ask       copy1       copy4     4prose>      4code>      prose>       code>           8        ask4
+recorded                 849/ 60.6  1258/ 35.9  1268/ 63.9  2873/195.1  2686/263.0  6396/ 55.4  5765/233.4  8863/857.0  2948/249.6  2546/245.6  1188/ 38.2  1243/ 64.2  4266/497.9  9718/302.6 | first 93606 steps 510585 sum 604191
+10,240: pairs            219/ 18.9   237/  8.9   218/ 13.4   587/ 13.9   932/ 19.7  2624/ 11.1  1887/ 26.5  4762/ 84.0  1203/ 21.5   689/ 28.7   296/  8.0   191/ 11.0  1006/ 37.5  5300/ 39.0 | first 32653 steps 61984 sum 94637
+pairs, with              219/ 18.9   237/  8.9   218/ 13.4   539/ 13.9   736/ 19.6  1794/  9.2  1384/ 24.9  2532/ 82.4  1056/ 21.4   575/ 28.6   296/  8.0   190/ 11.0   878/ 37.5  3607/ 39.2 | first 24095 steps 60865 sum 84960

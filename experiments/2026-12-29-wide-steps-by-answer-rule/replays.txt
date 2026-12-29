@@ -1,0 +1,14 @@
+# One Spark, 5,380 slots: decode rate in %, six draws, with the pair weights as the mean of requests and of rows
+
+tok/s, % against the mean of today, steps to 32 rows by the answers rule: pure 2, pure 4, pure 8, mix 8
+mean of requests  steps to 32 rows   +0.00±0.00  +0.00±0.00  +0.00±0.00  +0.00±0.00
+mean of requests  wide steps too     -0.00±0.00  +0.89±0.29  +0.34±0.06  -1.49±0.07
+mean of rows      steps to 32 rows   +0.00±0.00  +0.00±0.00  +0.00±0.00  +1.87±0.09
+mean of rows      wide steps too     -0.00±0.00  +0.89±0.29  +0.34±0.06  +1.90±0.07
+
+# Two Sparks, 9,980 slots a node, no pair weights; 'against r14' reads: against the first column
+
+pure 2: rows a step mean 31.8 max 32 | missing a step hold+0.3, prompt rule above 64 104.5, answers rule for all 104.5, prompt rule above 32 104.5 | against r14 +0.00±0.00%, +0.00±0.00%
+pure 4: rows a step mean 47.7 max 64 | missing a step hold+0.3, prompt rule above 64 131.2, answers rule for all 131.2, prompt rule above 32 134.3 | against r14 +0.00±0.00%, +2.38±0.86%
+pure 8: rows a step mean 79.5 max 128 | missing a step hold+0.3, prompt rule above 64 163.5, answers rule for all 152.7, prompt rule above 32 163.3 | against r14 -6.59±0.62%, -0.14±0.05%
+mix 8: rows a step mean 20.3 max 50 | missing a step hold+0.3, prompt rule above 64 152.0, answers rule for all 152.0, prompt rule above 32 156.0 | against r14 +0.00±0.00%, +2.60±0.33%
