@@ -1,12 +1,14 @@
 """usage: client.py URL SOURCE_DIR OUT.json [chunks]
 
-Temperature 0, every request with a cache salt of its own, so that none finds a saved prompt. About nine minutes on two Sparks.
+Temperature 0, every request with a cache salt of its own, so that none finds a saved prompt. About ten minutes on two Sparks.
+longest: a prompt of 120,000 tokens before all else, longer than any that is timed. The engine keeps a block of memory for each prompt that is longer
+than all before it; so all blocks are there from the start, and no arm loses memory while it is measured.
 one, four, eight: prose and code, 256 tokens a request (eight: 160). mix: two copies beside two answers.
 short: four short code questions at once after a pause, 64 tokens; their first token waits for the experts of all four.
 300 to 100000: prompts of about so many tokens of source text, one at a time, each with a text of its own, 32 tokens; a short chat before each, so
 that the slots hold what a chat leaves.
 again: the first questions of `one` once more at the end: the same answers, or the two nodes do not compute the same.
-chunks: only the first questions of `one` and `four`, then prompts of 8,000, 20,000, 30,000 and 120,000 tokens with 128 tokens after each: about four minutes.
+chunks: only the first questions of `one` and `four`, then prompts of 8,000, 20,000, 30,000 and 120,000 tokens with 128 tokens after each: about five minutes.
 Times are the clock's, so that the samples of both nodes (sample.py) can be laid beside them; `times` has the arrival of every piece of an answer, one a step."""
 import hashlib, json, os, random, re, sys, threading, time, urllib.request, uuid
 
@@ -97,7 +99,7 @@ def group(name, texts, tokens=256, pause=0.5, eos=False):
 
 
 def source(index, size):
-    """The text of prompt ``index``: a part of the source that no other prompt has at its start."""
+    """The text of prompt ``index``: a part of the source that no other prompt has at its start; ``longest`` takes the last."""
     length = int(size * CHARS_PER_TOKEN)
     at = index * (len(TEXT) - 460000) // len(SIZES)
     return f"Part {index}. Say in a few sentences what this text is about.\n\n{TEXT[at:at + length]}"
@@ -108,6 +110,7 @@ def repeat(seed, size):
     return f"Repeat the following text exactly, from its first character to its last, and write nothing else.\n\n{text}"
 
 
+group("longest", [source(len(SIZES), 120000)], tokens=32)
 for text in WARM:
     group("warm", [text])
 for i in range(2 if CHUNKS else 4):

@@ -20,9 +20,13 @@ drive='sudo -n nvme smart-log /dev/nvme0 2>/dev/null | grep -iE "^temperature|Th
 { date -u +%FT%TZ; echo "scripts $(git rev-parse HEAD), engine $commit, profile $profile"; bash -c "$drive"; far "$drive"; } | tee "$out/summary.txt"
 python3 $here/sample.py "$out/head.samples" & sampler=$!
 far "exec python3 $here/sample.py /tmp/two-spark-window.samples" & remote=$!
+# Ends the engine on a node below 2 GiB, before the node goes down. The other node's engine then fails, and with it this boot and the window.
+guard="sudo -n python3 experiments/2026-12-28-pair-counts-by-row/guard.py --container $own 2 0"
+$guard > "$out/head.guard" 2>&1 & far "$guard" > "$out/peer.guard" 2>&1 & far_guard=$!
 bin/spark --cluster-config $profile cluster start --apply --change-shape --unqualified-shape --empty-kv-cache > "$out/start.txt" 2>&1; code=$?
 echo "start exit $code $(date -u +%T)" | tee -a "$out/summary.txt"
 if [[ $code == 0 ]]; then
+    grep -q watching "$out/head.guard" && grep -q watching "$out/peer.guard" || { echo "a node has no memory guard"; code=1; }
     # The arm has to act on both nodes: the package's files and the two settings, as the engine got them.
     files="spec_decode/adaptive_verification.py expert_slots/cache.py expert_slots/_reader.c tilelang/moe.py model/model_state.py"
     want=$(for f in $files; do git show "$commit:packages/spark_ds41/spark_ds41/$f" | sha256sum | cut -c1-16; done | tr '\n' ' ')
@@ -48,6 +52,9 @@ scp -q -o BatchMode=yes "$peer:/tmp/two-spark-window.samples" "$out/peer.samples
 docker logs --timestamps $own > "$out/head.log" 2>&1; far "docker logs --timestamps $own" > "$out/peer.log" 2>&1
 grep -hE "startup complete|memory_breakdown|global_slots|Traceback|ERROR|ValueError" "$out/head.log" "$out/peer.log" | cut -c1-420 | tail -40 >> "$out/summary.txt"
 bin/spark --cluster-config $profile cluster stop --apply --remove --parallel > "$out/stop.txt" 2>&1
+sleep 1; both "sudo -n pkill -f '[g]uard.py --container $own'; true"; wait $far_guard 2>/dev/null  # they still wait if the engine did not start
+head -3 "$out/head.guard" "$out/peer.guard" >> "$out/summary.txt"
+python3 $here/memory.py "$out" > "$out/memory.txt" 2>&1; tail -1 "$out/memory.txt" | tee -a "$out/summary.txt"
 { bash -c "$drive"; far "$drive"; } >> "$out/summary.txt"
 echo "arm $name done $(date -u +%T), client $(tail -1 "$out/client.txt" 2>/dev/null)" | tee -a "$out/summary.txt"
 [[ $code == 0 && $(tail -1 "$out/client.txt" 2>/dev/null) == ok ]]

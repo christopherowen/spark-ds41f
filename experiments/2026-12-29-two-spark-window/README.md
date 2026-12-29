@@ -32,20 +32,23 @@ fused expert kernel stay without `__restrict__`, as in r15.
 
 ## Order
 
-`base-1 gains-1 all-1 all-2 gains-2 base-2 no-pairs-1 no-plan-1`. Both comparisons share the boots of `base`, and a drift of the nodes hits every arm alike. If fewer than 112 minutes are left after the
+`base-1 gains-1 all-1 all-2 gains-2 base-2 no-pairs-1 no-plan-1`. Both comparisons share the boots of `base`, and a drift of the nodes hits every arm alike. If fewer than 118 minutes are left after the
 unit tests, only `base-1 gains-1 gains-2 base-2`, because the decode gains wait for this window to go into candidate-91. The last two arms have one boot each and no spread: a hint at what a part does, not
 a result.
 
 ## What is measured
 
-`client.py`, about nine minutes a boot, everything at temperature 0 and without saved prompts:
+`client.py`, about ten minutes a boot, everything at temperature 0 and without saved prompts:
 
+- first, before anything is timed, one prompt of 120,000 tokens. The engine keeps a block of memory for each prompt that is longer than all before it, and two Sparks have no `prefill_memory_slots`, with
+  which one Spark gives some of it back. With the longest prompt first, all blocks are there from the start and no arm loses memory while it is measured;
 - decode with one, four and eight requests, and with two copies beside two answers;
 - first token of prompts of about 300, 1,500 and 4,000 tokens (four each), 16,000, 40,000 and 100,000 (two each), after a short chat each. 40,000 is there because the plan's record expects prompts of that
   length to lose: its last chunk finds fewer experts of layers 20 to 39 in memory;
 - four short code questions at once, four times: the case in which a simulation of the pair counts misses more experts in the first step;
 - reads of both nodes, by request;
 - the first four questions once more at the end;
+- the free memory of both nodes at every request, its lowest value and what is left after it (`memory.txt` of each boot);
 - when every piece of an answer arrives. With the reads of both nodes this gives the time of a step by its rows and missing experts, which two Sparks have no formula for yet.
 
 **Both ranks:** the engine has no comparison of the two ranks, and only the first one answers. If they computed different tokens, their expert sums would no longer belong together and answers would change.
@@ -61,7 +64,7 @@ So the check is indirect: the same question has to get the same answer, twice in
 5. First token of the four short code questions: if `all` is later in both boots, pair eviction needs another rule for a first step before it is turned on.
 6. If the plan loses at 40,000 tokens (3 chunks of 16,384) and wins at 100,000 (7), `no-plan` against `all` at both lengths gives the loss of the last chunk and the gain of each chunk before it, and from
    them the number of chunks from which on it wins. The plan can then start only there.
-7. `MemAvailable` stays above 3 GiB on both nodes.
+7. `MemAvailable` stays above 3 GiB on both nodes. Below 2 GiB a guard on that node ends the engine, and with it the window.
 8. `pair_eviction` and `prefill_next_use` stop being settings if `all` is level or better in every group: then each is the only way, and the old one goes, with its tests and recipe key. If a group
    loses, the cause is found and repaired instead of keeping two ways. A setting stays only if the shapes really need different behaviour, with the number that shows it.
 
@@ -84,12 +87,12 @@ When `~/spark-hold.json` on both nodes names "one-spark work: two-spark-window" 
     B=origin/exp/2026-12-29-two-spark-test-build; git show $B:experiments/2026-12-29-two-spark-window/window.sh | ssh dgx1 'cat > ~/one-spark-work/two-spark-window.sh'
     ssh dgx1 "nohup bash ~/one-spark-work/two-spark-window.sh $(git rev-parse $B) > ~/two-spark-window.txt 2>&1 < /dev/null &"
 
-It copies the image from dgx2 to dgx1 if needed, makes `~/projects/two-spark-window` on both nodes, runs the unit tests on both (about 10 minutes) and then the arms, about 17 minutes each. It starts no boot
-with less than 22 minutes left, checks both holds before each, compares after each, and ends with no engine running. All eight boots need about two and a half hours. `touch ~/two-spark-out/stop` on dgx1 ends it after the running boot.
+It copies the image from dgx2 to dgx1 if needed, makes `~/projects/two-spark-window` on both nodes, runs the unit tests on both (about 10 minutes) and then the arms, about 18 minutes each. It starts no boot
+with less than 23 minutes left, checks both holds before each, compares after each, and ends with no engine running. All eight boots need about two and a half hours. `touch ~/two-spark-out/stop` on dgx1 ends it after the running boot.
 
 ## After the window: prompt chunks of 32,768 tokens
 
-The planned boots do not change for this. If the window has ended well and 44 minutes are left before 07:30 UTC, `chunks.sh` boots `chunk16k-1 chunk32k-1 chunk32k-2 chunk16k-2`; else they go into the next window.
+The planned boots do not change for this. If the window has ended well and 48 minutes are left before 07:30 UTC, `chunks.sh` boots `chunk16k-1 chunk32k-1 chunk32k-2 chunk16k-2`; else they go into the next window.
 
     ssh dgx1 'nohup bash ~/projects/two-spark-window/experiments/2026-12-29-two-spark-window/chunks.sh > ~/two-spark-chunks.txt 2>&1 < /dev/null &'
 
@@ -98,7 +101,7 @@ puts the experts' scratch of a prompt step into the last slots, which come back 
 
 - `chunk16k`: the profile `all`. `chunk32k`: the same with `max_num_batched_tokens` 32,816, `prefill_scratch_in_slots`, and 704 instead of 320 MiB for the network buffer, so that
   32,816 rows still go through it in one piece (167.6 MiB of 176 for the gathered inputs, 320.5 of 352 for the exchanged outputs). All 10,240 slots stay.
-- The client asks four single questions and two groups of four, then prompts of about 8,000, 20,000, 30,000 and 120,000 tokens with 128 tokens after each.
+- The client starts with the same prompt of 120,000 tokens, asks four single questions and two groups of four, then prompts of about 8,000, 20,000, 30,000 and 120,000 tokens with 128 tokens after each.
 
 ### Slots and memory, calculated before the boots
 
@@ -121,7 +124,7 @@ For each node, hidden size 5,120, six experts a row, an expert's half 1,152 wide
 | **together** | **+1.1 to +2.1 GiB** |
 
 So it fits without giving up a slot if `all` leaves 4.6 GiB or more. Recorded lowest values of candidate-91 on two Sparks with 4 KiB pages are 4.2 to 5.0 GiB on one node and 6.4 on the other; one Spark had 2.4 to 3.0 GiB more on
-these nodes' 64 KiB pages. `chunks.sh` reads the lowest value of the window's `all` boots on both nodes, and runs nothing below 4.6 GiB.
+these nodes' 64 KiB pages. `chunks.sh` reads the lowest value of the window's `all` boots on both nodes, from after their prompt of 120,000 tokens, and runs nothing below 4.6 GiB.
 
 9,679 slots hold experts while a chunk runs. A chunk needs layers 0 to 19, 7,680 experts at most, so all of them still fit beside the scratch.
 

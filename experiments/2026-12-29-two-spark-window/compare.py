@@ -39,7 +39,7 @@ arms = {}
 for b in boots:
     arms.setdefault(b.rsplit("-", 1)[0], []).append(b)
 reference, *others = arms
-names = [n for n in dict.fromkeys(g["name"] for g in data[boots[0]]) if n not in ("warm", "chat")]
+names = [n for n in dict.fromkeys(g["name"] for g in data[boots[0]]) if n not in ("longest", "warm", "chat")]
 answers = [n for n in names if not n.isdigit() and n != "short"]
 
 
@@ -63,7 +63,7 @@ for k, node in enumerate(("head", "peer")):
     table(f"experts/1000 tokens, {node}", lambda gs: 1000 * sum(g["after"][k] for g in gs) / sum(g["tokens"] for g in gs), ".0f", answers)
 table("drafts a step", lambda gs: count(gs, "draft_tokens") / max(1, count(gs, "drafts")), ".3f", answers)
 table("accepted a step", lambda gs: count(gs, "accepted_tokens") / max(1, count(gs, "drafts")), ".3f", answers)
-print("\nlowest MemAvailable, GiB   " + "   ".join(f"{b} {min(g['free'][0] for g in data[b]):.1f} {min(g['free'][1] for g in data[b]):.1f}" for b in boots))
+print("\nlowest MemAvailable after the first prompt, GiB   " + "   ".join(f"{b} {min(g['free'][0] for g in data[b][1:]):.1f} {min(g['free'][1] for g in data[b][1:]):.1f}" for b in boots))
 shas = {b: [(g["name"], x["sha"]) for g in data[b] for x in g["requests"]] for b in boots}
 for b in boots[1:]:
     differ = [x[0] for x, y in zip(shas[boots[0]], shas[b]) if x != y]

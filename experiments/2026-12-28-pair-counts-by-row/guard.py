@@ -10,7 +10,7 @@ be what the command really takes. Inside a container it is the first process, an
 Prints the lowest MemAvailable. Exit status 86: refused, 87: killed.
 
 The second form waits up to five minutes for the container, gives it a hard limit of LIMIT_GIB for its own (not GPU) memory,
-without swap, and kills its first process, which ends all of it, below FLOOR_GIB.
+without swap, and kills its first process, which ends all of it, below FLOOR_GIB. LIMIT_GIB 0 leaves its limits as they are.
 """
 import ctypes, os, signal, subprocess, sys, time
 
@@ -31,11 +31,14 @@ def watch_container(name, floor, limit):
         if time.monotonic() > deadline:
             sys.exit("guard: the container did not start")
         time.sleep(0.1)
-    limited = subprocess.run(["docker", "update", f"--memory={limit}g", f"--memory-swap={limit}g", name], capture_output=True, text=True)
-    print(f"guard: watching {name}, limit {limit} GiB {'set' if limited.returncode == 0 else limited.stderr.strip()}", flush=True)
-    if limited.returncode:
-        os.kill(pid, signal.SIGKILL)
-        sys.exit(1)
+    if limit:
+        limited = subprocess.run(["docker", "update", f"--memory={limit}g", f"--memory-swap={limit}g", name], capture_output=True, text=True)
+        print(f"guard: watching {name}, limit {limit} GiB {'set' if limited.returncode == 0 else limited.stderr.strip()}", flush=True)
+        if limited.returncode:
+            os.kill(pid, signal.SIGKILL)
+            sys.exit(1)
+    else:
+        print(f"guard: watching {name}", flush=True)
     lowest = available_gib()
     while os.path.exists(f"/proc/{pid}"):
         now = available_gib()
