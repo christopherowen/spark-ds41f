@@ -209,7 +209,9 @@ def test_at_most_half_of_the_slots_give_their_memory():
 
 @pytest.mark.parametrize("lend", [False, True])
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path, lend: bool):
+def test_a_planned_prompt_reads_less_and_computes_the_same(
+    tmp_path: Path, lend: bool, monkeypatch: pytest.MonkeyPatch
+):
     from spark_ds41.tilelang import linear, moe
 
     layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
@@ -307,7 +309,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path, lend:
                     a.missing_bytes(a.nbytes // slots * (slots - away // 2))
                     for a in pool._mapped_arrays
                 )
-                with request.getfixturevalue("monkeypatch").context() as patch:
+                with monkeypatch.context() as patch:
                     patch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
                     patch.setattr(
                         cache, "_mem_available_bytes", lambda: cache.MEMORY_BACK_MIN_AVAILABLE + half
