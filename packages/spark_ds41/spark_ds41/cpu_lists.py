@@ -61,8 +61,16 @@ def on_one_cpu():
     frees and allocates in the calling thread. A thread that starts in here would keep the one
     CPU: start none.
     """
+    if not hasattr(os, "sched_getaffinity") or not hasattr(os, "sched_setaffinity"):
+        yield None
+        return
     allowed = os.sched_getaffinity(0)
+    if not allowed:
+        yield None
+        return
     cpu = _libc.sched_getcpu()
+    if cpu not in allowed:
+        cpu = min(allowed)
     os.sched_setaffinity(0, {cpu})
     try:
         yield cpu
