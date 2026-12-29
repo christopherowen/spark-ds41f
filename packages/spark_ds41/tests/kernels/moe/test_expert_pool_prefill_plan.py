@@ -411,7 +411,6 @@ def _wide_layers(tmp_path: Path, layers: int, experts: int, topk: int):
 
 
 @pytest.mark.parametrize("planned", [4, 0])
-@pytest.mark.usefixtures("slot_memory")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_the_answers_do_not_depend_on_what_is_read_ahead(
     tmp_path: Path, planned: int, monkeypatch: pytest.MonkeyPatch
@@ -552,6 +551,7 @@ def test_kernels_start_before_more_reads_while_the_drive_is_busy(
         views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
         pool.finalize_allocation()
         views[1].preload_experts_from_disk(list(range(200)))
+        pool.wait_all_pending()
         pool._mod = _Noted(pool._mod, notes)
         for name in ("run_routed", "run_stripped_scatter"):
             def launch(*args, _run=getattr(plan, name), **kwargs):
