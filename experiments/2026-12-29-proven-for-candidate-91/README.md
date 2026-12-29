@@ -24,13 +24,13 @@ each, so that proven work does not wait for the rest. Every change also keeps it
 | Start: free memory that waits on the lists of single CPUs goes back to the memory all share, before more compile processes start and before the memory for conversations is measured | `a34616dabea` | all shapes, during the start only | one Spark, two boots: 0.55 to 1.0 GiB more free at the lowest point, a first start 62 s shorter, the 13 answers the same | a second boot without it is missing; two and more Sparks |
 | **No engine yet.** The slot count is right when taking memory from the last slots fails half way: those slots count as without memory before it goes | `3a95a3b2cfe` | one Spark (`prefill_memory_slots`), only after such a failure | a test fails without it and passes with it | one boot of one Spark |
 | **No engine yet.** A prompt buffer that is dropped waits for the GPU before its memory goes; before, kernels that still used it stopped the engine with an illegal address | `3651ab80de7` | one Spark (`prefill_memory_slots`) | a test fails without it and passes with it | one boot of one Spark |
+| **No engine yet.** Vocabulary tables may lie in several blocks of the display's reserve, and only what does not fit goes to ordinary memory | `5e13a3d8015` | one, two and three Sparks (`display_carveout_weights`), on a node with a connected screen | on dgx1 with its real screen all three tables fit, before 442 MiB did not; a used screen changes no word of them and stays as it is; 399 unit tests | one boot of one Spark with the screen; two and three Sparks |
+| What a prompt evicts: experts of layers still to run stay. With it the expert pairs counted by row, with a memory of 8,192 rows, and the most common experts held | `8262b18c686`, `6a06432fe29`, `602feeb9b19`, `840ec68f5be`, merged as `2fe5b7949ad` | one Spark; two Sparks for prompts without a chunk plan | one Spark, one boot without against two with: first token 13 to 17% sooner at 1,500 to 4,000 tokens, decode level, 48 of 48 answers the same | a pair on this branch; four requests that copy were 5.2% slower with the pair counts in an earlier form; answers after prompts of 4,000 and 12,000 tokens 4 and 6% slower; two Sparks |
 
-**State:** the first two are merged on candidate-91 `ae5f6e51511` (r15). The one conflict was a flag in a test script; the candidate's version stays.
-The unit tests on this merge are still to run. Hand it over only after them.
+**State:** on candidate-91 r17 (`50d5ef3e3d9`). Hand a tip over only after the experts' list has run on it.
 
-**Next in line** (proof under way on 29 December): shared window blocks, freed memory for more slots,
-what a prompt evicts, the draft price, the eviction rules, locked host memory for two and more Sparks.
+**Next in line** (proof under way on 29 December): shared window blocks, freed memory for more slots, the draft price, the eviction rules, locked host memory for two and more Sparks.
 
 ## Cluster shapes
 
-See the table. Three and four Sparks keep all experts in memory, so neither change so far acts there.
+See the table. Three and four Sparks keep all experts in memory, so nothing about slots, moves or reads acts there.
