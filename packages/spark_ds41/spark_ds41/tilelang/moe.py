@@ -4931,8 +4931,7 @@ def w13_fused_swiglu_1bit(
     """Decode W13 + fused SwiGLU MXFP8 epilogue (early PDL) with lossless 1-bit + CSR scale codes.
 
     ``blocks`` thread blocks take the slabs of the tiles in turn. A decode launch pads each request's rows,
-    and the tiles without routes come last, so a block ends at the first of them. With a slot map every slab
-    has a block of its own: there an expert without a slot leaves an empty tile among the others.
+    and the tiles without routes come last, so a block ends at the first of them.
     """
     block_K = FP4_TMA_K
     slab_N = 128
@@ -5046,7 +5045,7 @@ def w13_fused_swiglu_1bit(
         C: T.Tensor((tiles * block_M, inter), T.float8_e4m3fn),
         C_sf: T.Tensor((tiles * block_M, hsf_width), T.uint8),
     ):
-        with T.Kernel(n_slabs * tiles if slot_map else T.min(n_slabs * tiles, blocks), threads=threads) as cta:
+        with T.Kernel(T.min(n_slabs * tiles, blocks), threads=threads) as cta:
             T.import_source(_COMBINED_2K_W13_1BIT_HEADER)
             pdl.chain()
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
@@ -5069,7 +5068,7 @@ def w13_fused_swiglu_1bit(
 
             with T.sblock("gemm"):
                 loaded = T.alloc_barrier([32] * stages)
-                n_blocks = n_slabs * tiles if slot_map else T.min(n_slabs * tiles, blocks)
+                n_blocks = T.min(n_slabs * tiles, blocks)
                 # A tile waits ceildiv(k_blocks - s, stages) times for stage s: an odd count turns its barrier's phase for the next tile.
                 for turn in T.serial(T.ceildiv(n_slabs * tiles, n_blocks)):
                     task = turn * n_blocks + cta
@@ -5304,7 +5303,7 @@ def _w2_fused_combine_1bit_impl(
 
     ``blocks`` thread blocks take the slabs of the tiles with routes in turn: a decode launch pads each
     request's rows, and most tiles of a padded launch are empty. Without any route, tile 0's blocks write
-    the padding rows. With a slot map every slab has a block of its own, as in ``w13_fused_swiglu_1bit``.
+    the padding rows.
     """
     block_K = FP4_TMA_K
     slab_N = 128
@@ -5386,7 +5385,7 @@ def _w2_fused_combine_1bit_impl(
         rung_index,
         slice_index,
     ):
-        with T.Kernel(n_slabs * tiles if slot_map else T.min(n_slabs * tiles, blocks), threads=threads) as cta:
+        with T.Kernel(T.min(n_slabs * tiles, blocks), threads=threads) as cta:
             T.import_source(header)
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
             B_shared = T.alloc_shared(
@@ -5410,7 +5409,7 @@ def _w2_fused_combine_1bit_impl(
 
             with T.sblock("gemm"):
                 loaded = T.alloc_barrier([32] * stages)
-                n_blocks = n_slabs * tiles if slot_map else T.min(n_slabs * tiles, blocks)
+                n_blocks = T.min(n_slabs * tiles, blocks)
                 used = T.alloc_var(T.int32)
                 used = T.max(NumTiles[0], 1)
                 # A tile waits ceildiv(k_full - s, stages) times for stage s: an odd count turns its barrier's phase for the next tile.

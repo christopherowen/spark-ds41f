@@ -53,10 +53,6 @@ Both kernels launch a fixed number of blocks, 48 and 96 to begin with. Block `b`
 without routes. The second reads the number of used tiles, because on four Sparks its order runs over the tiles first. The barriers' phases follow from the number of the turn. The arithmetic of a tile, its
 reads and its writes are as they were. The arm `turns` of `dead_rows.py` compares them with the kernels of `de15338cd45`.
 
-**Not with a slot map, so not on one and two Sparks.** The first version took the tiles in turn there too and gave wrong sums: an expert that has no slot keeps its tile, marked -1, in its place among the
-others, and a block that met it ended and left out its later tiles. `test_slot_map_1bit_decode_and_l2_ticket_tp1_tp2_bit_exact`, which has such an expert, failed in both sizes on 29 December (dgx1, 05:33 UTC, on
-the ring branch). There every slab has a block of its own again, as before the change. If the timing shows a gain on two Sparks, a block has to step over such a tile and count its turns by the tiles it worked on.
-
 Two effects can point the other way, so they are timed and not assumed: a block has a fixed share of the work, while the GPU gives a new block to the first free SM; and the kernel after it may now start its blocks
 at once, because all blocks of a launch are running.
 

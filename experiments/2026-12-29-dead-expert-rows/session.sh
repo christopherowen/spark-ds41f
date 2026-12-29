@@ -13,7 +13,6 @@ MODEL_DIR=$(ls -d "$HOME"/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V
 step() {
     [[ -e $out/stop ]] && { echo "$(date -u +%T) stopped before $1" | tee -a "$out/steps.txt"; exit; }
     echo "$(date -u +%T) $1" | tee -a "$out/steps.txt"; shift; "$@" > "$out/last.log" 2>&1; echo "$(date -u +%T) exit $?" | tee -a "$out/steps.txt"
-    docker rm -f kernel-limits > /dev/null 2>&1  # a step that ran out of time leaves its container, whose name the next one needs
 }
 step four env TURNS="48:48 48:144 96:96" timeout 200 $run "$out/four.jsonl" $tool 4 6:1 6:2 6:6 24:1 24:2 24:6
 step three timeout 120 $run "$out/three.jsonl" $tool 3 6:1 6:2 6:6 24:1
