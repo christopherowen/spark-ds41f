@@ -1,6 +1,7 @@
 # Attention: the live rows decide how the keys are scanned
 
-**Status: not timed yet, no engine yet.** Unit tests of the same kernels on the branch without this ending, at `f44c0998005` on dgx2, 29 December 2026, 01:16:50 UTC: 112 passed, 1 skipped.
+**Status: timed once on 29 December 2026, the pair is not taken over: it loses 1 to 9% wherever most rows are live, and from 36 rows on four Sparks also with few index keys. The splitting kernel alone does better in
+nearly every load; whether it may serve more rows is the second question below, and that is open.** Unit tests of the same kernels on the branch without this ending, at `f44c0998005` on dgx2, 01:16:50 UTC: 112 passed, 1 skipped.
 
 **Base:** `15c77185c31` (`exp/2026-12-29-attention-limits-for-candidate-91`). **One variable:** above the rows that `decode` serves, two kernels are launched instead of one, and the GPU picks who
 scans the keys by the number of live rows. Every way writes the same bytes.
@@ -31,7 +32,107 @@ The first version of this pair (`fbef59fc571`, `3764fa45d8a` on `exp/2026-12-28-
 Is the pair level where most rows are live, and does it keep the gain where few are? A launch size takes the pair if no number of live rows loses in every run, as in
 `2026-12-29-attention-limits`. Where many live rows still lose, the size stays with `extend`, or the limit moves.
 
-## What it can bring
+## Result
+
+29 December, dgx2, image `candidate-91-r15-locked`, one run of five blocks, queries, keys and tables from memory. Per cent against the served kernel, in brackets us a layer; positive is faster. Every case wrote the same bytes. `runs/heads-*.txt` also has
+the times with the queries in the cache, which say the same.
+
+The pair:
+
+| Sparks | Rows | Indexed keys | 1 live | 2 | 3 | 4 | 5 | 6 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| One | 12 | 512 | +57 (+12.0) | +45 (+10.7) | +2 (+0.6) | -4 (-1.4) | -6 (-2.6) | -6 (-2.5) |
+| One | 12 | 100 | +4 (+0.7) | +1 (+0.3) | -1 (-0.2) | -3 (-0.6) | -9 (-2.4) | -8 (-2.3) |
+| Two | 24 | 512 | +56 (+12.1) | +39 (+9.9) | -5 (-1.9) | -2 (-0.8) | -6 (-2.4) | -5 (-2.4) |
+| Two | 24 | 100 | +5 (+0.9) | +5 (+0.9) | +1 (+0.2) | -2 (-0.4) | -8 (-2.4) | -8 (-2.3) |
+| Three | 30 | 512 | +71 (+17.2) | +22 (+7.8) | +18 (+7.0) | -2 (-1.1) | -5 (-2.5) | -5 (-2.7) |
+| Three | 30 | 100 | +9 (+1.7) | +4 (+0.9) | +1 (+0.4) | -3 (-0.9) | -8 (-2.4) | -7 (-2.4) |
+| Three | 36 | 512 | +64 (+16.3) | +15 (+5.8) | +7 (+2.9) | -5 (-2.6) | -5 (-2.7) | -5 (-2.7) |
+| Three | 36 | 100 | +8 (+1.6) | +2 (+0.4) | -2 (-0.5) | -8 (-2.5) | -7 (-2.5) | -7 (-2.6) |
+| Three | 48 | 512 | +56 (+15.3) | +13 (+5.1) | -6 (-3.4) | -5 (-2.8) | -5 (-3.1) | -5 (-2.9) |
+| Three | 48 | 100 | +5 (+1.0) | -0 (-0.0) | -9 (-2.8) | -8 (-2.8) | -8 (-3.0) | -7 (-2.6) |
+| Four | 36 | 512 | +37 (+9.1) | +28 (+7.8) | +19 (+6.1) | -3 (-1.2) | -6 (-2.7) | -6 (-2.9) |
+| Four | 36 | 100 | -8 (-1.6) | -7 (-1.7) | -8 (-1.9) | -8 (-2.3) | -8 (-2.4) | -8 (-2.4) |
+| Four | 42 | 512 | +33 (+8.4) | +21 (+6.3) | -0 (-0.1) | -6 (-2.6) | -6 (-2.8) | -6 (-2.9) |
+| Four | 42 | 100 | -7 (-1.5) | -8 (-1.9) | -6 (-1.6) | -7 (-2.1) | -8 (-2.5) | -8 (-2.5) |
+| Four | 48 | 512 | +34 (+8.7) | +19 (+5.9) | -2 (-0.9) | -6 (-2.6) | -6 (-3.0) | -6 (-2.8) |
+| Four | 48 | 100 | -7 (-1.6) | -6 (-1.6) | -8 (-2.2) | -8 (-2.4) | -8 (-2.5) | -8 (-2.6) |
+
+The splitting kernel alone (`decode`), for every number of live rows:
+
+| Sparks | Rows | Indexed keys | 1 live | 2 | 3 | 4 | 5 | 6 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| One | 12 | 512 | +87 (+15.6) | +64 (+13.3) | +10 (+3.2) | +6 (+2.0) | -23 (-11.1) | -28 (-15.3) |
+| One | 12 | 100 | +16 (+2.6) | +12 (+2.1) | +11 (+2.1) | +8 (+1.6) | +5 (+1.1) | +4 (+1.0) |
+| Two | 24 | 512 | +82 (+15.1) | +57 (+12.9) | +2 (+0.7) | +7 (+2.7) | -23 (-12.1) | -33 (-21.3) |
+| Two | 24 | 100 | +15 (+2.4) | +14 (+2.6) | +11 (+2.3) | +7 (+1.7) | +3 (+0.7) | +1 (+0.2) |
+| Three | 30 | 512 | +112 (+21.8) | +44 (+13.3) | +33 (+11.2) | +11 (+4.6) | -3 (-1.5) | -18 (-11.4) |
+| Three | 30 | 100 | +33 (+5.3) | +23 (+4.2) | +17 (+3.6) | +11 (+2.7) | -9 (-3.0) | -11 (-3.6) |
+| Three | 36 | 512 | +104 (+21.2) | +37 (+11.7) | +20 (+7.6) | -3 (-1.4) | -22 (-14.5) | -29 (-21.8) |
+| Three | 36 | 100 | +31 (+5.1) | +18 (+3.6) | +10 (+2.5) | +5 (+1.4) | -9 (-3.2) | -11 (-4.0) |
+| Three | 48 | 512 | +76 (+18.3) | +31 (+10.5) | +5 (+2.5) | -26 (-18.1) | -40 (-37.4) | -45 (-48.6) |
+| Three | 48 | 100 | +21 (+3.9) | +9 (+2.1) | +3 (+0.8) | -10 (-3.5) | -11 (-4.4) | -13 (-5.5) |
+| Four | 36 | 512 | +56 (+11.9) | +40 (+10.1) | +32 (+9.3) | +7 (+2.6) | +1 (+0.4) | -12 (-5.8) |
+| Four | 36 | 100 | +3 (+0.5) | +2 (+0.4) | +1 (+0.3) | -0 (-0.0) | -0 (-0.0) | -2 (-0.7) |
+| Four | 42 | 512 | +50 (+11.3) | +35 (+9.5) | +10 (+3.9) | +3 (+1.3) | +3 (+1.4) | -14 (-7.4) |
+| Four | 42 | 100 | +2 (+0.4) | +1 (+0.3) | +1 (+0.4) | +1 (+0.1) | -2 (-0.4) | -3 (-0.9) |
+| Four | 48 | 512 | +48 (+11.1) | +31 (+8.8) | +6 (+2.3) | +1 (+0.6) | -14 (-7.2) | -21 (-13.0) |
+| Four | 48 | 100 | +1 (+0.2) | +1 (+0.3) | +0 (+0.1) | -2 (-0.6) | -2 (-0.7) | -6 (-1.9) |
+
+1. **By the rule the pair is out at every size:** some number of live rows loses at each. The first kernel costs 0.9 to 1.6 us alone when it ends at once, but the launch is 2.3 to 3.1 us slower with it.
+2. **It also gives away part of the gain.** With one or two live rows of six it is 2 to 5 us slower than the splitting kernel alone.
+3. **With 100 index keys it has next to nothing to win** and on four Sparks it always loses.
+
+Weighed by the recorded live rows (`weigh.py`; positive is faster):
+
+| Sparks and load | Live rows a request | Arm | 512 keys, us a layer | of a step | 100 keys, us a layer | of a step |
+|---|---:|---|---:|---:|---:|---:|
+| One, 2 requests, prose | 2.76 | `pair` | +4.8 | +0.15% | -0.2 | -0.01% |
+| One, 2 requests, prose | 2.76 | `decode` | +6.7 | +0.21% | +2.0 | +0.06% |
+| One, 2 requests, code | 3.16 | `pair` | +3.1 | +0.08% | -0.4 | -0.01% |
+| One, 2 requests, code | 3.16 | `decode` | +4.2 | +0.11% | +1.9 | +0.05% |
+| Two, 4 requests, prose | 2.42 | `pair` | +5.2 | +0.35% | +0.5 | +0.04% |
+| Two, 4 requests, prose | 2.42 | `decode` | +7.9 | +0.54% | +2.4 | +0.16% |
+| Two, 4 requests, code | 2.69 | `pair` | +3.6 | +0.24% | +0.4 | +0.03% |
+| Two, 4 requests, code | 2.69 | `decode` | +6.2 | +0.42% | +2.3 | +0.16% |
+| Three, 5 requests, prose | 2.59 | `pair` | +7.0 | +0.81% | +0.5 | +0.06% |
+| Three, 5 requests, prose | 2.59 | `decode` | +11.9 | +1.37% | +3.8 | +0.44% |
+| Three, 5 requests, code | 3.16 | `pair` | +4.5 | +0.48% | -0.0 | -0.00% |
+| Three, 5 requests, code | 3.16 | `decode` | +9.2 | +0.98% | +3.1 | +0.33% |
+| Three, 6 requests, prose | 2.59 | `pair` | +4.2 | +0.47% | -0.2 | -0.03% |
+| Three, 6 requests, prose | 2.59 | `decode` | +9.0 | +1.01% | +3.0 | +0.33% |
+| Three, 6 requests, code | 3.16 | `pair` | +1.8 | +0.18% | -1.0 | -0.10% |
+| Three, 6 requests, code | 3.16 | `decode` | +5.0 | +0.52% | +2.2 | +0.23% |
+| Three, 8 requests, prose | 2.59 | `pair` | +0.8 | +0.09% | -1.5 | -0.16% |
+| Three, 8 requests, prose | 2.59 | `decode` | +4.8 | +0.51% | +1.1 | +0.12% |
+| Three, 8 requests, code | 3.16 | `pair` | -1.8 | -0.17% | -2.3 | -0.23% |
+| Three, 8 requests, code | 3.16 | `decode` | -2.9 | -0.28% | -0.3 | -0.03% |
+| Four, 6 requests, prose | 2.97 | `pair` | +4.8 | +0.64% | -1.9 | -0.26% |
+| Four, 6 requests, prose | 2.97 | `decode` | +8.0 | +1.06% | +0.2 | +0.03% |
+| Four, 6 requests, code | 5.21 | `pair` | -2.6 | -0.25% | -2.4 | -0.24% |
+| Four, 6 requests, code | 5.21 | `decode` | -1.4 | -0.14% | -0.2 | -0.02% |
+| Four, 7 requests, prose | 3.0 | `pair` | +0.9 | +0.11% | -1.8 | -0.23% |
+| Four, 7 requests, prose | 3.0 | `decode` | +4.7 | +0.60% | +0.3 | +0.04% |
+| Four, 7 requests, code | 5.2 | `pair` | -2.8 | -0.27% | -2.5 | -0.24% |
+| Four, 7 requests, code | 5.2 | `decode` | -1.4 | -0.13% | -0.5 | -0.05% |
+| Four, 8 requests, prose | 3.03 | `pair` | +0.2 | +0.03% | -2.1 | -0.26% |
+| Four, 8 requests, prose | 3.03 | `decode` | +3.2 | +0.39% | -0.0 | -0.01% |
+| Four, 8 requests, code | 5.2 | `pair` | -2.9 | -0.27% | -2.5 | -0.23% |
+| Four, 8 requests, code | 5.2 | `decode` | -8.2 | -0.75% | -1.1 | -0.10% |
+
+The live rows of a request are means of recorded runs, the spread around them is that of one request on one Spark. The step times of three Sparks with five and six requests and of four with seven lie between recorded ones and are read off a line.
+
+## The second question, written before its run
+
+`attention-limits` uses the splitting kernel only where it loses at **no** number of live rows. Weighed as above it wins above those limits too, because steps with nearly all rows live are rare. So:
+
+- **Rule:** a launch size takes the splitting kernel if, weighed by the recorded live rows, it is faster on prose and on code, with 512 and with 100 keys, in the run above and in a repeat.
+- By the first run that would be 12 rows on one Spark, 24 on two, 30 and 36 on three, and nothing more on four, where code has 5.2 live rows a request.
+- **What it costs:** a step in which every row is live gets slower, by up to 15 us a layer on one Spark (0.6 ms of about 144) and 21 us on two (0.8 ms of about 56). Such steps are copied text. This differs from the rule of
+  `attention-limits`, so it is a decision and not only a measurement.
+- The repeat also times the sizes between: 16 and 18 rows on one Spark, 20 and 30 on two, 28 and 40 on three, 40 on four.
+
+## What it could bring, calculated before the first run
 
 Calculated before any run (`estimate.py`, `estimate.txt`): the live rows of each request are drawn from the recorded distribution, the layer times are those of the first version's
 two kernels, and 38 layers a step have five segments. The right columns take 1.5 us for a first kernel that ends at once, which is a guess.
@@ -58,10 +159,10 @@ two kernels, and 38 layers a step have five segments. The right columns take 1.5
 
 | Shape | Acts | Measured | To test |
 |---|---|---|---|
-| One Spark | launches of 9 to 12 rows: two requests | nothing | timing of the layer, unit tests |
-| Two | 19 to 24 rows: four requests | nothing | the same, then decode with four requests |
-| Three | 25 to 48 rows: five to eight requests | nothing | the same |
-| Four | 33 to 48 rows: six to eight requests | nothing | the same, then decode with six and eight requests, prose and code |
+| One Spark | launches of 9 to 12 rows: two requests | the layer, once | the second question |
+| Two | 19 to 24 rows: four requests | the layer, once | the same |
+| Three | 25 to 48 rows: five to eight requests | the layer, once | the same |
+| Four | 33 to 48 rows: six to eight requests | the layer, once | the same |
 | Six and eight | 33 to 48 rows, with 16 and 8 heads | nothing | the unit tests cover 16 heads |
 
 ## Commands
@@ -78,4 +179,4 @@ $run OUT/three.jsonl 2026-12-29-attention-pair/time_pair.py 24
 $run OUT/tests.txt test tests/kernels/attention/test_deepseek_v41_tilelang.py
 ```
 
-`time_pair.py` also times the first kernel alone where it ends at once, which the table above could only guess.
+`time_pair.py` also times the first kernel alone where it ends at once. For the second question: `time_pair.py 64:12,16,18`, `32:20,24,30`, `24:28,30,36,40` and `16:36,40`.
