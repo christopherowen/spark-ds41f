@@ -171,11 +171,6 @@ class SparkModelRunnerMixin:
                     nbytes = SparkModelRunnerMixin._capture_speculator_only(
                         self, profile_only=profile_only
                     )
-                if not profile_only:
-                    step_memory.take(
-                        prompt_memory.rows_beside_the_slots(getattr(self, "max_num_tokens", 0)),
-                        getattr(self, "device", "cuda"),
-                    )
                 return nbytes
 
             _wrapped_capture_model._spark_wrapped = True  # type: ignore[attr-defined]
@@ -1652,6 +1647,10 @@ class SparkModelRunnerMixin:
             self.adaptive_verification.warm_tail_shapes(
                 self._dummy_run,
                 self.cudagraph_manager.captured_token_counts(),
+            )
+            # The dummy steps above have measured what a prompt step takes.
+            step_memory.take(
+                prompt_memory.rows_beside_the_slots(self.max_num_tokens), self.device
             )
             self.adaptive_verification.load_draft_budget_kernels()
             return
