@@ -142,8 +142,8 @@ def recorder(monkeypatch, tmp_path):
 
     def blocks():
         model, sets = now["model"], now["capture"].sets
-        own = [t for s in sets for t in s]
-        other = [model.cache, model.final, model.start, model.mix, *(g.shift for g in model.guesses if g)]
+        own = [t for s in sets for t in s] + [model.final]  # the state that a capture hands out lies in its pool
+        other = [model.cache, model.start, model.mix, *(g.shift for g in model.guesses if g)]
         size = lambda t: (t.untyped_storage().data_ptr(), t.untyped_storage().nbytes())
         return [(True, *size(t)) for t in own] + [(False, *size(t)) for t in other]
 
