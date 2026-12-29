@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One recording on this node: record.sh NAME OUTDIR MINUTES   (MINUTES: when the client starts no further request)
+# One recording on this node: record.sh NAME OUTDIR MINUTES [CLIENT]   (MINUTES: when the client starts no further request; CLIENT: client.py or judged.py)
 # The node's hold must name know-the-next-step. Unpacks r10 with route_log.patch, starts the engine in a container of its own, runs client.py, keeps the log, stops the engine.
 set -uo pipefail
 name=$1 out=$2/$1 until=$(( $(date +%s) + 60 * $3 )) c=know-the-next-step
@@ -21,7 +21,7 @@ code=$?
 echo "start exit $code after $(( $(date +%s) - t0 )) s" | tee "$out/summary.txt"
 if [[ $code == 0 ]]; then
     docker exec $c python3 -c "import spark_ds41.route_log as r; print('recording', repr(r.MODE))" 2>&1 | tail -1 | tee -a "$out/summary.txt"
-    timeout 3600 python3 $here/client.py http://127.0.0.1:8000 "$out/client.json" "$until" 2>&1 | tee "$out/client.txt"
+    timeout 3600 python3 $here/${4:-client.py} http://127.0.0.1:8000 "$out/client.json" "$until" 2>&1 | tee "$out/client.txt"
 fi
 grep MemAvailable /proc/meminfo | tee -a "$out/summary.txt"
 docker logs --timestamps $c > "$out/engine.log" 2>&1
