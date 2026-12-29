@@ -1,6 +1,6 @@
 # Memory of prompts just under 4,096 tokens on one Spark
 
-Status: both parts are written with their tests. No engine has run with them yet.
+Status: both parts are written, and their unit tests pass on a GPU. No engine has run with them yet: `visit.sh` needs a node for about 20 minutes.
 
 Base: `8090b70965a` (candidate-91 r14 with its fixes). Branch: `exp/2026-12-29-memory-of-middle-prompts`. One Spark (`tp1`), 64 KiB
 pages, 5,640 slots of 15.4 MiB, of which the last 526 lend their memory to prompt steps of 4,096 rows and more.
@@ -37,6 +37,10 @@ new to the engine. PyTorch's numbers were read in the engine before and after ea
 So the drop is PyTorch's own memory, not memory on lists. The largest pieces at the peak of 4,041 rows are the product of the first
 Engram layer (197 MiB), its prepared rows (158), the hidden state of four streams (158) and a matrix product (40). Another 270 MiB
 are gaps between blocks. PyTorch keeps all of it until the next step of such a size.
+
+**Another way that gives less.** The two Engram pieces could use the slots' memory that the experts' scratch borrows in the same step. Replaying the
+recorded allocations of `new-1` without them, the peak falls only from 553 to 472 MiB, because the attention's output comes next (416 without that
+as well). Lending slots covers the whole step.
 
 **The change** (`expert_slots/cache.py`): before such a step the last slots lend 900 MiB (59 of 5,640 slots), if all or some of the
 526 have their memory. PyTorch's cache is emptied first, as before. After four small steps they get it back, together with what PyTorch
@@ -94,9 +98,20 @@ experiments/2026-12-29-memory-of-middle-prompts/visit.sh HOLDER     # all of it,
 experiments/2026-12-29-memory-of-middle-prompts/table.py ~/middle-prompts/runs
 ```
 
-`visit.sh` runs the unit tests, then boots `new-1 old-1 old-2 new-2`. `client.py` sends 19 prompts at temperature 0: three times 30,000,
+`visit.sh` runs the unit tests, then boots `new-1 old-1 old-2 new-2`. `client.py` sends 13 prompts at temperature 0: a short one, then twice 30,000,
 4,040, 4,041, short, 2,000 and 1,000 tokens. `marks.py` writes PyTorch's numbers into the log of both arms.
 
 ## Results
 
-None yet.
+**Unit tests** (dgx4, 2026-12-29, image of r12, 64 KiB pages):
+
+| Tests | with the change | `8090b70965a` |
+|---|---|---|
+| `tests/test_prompt_memory.py` | 14 passed, twice (`2cc93392d0c`) | the two new ones fail: a step of 1,024 and of 4,000 rows takes its memory beside the slots, and no slot comes back when five do not fit |
+| `tests/kernels/moe/test_expert_pool_prefill_plan.py` | 16 passed, 1 skipped (`34fffdcc535`, same engine code) | not run |
+
+Three earlier runs failed, all through the tests themselves: a buffer was unmapped during its first fill, the stand-in pool had another layout than the
+real one, and `free()` read a number that the same test replaces. The first of these led to a fault in the engine: a dropped prompt buffer
+gave its memory back while kernels still used it. It is corrected on `exp/2026-12-29-drop-buffers-when-idle` (`b1d67e59724`).
+
+**Engine:** not run yet.

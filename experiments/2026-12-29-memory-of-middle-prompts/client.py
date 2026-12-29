@@ -8,7 +8,7 @@ import glob, hashlib, json, sys, time, urllib.request, uuid
 
 url, out = sys.argv[1].rstrip("/"), sys.argv[2]
 text = "\n\n".join(open(f).read() for f in sorted(glob.glob("docs/*.md")))
-ask_for = [("short", 0, 160)] + 3 * [("30K", -30_000, 48), ("4K", -4_040, 48), ("4K", -4_041, 48), ("short", 0, 160), ("2K", -2_000, 160), ("1K", -1_000, 160)]
+ask_for = [("short", 0, 160)] + 2 * [("30K", -30_000, 48), ("4K", -4_040, 48), ("4K", -4_041, 48), ("short", 0, 160), ("2K", -2_000, 160), ("1K", -1_000, 160)]
 model = json.load(urllib.request.urlopen(url + "/v1/models", timeout=30))["data"][0]["id"]
 
 
