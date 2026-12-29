@@ -3,7 +3,8 @@
 `wide`    the 256-row tile (129 rows and more) as served, against `skip` (no product for a quarter of the tile without rows), `beside` (the row blocks of one weight tile are
           launched next to each other, so that the second finds the weights in the L2 cache) and `both`.
 `once`    the package's kernel, in which a block decides once, before its loop, whether all its quarters have rows, against the kernel of BASE_COMMIT. `products` leaves out only the
-          products of the others, `once` their loads too, `beside` nothing (commit 6333caa8). `partial_first` and `apart`: the same two loops in another order in the code.
+          products of the others, `once` their loads too, `beside` nothing (commit 6333caa8). `partial_first` and `apart`: the same two loops in another order in the code (549ca7c1).
+          `unchecked`: a block whose last quarter has rows loads the other three without a check for each row.
 `narrow`  the tiles up to 128 rows: the served 16, 32, 64 or 128 rows against heights nearer to the rows of a step (5 drafts a request).
 The variants of `wide` are made from this checkout's vocab.py by replacing text, so nothing in the package has to change for the timing.
 """
@@ -58,7 +59,7 @@ def main():
             cases = [(32320, r) for r in (130, 160, 190, 195, 225, 256, 260, 290, 320)] + [(16160, r) for r in (160, 320)]
             head = base("vocab").drafter_mxfp4_lm_head_pp256_kernel if mode == "once" else vocab.drafter_mxfp4_lm_head_pp256_kernel  # run.sh: BASE_COMMIT
             new = lambda **o: lambda *a, **k: vocab.drafter_mxfp4_lm_head_pp256_kernel(*a, **k, **o)
-            make = ({"served": head, "once": new(), "partial_first": new(order="partial"), "apart": new(order="apart")} if mode == "once" else
+            make = ({"served": head, "once": new(), "unchecked": new(unchecked=True)} if mode == "once" else
                     {"served": head, "skip": variant("skip", True, False), "beside": variant("beside", False, True), "both": variant("both", True, True)})
         else:
             # vocabulary on a node, rows, served height, heights to try

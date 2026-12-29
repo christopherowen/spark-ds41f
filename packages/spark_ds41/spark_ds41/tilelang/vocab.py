@@ -7283,7 +7283,7 @@ def drafter_mxfp4_lm_head_pp256_kernel(
     threads: int = 256,
     split: bool = True,
     skip_loads: bool = True,
-    order: str = "full",
+    unchecked: bool = False,
 ):
     assert N_pad % block_N == 0 and K % block_K == 0 and block_K == 128 and block_N % 4 == 0
     sub_M = 64
@@ -7321,6 +7321,26 @@ def drafter_mxfp4_lm_head_pp256_kernel(
         T.ptx_commit_group()
 
     @T.macro
+    def load_all(A, SFA, A_sh, SFA_sh, row0, ko, buf, tx):
+        for c in T.unroll(a_copies):
+            e = c * threads + tx
+            if e < a_segments:
+                r = e // (block_K // 16)
+                g = e % (block_K // 16)
+                T.ptx_cp_async(
+                    T.access_ptr(A_sh[buf, r, g * 16], "w", 16),
+                    T.access_ptr(A[row0 + r, ko * block_K + g * 16], "r", 16),
+                    16,
+                )
+        if tx < sub_M:
+            T.ptx_cp_async(
+                T.access_ptr(SFA_sh[buf, tx, 0], "w", 1),
+                T.access_ptr(SFA[row0 + tx, ko], "r", 1),
+                1,
+            )
+        T.ptx_commit_group()
+
+    @T.macro
     def product(A_sh, B_sh, SFA_sh, SFB_sh, C, buf, bs):
         T.mma_gemm_blockscaled(
             A_sh[buf, :, :], B_sh[bs, :, :], C,
@@ -7337,7 +7357,9 @@ def drafter_mxfp4_lm_head_pp256_kernel(
         def of_quarter(q: int):
             @T.macro
             def load(A, SFA, A_sh, SFA_sh, base_r, ko, tx):
-                if every or not skip_loads:
+                if every and unchecked and q < 3:
+                    load_all(A, SFA, A_sh, SFA_sh, base_r + q * sub_M, ko, q & 1, tx)
+                elif every or not skip_loads:
                     load_a(A, SFA, A_sh, SFA_sh, base_r + q * sub_M, ko, q & 1, tx)
                 else:
                     if base_r + q * sub_M < M:
@@ -7405,7 +7427,10 @@ def drafter_mxfp4_lm_head_pp256_kernel(
                 T.sync_threads()
 
                 if ko + 1 < k_blocks:
-                    load_a(A, SFA, A_sh, SFA_sh, base_r, ko + 1, 0, tx)
+                    if every and unchecked:
+                        load_all(A, SFA, A_sh, SFA_sh, base_r, ko + 1, 0, tx)
+                    else:
+                        load_a(A, SFA, A_sh, SFA_sh, base_r, ko + 1, 0, tx)
                 multiply_3(A_sh, B_sh, SFA_sh, SFB_sh, C3, base_r, bs)
                 T.sync_threads()
 
@@ -7458,17 +7483,7 @@ def drafter_mxfp4_lm_head_pp256_kernel(
             T.ptx_commit_group()
             load_a(A, SFA, A_sh, SFA_sh, base_r, 0, 0, tx)
 
-            if order == "partial":
-                if base_r + 3 * sub_M >= M:
-                    partial(A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3, loaded, bx, base_r, tx)
-                else:
-                    full(A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3, loaded, bx, base_r, tx)
-            elif order == "apart":
-                if base_r + 3 * sub_M < M:
-                    full(A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3, loaded, bx, base_r, tx)
-                if base_r + 3 * sub_M >= M:
-                    partial(A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3, loaded, bx, base_r, tx)
-            elif split:
+            if split:
                 if base_r + 3 * sub_M < M:
                     full(A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3, loaded, bx, base_r, tx)
                 else:
