@@ -34,7 +34,7 @@ for key, unit, higher in (("tps", "tok/s from the first token", True), ("ttft", 
 print("\nanswers")
 hashes = {arm: [(g["name"], i, r["sha"], r["out"]) for g in runs[arm] if g["name"] != "warm, not first" for i, r in enumerate(g["requests"])] for arm in ARMS}
 for arm in ARMS[1:]:
-    if len(hashes[arm]) != len(hashes["base-1"]):
-        print(f"{arm}: {len(hashes[arm])} answers against {len(hashes['base-1'])}")
-    other = [f"{a[0]}[{n}]" for n, (a, b) in enumerate(zip(hashes["base-1"], hashes[arm])) if a != b]
-    print(f"{arm} against base-1: {len(hashes[arm]) - len(other)} the same, different: {', '.join(other) or 'none'}")
+    if len(hashes[arm]) != len(hashes[ARMS[0]]):
+        print(f"{arm}: {len(hashes[arm])} answers against {len(hashes[ARMS[0]])}")
+    other = [f"{a[0]}[{n}]" for n, (a, b) in enumerate(zip(hashes[ARMS[0]], hashes[arm])) if a != b]
+    print(f"{arm} against {ARMS[0]}: {len(hashes[arm]) - len(other)} the same, different: {', '.join(other) or 'none'}")

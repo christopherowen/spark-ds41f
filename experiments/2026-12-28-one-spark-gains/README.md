@@ -56,6 +56,44 @@ These numbers are for 5,836 slots, 55 of which the token table paid for.
 
 Tests: 4,519 passed, 5 skipped. Two files fail with r13's package in the same way: `test_prefill_memory_decoupling.py` (its path to the repository's root) and three tests of `test_prompt_memory.py`.
 
+## Results: the stack with and without the freed memory
+
+On 2026-12-28 and 29 on dgx3, after the host memory was made safe. Without: `bc9c20312fd` (the combined one-Spark branch), 5,640 slots, 526 of them for prompts. With: `dc0597a3b74`, the same and this memory work, 5,816 slots, 563 for prompts.
+
+| tokens a second from the first token on | without 2 | without 3 | with 1 | with 2 | change |
+|---|---:|---:|---:|---:|---:|
+| one request, prose | 19.70 | 19.81 | 19.98 | 20.00 | +1.2% |
+| one request, code | 24.14 | 24.06 | 24.60 | 24.56 | +2.0% |
+| one request, low-latency name | 33.03 | 33.30 | 33.86 | 33.87 | +2.1% |
+| four requests, prose | 30.19 | 30.34 | 31.63 | 31.48 | +4.3% |
+| four requests, code | 31.75 | 31.87 | 33.35 | 32.80 | +4.0% |
+| after prompts of 400 to 3,500 tokens | 20.08 | 20.13 | 20.40 | 20.57 | +1.9% |
+| after prompts of about 30,000 | 20.22 | 19.97 | 20.26 | 20.30 | +0.9% |
+| after prompts of about 120,000 | 19.42 | 19.62 | 19.79 | 19.74 | +1.3% |
+| the first four requests after the start | 20.98 | 20.92 | 21.24 | 21.36 | +1.7% |
+
+- Both boots with the memory beat both without in every group. The first token comes 1 to 6% sooner, and 3 to 6% less is read from the drive after it. The number of drafted tokens is the same.
+- The 46 answers of the usual name are identical in all five boots. Those of the low-latency name differ between two boots without the memory as well.
+- **Order:** without 1, with 1, without 2, with 2, without 3. A search over the node's file system ran during the first requests of "without 1" (23:55:20 to 23:56:52 UTC), so its speeds are left out and "without 3" was added. It is in the
+  files as `base-1` and reads 0.3 to 2.3% below the other two.
+- **Yardstick from replays** (`2026-12-29-one-eviction-rule`): 176 more slots should give about 2.1% with one request and 4.4% with four. Measured: 1.6% and 4.2%.
+
+**How many slots.** Computed were 5,781: the 5,836 of the first series less the 55 that the token rows had paid for. A short boot of each kind then showed more room, and the start decided the new number:
+
+| lowest MemAvailable, GiB | without, 5,640 | with, 5,781 |
+|---|---:|---:|
+| new prompt of 1,999 tokens | 3.04 | 4.28 |
+| of 3,489 | 2.85 | 4.08 |
+| of 4,045 and 4,049 | 2.71 | 3.95 |
+| prompts of about 120,000 | 3.50 | 4.65 |
+| while starting | 3.14 | 3.89 |
+
+35 more slots of 17.3 MiB leave 3.3 GiB while starting, the least that `size_slots.py` allows. Prompts just under 4,096 tokens leave the least while serving, because the slots keep their memory beside such a step's buffers.
+
+EDGE
+
+**Tests:** 109 files against `bc9c20312fd`; TESTS
+
 ## Host memory that kernels read: a hang and wrong words
 
 All of this was found and measured on dgx3: kernel 7.0.0-1027-nvidia-64k (64 KiB pages), driver 580.196.07, on 2026-12-28 between 22:00 and midnight UTC.
