@@ -129,3 +129,8 @@ with more missing experts too, since the GPU waits for them and the drive does n
 ## With the rule for the first chunk (dgx1, 2026-12-29, 05:45 to 05:50 UTC)
 
 `runs/unit-first-chunk.txt`: all 17 files of the experts' list on a112b6501d3, **449 passed, none failed**.
+
+## Joined with rounds four and five (dgx4, 2026-12-29, 06:48 to 06:53 UTC)
+
+`runs/unit-joined.txt`: the experts' list on 2227a7ab173, **450 passed, none failed**. The second group was stopped after a second because the boot had to start; its files passed on `exp/2026-12-29-long-last-chunk`, which contains
+this change (`runs/unit-joined.txt` there).
