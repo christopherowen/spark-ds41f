@@ -215,7 +215,7 @@ class StartTest(unittest.TestCase):
             calls.append(command)
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-        args = argparse.Namespace(apply=apply, cluster_config=PROFILE, replace=False, change_shape=False, verbose=False)
+        args = argparse.Namespace(apply=apply, cluster_config="config/cluster.json", replace=False, change_shape=False, verbose=False)
         out = io.StringIO()
         with mock.patch.object(spark, "configuration", return_value=(self.CLUSTER, NODES, {})), \
                 mock.patch.object(spark, "expected_command", return_value=["--nnodes", "2"]), \
