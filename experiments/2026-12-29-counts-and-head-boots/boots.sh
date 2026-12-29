@@ -6,7 +6,7 @@
 # The client, the guard and the evaluation come from the boots that measured the draft price (exp/2026-12-29-eviction-boots, fetched as $tools).
 set -uo pipefail
 out=$(realpath -m "$1") holder=$2 end=$(date -d "$3" +%s) tools=41d35e737bc own=spark-ds41f-counts-head work=~/counts-head-work main=~/projects/spark-ds41f; shift 3
-declare -A arms=([base]=5f7a1a93e8c1db425333ff9db08ca4c18cd8d549 [counts]=750a782df1aea580a1ad7fcce37c61808c39f203 [head]=c008935c31961a75d18d212ace5d3182996de289)
+declare -A arms=([base]=a1ae6fab3480891cbbf68fce90af722e6d061adb [counts]=deaa2f7a5695541d44c406a391108511621007c5 [head]=79b60a5ce5e78f3b2bd1c459d69a3f4b2d723e7d)
 (( $# )) || set -- base-1 counts-1 head-1 head-2 counts-2 base-2
 here=experiments/2026-12-29-counts-and-head-boots; cd "$(git rev-parse --show-toplevel)" || exit 1
 stop() { echo "STOP $(date -u +%T): $*"; exit 1; }
