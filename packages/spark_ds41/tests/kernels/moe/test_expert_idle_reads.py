@@ -77,10 +77,18 @@ def check(pool: GlobalExpertSlotPool) -> None:
     assert sorted([*held, *t["free"]]) == list(range(SLOTS))
 
 
+def missing(views) -> int:
+    """How many of the prompts' experts have no slot. The last answer may leave one or two."""
+    count = sum(len({0, 1, 2} - view.resident_experts()) for view in views)
+    assert count >= 3
+    return count
+
+
 def test_an_idle_engine_reads_what_a_question_needs(chat):
     pool, views, run, prompts, answer = chat
     prompts(6)
     answer()
+    wanted = missing(views)
     pool.read_while_idle()
     pool._first_fill.join(20)
     assert {0, 1, 2} <= views[0].resident_experts() & views[1].resident_experts()
@@ -88,7 +96,7 @@ def test_an_idle_engine_reads_what_a_question_needs(chat):
     run(0, PROMPT, prompt=True)
     run(1, PROMPT, prompt=True)
     assert [v.misses for v in views] == misses
-    assert pool.idle_reads == 6
+    assert pool.idle_reads == wanted, (pool.idle_reads, wanted)
     check(pool)
 
 
@@ -96,17 +104,19 @@ def test_it_reads_once_in_each_idle_time(chat):
     pool, views, run, prompts, answer = chat
     prompts(6)
     answer()
+    wanted = missing(views)
     pool.read_while_idle()
     first = pool._first_fill
     first.join(20)
     pool.read_while_idle()  # another step that ran nothing
     assert pool._first_fill is first
     answer()
+    wanted += missing(views)
     pool.read_while_idle()
     assert pool._first_fill is not first
     pool._first_fill.join(20)
     pool.begin_step()
-    assert pool.idle_reads == 12
+    assert pool.idle_reads == wanted, (pool.idle_reads, wanted)
 
 
 def test_a_step_ends_the_reads_and_gives_the_other_slots_back(chat, monkeypatch):
