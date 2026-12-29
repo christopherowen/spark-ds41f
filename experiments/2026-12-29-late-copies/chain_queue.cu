@@ -3,12 +3,13 @@
 // The compute stream gets about 160 ms of work, then the copy stream 96 pieces of 1 MiB. Printed: ms after that until the work, the first and the last piece are done.
 //   nvcc -O3 -std=c++17 chain_queue.cu -o chain_queue && ./chain_queue
 #include <cuda_runtime.h>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
-#define CK(x) do { cudaError_t e = (x); if (e != cudaSuccess) { printf("%s: %s\n", #x, cudaGetErrorString(e)); exit(1); } } while (0)
+#define CK(x) do { cudaError_t ck_error = (x); if (ck_error != cudaSuccess) { printf("%s: %s\n", #x, cudaGetErrorString(ck_error)); exit(1); } } while (0)
 constexpr size_t MiB = 1 << 20;
 constexpr int PIECES = 96;
 static double now() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
