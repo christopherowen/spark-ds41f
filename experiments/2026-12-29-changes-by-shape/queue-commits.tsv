@@ -82,6 +82,8 @@ kernel-limits	f6de2f2bbb6	-	Rotations of the index query are read before the mul
 kernel-limits	fc121cb62b2	-	Index scorers: padding rows no longer decide how a group reads its keys; chunks sized by the text; timing tools with a control
 index-all-positions	6df629fb3a5	-	Score the index over all positions in every decode step
 index-all-positions	97aca91a64e	-	Index scorers: dead rows no longer decide how a group reads, and the text sets the chunks
+dead-expert-rows	15cfe9117b6	-	Revert "Merge exp/2026-12-29-dead-expert-rows: last on purpose, goes in only if its timing on a node holds"
+dead-expert-rows	4870ebc3d8e	-	Revert "Merge exp/2026-12-29-dead-expert-rows: with a slot map every slab keeps a block of its own"
 dead-expert-rows	b3978749a04	-	The second expert kernel reads the number of used tiles before its wait
 dead-expert-rows	e27e5c17e78	-	Dead expert rows: with a slot map every slab keeps a block of its own
 dead-expert-rows	fe0b7f3c7d3	-	Expert kernels of a decode step: blocks take the used tiles in turn (not compiled yet)
