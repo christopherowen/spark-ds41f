@@ -102,7 +102,7 @@ PROMPT_HELD_WEIGHT = 1 / 6
 # makes it likelier to be needed (exp(-uses * this) that it is not): a little when the answers
 # that used it have ended, much while answers run beside the prompt or between its parts.
 ANSWER_ROWS = 60
-NEED_PER_USE = 0.012
+NEED_PER_USE = 0.002
 NEED_PER_USE_ANSWERING = 0.8
 
 # Bytes of missing experts a decode layer asks the drive for before it launches the experts it
