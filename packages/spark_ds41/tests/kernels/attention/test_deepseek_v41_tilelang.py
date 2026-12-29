@@ -639,11 +639,19 @@ def test_indexer_scores_ignore_rows_past_the_extent(page_size, rows=4, context=9
         assert torch.equal(poisoned[r, : extent[r]], clean[r]), r
 
 
-@pytest.mark.parametrize("row_group", [4, 6])
+@pytest.mark.parametrize("row_group, request_blocks", [(4, 0), (6, 0), (6, 192)])
 @pytest.mark.parametrize("width", [65_536, 524_288, 1_048_576])
-@pytest.mark.parametrize("request_rows, requests", [(6, 1), (6, 2), (6, 8), (16, 3), (31, 1)])
+@pytest.mark.parametrize(
+    "request_rows, requests", [(6, 1), (6, 2), (6, 8), (6, 21), (16, 3), (31, 1)]
+)
 def test_block_scorer_on_decode_steps(
-    row_group, width, request_rows, requests, page_size=128, context=5000
+    row_group,
+    request_blocks,
+    width,
+    request_rows,
+    requests,
+    page_size=128,
+    context=5000,
 ):
     """The scorer with block maxima, on steps whose requests each have pages of their own,
     1, 2, 3, ... live rows and padding of length 0, give the reference's scores and the
@@ -671,7 +679,9 @@ def test_block_scorer_on_decode_steps(
     scores = torch.empty((rows, width), dtype=torch.bfloat16, device=DEVICE)
     maxima = torch.empty((rows, width // 32), dtype=torch.bfloat16, device=DEVICE)
     nbytes = page_bytes(page_size)
-    indexer_score_blockmax_v41(width, page_size, row_group=row_group)(
+    indexer_score_blockmax_v41(
+        width, page_size, row_group=row_group, request_blocks=request_blocks
+    )(
         inp["q_packed"].view(torch.int8),
         inp["q_scales"].view(torch.uint32).reshape(rows, -1),
         inp["weights"],
@@ -696,6 +706,61 @@ def test_block_scorer_on_decode_steps(
         best = [part.max() for part in ref[r].split(32)] if extent[r] else []
         if best:
             assert torch.equal(maxima[r, : len(best)], torch.stack(best)), f"row {r}"
+
+
+@pytest.mark.parametrize("candidate_blocks", [False, True])
+def test_steps_with_requests_of_any_size(
+    candidate_blocks, page_size=128, context=12_000
+):
+    """One launch with whole requests, one live row, copied text of 16 and 31 rows, an
+    idle request, texts from 1 to 12,000 positions, and two requests that differ only in
+    their last page: each row's scores, positions and candidates are the reference's, by
+    either route."""
+    width = 1_048_576 if candidate_blocks else 524_288
+    step = [(6, 6, 12_000), (6, 1, 700), (6, 3, 1), (16, 16, 9_001), (6, 0, 0)]
+    step += [(31, 31, 11_111), (6, 6, 12_000), (6, 6, 12_000), (6, 2, 128)]
+    rows = sum(n for n, _, _ in step)
+    inp = _index_inputs(rows, context, page_size)
+    pages = inp["page_table"].shape[1]
+    table = torch.zeros((rows, width // page_size), dtype=torch.int32, device=DEVICE)
+    lengths, row = [], 0
+    for request, (n, live, text) in enumerate(step):
+        table[row : row + n, :pages] = inp["page_table"][row]
+        if request == 7:
+            table[row : row + n, : pages - 1] = table[row - 1, : pages - 1]
+        lengths += [max(text - live + 1 + r, 1) if r < live else 0 for r in range(n)]
+        row += n
+    inp["page_table"] = table
+    inp["lengths"] = torch.tensor(lengths, dtype=torch.int32, device=DEVICE)
+    names = ("q_packed", "q_scales", "weights", "pool", "page_table", "lengths", "active")
+    ref = _ref_scores(
+        inp, page_size, lengths, lambda r: torch.arange(lengths[r], device=DEVICE)
+    )
+    plan = IndexerV41Plan(width, page_size, candidate_blocks=candidate_blocks)
+    for blocks in (True, False):
+        plan._should_use_blockmax = lambda rows, blocks=blocks: blocks
+        out = {}
+        if candidate_blocks:
+            out = {
+                "candidate_out": torch.empty(
+                    (rows, CANDIDATE_BLOCKS), dtype=torch.int32, device=DEVICE
+                ),
+                "candidate_out_lengths": torch.empty(
+                    (rows,), dtype=torch.int32, device=DEVICE
+                ),
+            }
+        ids, scores = plan.run(*(inp[k] for k in names), **out)
+        for r, n in enumerate(lengths):
+            assert torch.equal(scores[r, :n], ref[r]), f"row {r} scores differ"
+        expected, _ = _ref_topk(scores, lengths, INDEX_TOPK)
+        live = inp["lengths"] > 0
+        assert torch.equal(ids[live], expected[live])
+        if candidate_blocks:
+            chosen, counts = _ref_topk(
+                scores, lengths, CANDIDATE_BLOCKS, group=CANDIDATE_BLOCK
+            )
+            assert torch.equal(out["candidate_out"][live], chosen[live])
+            assert torch.equal(out["candidate_out_lengths"][live], counts[live])
 
 
 def test_indexer_publishes_candidates(page_size=64, rows=2, context=20000):

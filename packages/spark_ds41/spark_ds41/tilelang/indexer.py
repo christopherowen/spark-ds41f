@@ -67,6 +67,8 @@ _BLOCKMAX_MAX_CTAS = 48
 _BLOCKMAX_SMALL_MAX_ROWS = 128
 _BLOCKMAX_SMALL_ROW_GROUP = 4
 _BLOCKMAX_PREFILL_ROW_GROUP = 6
+# A request's decode step has six rows, its next token and five drafts.
+_REQUEST_ROW_GROUP, _REQUEST_BLOCKS = 6, 4 * 48
 _PREFILL_CAND_MAX_CTAS = 12
 _DECODE_CAND_MAX_CTAS = 256
 
@@ -76,6 +78,91 @@ _PURE_SCORE_PASS_CONFIGS = {
     tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
     tilelang.PassConfigKey.TL_DISABLE_BUFFER_INIT_CHECK: True,
 }
+
+# The words a block keeps in shared memory while it finds its request's rows, and the most rows a launch may have.
+_REQUEST_SHARE_WORDS, _REQUEST_SHARE_ROWS = 144, _BLOCKMAX_SMALL_MAX_ROWS
+_REQUEST_SHARE_HEADER = r"""
+#ifndef DSV41_INDEXER_REQUEST_SHARE_H
+#define DSV41_INDEXER_REQUEST_SHARE_H
+#include <stdint.h>
+
+// The rows and the share of their text that block `block` of `blocks` takes. The rows of one request read the same keys, so a group of rows begins where a
+// request begins and holds at most `group` of its live rows (length above 0). A row belongs to the request of the row above it when both read the page with
+// the end of the shorter text: beginnings are shared between requests, ends are not. Every group gets one block, and the others go to the groups by their
+// tiles times (rows + 2), a tile's keys costing about as much as scoring two rows. A wrong guess about the requests costs time only: the scorer still
+// compares the pages of the rows it groups.
+// Returns first row | rows << 8 | share << 12 | shares << 20, or 0 without a live row. For at most 128 rows, on 128 threads.
+static __device__ __forceinline__ int tl_request_share(
+    const void* lengths_, const void* page_table_, const void* active_, void* shared, int rows, int table_width, int page_size, int width,
+    int group, int block, int blocks) {
+  const int* lengths = reinterpret_cast<const int*>(lengths_);
+  const int* pages = reinterpret_cast<const int*>(page_table_);
+  uint32_t* live = reinterpret_cast<uint32_t*>(shared);  // one bit a row: is it live, does a request begin there, does a group begin there
+  uint32_t *request = live + 4, *starts = live + 8, *work = live + 16;
+  const int r = threadIdx.x, word = r >> 5;
+  const int limit = min(max(reinterpret_cast<const int*>(active_)[0], 0), width);
+  int here = 0, above = 0;
+  if (r < rows) {
+    here = min(max(lengths[r], 0), limit);
+    if (r > 0) above = min(max(lengths[r - 1], 0), limit);
+  }
+  bool begins = here > 0;
+  if (here > 0 && above > 0) {
+    begins = false;
+    if (table_width > 0) {
+      int page = min((min(here, above) - 1) / page_size, table_width - 1);
+      begins = pages[(int64_t)r * table_width + page] != pages[(int64_t)(r - 1) * table_width + page];
+    }
+  }
+  uint32_t live_bits = __ballot_sync(0xffffffffu, here > 0), request_bits = __ballot_sync(0xffffffffu, begins);
+  if ((r & 31) == 0) {
+    live[word] = live_bits;
+    request[word] = request_bits;
+  }
+  __syncthreads();
+
+  int n = 0;
+  if (here > 0) {
+    // The first row of a run of live rows begins a request, so there is a bit at or above this row.
+    int w = word;
+    uint32_t m = request[w] & (0xffffffffu >> (31 - (r & 31)));
+    while (m == 0 && w > 0) m = request[--w];
+    if ((r - (w * 32 + 31 - __clz(m))) % group == 0) {
+      for (n = 1; n < group && r + n < 128; ++n) {
+        int q = r + n;
+        if (((live[q >> 5] & ~request[q >> 5]) >> (q & 31) & 1u) == 0) break;
+      }
+    }
+  }
+  uint32_t start_bits = __ballot_sync(0xffffffffu, n > 0);
+  if ((r & 31) == 0) starts[word] = start_bits;
+  work[r] = ((uint32_t)(((here + 63) >> 6) * (n + 2)) << 4) | (uint32_t)n;
+  __syncthreads();
+
+  uint32_t total = 0;
+  int groups = 0, pick = 0;
+  for (int w = 0; w < 4; ++w)
+    for (uint32_t m = starts[w]; m != 0; m &= m - 1) {
+      total += work[w * 32 + __ffs(m) - 1] >> 4;
+      ++groups;
+    }
+  if (groups > 0) {
+    uint32_t before = 0;
+    int begin = 0, g = 0;
+    for (int w = 0; w < 4; ++w)
+      for (uint32_t m = starts[w]; m != 0; m &= m - 1) {
+        int row = w * 32 + __ffs(m) - 1;
+        before += work[row] >> 4;
+        int end = ++g + (int)(before * (uint32_t)(blocks - groups) / total);
+        if (block >= begin && block < end) pick = row | (int)(work[row] & 15u) << 8 | (block - begin) << 12 | (end - begin) << 20;
+        begin = end;
+      }
+  }
+  __syncthreads();
+  return pick;
+}
+#endif
+"""
 
 _BF16X2_EPILOGUE_HEADER = r"""
 #ifndef DSV41_INDEXER_BF16X2_EPILOGUE_H
@@ -313,6 +400,7 @@ def _blockmax_score_call(
     candidate_blocks,
     *,
     row_group: int = _BLOCKMAX_PREFILL_ROW_GROUP,
+    request_blocks: int = 0,
 ):
     return prepare.call(
         indexer_score_blockmax_v41,
@@ -320,6 +408,19 @@ def _blockmax_score_call(
         page_size,
         candidate_blocks,
         row_group=row_group,
+        request_blocks=request_blocks,
+    )
+
+
+def _request_score_call(width, page_size, candidate_blocks):
+    """The scorer of a decode step's rows, and of any launch up to 128: a group of
+    rows begins with each request, and four blocks an SM share the work."""
+    return _blockmax_score_call(
+        width,
+        page_size,
+        candidate_blocks,
+        row_group=_REQUEST_ROW_GROUP,
+        request_blocks=_REQUEST_BLOCKS,
     )
 
 
@@ -2244,6 +2345,7 @@ def indexer_score_blockmax_v41(
     chunk_shift: int = _BLOCKMAX_CHUNK_SHIFT,
     min_chunk_t: int = 1,
     min_blocks: int = 0,
+    request_blocks: int = 0,
 ):
     """Dense prefill score kernel emitting both ``Scores`` and 32-position ``BlockMax``.
 
@@ -2251,6 +2353,11 @@ def indexer_score_blockmax_v41(
     ``cp.async`` K-prefetch, warp-shuffle exact head-order reduction, and
     coalesced 32-position ``BlockMax`` flush). Bit-identical to
     ``indexer_score_v41`` on every live position.
+
+    ``request_blocks`` launches that many blocks for any number of rows up to
+    ``_REQUEST_SHARE_ROWS`` and lets each find its rows: a group then holds the live
+    rows of one request only, up to ``row_group``, and gets blocks by its work. Without
+    it a group is any ``row_group`` rows in a row and has ``max_ctas`` blocks.
     """
     assert page_size % block_P == 0, "dense tiles must not straddle a page"
     assert width % _BLOCKMAX_BLOCK == 0, "width must be a multiple of 32"
@@ -2274,6 +2381,40 @@ def indexer_score_blockmax_v41(
         "rows, table_width, pool_pages, pool_stride, scale_stride"
     )
     row_blocks = T.ceildiv(rows, R)
+    grid = (request_blocks, 1) if request_blocks else (row_blocks, ctas)
+    assert not request_blocks or (
+        _REQUEST_SHARE_ROWS <= request_blocks < 256 and R < 16
+    ), "a block's share is packed into 8 bits, a group's rows into 4"
+
+    def find_share(Lengths, PageTable, Active, shared, block):
+        """What ``tl_request_share`` returns, or 0 where the grid gives the group."""
+        if not request_blocks:
+            return T.cast(0, T.int32)
+        return T.call_extern(
+            "int32",
+            "tl_request_share",
+            T.address_of(Lengths[0]),
+            T.address_of(PageTable[0, 0]),
+            T.address_of(Active[0]),
+            T.address_of(shared[R]),
+            rows,
+            table_width,
+            page_size,
+            width,
+            R,
+            block,
+            request_blocks,
+        )
+
+    def share_of(found, rb, cta):
+        """A block's first row, its number in its group, and the group's blocks."""
+        if not request_blocks:
+            return rb * R, cta, ctas
+        return found & 255, (found >> 12) & 255, T.max(found >> 20, 1)
+
+    def in_group(found, r, rr):
+        """Whether row ``rr``, the group's ``r``-th, belongs to this block's group."""
+        return r < ((found >> 8) & 15) if request_blocks else rr < rows
 
     @T.macro
     def issue_k_whole(KPool, KScale, PageTable, K_s, SFK_s, row_k, p0, tx, stage):
@@ -2491,8 +2632,9 @@ def indexer_score_blockmax_v41(
         Scores: T.Tensor([rows, width], T.bfloat16),
         BlockMax: T.Tensor([rows, n_blocks], T.bfloat16),
     ):
-        with T.Kernel(row_blocks, ctas, threads=128) as (rb, cta):
+        with T.Kernel(*grid, threads=128) as (rb, cta):
             T.import_source(_BF16X2_EPILOGUE_HEADER)
+            T.import_source(_REQUEST_SHARE_HEADER)
             T.annotate_min_blocks_per_sm(min_blocks)
             pdl.chain()
             tx = T.get_thread_binding()
@@ -2500,10 +2642,17 @@ def indexer_score_blockmax_v41(
             warp = tx >> 5
             t_in_q = tx & 3
             gid = lane >> 2
-            row0 = rb * R
 
             act = T.alloc_var(T.int32, init=T.max(Active[0], 0))
-            exts_s = T.alloc_shared([R], T.int32)
+            exts_s = T.alloc_shared(
+                [R + (_REQUEST_SHARE_WORDS if request_blocks else 0)], T.int32
+            )
+            found = T.alloc_var(
+                T.int32, init=find_share(Lengths, PageTable, Active, exts_s, rb)
+            )
+            row0 = share_of(found, rb, cta)[0]
+            share = share_of(found, rb, cta)[1]
+            shares = share_of(found, rb, cta)[2]
             max_ext = T.alloc_var(T.int32, init=0)
             min_ext = T.alloc_var(T.int32, init=width)
             # A decode launch pads each request's rows, and the padding has length 0. Only live rows
@@ -2513,7 +2662,7 @@ def indexer_score_blockmax_v41(
             for r in reversed(range(R)):
                 rr = row0 + r
                 e = T.alloc_var(T.int32, init=0)
-                if rr < rows:
+                if in_group(found, r, rr):
                     e = T.min(T.min(T.max(Lengths[rr], 0), act), width)
                 if e > 0:
                     min_ext = T.min(min_ext, e)
@@ -2526,18 +2675,18 @@ def indexer_score_blockmax_v41(
             total_tiles = T.alloc_var(T.int32, init=(max_ext + 63) >> 6)
             # Tiles a chunk: as few as spread this group's text over all its blocks. A fixed chunk leaves
             # most blocks without work until the text is ctas * chunk_t tiles long.
-            rounds = T.max(T.ceildiv(total_tiles, ctas * chunk_t), 1)
+            rounds = T.max(T.ceildiv(total_tiles, shares * chunk_t), 1)
             chunk_n = T.alloc_var(
                 T.int32,
                 init=T.min(
-                    T.max(T.ceildiv(total_tiles, ctas * rounds), min_chunk_t), chunk_t
+                    T.max(T.ceildiv(total_tiles, shares * rounds), min_chunk_t), chunk_t
                 ),
             )
             total_chunks = T.alloc_var(
                 T.int32, init=T.ceildiv(total_tiles, chunk_n)
             )
             num_chunks = T.alloc_var(
-                T.int32, init=T.ceildiv(T.max(total_chunks - cta, 0), ctas)
+                T.int32, init=T.ceildiv(T.max(total_chunks - share, 0), shares)
             )
 
             if num_chunks > 0:
@@ -2558,7 +2707,7 @@ def indexer_score_blockmax_v41(
                     rr = row0 + r
                     rp_l = r >> 1
                     sub_l = r & 1
-                    if rr < rows:
+                    if in_group(found, r, rr):
                         T.copy(
                             Q[rr, :, :],
                             Q_s[rp_l, sub_l * 32 : (sub_l + 1) * 32, :],
@@ -2620,7 +2769,7 @@ def indexer_score_blockmax_v41(
                 p_hi = warp * 16 + 8 + gid
 
                 for ch in T.serial(num_chunks):
-                    t_chunk0 = (cta + ch * ctas) * chunk_n
+                    t_chunk0 = (share + ch * shares) * chunk_n
                     n_st = T.alloc_var(
                         T.int32, init=T.min(chunk_n, total_tiles - t_chunk0)
                     )
@@ -5300,12 +5449,7 @@ class IndexerV41Plan:
                 )
             )
             self._bm_score_small = _make(
-                _blockmax_score_call(
-                    width,
-                    page_size,
-                    candidate_blocks,
-                    row_group=_BLOCKMAX_SMALL_ROW_GROUP,
-                )
+                _request_score_call(width, page_size, candidate_blocks)
             )
             self._bm_select = IndexerTopK(
                 width // _BLOCKMAX_BLOCK,
@@ -5381,12 +5525,7 @@ class IndexerV41Plan:
                         candidate_blocks,
                         row_group=_BLOCKMAX_PREFILL_ROW_GROUP,
                     ),
-                    _blockmax_score_call(
-                        width,
-                        page_size,
-                        candidate_blocks,
-                        row_group=_BLOCKMAX_SMALL_ROW_GROUP,
-                    ),
+                    _request_score_call(width, page_size, candidate_blocks),
                     *IndexerTopK.calls(
                         width // _BLOCKMAX_BLOCK,
                         bm_topk,
