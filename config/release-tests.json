@@ -367,6 +367,7 @@
     "tests/test_outputs.py": "RequestOutput and CompletionOutput contracts (covers modified vllm/outputs.py)",
     "tests/test_sampling_params.py": "SamplingParams validation and cloning, including DS4.1 repetition_detection and thinking_token_budget fields (covers modified vllm/sampling_params.py)",
     "tests/tokenizers_/test_deepseek_v41.py": "DS4.1 chat encoding against reference fixtures",
+    "tests/tokenizers_/test_hf.py": "copies of a tokenizer share its vocabulary and give the same tokens, also from the thread pool and after pickling (changed by 0061)",
     "tests/tokenizers_/test_registry.py": "tokenizer registry resolution (covers modified vllm/tokenizers/registry.py)",
     "tests/transformers_utils/test_config.py": "Hugging Face config loading and lazy startup imports (covers modified vllm/transformers_utils/config.py)",
     "tests/utils_/test_gc_utils.py": "GC freeze and pause helpers around warmup and decode (covers modified vllm/utils/gc_utils.py)",
