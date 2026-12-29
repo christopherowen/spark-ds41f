@@ -490,7 +490,7 @@ class TopologyTest(unittest.TestCase):
         self.assertTrue(tp1_64k["host"]["kernel"]["memory_saver_required"])
         self.assertTrue(tp1_64k["host"]["display_carveout_weights"])
         self.assertTrue(ac_64k["display_carveout_weights"])
-        self.assertEqual(ac_64k["expert_offload"]["global_slots"], 5869)
+        self.assertEqual(ac_64k["expert_offload"]["global_slots"], 5927)
         self.assertEqual(ac_64k["memguard_gib"], tp1_64k["host"]["memguard_gib"])
 
         self.assertEqual(spark.doctor._cluster_shape(tp1_4k), "tp1-4k")

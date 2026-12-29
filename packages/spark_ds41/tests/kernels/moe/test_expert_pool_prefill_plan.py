@@ -190,22 +190,29 @@ def test_memory_goes_and_comes_back():
         calls.append("release")
         pool.mapped_slots = slots - 4
 
-    pool._take_memory_back, pool._release_memory = back, release
+    def lend() -> None:
+        calls.append("lend")
+        pool._lent_to_step, pool.mapped_slots = True, slots - 2
+
+    pool._take_memory_back, pool._release_memory, pool._lend_to_step = back, release, lend
     pool.prepare_memory(16384, prompt_under_way=True)
     assert calls == []  # the prompt has it already
     for _ in range(10):
         pool.prepare_memory(1, prompt_under_way=True)
     assert calls == []
-    for _ in range(4 + 255):
+    for _ in range(4 + cache.MEMORY_BACK_RETRY_STEPS - 1):
         pool.prepare_memory(1, prompt_under_way=False)
     assert calls == ["back"]
     pool.prepare_memory(1, prompt_under_way=False)
     assert calls == ["back", "back"]
-    for rows in (200, 2000, 4095):  # the buffers always have the rows of these steps
+    calls.clear()
+    pool.prepare_memory(1023, prompt_under_way=False)
+    assert calls == []
+    for rows in (2000, 4095):  # the buffers always have the rows of these steps
         pool.prepare_memory(rows, prompt_under_way=False)
-    assert calls == ["back", "back"]
+    assert calls == ["lend"]
     pool.prepare_memory(4096, prompt_under_way=False)
-    assert calls == ["back", "back", "release"]
+    assert calls == ["lend", "release"]
 
 
 def test_the_cache_goes_back_before_the_guards_limit(monkeypatch):
@@ -220,6 +227,7 @@ def test_the_cache_goes_back_before_the_guards_limit(monkeypatch):
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: held.__setitem__(0, 0))
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: free[0])
     pool._give_cache_back = lambda available, limit: given.append((available, limit))
+    pool._lend_to_step = pool._release_memory = lambda: None
 
     def step(rows: int, takes: int = 0, prompt: bool = True) -> None:
         pool.prepare_memory(rows, prompt_under_way=False, prompt=prompt)
@@ -246,14 +254,12 @@ def test_the_cache_goes_back_before_the_guards_limit(monkeypatch):
     for _ in range(3):  # nothing more to give until the next prompt step
         step(1, prompt=False)
     assert len(given) == 2
-    step(4095, 560 * mib)  # emptied before the step, which counts from there
-    step(1, prompt=False)
-    assert pool._cache_need == 560 * mib and len(given) == 3
-    # A long prompt has the slots' memory: nothing to watch until they have it back.
-    pool.mapped_slots = pool.total_slots - 4
-    step(9000, 4 * gib)
-    step(1, prompt=False)
-    assert pool._cache_need == 560 * mib and len(given) == 3
+    # Longer steps have the slots' memory: they do not count, and what they leave goes back
+    # with that memory.
+    for rows in (4095, 9000):
+        step(rows, 4 * gib)
+        step(1, prompt=False)
+    assert pool._cache_need == 200 * mib and len(given) == 2
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -386,9 +392,37 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             pool.plan_prefill(None, 0, 0, alone=True)
             for lid in range(layers):
                 step(lid, chunks[-1][lid])
-            for _ in range(4):
+            if lend:  # first there is memory for half of the slots
+                half = sum(
+                    a.missing_bytes(a.nbytes // slots * (slots - away // 2))
+                    for a in pool._mapped_arrays
+                )
+                with monkeypatch.context() as patch:
+                    patch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
+                    patch.setattr(
+                        cache, "_mem_available_bytes", lambda: cache.MEMORY_BACK_MIN_AVAILABLE + half
+                    )
+                    patch.setattr(cache.prompt_memory, "mapped_tail_bytes", lambda: 0)
+                    for _ in range(4):
+                        pool.prepare_memory(1, prompt_under_way=False)
+                assert slots - away // 2 <= pool.mapped_slots < slots
+                for n in (rows, 1, rows // 2):  # with scratch in the slots, and without
+                    for lid in range(layers):
+                        step(lid, before[lid][:n])
+                assert pool.lent_slots == 0
+                assert pool.slot_owner_layer[slots - away : pool.mapped_slots].max() >= 0
+                assert (pool.slot_owner_layer[pool.mapped_slots :] == -1).all()
+            for _ in range(cache.MEMORY_BACK_RETRY_STEPS):
                 pool.prepare_memory(1, prompt_under_way=False)
             assert pool.mapped_slots == slots
+            if lend:  # a prompt that borrows less
+                pool.prepare_memory(rows, prompt_under_way=False)
+                assert pool.mapped_slots < slots
+                for lid in range(layers):
+                    step(lid, chunks[0][lid])
+                for _ in range(4):
+                    pool.prepare_memory(1, prompt_under_way=False)
+                assert pool.mapped_slots == slots
             for lid in range(layers):
                 step(lid, decode[lid])
             assert pool._ahead_view == -1 and not pool._w2_pending and pool.lent_slots == 0
