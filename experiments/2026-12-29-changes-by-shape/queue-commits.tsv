@@ -249,10 +249,10 @@ head-middle-pass	dc0a229f609	-	Middle pass over 512 coded directions; results of
 head-middle-pass	dd4cd81f26d	-	Decode 16 columns a load again, and test the first pass's scores themselves
 head-middle-pass	e1e52baa460	-	Read both halves at once for wide and best-four steps; study where the directions can come from
 head-middle-pass	ea85557d792	-	Test both ways of reading the halves
-attention-pair	3764fa45d8a	-	Pass the scanning kernel of an attention pair its own arguments when it is launched by name
 attention-pair	bd2cd67c129	-	Route index selection by whole requests, and let a decode attention block take several segments
 attention-pair	f44c0998005	-	Attention: let the live rows decide how the keys are scanned (not run yet)
-attention-pair	fbef59fc571	-	Launch a pair of attention kernels where the live rows decide which is faster, instead of several segments a block
+attention-kernel-pairs	3764fa45d8a	-	Pass the scanning kernel of an attention pair its own arguments when it is launched by name
+attention-kernel-pairs	fbef59fc571	-	Launch a pair of attention kernels where the live rows decide which is faster, instead of several segments a block
 second-half-test	74b9fd73223	-	Test that no kernel reads the second half of a missing expert before its wait
 second-half-test	a5f6c038630	-	Move uint16 weights as int16, which roll can
 learned-draft-price	5bf38fdb312	-	Start the price of a copied row at its own measured value
