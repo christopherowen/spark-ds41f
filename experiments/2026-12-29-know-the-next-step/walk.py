@@ -82,7 +82,7 @@ def walk(pol, off=0, each=None):
         while nq: nq = drop(pool, rd, queue, nq, 0)
         rd[:, 1:3] = -1e9; rd[:, 3] = 0
         prompts.enter(i, 0, True)
-        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); part = np.zeros((3, 2)); mib = d[MIB]; idle = d[IDLE]; d[FREE] = max(d[FREE], d[CLOCK]); sums[1:] = 0; pool[21][:] = sim.NEVER; pool[24][:] = times.get(i, 0)
+        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); part = np.zeros((3, 2)); mib = d[MIB]; idle = d[IDLE]; d[FREE] = max(d[FREE], d[CLOCK]); sums[1:] = 0; pool[21][:] = sim.NEVER; pool[25][:] = 0; pool[24][:] = times.get(i, 0)
         while p < end:
             sums[0] += 1
             if after is not None: pool[20][0] = after[number]; pool[20][1] = 32000 if final[number] else after[number + 1]

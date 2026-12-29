@@ -223,7 +223,7 @@ def offer(pool, rd, queue, nq, l, T, ex, ch, low, most, who, prot, stat):
         s = v[k]; e = todo[k]
         leaves(pool, s)
         if ol[s] >= 0: e2s[ol[s], oe[s]] = -1; cnt[ol[s]] -= 1
-        fresh[0, s] = 0; ol[s] = T; oe[s] = e; e2s[T, e] = s; cnt[T] += 1; pr[s] = 1; lc[s] = pool[12][0]; ss[s] = esc[T, e]; rd[s, 0] = 0; rd[s, 1] = rd[s, 2] = 1e18; rd[s, 3] = 1
+        pool[25][0, s] = 0; ol[s] = T; oe[s] = e; e2s[T, e] = s; cnt[T] += 1; pr[s] = 1; lc[s] = pool[12][0]; ss[s] = esc[T, e]; rd[s, 0] = 0; rd[s, 1] = rd[s, 2] = 1e18; rd[s, 3] = 1
         queue[nq, 0] = s; queue[nq, 1] = (T + (L if who == NEXT else 0)) * 10 + (0.5 if who > NEAR else 0.0) - cd[k]; queue[nq, 2] = who; nq += 1; prot[s] = 1; stat[4] += 1
     return nq
 
