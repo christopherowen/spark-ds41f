@@ -198,7 +198,7 @@ def walk_many(pol, off=0, many=4):
             while nq: nq = drop(pool, rd, queue, nq, 0)
             now = []; [now.append(enter(todo.pop(0), now)) for _ in range(many)]
             while len(now) == many:
-                was = stat[0]; prompts.step()
+                was = stat[0]; pool[22][0] += 1; prompts.step()
                 if pol.ramp:
                     share = [.5 ** (a[3] / pol.ramp) for a in now]; pool[18][2] = np.mean(share)
                     for a, c in zip(now, share): pool[18][14 + L + a[2]] = 1 - .5 * c
