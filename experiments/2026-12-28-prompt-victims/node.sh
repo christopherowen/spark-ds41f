@@ -5,6 +5,7 @@
 #   halved    and pair counts halved every 8,192 rows, exp/2026-12-28-pair-counts-8192-rows
 #   weighted  and the lower weight of a prompt's experts, exp/2026-12-28-prompt-experts-weight
 #   with      and the prompt's own order of victims, exp/2026-12-28-prompt-victims
+#   beside    and likely experts read beside each step, exp/2026-12-29-reads-beside-steps
 # Waits up to three hours until the hold names prompt-victims and no container runs. LAST=0255: no boot starts after 02:55 UTC. Stops when a boot
 # answers anything otherwise than the first one: every request has temperature 0; ANSWERS=any goes on.
 # ~/spark-hold.json has to name prompt-victims; its heartbeat is refreshed while that is so, and the hold stays at the end. Works in a
@@ -13,7 +14,7 @@
 #     && git show FETCH_HEAD:experiments/2026-12-28-prompt-victims/node.sh > ~/prompt-victims/node.sh \
 #     && setsid -f bash ~/prompt-victims/node.sh > ~/prompt-victims/node.txt 2>&1 < /dev/null
 set -uo pipefail
-declare -A version=([without]=5aff3c52cf7 [halved]=602feeb9b19 [weighted]=840ec68f5be [with]=8262b18c686)
+declare -A version=([without]=5aff3c52cf7 [halved]=602feeb9b19 [weighted]=840ec68f5be [with]=8262b18c686 [beside]=e377bf09193)
 work=~/prompt-victims main=~/projects/spark-ds41f repo=~/projects/prompt-victims out=~/prompt-victims/runs
 here=experiments/2026-12-28-prompt-victims tools=experiments/2026-12-28-pair-counts-by-row image=spark-ds41f:exp-candidate-91-r12
 (( $# )) || set -- without-1 with-1 with-2 without-2
@@ -30,7 +31,7 @@ echo "$(date -u +%T) the node is free"
 docker image inspect $image > /dev/null 2>&1 || stop "$image is not on this node"
 mkdir -p $out
 [[ -d $repo/.git ]] || { git clone -q --shared --no-checkout $main $repo && git -C $repo remote set-url origin "$(git -C $main remote get-url origin)"; } || stop "the checkout"
-cd $repo && git fetch -q origin exp/2026-12-28-prompt-victims && git checkout -q --detach FETCH_HEAD || stop "the checkout"
+cd $repo && git fetch -q origin exp/2026-12-29-reads-beside-steps && git checkout -q --detach FETCH_HEAD || stop "the checkout"
 $tools/setup.sh "${version[@]}" || stop "the node map"
 heartbeat() {
     while mine; do
@@ -68,7 +69,7 @@ for boot in "$@"; do
     [[ ! -e $work/stop ]] || stop "asked to, before $boot"
     mine || stop "the hold names somebody else, before $boot"
     [[ -z ${LAST:-} ]] || (( 10#$(date -u +%H%M) < 10#$LAST )) || stop "after $LAST UTC, before $boot"
-    if [[ $kind == halved || $kind == weighted ]] && ! finished tests-$kind.txt; then
+    if [[ $kind == halved || $kind == weighted || $kind == beside ]] && ! finished tests-$kind.txt; then
         $here/tests.sh "${version[$kind]}" $out/tests-$kind pool fast; echo "exit $?" > $out/tests-$kind.txt
         finished tests-$kind.txt || { echo "$boot not booted: the tests of $kind failed"; continue; }
     fi
@@ -76,6 +77,6 @@ for boot in "$@"; do
     $here/arm.sh "$boot" "${version[$kind]}" $out < /dev/null || stop "$boot"
     [[ $boot == without-1 ]] || python3 $here/compare.py --answers $out without-1 "$boot" || [[ ${ANSWERS:-} == any ]] || stop "$boot answers otherwise than without-1"
 done
-have=(); for boot in without-1 with-1 with-2 without-2 halved-1 weighted-1; do [[ $(tail -1 "$out/$boot/client.txt" 2>/dev/null) == ok ]] && have+=("$boot"); done
+have=(); for boot in without-1 with-1 with-2 without-2 halved-1 weighted-1 beside-1 beside-2; do [[ $(tail -1 "$out/$boot/client.txt" 2>/dev/null) == ok ]] && have+=("$boot"); done
 python3 $here/compare.py $out "${have[@]}" > $out/compare.txt; cat $out/compare.txt
 echo "ALL DONE $(date -u +%T)"
