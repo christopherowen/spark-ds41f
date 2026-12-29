@@ -366,8 +366,13 @@ class _SmallSteps:
             for _ in range(2)
         )
         self.whole.run(x, ids, share, self.weights, want, shared=added)
+
+        def shared() -> torch.Tensor:
+            return added
+
+        shared._is_deferred_shared_fn = True
         before()
-        self.view.run(self.plan, x, ids, share, got, shared=lambda: added)
+        self.view.run(self.plan, x, ids, share, got, shared=shared)
         torch.cuda.synchronize()
         assert torch.equal(want.view(torch.int16), got.view(torch.int16))
 
@@ -391,6 +396,8 @@ def small_steps(tmp_path: Path):
         return done
 
     steps.keep_busy = keep_busy
+    steps.step(_routes(3, [0, 13, 5, 17, 2, 20, 7]))  # every kernel compiled and loaded
+    steps.pool.early_layers = steps.pool.late_guesses = 0
     yield steps
     steps.pool.close()
 
@@ -512,7 +519,7 @@ def test_a_slot_is_given_up_before_the_first_kernels_have_read_the_table(
     small_steps.step(routes)
     assert len(held) == len(seen) == 1
     here = [sum(e not in (18, 19) for e in row) for row in routes]
-    assert (seen[0] >= 0).sum(dim=1).tolist() == here
+    assert (seen[0].view(3, 6) >= 0).sum(dim=1).tolist() == here
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
