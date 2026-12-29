@@ -10,7 +10,7 @@ arms=("$@"); (( $# )) || arms=(${ARMS:-pieces-1 ahead-unit ahead-1 even-code-1 g
 [[ -f $here/tp1.local.json && -f config/nodes-tp1.local.json ]] || { echo "node.sh has not prepared this checkout"; exit 1; }
 export SONAR=$(ls -d ~/projects/spark-ds41f/.work/sonar/"$(jq -r .revision config/sonar.json)") || exit 1
 echo "$(date -u +%T) at $(git log --oneline -1)"
-ahead=71a67cec1364a39e03a1424152e39a88e0539b00
+ahead=82992b43ad47ff8453306e3fb11bdcf5584614d3
 git cat-file -e "$ahead^{commit}" 2>/dev/null || git fetch -q origin exp/2026-12-29-read-ahead-in-attention
 for arm in "${arms[@]}"; do
     [[ -e ~/prompt-gaps/stop ]] && { echo "stopped before $arm"; exit 3; }
@@ -21,7 +21,10 @@ for arm in "${arms[@]}"; do
     echo "$(date -u +%T) $arm"
     case $arm in
         pieces-*) experiments/2026-12-29-late-copies/boot.sh "$arm" > ~/prompt-gaps/$arm.log 2>&1 ;;
-        ahead-unit) $here/unit.sh ahead "$ahead" $out/unit-ahead.txt ;;
+        ahead-unit) # the test of the reader's fix has to fail with the reader from before
+            READER=1ffdec0efaa $here/unit.sh ahead-old-reader "$ahead" $out/unit-ahead-old-reader.txt tests/test_native_reader_failures.py -k any_number \
+                && echo "the test of the reader passes without its fix"
+            $here/unit.sh ahead "$ahead" $out/unit-ahead.txt ;;
         ahead-*) grep -q "^exit 0" $out/unit-ahead.txt || { echo "no passed unit tests, $arm left out"; continue; }
             groups=sizes; [[ $arm == ahead-code-* ]] && groups=code4
             $here/arm.sh "$arm" "$ahead" $groups $out > $out/$arm.log 2>&1 ;;
