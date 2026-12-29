@@ -81,6 +81,7 @@ index-all-positions	6df629fb3a5	-	Score the index over all positions in every de
 index-all-positions	97aca91a64e	-	Index scorers: dead rows no longer decide how a group reads, and the text sets the chunks
 dead-expert-rows	b3978749a04	-	The second expert kernel reads the number of used tiles before its wait
 dead-expert-rows	fe0b7f3c7d3	-	Expert kernels of a decode step: blocks take the used tiles in turn (not compiled yet)
+drafter-head-two-blocks	36c970c2f3d	-	Drafter's 256-row head: an option for two blocks an SM, a test and a timing; not used by the engine yet
 memory-tests	a6f6a8832c8	-	Name what failed in the skip, and test that a loss on a quiet node still fails
 memory-tests	e5db10e087c	-	Skip a comparison of the node's free memory that another container broke, with the reason
 expert-tiles-one-spark	45bd6f129d8	-	One Spark: taller expert tiles from 96, 192 and 1,280 rows, without the other kernel limits
@@ -153,6 +154,7 @@ middle-prompts	50313204a4b	-	Lend slots to prompt steps of 1,024 to 4,095 rows
 middle-prompts	5743d5a626d	-	Give the tests' stand-in pool the layout of the real one
 middle-prompts	62d9b56f44f	-	Merge the memory of the start and candidate-91 r15 into the memory of middle prompts
 middle-prompts	b1944063d79	-	Use the new name of the list reading in the pool's test
+middle-prompts	d2704b101b8	-	Merge exp/2026-12-29-slots-back-with-all-lists: other CPUs' lists come back when that gives more slots their memory
 middle-prompts	f23d2c129ac	-	Give back as many expert slots as fit, and look again soon
 tiles-in-bands	84322d1cd59	-	Three and four Sparks: split steps up to 768 rows go in bands
 mma-throughput	101393b6d39	-	Sparse attention: the directive in the decode kernels' two entry functions too; the check looks for every winner
@@ -200,6 +202,7 @@ read-ahead	b416f866c0b	-	Read-ahead: its tests without the second kind of slots
 read-ahead	cc6e192e166	older	While the drive is still reading ahead, a layer's kernels start before its other reads are asked for
 read-ahead	dfcbe53620f	-	Read ahead with 96 MiB in flight, like a layer's own reads
 l2-reset	5911d4ddadf	-	Take the L2 cache's marks off inside the stream
+long-last-chunk	4a184cfdb15	-	Long last chunk: count the shared window blocks, and size the KV pool for usual chunks
 long-last-chunk	8f2c6fd5523	-	The last whole chunk of a prompt takes the rest along
 two-chunks	01d6fcc567e	-	Give a long last chunk's memory back to the experts after layer 20
 two-chunks	13fae9fdf88	-	Shrink the prompt buffers before the chunk that follows a long one
