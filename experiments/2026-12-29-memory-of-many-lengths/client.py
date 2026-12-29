@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Prompts of many lengths and the memory they leave: client.py URL OUT.json GROUPS   (GROUPS is there for node.sh; not used)
+"""Prompts of many lengths and the memory they leave: client.py URL OUT.json GROUPS
 
+GROUPS "freed" first sends the prompts that leave the least memory of 2026-12-28-memory-for-experts/client.py (freed.json beside OUT.json); "lengths" does not.
 In this order, all at temperature 0 and new to the engine: a warm-up, one stream (prose, code), four streams, a prompt of 30,000 tokens; then
 rising lengths from 50 to 4,095 tokens, the same lengths in mixed order, and rising lengths with prompt_logprobs. After each answer it notes the available
 memory (lowest of the next second), the pages on the CPUs' lists, SecPageTables and the free blocks of Linux's largest size. Stops sending new
 requests after LIMIT_S seconds or below STOP_GIB, so that the guard is not what ends the boot. Runs on the serving node, from a folder with docs/.
 """
-import hashlib, json, os, random, re, sys, threading, time, urllib.request, uuid
+import hashlib, json, os, random, subprocess, sys, threading, time, urllib.request, uuid
 
 URL, OUT = sys.argv[1].rstrip("/"), sys.argv[2]
 LIMIT_S, STOP_GIB = float(os.environ.get("LIMIT_S", 540)), float(os.environ.get("STOP_GIB", 2.25))
@@ -105,11 +106,14 @@ def chat(text):
 PROSE = ["Explain how tides form and why some coasts have two high tides a day while others have one.", "Write a short story about a lighthouse keeper who finds a message in a bottle."]
 CODE = ["Write a complete Python implementation of an LRU cache using only the standard library, with type hints and tests.",
         "Write a Rust function that parses a CSV line with quoted fields, and unit tests for the edge cases."]
-rising = [50, 120, 200, 300, 420, 560, 720, 900, 1100, 1300, 1500, 1720, 1950, 2200, 2450, 2700, 2950, 3200, 3450, 3700, 3900, 4095]
-mixed = random.Random(5).sample(rising, len(rising))
+rising = [50, 130, 250, 420, 620, 850, 1100, 1350, 1620, 1900, 2180, 2460, 2740, 3020, 3300, 3580, 3860, 4095]
+mixed = random.Random(5).sample(rising, 10)
 
 
 def main():
+    if "freed" in sys.argv[3]:
+        tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../2026-12-28-memory-for-experts/client.py")
+        subprocess.run([sys.executable, tool, URL, os.path.join(os.path.dirname(OUT), "freed.json"), "warm,longer,edge"], check=True)
     for q in ("Summarise the plot of Hamlet.", "Write a C++ matrix class with operator overloading."):
         if not note("warm", [ask(chat(q), 128)]): return
     for a, b in zip(PROSE, CODE):
@@ -119,7 +123,7 @@ def main():
     for group, lengths in (("rising", rising), ("mixed", mixed)):
         for n in lengths:
             if not note(group, [ask(take(n), 4)]): return
-    for n in (300, 420, 560, 720, 900):
+    for n in (330, 560, 800):
         if not note("scores", [scores(take(n))]): return
 
 
