@@ -73,11 +73,22 @@ each, so that proven work does not wait for the rest. Every change also keeps it
 | An error line in the log when the thread that reads experts in idle times ends. Before, it ended without a word and nothing was read ahead any more | `9e62dfee5ad` | one and two Sparks | a test with a broken read; the experts' list with it on the joined tip, 441 tests (dgx3) (`exp/2026-12-29-idle-thread-error-on-proven`) | |
 | Documents and one test: `docs/memory-management.md`, the ends of two records, and a test that no kernel reads the second half of a missing expert before its wait | `a5f6c038630` | nothing served changes | the test passes on both sizes | |
 
-**State:** on candidate-91 r18 (`274d3c7a116`), which holds everything down to the display's reserve, the order of victims and the freed memory (`5476c4f6747`). One Spark has run everything above together, with 5,869 slots: `1e6f109fa1a`, one boot and its restart (`2026-12-29-window-blocks-and-freed-memory`). Every recorded answer came back, 36 of 36 in the first start and 19 of 19 in the second. This branch has not started yet on two or more; of its changes only the locked host memory has, on r15.
+**State:** on candidate-91 r18 (`274d3c7a116`), which holds everything down to the display's reserve, the order of victims and the freed memory (`5476c4f6747`). One Spark has run everything above together, with 5,869 slots: `1e6f109fa1a`, one boot and its restart (`2026-12-29-window-blocks-and-freed-memory`). Every recorded answer came back, 36 of 36 in the first start and 19 of 19 in the second. What has started on two Sparks, and what has not, is in the note above.
 Against the start before it (`cf5b716ca9b`) it is 1.7 and 2.9% faster with one request and 4.2 and 6.7% with four; against the recorded stack of all kernel and decode changes 0.5 and 1.1%, and 5.3 and 7.6%. The kernel changes of that stack are not in it.
 Lowest memory available 4.14 GiB in the start and 3.44 GiB while serving; 2.47 GiB with short prompts after a full context, of which about 0.6 GiB has no known holder. The lent slots then came back up to 107 s late: `exp/2026-12-29-slots-back-with-all-lists` repairs that.
-Hand a tip over only after the experts' list has run on it. The last one it ran on is `1e6f109fa1a` (experts 440 passed, runner 2,765 passed
-and 6 skipped, 29 December, 03:07 UTC, dgx1). After it came one Spark's profile, r18, the locked host memory and records; in `packages/`, `patches/` and `spark_ds41f/` only one test file is new, and SparkNet has three more patches.
+Hand a tip over only after the experts' list has run on it. The last one is `ccfd78ff9b5`, round four with the locked host memory and the prompt plan. Later commits change records only.
+
+| Check on `ccfd78ff9b5`, 29 December | Result |
+| --- | --- |
+| Experts' list, dgx1, image r12, 281 s | 441 passed |
+| The other package tests | on round four alone (`d6743208faf`, `776f662e905`; `2026-12-29-round-four`), not repeated on the joined commit |
+| `doctor`, all 12 shapes of `config/cluster.json` | OK |
+| `doctor`, the 13 profiles of candidate-91 | `tp1`, `tp1-4k` OK; the other 11 stop at SparkNet's tree, as the note says. With the new tree written into a throwaway copy all 13 are OK |
+| `render_docs.py --check` | OK |
+| JSON files new or changed since r18 | all 47 read |
+| Repository tests, 1,392 | one failed, two skipped. The failure is the test's own and older than r18: on a busy machine it interrupts a Python child that is still starting. Repair of the test alone on `fix/2026-12-29-watched-suite-test` (`1404fdc3ceb`), not merged here |
+| `packages/`, `patches/`, `scripts/`, `config/`, `spark_ds41f/` against the plan's boot on two Sparks (`263b46c2805`) | the idle thread's two files and the new test `test_host_memory_for_kernels.py` |
+| The same against round four (`d6743208faf`) | the plan's files and the same test |
 
 **Next in line** (proof under way on 29 December): the eviction rules.
 
