@@ -67,6 +67,7 @@ static void system_error(failure_t *failure, const char *operation) {
 #define CTRL_TIMEOUT_US 32  /* the host: how long the GPU waits for a step's rows */
 #define CTRL_WAITED_US 33   /* the GPU: how long a timed-out wait waited */
 #define CTRL_FAILED_SEQ 34  /* the GPU: the step a timed-out wait was for */
+#define CTRL_SEEN_SEQ 35    /* the GPU: CTRL_ROWS_SEQ observed at timeout */
 #define CTRL_PHASE 48       /* the worker: PHASE_* */
 #define CTRL_PHASE_SEQ 49   /* the worker: the step it is on */
 #define CTRL_WORDS 64
@@ -96,6 +97,7 @@ typedef struct {
 typedef struct {
     ple_plan_t plan;
     bool poisoned;
+    bool prefetch_yielded;
     unsigned slots_count;
     slot_t *slots;
     char *buffers; /* the shared ones, or own_buffers */
@@ -145,7 +147,13 @@ static void control_store(reader_t *reader, int word, uint32_t value) {
     __atomic_store_n(&reader->control[word], value, __ATOMIC_RELAXED);
 }
 
-/* --- io_uring execution ------------------------------------------------------ */
+/* Urgent foreground steps queued across all readers: background prefetches yield to them. */
+static volatile uint32_t g_urgent_steps = 0u;
+
+static inline bool prefetch_should_yield(const reader_t *reader) {
+    return reader->plan.is_prefetch &&
+           __atomic_load_n(&g_urgent_steps, __ATOMIC_ACQUIRE) > 0u;
+}
 
 static void ple_error(reader_t *reader, const char *operation, int error) {
     if (!reader->plan.failure.message[0])
@@ -340,7 +348,12 @@ static void ple_uring_run_single(reader_t *reader) {
         prepared += continued;
         if (!reader->plan.failure.message[0] && !reader->poisoned &&
             next < reader->plan.job_count) {
-            prepared += ple_prepare_wave(reader, free_count, &next);
+            if (prefetch_should_yield(reader)) {
+                reader->prefetch_yielded = true;
+                next = reader->plan.job_count;
+            } else {
+                prepared += ple_prepare_wave(reader, free_count, &next);
+            }
         }
     }
     if (reader->poisoned) {
@@ -644,15 +657,20 @@ static void ple_lane_run(ple_lane_t *lane) {
         io_uring_cq_advance(&lane->ring, seen);
         prepared += continued;
         if (!lane->failure.message[0] && next < end) {
-            size_t left = end - next;
-            unsigned take = left < free_count ? (unsigned)left : free_count;
-            for (unsigned i = 0; i < take; i++) {
-                unsigned slot = lane->free_slots[i];
-                if (can_stash) ple_lane_stash_job(lane, lane->slots[slot].job);
-                lane->slots[slot].job = next++;
-                lane->slots[slot].done = 0;
-                if (!ple_lane_prep(lane, slot, fixed_files)) break;
-                prepared++;
+            if (prefetch_should_yield(reader)) {
+                reader->prefetch_yielded = true;
+                next = end;
+            } else {
+                size_t left = end - next;
+                unsigned take = left < free_count ? (unsigned)left : free_count;
+                for (unsigned i = 0; i < take; i++) {
+                    unsigned slot = lane->free_slots[i];
+                    if (can_stash) ple_lane_stash_job(lane, lane->slots[slot].job);
+                    lane->slots[slot].job = next++;
+                    lane->slots[slot].done = 0;
+                    if (!ple_lane_prep(lane, slot, fixed_files)) break;
+                    prepared++;
+                }
             }
         }
     }
@@ -1178,13 +1196,17 @@ static void serve(reader_t *reader, step_t step) {
     failure_t failure = {{0}};
     if (step.is_prefetch) {
         reader->prefetched_count = 0;
-        if (step.early && reader->plan.cache_sets && reader->prefetched_early &&
-            take_early(reader, step.count)) {
+        reader->prefetch_yielded = false;
+        if (!prefetch_should_yield(reader) && step.early && reader->plan.cache_sets &&
+            reader->prefetched_early && take_early(reader, step.count)) {
             reader->plan.is_prefetch = true;
             failure = read_rows_into(reader, (const char *)step.early, step.count, false,
                                      reader->early_weights, reader->early_scales, true);
             reader->plan.is_prefetch = false;
-            if (!failure.message[0] && !reader->poisoned) {
+            if (reader->prefetch_yielded) {
+                reader->plan.miss_count = 0;
+                reader->plan.has_staged_misses = false;
+            } else if (!failure.message[0] && !reader->poisoned) {
                 ple_cache_commit(&reader->plan);
                 unsigned col_cursor = 0;
                 size_t slot = 0;
@@ -1199,6 +1221,8 @@ static void serve(reader_t *reader, step_t step) {
                 reader->prefetched_count = step.count;
             }
             (void)drop_plan_page_cache(reader);
+        } else {
+            reader->prefetch_yielded = true;
         }
         /* No step waits for a prefetch. While the reader still works, a failed one is only a
          * miss: forget its rows, and the step that needs them reads them itself (and fails
@@ -1265,6 +1289,9 @@ static void serve(reader_t *reader, step_t step) {
     __asm__ __volatile__("dmb sy" ::: "memory");
 #endif
     __atomic_store_n(&reader->control[CTRL_ROWS_SEQ], step.sequence, __ATOMIC_RELEASE);
+#if defined(__aarch64__)
+    __asm__ __volatile__("dsb ish" ::: "memory");
+#endif
     control_store(reader, CTRL_PHASE, PHASE_IDLE);
     /* Off-critical-path cache population: the GPU has already been woken via CTRL_ROWS_SEQ. */
     ple_cache_commit(&reader->plan);
@@ -1290,8 +1317,10 @@ typedef struct {
 static struct {
     pthread_mutex_t mutex;
     pthread_cond_t wake, space, idle;
-    job_t jobs[QUEUE];
-    uint64_t head, tail; /* tail - head jobs are queued */
+    job_t fg_jobs[QUEUE];
+    uint64_t fg_head, fg_tail; /* urgent foreground steps (submit) */
+    job_t bg_jobs[QUEUE];
+    uint64_t bg_head, bg_tail; /* background jobs (prefetch, trim) */
     bool started;
 } queue = {.mutex = PTHREAD_MUTEX_INITIALIZER};
 
@@ -1413,10 +1442,18 @@ static void *worker_main(void *arg) {
     pin_worker_to_max_l2_cpus();
     pthread_mutex_lock(&queue.mutex);
     for (;;) {
-        while (queue.head == queue.tail) pthread_cond_wait(&queue.wake, &queue.mutex);
-        job_t job = queue.jobs[queue.head % QUEUE];
-        queue.head++;
-        pthread_cond_broadcast(&queue.space);
+        while (queue.fg_head == queue.fg_tail && queue.bg_head == queue.bg_tail)
+            pthread_cond_wait(&queue.wake, &queue.mutex);
+        job_t job;
+        if (queue.fg_head != queue.fg_tail) {
+            job = queue.fg_jobs[queue.fg_head % QUEUE];
+            queue.fg_head++;
+            __atomic_sub_fetch(&g_urgent_steps, 1u, __ATOMIC_RELEASE);
+            pthread_cond_broadcast(&queue.space);
+        } else {
+            job = queue.bg_jobs[queue.bg_head % QUEUE];
+            queue.bg_head++;
+        }
         pthread_mutex_unlock(&queue.mutex);
         pthread_mutex_lock(&job.reader->mutex);
         bool failed = job.reader->failure.message[0] != 0;
@@ -1927,11 +1964,11 @@ static PyObject *py_submit(PyObject *self, PyObject *args) {
         pthread_mutex_lock(&reader->mutex);
         failure = reader->failure;
         pthread_mutex_unlock(&reader->mutex);
-        if (failure.message[0] || queue.tail - queue.head < QUEUE) break;
+        if (failure.message[0] || queue.fg_tail - queue.fg_head < QUEUE) break;
         if (pthread_cond_timedwait(&queue.space, &queue.mutex, &deadline) == ETIMEDOUT) break;
     }
     if (!failure.message[0]) {
-        if (queue.tail - queue.head >= QUEUE) {
+        if (queue.fg_tail - queue.fg_head >= QUEUE) {
             problem = "Engram readers fell more than 64 steps behind";
         } else if (!queue.started) {
             pthread_t thread;
@@ -1944,9 +1981,10 @@ static PyObject *py_submit(PyObject *self, PyObject *args) {
         }
         if (!problem) {
             __atomic_store_n(&reader->started, true, __ATOMIC_RELAXED);
-            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {sequence, count, early, has_unknown, false, false}};
+            queue.fg_jobs[queue.fg_tail % QUEUE] = (job_t){reader, {sequence, count, early, has_unknown, false, false}};
             early = NULL;
-            queue.tail++;
+            queue.fg_tail++;
+            __atomic_add_fetch(&g_urgent_steps, 1u, __ATOMIC_RELEASE);
             reader->pending++;
             pthread_cond_signal(&queue.wake);
         }
@@ -1966,9 +2004,9 @@ static PyObject *py_trim(PyObject *self, PyObject *capsule) {
     reader_t *reader = get_reader(capsule);
     if (!reader) return NULL;
     pthread_mutex_lock(&queue.mutex);
-    if (queue.started && queue.tail - queue.head < QUEUE) {
-        queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, 0, NULL, false, false, true}};
-        queue.tail++;
+    if (queue.started && queue.bg_tail - queue.bg_head < QUEUE) {
+        queue.bg_jobs[queue.bg_tail % QUEUE] = (job_t){reader, {0, 0, NULL, false, false, true}};
+        queue.bg_tail++;
         reader->pending++;
         pthread_cond_signal(&queue.wake);
     }
@@ -2011,26 +2049,13 @@ static PyObject *py_prefetch(PyObject *self, PyObject *args) {
     const char *problem = NULL;
     failure_t failure = {{0}};
     Py_BEGIN_ALLOW_THREADS
-    struct timespec deadline;
-    clock_gettime(CLOCK_MONOTONIC, &deadline);
-    deadline.tv_sec += (time_t)wait;
-    deadline.tv_nsec += (long)((wait - (double)(time_t)wait) * 1e9);
-    if (deadline.tv_nsec >= 1000000000L) {
-        deadline.tv_sec++;
-        deadline.tv_nsec -= 1000000000L;
-    }
+    (void)wait;
     pthread_mutex_lock(&queue.mutex);
-    for (;;) {
-        pthread_mutex_lock(&reader->mutex);
-        failure = reader->failure;
-        pthread_mutex_unlock(&reader->mutex);
-        if (failure.message[0] || queue.tail - queue.head < QUEUE) break;
-        if (pthread_cond_timedwait(&queue.space, &queue.mutex, &deadline) == ETIMEDOUT) break;
-    }
-    if (!failure.message[0]) {
-        if (queue.tail - queue.head >= QUEUE) {
-            problem = "Engram readers fell more than 64 steps behind";
-        } else if (!queue.started) {
+    pthread_mutex_lock(&reader->mutex);
+    failure = reader->failure;
+    pthread_mutex_unlock(&reader->mutex);
+    if (!failure.message[0] && queue.bg_tail - queue.bg_head < QUEUE) {
+        if (!queue.started) {
             pthread_t thread;
             pthread_attr_t attr;
             pthread_attr_init(&attr);
@@ -2041,9 +2066,9 @@ static PyObject *py_prefetch(PyObject *self, PyObject *args) {
         }
         if (!problem) {
             __atomic_store_n(&reader->started, true, __ATOMIC_RELAXED);
-            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, (uint32_t)total, early, false, true, false}};
+            queue.bg_jobs[queue.bg_tail % QUEUE] = (job_t){reader, {0, (uint32_t)total, early, false, true, false}};
             early = NULL;
-            queue.tail++;
+            queue.bg_tail++;
             reader->pending++;
             pthread_cond_signal(&queue.wake);
         }
@@ -2193,6 +2218,7 @@ PyMODINIT_FUNC PyInit__engram_rows_reader(void) {
         PyModule_AddIntConstant(result, "CTRL_TIMEOUT_US", CTRL_TIMEOUT_US) < 0 ||
         PyModule_AddIntConstant(result, "CTRL_WAITED_US", CTRL_WAITED_US) < 0 ||
         PyModule_AddIntConstant(result, "CTRL_FAILED_SEQ", CTRL_FAILED_SEQ) < 0 ||
+        PyModule_AddIntConstant(result, "CTRL_SEEN_SEQ", CTRL_SEEN_SEQ) < 0 ||
         PyModule_AddIntConstant(result, "CTRL_PHASE", CTRL_PHASE) < 0 ||
         PyModule_AddIntConstant(result, "CTRL_PHASE_SEQ", CTRL_PHASE_SEQ) < 0 ||
         PyModule_AddIntConstant(result, "CTRL_WORDS", CTRL_WORDS) < 0) {

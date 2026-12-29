@@ -45,15 +45,17 @@ _HEADER = r"""
 #define ENGRAM_CTRL_TIMEOUT_US 32
 #define ENGRAM_CTRL_WAITED_US 33
 #define ENGRAM_CTRL_FAILED_SEQ 34
+#define ENGRAM_CTRL_SEEN_SEQ 35
 #define ENGRAM_CTRL_PHASE 48
 #define ENGRAM_CTRL_RETIRED_CTAS 56
+#define ENGRAM_CTRL_SYNC_PTR_LO 58
 #define ENGRAM_PHASE_FAILED 3
 
 // Wait until the rows of the step this stream staged are published (cyclic
 // sequence order). The clock, the timeout and the reader's phase are read only
 // after 64 unanswered polls, so a wait for rows already in place costs one load. A
-// timeout, or a reader that failed, records the time waited and the step, fenced,
-// then stops the GPU.
+// timeout, or a reader that failed, records the time waited, what sequence the GPU
+// last observed, and the target step, fenced, then stops the GPU.
 __device__ __forceinline__ unsigned engram_wait_rows_cta(void *control) {
     unsigned *ctrl = (unsigned *)control;
     unsigned target;
@@ -77,14 +79,20 @@ __device__ __forceinline__ unsigned engram_wait_rows_cta(void *control) {
                 limit = 1000ull * (unsigned long long)timeout;
             }
             if (phase == ENGRAM_PHASE_FAILED || now - start >= limit) {
+                asm volatile("ld.acquire.sys.global.u32 %0, [%1];" : "=r"(seen) : "l"(ctrl + ENGRAM_CTRL_ROWS_SEQ) : "memory");
+                if (phase != ENGRAM_PHASE_FAILED && (int)(seen - target) >= 0) {
+                    return target;
+                }
                 unsigned waited = (unsigned)((now - start) / 1000ull);
                 asm volatile("st.relaxed.sys.global.u32 [%0], %1;" :: "l"(ctrl + ENGRAM_CTRL_WAITED_US), "r"(waited) : "memory");
+                asm volatile("st.relaxed.sys.global.u32 [%0], %1;" :: "l"(ctrl + ENGRAM_CTRL_SEEN_SEQ), "r"(seen) : "memory");
                 asm volatile("fence.sc.sys;" ::: "memory");
                 asm volatile("st.relaxed.sys.global.u32 [%0], %1;" :: "l"(ctrl + ENGRAM_CTRL_FAILED_SEQ), "r"(target) : "memory");
                 asm volatile("fence.sc.sys;" ::: "memory");
                 asm volatile("trap;");
             }
         }
+        asm volatile("nanosleep.u32 64;");
     }
 }
 
@@ -103,27 +111,36 @@ __device__ __forceinline__ void engram_release_rows(void *control) {
                  :: "l"(ctrl + ENGRAM_CTRL_CONSUMED_SEQ), "r"(staged) : "memory");
 }
 
-// Device-L2 synchronization state across CTAs of engram_rows_step_kernel (128B cache-line
-// isolated words so only the dynamically elected lead CTA touches mapped-host control on
-// wait and only the last finishing CTA touches mapped-host control on release).
-__device__ __align__(128) unsigned engram_gpu_sync[160] = {0u};
+// Per-reader Device-L2 synchronization state across CTAs of engram_rows_step_kernel
+// (128B cache-line isolated words, pointer stored at control[58..59] so independent
+// Engram tables and streams never share CTA sync counters).
+__device__ __align__(128) unsigned engram_gpu_sync_fallback[160] = {0u};
 #define ENGRAM_SYNC_COMPLETED 0
 #define ENGRAM_SYNC_READY     32
 #define ENGRAM_SYNC_RETIRED   64
 #define ENGRAM_SYNC_STAGED    96
 #define ENGRAM_SYNC_CLAIMED   128
 
+__device__ __forceinline__ unsigned *engram_sync_buf(void *control) {
+    const unsigned *ctrl = (const unsigned *)control;
+    unsigned long long lo = (unsigned long long)ctrl[ENGRAM_CTRL_SYNC_PTR_LO];
+    unsigned long long hi = (unsigned long long)ctrl[ENGRAM_CTRL_SYNC_PTR_LO + 1];
+    unsigned long long ptr = lo | (hi << 32);
+    return ptr ? (unsigned *)(uintptr_t)ptr : engram_gpu_sync_fallback;
+}
+
 __device__ __forceinline__ void engram_wait_rows_step(void *control, int total_ctas) {
+    unsigned *sync = engram_sync_buf(control);
     if (total_ctas <= 1) {
         unsigned target = engram_wait_rows_cta(control);
-        asm volatile("st.relaxed.gpu.global.u32 [%0], %1;" :: "l"(&engram_gpu_sync[ENGRAM_SYNC_STAGED]), "r"(target) : "memory");
+        asm volatile("st.relaxed.gpu.global.u32 [%0], %1;" :: "l"(&sync[ENGRAM_SYNC_STAGED]), "r"(target) : "memory");
         return;
     }
     unsigned my_step;
-    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(my_step) : "l"(&engram_gpu_sync[ENGRAM_SYNC_COMPLETED]) : "memory");
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(my_step) : "l"(&sync[ENGRAM_SYNC_COMPLETED]) : "memory");
     my_step += 1u;
     unsigned ready;
-    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(ready) : "l"(&engram_gpu_sync[ENGRAM_SYNC_READY]) : "memory");
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(ready) : "l"(&sync[ENGRAM_SYNC_READY]) : "memory");
     if (ready == my_step) {
         return;
     }
@@ -134,15 +151,15 @@ __device__ __forceinline__ void engram_wait_rows_step(void *control, int total_c
     unsigned prev_claimed;
     asm volatile("atom.cas.relaxed.gpu.global.b32 %0, [%1], %2, %3;"
                  : "=r"(prev_claimed)
-                 : "l"(&engram_gpu_sync[ENGRAM_SYNC_CLAIMED]), "r"(expected), "r"(my_step)
+                 : "l"(&sync[ENGRAM_SYNC_CLAIMED]), "r"(expected), "r"(my_step)
                  : "memory");
     if (prev_claimed == expected) {
         unsigned target = engram_wait_rows_cta(control);
-        asm volatile("st.relaxed.gpu.global.u32 [%0], %1;" :: "l"(&engram_gpu_sync[ENGRAM_SYNC_STAGED]), "r"(target) : "memory");
-        asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(&engram_gpu_sync[ENGRAM_SYNC_READY]), "r"(my_step) : "memory");
+        asm volatile("st.relaxed.gpu.global.u32 [%0], %1;" :: "l"(&sync[ENGRAM_SYNC_STAGED]), "r"(target) : "memory");
+        asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(&sync[ENGRAM_SYNC_READY]), "r"(my_step) : "memory");
     } else {
         for (;;) {
-            asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(ready) : "l"(&engram_gpu_sync[ENGRAM_SYNC_READY]) : "memory");
+            asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(ready) : "l"(&sync[ENGRAM_SYNC_READY]) : "memory");
             if (ready == my_step) break;
             asm volatile("nanosleep.u32 16;");
         }
@@ -151,10 +168,11 @@ __device__ __forceinline__ void engram_wait_rows_step(void *control, int total_c
 
 __device__ __forceinline__ void engram_release_rows_cta(void *control, int total_ctas) {
     unsigned *ctrl = (unsigned *)control;
+    unsigned *sync = engram_sync_buf(control);
     if (total_ctas <= 1) {
         asm volatile("fence.acq_rel.sys;" ::: "memory");
         unsigned staged;
-        asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(staged) : "l"(&engram_gpu_sync[ENGRAM_SYNC_STAGED]) : "memory");
+        asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(staged) : "l"(&sync[ENGRAM_SYNC_STAGED]) : "memory");
         asm volatile("st.release.sys.global.u32 [%0], %1;"
                      :: "l"(ctrl + ENGRAM_CTRL_CONSUMED_SEQ), "r"(staged) : "memory");
         return;
@@ -163,14 +181,14 @@ __device__ __forceinline__ void engram_release_rows_cta(void *control, int total
     unsigned prev;
     asm volatile("atom.inc.acq_rel.gpu.global.u32 %0, [%1], %2;"
                  : "=r"(prev)
-                 : "l"(&engram_gpu_sync[ENGRAM_SYNC_RETIRED]), "r"(limit)
+                 : "l"(&sync[ENGRAM_SYNC_RETIRED]), "r"(limit)
                  : "memory");
     if (prev == limit) {
         asm volatile("fence.acq_rel.sys;" ::: "memory");
         unsigned my_step, staged;
-        asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(my_step) : "l"(&engram_gpu_sync[ENGRAM_SYNC_READY]) : "memory");
-        asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(staged) : "l"(&engram_gpu_sync[ENGRAM_SYNC_STAGED]) : "memory");
-        asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(&engram_gpu_sync[ENGRAM_SYNC_COMPLETED]), "r"(my_step) : "memory");
+        asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(my_step) : "l"(&sync[ENGRAM_SYNC_READY]) : "memory");
+        asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(staged) : "l"(&sync[ENGRAM_SYNC_STAGED]) : "memory");
+        asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(&sync[ENGRAM_SYNC_COMPLETED]), "r"(my_step) : "memory");
         asm volatile("st.release.sys.global.u32 [%0], %1;"
                      :: "l"(ctrl + ENGRAM_CTRL_CONSUMED_SEQ), "r"(staged) : "memory");
     }
