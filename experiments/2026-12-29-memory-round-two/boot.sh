@@ -38,10 +38,6 @@ if [[ $code == 0 ]]; then
     git show $clients:experiments/2026-12-28-one-spark-gains/results/stack/base-2/client.json > "$out/recorded.json"
     ( cd cache/client && timeout 480 python3 client.py http://127.0.0.1:8000 "$out/speed.json" straight,four ) > "$out/speed.txt" 2>&1 || code=1
     tail -1 "$out/speed.txt" | tee -a "$out/summary.txt"; python3 cache/client/same.py "$out/recorded.json" "$out/speed.json" | tee -a "$out/summary.txt"
-    if [[ $name == old-2 && -s ~/index-and-tiles/prompts.json ]]; then  # the comparison for 2026-12-29-index-and-tiles-boot, which starts its engine after this one
-        timeout 720 python3 ~/index-and-tiles/repo/experiments/2026-12-29-index-and-tiles-boot/client.py http://127.0.0.1:8000 ~/index-and-tiles/prompts.json "$out/first-tokens.json" all > "$out/first-tokens.txt" 2>&1
-        echo "first-tokens client: exit $?" | tee -a "$out/summary.txt"
-    fi
     timeout 300 python3 $round/while_answering.py http://127.0.0.1:8000 cache/client "$out/beside.json" 2>&1 | tee "$out/beside.txt" >> "$out/summary.txt" || code=1
     timeout 240 python3 experiments/2026-12-29-window-blocks-and-freed-memory/lengths.py http://127.0.0.1:8000 cache/client 2>&1 | tee "$out/lengths.txt" >> "$out/summary.txt" || code=1
     python3 $here/threads.py $engine > "$out/threads-end.txt" 2>&1
