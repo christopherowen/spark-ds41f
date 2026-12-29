@@ -9,6 +9,19 @@ records the exact heads. No performance result from a component qualifies this b
 
 ## Revision 2
 
+**Passed the integration checks and one isolated TP1 start on dgx4.**
+The [image](receipts/image.json) was built from
+`7cb4bc77cc066cc72ee216ddfced18d67bc8d3df`. The branch adds only this
+record and the receipts after that commit. Performance and multi-node
+qualification remain open.
+
+| Check | Result |
+| --- | --- |
+| [Source and host](receipts/verification.md) | Fresh preparation reproduced the lock. Release coverage, doctor and build checks passed. Of 1,400 host cases, 1,398 passed on the host and the two skips passed in the image. |
+| [GPU and middleware](receipts/gpu.json) | 2,629 passed across 58 files, four skipped. The foreground priority test also passed separately with a cold kernel cache. Prebuilt Engram ABI 10 and expert ABI 14 loaded. |
+| [TP1 smoke](receipts/tp1-smoke.json) | All 14 prompt lengths, output lengths and text hash prefixes matched through 138,574 input tokens. Minimum available memory was 3.41 GiB at startup and 3.59 GiB during requests. The floor was 2.6 GiB. |
+| [Queue review](receipts/queue.md) | Checked the original queue, then checked the proposed dispositions against the merged source. The original queue is unchanged. |
+
 The first image passed both reader sequence checks. The cold Engram priority
 test timed kernel compilation inside a 1.5 s deadline. A diagnostic repeat
 took 1.84 s, including 1.65 s of kernel preparation. A second process with
@@ -17,7 +30,7 @@ the gather kernel and inputs. It keeps both row caches cold, the 72 background
 submissions, the two foreground streams and the original deadline. Only the
 test changed in the package. Its new digest requires a new image.
 
-## What to verify
+## Scope and checks
 
 Use the 14 shape overlays here and their matching development overlays.
 All resolve to `spark-ds41f:exp-candidate-92-r2` with prebuilt native readers.
@@ -45,14 +58,12 @@ vLLM v0.36.0 plus 62 patches. [The series](vllm/series) includes r20's first
 
 ## Selection and acceptance
 
-Leave TP2 pair eviction out. The separate six-boot experiment found a
-14.6% increase in four-stream prose time to first token. Test it separately
+Leave TP2 pair eviction out. The [separate six-boot experiment](../2026-12-29-two-spark-memory-to-slots/results/compare.txt)
+found a 14.6% increase in four-stream prose time to first token. Test it separately
 with the new slot count. The ring kernel and prefetch changes need their
 own engine screen. Draft replay predictions need live confirmation.
 
-Before accepting the image, require clean source checks and host tests,
-the affected GPU suites, exact smoke answers with at least 2.6 GiB
-available on TP1, and no engine errors. Before a freeze, check two boots
+Before a freeze, check at least two boots
 per shape, both modes of wide determinism, mixed batches, saved ends and
 KV restore across a restart. Compare with recorded reference runs using the
 pinned Sonar client. Keep all adverse rows, per-boot spreads, swap and startup

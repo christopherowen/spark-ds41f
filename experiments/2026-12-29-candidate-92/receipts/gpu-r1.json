@@ -1,0 +1,424 @@
+{
+  "commit": "e421ba29b5d0fec3928f55af5383cdf5adbbff23",
+  "image": "sha256:8f32646635ae0441d38e9d82a5b10dcb42d4f1fc51fb7e8716bf5bd7671f4379",
+  "native": [
+    "engram 10 /opt/spark-ds41f/native/engram_rows/aa11c7ae390f82abae7a892b/_engram_rows_reader.cpython-314-aarch64-linux-gnu.so",
+    "expert 14 /opt/spark-ds41f/native/expert_slots/8b86aa7d33c8c872f19753b1/_expert_slots_reader.cpython-314-aarch64-linux-gnu.so",
+    "read_until_mark present"
+  ],
+  "runs": [
+    {
+      "name": "changes",
+      "totals": {
+        "passed": 2601,
+        "failed": 1,
+        "skipped": 5,
+        "error": 0
+      },
+      "files": [
+        {
+          "file": "tests/entrypoints/unit_tests/serve/middleware/test_authentication_middleware.py",
+          "status": "ok",
+          "seconds": 11.3,
+          "passed": 29
+        },
+        {
+          "file": "tests/entrypoints/unit_tests/serve/middleware/test_cors_middleware.py",
+          "status": "ok",
+          "seconds": 0.6,
+          "passed": 2
+        },
+        {
+          "file": "tests/entrypoints/unit_tests/serve/middleware/test_memory_back_middleware.py",
+          "status": "ok",
+          "seconds": 0.7,
+          "passed": 1
+        },
+        {
+          "file": "tests/entrypoints/unit_tests/serve/middleware/test_scaling_middleware.py",
+          "status": "ok",
+          "seconds": 1.7,
+          "passed": 6
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_copied_text.py",
+          "status": "ok",
+          "seconds": 0.1,
+          "passed": 8
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_deepseek_v41_expert_slots.py",
+          "status": "ok",
+          "seconds": 244.7,
+          "passed": 16
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_deepseek_v41_tilelang_moe.py",
+          "status": "ok",
+          "seconds": 509.2,
+          "passed": 149
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_deepseek_v41_tilelang_router.py",
+          "status": "ok",
+          "seconds": 64.5,
+          "passed": 124
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_expert_first_fill.py",
+          "status": "ok",
+          "seconds": 9.9,
+          "passed": 6
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_expert_idle_reads.py",
+          "status": "ok",
+          "seconds": 6.4,
+          "passed": 9
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_expert_pool_fast_decode.py",
+          "status": "ok",
+          "seconds": 30.7,
+          "passed": 10
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_expert_pool_moves.py",
+          "status": "ok",
+          "seconds": 17.7,
+          "passed": 2
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_expert_pool_optimizations.py",
+          "status": "ok",
+          "seconds": 8.7,
+          "passed": 27
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_expert_pool_prefill_plan.py",
+          "status": "ok",
+          "seconds": 59.7,
+          "passed": 27
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_expert_start_without_reading.py",
+          "status": "ok",
+          "seconds": 1.8,
+          "passed": 6
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_missing_expert_arrival.py",
+          "status": "ok",
+          "seconds": 13.7,
+          "passed": 2
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_moe_output_outlives_workspace.py",
+          "status": "ok",
+          "seconds": 0.0,
+          "passed": 4
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_prompt_victims.py",
+          "status": "ok",
+          "seconds": 9.4,
+          "passed": 16
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_tilelang_moe_column_strips.py",
+          "status": "ok",
+          "seconds": 99.3,
+          "passed": 37
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/moe/test_tp12_vision_and_mem.py",
+          "status": "ok",
+          "seconds": 43.0,
+          "passed": 2
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/quantization/test_deepseek_v41_tilelang_vocab.py",
+          "status": "ok",
+          "seconds": 803.5,
+          "passed": 110
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/test_deepseek_v41_engram_rows.py",
+          "status": "ok",
+          "seconds": 77.2,
+          "passed": 84
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_engram.py",
+          "status": "ok",
+          "seconds": 37.1,
+          "passed": 39
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py",
+          "status": "ok",
+          "seconds": 273.4,
+          "passed": 277
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_pdl.py",
+          "status": "ok",
+          "seconds": 108.0,
+          "passed": 15
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/test_mhc_grid_barrier.py",
+          "status": "ok",
+          "seconds": 3.2,
+          "passed": 2
+        },
+        {
+          "file": "packages/spark_ds41/tests/kernels/test_prepare_memory_awareness.py",
+          "status": "ok",
+          "seconds": 1.6,
+          "passed": 17
+        },
+        {
+          "file": "packages/spark_ds41/tests/model_executor/model_loader/test_direct_loader_cuda.py",
+          "status": "ok",
+          "seconds": 5.8,
+          "passed": 44
+        },
+        {
+          "file": "packages/spark_ds41/tests/model_executor/model_loader/test_position_table.py",
+          "status": "ok",
+          "seconds": 1.9,
+          "passed": 11
+        },
+        {
+          "file": "packages/spark_ds41/tests/model_executor/model_loader/test_weight_transfer.py",
+          "status": "ok",
+          "seconds": 3.2,
+          "passed": 6
+        },
+        {
+          "file": "packages/spark_ds41/tests/models/deepseek_v4_1/test_expert_hotlist_and_fast_lookahead.py",
+          "status": "ok",
+          "seconds": 0.1,
+          "passed": 3
+        },
+        {
+          "file": "packages/spark_ds41/tests/models/test_deepseek_v4_1_engram.py",
+          "status": "ok",
+          "seconds": 55.6,
+          "passed": 82
+        },
+        {
+          "file": "packages/spark_ds41/tests/models/test_deepseek_v4_1_layer_segments.py",
+          "status": "ok",
+          "seconds": 5.3,
+          "passed": 48,
+          "skipped": 1,
+          "skips": [
+            {
+              "id": "packages/spark_ds41/tests/models/test_deepseek_v4_1_layer_segments.py::test_the_rest_of_a_chunk_in_one_piece_is_bit_identical[7-True]",
+              "reason": "an encoder-only chunk has no boundary at 20"
+            }
+          ]
+        },
+        {
+          "file": "packages/spark_ds41/tests/models/test_deepseek_v4_1_lora.py",
+          "status": "ok",
+          "seconds": 8.8,
+          "passed": 14
+        },
+        {
+          "file": "packages/spark_ds41/tests/models/test_deepseek_v4_1_sp_prefill.py",
+          "status": "ok",
+          "seconds": 128.0,
+          "passed": 155
+        },
+        {
+          "file": "packages/spark_ds41/tests/models/test_prefill_memory_decoupling.py",
+          "status": "ok",
+          "seconds": 0.1,
+          "passed": 7
+        },
+        {
+          "file": "packages/spark_ds41/tests/test_api_memory.py",
+          "status": "ok",
+          "seconds": 3.8,
+          "passed": 8
+        },
+        {
+          "file": "packages/spark_ds41/tests/test_cluster_features.py",
+          "status": "ok",
+          "seconds": 0.0,
+          "passed": 7
+        },
+        {
+          "file": "packages/spark_ds41/tests/test_cpu_lists.py",
+          "status": "ok",
+          "seconds": 0.3,
+          "passed": 9
+        },
+        {
+          "file": "packages/spark_ds41/tests/test_engram_publish_priority.py",
+          "status": "fail",
+          "seconds": 2.0,
+          "passed": 0,
+          "failed": 1,
+          "failures": [
+            {
+              "id": "packages/spark_ds41/tests/test_engram_publish_priority.py::test_foreground_step_preempts_queued_background_prefetches_and_isolates_gpu_sync",
+              "outcome": "failed",
+              "message": "AssertionError"
+            }
+          ]
+        },
+        {
+          "file": "packages/spark_ds41/tests/test_engram_wide_decode_cache.py",
+          "status": "ok",
+          "seconds": 1.8,
+          "passed": 1
+        },
+        {
+          "file": "packages/spark_ds41/tests/test_expert_guess.py",
+          "status": "ok",
+          "seconds": 0.8,
+          "passed": 14
+        },
+        {
+          "file": "packages/spark_ds41/tests/test_host_memory_for_kernels.py",
+          "status": "ok",
+          "seconds": 0.6,
+          "passed": 6
+        },
+        {
+          "file": "packages/spark_ds41/tests/test_native_reader_failures.py",
+          "status": "ok",
+          "seconds": 47.5,
+          "passed": 33
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/core/test_copy_drafts_scheduler.py",
+          "status": "ok",
+          "seconds": 18.2,
+          "passed": 17
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/core/test_kv_cache_ds41_seams.py",
+          "status": "ok",
+          "seconds": 13.0,
+          "passed": 91,
+          "skipped": 1,
+          "skips": [
+            {
+              "id": "packages/spark_ds41/tests/v1/core/test_kv_cache_ds41_seams.py::test_swa_capacity_bounds_blocks_held_under_async_chunked_prefill",
+              "reason": "the DeepSeek V4.1 config refuses this test's setup: DeepSeek V4.1 aligns prefill chunks, and the test sets no long_prefill_token_threshold"
+            }
+          ]
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/core/test_kv_offload_prefill_segments.py",
+          "status": "ok",
+          "seconds": 0.0,
+          "passed": 6
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/core/test_kv_offload_replay_alignment.py",
+          "status": "ok",
+          "seconds": 0.0,
+          "passed": 9
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/core/test_runaway_guard.py",
+          "status": "ok",
+          "seconds": 0.3,
+          "passed": 23
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/spec_decode/test_adaptive_verification.py",
+          "status": "ok",
+          "seconds": 5.0,
+          "passed": 93,
+          "skipped": 1,
+          "skips": [
+            {
+              "id": "packages/spark_ds41/tests/v1/spec_decode/test_adaptive_verification.py::test_tp_confidence_publication_keeps_graph_and_request_budgets_consistent",
+              "reason": "requires two CUDA devices"
+            }
+          ]
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/spec_decode/test_copy_drafts.py",
+          "status": "ok",
+          "seconds": 102.8,
+          "passed": 51
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/worker/test_dead_rows.py",
+          "status": "ok",
+          "seconds": 11.7,
+          "passed": 8
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/worker/test_gpu_sink.py",
+          "status": "ok",
+          "seconds": 158.9,
+          "passed": 61
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/worker/test_gpu_tilelang_inputs.py",
+          "status": "ok",
+          "seconds": 150.7,
+          "passed": 750,
+          "skipped": 1,
+          "skips": [
+            {
+              "id": "packages/spark_ds41/tests/v1/worker/test_gpu_tilelang_inputs.py::test_assign_draft_budget[0.5-1]",
+              "reason": "no budget below the scheduled drafts"
+            }
+          ]
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/worker/test_nvme_inflight_d2h.py",
+          "status": "ok",
+          "seconds": 0.3,
+          "passed": 2
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/worker/test_prepare_kernels.py",
+          "status": "ok",
+          "seconds": 4.7,
+          "passed": 9
+        },
+        {
+          "file": "packages/spark_ds41/tests/v1/worker/test_program_copies.py",
+          "status": "ok",
+          "seconds": 0.0,
+          "passed": 6,
+          "skipped": 1,
+          "skips": [
+            {
+              "id": "packages/spark_ds41/tests/v1/worker/test_program_copies.py::test_kernels_start_from_programs_moved_to_a_file",
+              "reason": "needs a directory on a drive"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "memory",
+      "totals": {
+        "passed": 26,
+        "failed": 0,
+        "skipped": 0,
+        "error": 0
+      },
+      "files": [
+        {
+          "file": "packages/spark_ds41/tests/test_prompt_memory.py",
+          "status": "ok",
+          "seconds": 18.9,
+          "passed": 26
+        }
+      ]
+    }
+  ]
+}
