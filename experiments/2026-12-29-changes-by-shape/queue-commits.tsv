@@ -116,6 +116,8 @@ draft-price	590d3bfbd3e	-	Tests of the draft price: the slot setting's name on t
 draft-price	5c38cdf9a92	-	Give a drafted row a fixed price where the experts come from the drive
 draft-price	7b8794e3f0b	-	Time a step of the draft budget only when nothing came before the next
 draft-price	a63c35b9f47	-	Refuse the former fit's starting price on one Spark, and price "auto" slots too
+draft-price-eight-requests	3842619191f	-	For one measurement: round six with the former draft price
+draft-price-eight-requests	4d82e9333e9	-	Take the price itself back too: the fit of step times from 0.38, in the package and the profile
 hold-last-step	c0c41aece75	-	Hold the experts of the step before, however many they are
 hold-last-step	c6dd16df650	-	Keep the newer half of the slots only while steps are narrow
 hold-last-step	d62773ca095	-	Hold of the step before: a layer's first run holds what this step has used
@@ -179,7 +181,9 @@ middle-prompts	b1944063d79	-	Use the new name of the list reading in the pool's 
 middle-prompts	d2704b101b8	-	Merge exp/2026-12-29-slots-back-with-all-lists: other CPUs' lists come back when that gives more slots their memory
 middle-prompts	f23d2c129ac	-	Give back as many expert slots as fit, and look again soon
 tiles-in-bands	84322d1cd59	-	Three and four Sparks: split steps up to 768 rows go in bands
+tiles-in-bands	bacaee0f126	-	Bands of split steps: the test's own tile heights again
 mma-throughput	101393b6d39	-	Sparse attention: the directive in the decode kernels' two entry functions too; the check looks for every winner
+mma-throughput	1fe2b1bdb87	-	Directive for matrix kernels: not at 32 heads in the indexed layers, but in the drafter's window at 24 and 32 heads
 mma-throughput	2b022d1574d	-	Turn the directive on for the 96-row strips of long prompts; cover the expert module in the checks
 mma-throughput	3751f3eaab4	-	The directive in split prefill's attention, the drafter's Markov partials and prefill's candidate scores; row sweep of the decode projections; start counters over between timed launches
 mma-throughput	45fc61b8ad8	-	Leave the directive off the two-Spark drafter's 32-row tiles, which lose cold; time the strips alone at long prompts
@@ -200,11 +204,12 @@ index-six-rows	8026238ef36	-	Score the index over all positions for one request'
 index-six-rows	cab67c5332f	-	Correct the record of the six-row index route: rows a request, not live rows, decide
 index-six-rows	cc29f6b46e5	older	Score all positions for whole requests up to 60 rows, and record the index timings
 index-six-rows	f09d2057f56	older	Score all positions only for one request's six rows
-own-use-counts	02a717006c6	-	Own use counts: the test of the victims puts its slots back every turn
-own-use-counts	45858f182ce	-	Own use counts: halve them every 24 rows, and the unit tests' command
-own-use-counts	9a2e8cb8c25	-	Several requests: each one's own use counts choose the experts that leave memory
-own-use-counts	c5fbd4bce08	-	Own use counts: its test says how often two requests choose otherwise than one
-own-use-counts	e562123c84a	-	Own use counts: what nearly every prompt uses counts as used
+own-use-counts	02a717006c6	older	Own use counts: the test of the victims puts its slots back every turn
+own-use-counts	45858f182ce	older	Own use counts: halve them every 24 rows, and the unit tests' command
+own-use-counts	5df872b39cb	-	Expert slots: each request's own uses beside the use count, more as it runs
+own-use-counts	9a2e8cb8c25	older	Several requests: each one's own use counts choose the experts that leave memory
+own-use-counts	c5fbd4bce08	older	Own use counts: its test says how often two requests choose otherwise than one
+own-use-counts	e562123c84a	older	Own use counts: what nearly every prompt uses counts as used
 eviction-rules	6c9a6a5e883	-	Keep the newer half of the slots below 30% instead of 25%, the same for two Sparks; record
 eviction-rules	7977e573cb9	-	Hold what running answers used last while a prompt runs beside them
 eviction-rules	cc15e2b1063	-	Average the pair weights of a step's requests by their rows
