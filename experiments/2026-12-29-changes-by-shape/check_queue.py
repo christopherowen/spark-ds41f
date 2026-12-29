@@ -175,6 +175,8 @@ def check_next(row: dict, warnings: list[str], unmoved: list[str]) -> list[str]:
     now = datetime.datetime.now(datetime.timezone.utc)
     if reading := row["when"].startswith("reading only until "):
         warnings.append(f"warning, {row['key']}: no time yet, {row['when']}")
+    elif re.match(r"step [a-f], ", row["when"]):
+        pass  # a step of the plan at the top of queue.md, which has no times
     elif not (time := due(row["when"])):
         faults.append(f"no time: {row['when']}")
     elif time[1] and now - time[0] > HANDED_OVER:
