@@ -6,30 +6,36 @@ and with it the sum that is known while the missing experts are read. Missing: w
   all      the same if none were missing: what the sum can give at best
   after    ESTIMATED: the next layer's true router input less the share of the missing experts' outputs that goes straight through, so attention has run on the partial result and only its reaction to the missing part is left out
 With "after" only that guess is made, for all layers, without the fits of the sums. Writes near1+sum.npz (chances with the weight of the missing experts known), near1+after.npz, near2+sum.npz."""
-from concurrent.futures import ThreadPoolExecutor
 from experts import *
 only = [int(v) for v in sys.argv[2].split(",")] if len(sys.argv) > 2 and sys.argv[2] != "all" else list(range(L - 1)); FAST = sys.argv[3:] == ["after"]; cfg = json.load(open(f"{MODEL}/inference/config.json")); LIMIT, SCALE = cfg["swiglu_limit"], cfg["route_scale"]
 say("gate", {k: cfg.get(k) for k in ("swiglu_limit", "route_scale", "gate_temp", "norm_topk_prob", "score_func", "moe_inter_dim")})
-TABLE = torch.tensor([0, .5, 1, 1.5, 2, 3, 4, 6, 0, -.5, -1, -1.5, -2, -3, -4, -6], device=DEV); two = lambda s: torch.exp2(s.view(torch.uint8).to(DEV).float() - 127)
-files = {}
-def raw(name): return files.setdefault(index[name], safe_open(f"{MODEL}/{index[name]}", "pt")).get_tensor(name)
-def four(w, s): w = w.view(torch.uint8).to(DEV); return (TABLE[torch.stack([w & 15, w >> 4], -1).flatten(1).int()].view(w.shape[0], -1, 32) * two(s)[..., None]).flatten(1)
-def eight(w, s): return w.to(DEV).float() * two(s).repeat_interleave(32, 0).repeat_interleave(32, 1)
+TABLE = torch.tensor([0, .5, 1, 1.5, 2, 3, 4, 6, 0, -.5, -1, -1.5, -2, -3, -4, -6], device=DEV); two = lambda s: torch.exp2(s.view(torch.uint8).float() - 127)
+files, buffer = {}, torch.empty(64 << 20, dtype=torch.uint8, pin_memory=True)  # every tensor goes to the GPU through this one buffer: 255 GB pass through
+def head(f):
+    if f not in files:
+        with open(f"{MODEL}/{f}", "rb") as h: n = int.from_bytes(h.read(8), "little"); files[f] = json.loads(h.read(n)), 8 + n, os.open(f"{MODEL}/{f}", os.O_RDONLY)
+    return files[f]
+def raw(name):
+    h, first, fd = head(index[name]); a, b = h[name]["data_offsets"]; assert os.preadv(fd, [memoryview(buffer.numpy())[:b - a]], first + a) == b - a
+    t = buffer[:b - a].to(DEV).view(h[name]["shape"]); return t.view(torch.float8_e4m3fn) if h[name]["dtype"] == "F8_E4M3" else t
+def ahead(names):
+    for name in names: h, first, fd = head(index[name]); a, b = h[name]["data_offsets"]; os.posix_fadvise(fd, first + a, b - a, os.POSIX_FADV_WILLNEED)
+def four(w, s): w = w.view(torch.uint8); return (TABLE[torch.stack([w & 15, w >> 4], -1).flatten(1).int()].view(w.shape[0], -1, 32) * two(s)[..., None]).flatten(1)
+def eight(w, s): return w.float() * two(s).repeat_interleave(32, 0).repeat_interleave(32, 1)
 def mlp(x, w1, w2, w3, g=1.0): return ((F.silu((x @ w1.T).clamp(max=LIMIT)) * (x @ w3.T).clamp(-LIMIT, LIMIT)) * g) @ w2.T
 i = alive.nonzero(); n = len(i); P_, R_ = i[:, 0], i[:, 1]; f_, inner_ = tfold[P_], inner[P_]; first3 = R_ < 3
 lost = torch.zeros((P, ROWS, L), dtype=torch.float16, device=DEV)  # the weight of a row's missing experts in layer T - 1
 near["sum"], near["after"], near["2sum"] = (torch.zeros((P, ROWS, L, E), dtype=torch.float16, device=DEV) for _ in range(3)); table = {}
 def hits(s, T, m=first3): return (score(s[m], T).topk(6).indices[..., None] == RT[P_[m], T, R_[m]][:, None, :]).any(-1).float().mean().item()
-pool = ThreadPoolExecutor(8)
-def load(l, e): return [raw(f"layers.{main[l]}.ffn.experts.{e}.{w}.{k}") for w in ("w1", "w2", "w3") for k in ("weight", "scale")]
+parts = lambda l, e: [f"layers.{main[l]}.ffn.experts.{e}.{w}.{k}" for w in ("w1", "w2", "w3") for k in ("weight", "scale")]
 for l in only:
     x = inputs(l)[P_, R_].float(); r = RT[P_, l, R_]; lg = x @ gate[l].T; g = torch.sqrt(F.softplus(lg)).gather(1, r); g = g / g.sum(1, keepdim=True) * SCALE; gone = ~held[P_, l].gather(1, r)
     G1 = gate[l + 1] * norm[l + 1]; sh = [raw(f"layers.{main[l]}.ffn.shared_experts.{w}.{k}") for w in ("w1", "w2", "w3") for k in ("weight", "scale")]; w1, w2, w3 = eight(*sh[:2]), eight(*sh[2:4]), eight(*sh[4:]); shared = torch.cat([mlp(v, w1, w2, w3) for v in x.split(8192)])
-    known, missing = shared.clone(), torch.zeros_like(shared); mean = torch.zeros((FOLDS, E, W), device=DEV); order = r.flatten().argsort(); ends = torch.bincount(r.flatten(), minlength=E).cumsum(0).tolist(); left = {}
+    known, missing = shared.clone(), torch.zeros_like(shared); mean = torch.zeros((FOLDS, E, W), device=DEV); order = r.flatten().argsort(); ends = torch.bincount(r.flatten(), minlength=E).cumsum(0).tolist()
     for e in range(E):
-        at = order[(ends[e - 1] if e else 0):ends[e]]; [left.setdefault(v, pool.submit(load, l, v)) for v in range(e, min(e + 16, E)) if v not in left]; w = left.pop(e).result()  # a few ahead, a layer is 6.4 GB
+        at = order[(ends[e - 1] if e else 0):ends[e]]; e % 16 == 0 and ahead([n_ for v in range(e, min(e + 32, E)) for n_ in parts(l, v)])
         if not len(at): continue
-        row, k = at // 6, at % 6; w1, w2, w3 = four(*w[:2]), four(*w[2:4]), four(*w[4:]); o = mlp(x[row], w1, w2, w3, g[row, k, None]); m = gone[row, k]
+        w = [raw(n_) for n_ in parts(l, e)]; row, k = at // 6, at % 6; w1, w2, w3 = four(*w[:2]), four(*w[2:4]), four(*w[4:]); o = mlp(x[row], w1, w2, w3, g[row, k, None]); m = gone[row, k]
         known.index_add_(0, row[~m], o[~m]); missing.index_add_(0, row[m], o[m])
         for q in range(FOLDS): u = f_[row] != q; mean[q, e] = o[u].sum(0) / g[row, k][u].sum().clamp_min(1e-6)  # the output for a weight of 1
     miss = (g * gone).sum(1) / SCALE; lost[P_, R_, l + 1] = miss.half(); has = first3 & (miss > 0); full = known + missing; rms = full.square().mean().sqrt()
