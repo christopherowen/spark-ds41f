@@ -1564,7 +1564,7 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
         assert (routes.split_max_rows, routes.decode_max_rows, routes.extend_compact_max_rows) == (4, decode, compact)
 
     # Steps without a copied draft split up to more rows, and only while the flag is set.
-    for heads, drafted, usual in ((64, (12,), "extend_compact"), (32, (24,), "extend_compact"), (24, (30, 36), "extend"), (16, (), None)):
+    for heads, drafted, usual in ((64, (), None), (32, (24,), "extend_compact"), (24, (30, 36), "extend"), (16, (), None)):
         routes = SparseMlaV41Plan.routes(heads, 128, 512, 128, swa_page_size=128, max_rows=2048)
         assert routes.drafted_rows == drafted
         plan = SparseMlaV41Plan.__new__(SparseMlaV41Plan)
@@ -1577,7 +1577,7 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
         if drafted:
             assert plan.scratch_specs(max(drafted), "decode")[0][0][0] == max(drafted)
     assert SparseMlaV41Plan.routes(24, 192, 0, 256, swa_page_size=128, max_rows=2048).drafted_rows == ()  # the drafter's window
-    assert [drafted_step_rows(ranks) for ranks in (1, 2, 3, 4)] == [(12,), (24,), (30, 36), ()]
+    assert [drafted_step_rows(ranks) for ranks in (1, 2, 3, 4)] == [(), (24,), (30, 36), ()]
 
     # TP1 (64 heads) and TP2 (32 heads) on full 17-segment layers (swa=128, idx=2048).
     r64 = SparseMlaV41Plan.routes(64, 128, 2048, 64, swa_page_size=1, max_rows=2048)

@@ -164,8 +164,9 @@ SEGMENT_CHUNKS = 4
 DECODE_MAX_WAVES = 3
 # By heads a rank: row counts above the plan's own limit at which decode still wins, but only
 # in steps of the drafter's drafts, which are rarely all live. With a copied draft every row
-# is, and extend stays faster (experiments/2026-12-29-attention-pair).
-DRAFTED_STEP_ROWS = {64: (12,), 32: (24,), 24: (30, 36)}
+# is, and extend stays faster (experiments/2026-12-29-attention-pair). 64 heads would gain at
+# 12 rows, but less than the experts that the memory of one more graph holds on one Spark.
+DRAFTED_STEP_ROWS = {32: (24,), 24: (30, 36)}
 
 
 def drafted_step_rows(ranks: int) -> tuple[int, ...]:

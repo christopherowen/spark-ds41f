@@ -2,7 +2,7 @@
 
 **Status: built on 29 December 2026. Unit tests not run yet, no boot.** Base commit: `0693e83bc79` (`exp/2026-12-29-kernels-for-the-ring`).
 
-**One variable:** which attention kernel the indexed layers launch for steps of 12 rows on one Spark, 24 on two, 30 and 36 on three, when no request of the step continues a copied draft.
+**One variable:** which attention kernel the indexed layers launch for steps of 24 rows on two Sparks and of 30 and 36 on three, when no request of the step continues a copied draft.
 
 ## Why
 
@@ -10,7 +10,7 @@
 
 | Sparks | Rows | Gain | Of a step |
 |---|---:|---|---|
-| one | 12 | +6.4 / +3.8 | 0.1 to 0.2% |
+| one, not built | 12 | +6.4 / +3.8 | 0.1 to 0.2% |
 | two | 24 | +8.9 / +7.3 | 0.5 to 0.6% |
 | three | 30 | +11.5 / +8.2 | 0.6 to 1.3% |
 | three | 36 | +10.1 / +6.0 | 0.6 to 1.3% |
@@ -31,7 +31,12 @@ All ways write the same bytes: the plan's kernels share one arithmetic.
 
 - **A step of the drafter's drafts in which every row is live still loses the amounts above.** The host cannot see it, the device drops rows after the launch. The gains in the table are means that include such steps, and also copied ones, which no longer count.
 - **How often it acts is not known.** With several requests the adaptive verification may leave drafts out on the host; such steps keep the old graph. A boot has to count the steps.
-- **Memory of the extra graphs** (one on one and two Sparks, two on three) has to be measured: on one Spark it costs expert slots. The mean there is about 20 MiB a graph. The attention's scratch grows by up to 3 MB where it is the largest user.
+- **Memory of the extra graphs** (one on two Sparks, two on three) has to be measured. The attention's scratch grows by up to 3 MB where it is the largest user.
+
+## Why one Spark is left out
+
+The graphs there take about 20 MiB each (1.0 GiB for 52), the room of two expert slots. By `exp/2026-12-28-lend-kv-memory`, 96 more slots are worth 1.0% with one request and 2.7% with four, so two slots are worth about 0.02 and 0.06%.
+The gain acts in steps of exactly 12 rows, that is with two requests: 0.1 to 0.2% there and nothing with one or four. One and four requests would lose. This is a calculation, no run.
 
 ## Tests
 
@@ -42,8 +47,8 @@ All ways write the same bytes: the plan's kernels share one arithmetic.
 
 | Shape | Acts at | Left |
 |---|---|---|
-| One Spark | 12 rows: two requests | boot: steps that take it, memory of the graph, answers |
-| Two Sparks | 24 rows: four requests | the same |
+| One Spark | nowhere, see above | nothing |
+| Two Sparks | 24 rows: four requests | boot: steps that take it, memory of the graph, answers |
 | Three Sparks | 30 and 36 rows: five and six requests. The rank with 16 heads keeps its kernels, its graphs are captured twice to stay in step with the others | the same |
 | Four Sparks and more | nowhere: at 16 heads the plan splits up to 32 rows anyway | nothing |
 | Other GPUs than 48 SMs | nowhere, not timed | |
