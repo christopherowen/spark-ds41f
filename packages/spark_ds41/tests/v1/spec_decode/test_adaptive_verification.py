@@ -1643,7 +1643,7 @@ def test_the_budget_does_not_depend_on_how_long_steps_and_pauses_take(monkeypatc
 
 
 @pytest.mark.parametrize(
-    ("slots", "world_size", "knee"), [(108, 1, 32), (-1, 1, 32), (0, 1, 0), (256, 2, 0), (0, 4, 0)]
+    ("slots", "world_size", "knee"), [(5640, 1, 32), (0, 1, 0), (10240, 2, 0), (0, 4, 0)]
 )
 def test_only_one_spark_with_experts_on_the_drive_has_the_drive_price(
     monkeypatch, slots, world_size, knee
@@ -1657,7 +1657,7 @@ def test_only_one_spark_with_experts_on_the_drive_has_the_drive_price(
     monkeypatch.setattr(
         adaptive_module,
         "get_expert_offload_config",
-        lambda _config: ExpertOffloadConfig(slots=slots, prefill_protect_rows=32),
+        lambda _config: ExpertOffloadConfig(global_slots=slots, prefill_protect_rows=32),
     )
     maybe_create_adaptive_verification_manager(
         enable_adaptive_verification=True,
