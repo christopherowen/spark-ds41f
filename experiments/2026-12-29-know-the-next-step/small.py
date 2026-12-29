@@ -9,7 +9,7 @@ OUT, H = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 32
 torch.set_grad_enabled(False); RT = at_(routes[:, :, 0].astype(np.int64)); tfold, inner = at_(fold), at_(ask % 7 == 3); one = lambda p: torch.zeros((L, E), device=DEV).scatter_(1, RT[p], 1.0)
 from pathlib import Path
 _h = Path(__file__).resolve().parents[2] / "packages/spark_ds41/spark_ds41/expert_slots/hotlist.py"
-spec = importlib.util.spec_from_file_location("hotlist", _h); hot = importlib.util.module_from_spec(spec); spec.loader.exec_module(hot); order = np.argsort(-hot.load_expert_hotlist(E), axis=1, kind="stable"); place = np.empty_like(order); np.put_along_axis(place, order, np.arange(E)[None], 1)
+spec = importlib.util.spec_from_file_location("hotlist", _h); hot = importlib.util.module_from_spec(spec); spec.loader.exec_module(hot); heat = hot.load_expert_hotlist(E); order = np.stack([np.argsort(-heat[l], kind="stable") for l in range(L)]); place = np.empty_like(order); np.put_along_axis(place, order, np.arange(E)[None], 1)
 start = at_((.12 * np.exp(-place / 90)).astype(np.float32))  # a rate by the place in the start list; its mean is about 6 of 384
 use = torch.zeros((P, L, E), dtype=torch.bool, device=DEV); late, slow, last, live = (torch.zeros((P, L, E), dtype=torch.float16, device=DEV) for _ in range(4)); age = torch.zeros(P, device=DEV); own = torch.zeros((P, L, E), dtype=torch.bool, device=DEV)
 u, v, w_, mean = (torch.zeros((L, E), device=DEV) for _ in range(4)); common, k = start.clone(), 0
