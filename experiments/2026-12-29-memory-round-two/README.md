@@ -68,7 +68,10 @@ and the second start of an arm
 | Container started to "startup complete" | 423 s (04:42:07 to 04:49:10 UTC) |
 | Compiling | two rounds: 378 kernels in 223 s, 247 in 121 s; 5, then 4 processes in each |
 | Lowest available memory | 4.54 GiB at the very end; 4.89 with the CPUs' lists. The guard stops a start below 3 |
+| Lowest while compiling | 10.1 GiB, with 2.1 more on the lists |
+| Lowest while serving | 4.51 GiB with one request, 3.80 with copying requests that another run sent for four minutes |
 | Then, one request at a time | prose 19.2 to 22.5, code 23.8 and 24.3 tokens a second in the last four; no error |
+| Files | `results/first-start-dgx4/` |
 
 ## Cluster shapes
 
