@@ -1,0 +1,58 @@
+--- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py
++++ b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+@@ -4135,6 +4135,8 @@
+ 
+     def note_layer(self, view, rows: int, ids: np.ndarray, waited_ns: int) -> None:
+         """Measurement only: a line for each layer of a prompt step when the CPU has its routes."""
++        from spark_ds41.tilelang.moe import _copied
++
+         used = np.unique(ids[ids >= 0])
+         here = view.expert_to_slot_np[used] >= 0
+         ahead = {e for (v, e) in self.bg_inflight_map if v == view.view_id}
+@@ -4149,7 +4151,7 @@
+             self._read_so_far() / 1e9, (self._read_so_far() - getattr(self, "_read_before", 0)) / 1e9,
+             used.size, int(here.sum()),
+             sum(int(e) in ahead for e in used), asked.size, int(np.isin(asked, used).sum()),
+-            now - since, max(0.0, now - since - (busy - busy_then)), busy, _variant(),
++            now - since, max(0.0, now - since - (busy - busy_then)), busy, (*_variant(), _copied()),
+         )
+ 
+     def read_ahead_until(self, tensor: torch.Tensor) -> None:
+--- a/packages/spark_ds41/spark_ds41/tilelang/moe.py
++++ b/packages/spark_ds41/spark_ds41/tilelang/moe.py
+@@ -7845,6 +7845,14 @@
+     ]
+ 
+ 
++def _copied() -> bool:
++    """Measurement only: /tmp/copy says "copied" when the rows of a wave go through a buffer and a copy, as before."""
++    try:
++        return "copied" in open("/tmp/copy").read()
++    except OSError:
++        return False
++
++
+ def workspace_bytes(specs) -> int:
+     return _spans(specs)[1]
+ 
+@@ -10034,6 +10042,7 @@
+         layout_rows = hq.shape[0]
+         h_words = h_sf.view(torch.uint32)
+         in_place = dispatch.route_output
++        direct = in_place and not _copied()  # measurement only
+         y_rows = rows * self.topk if in_place else layout_rows
+         if swiglu_kernel is None:
+             gate_up_kernel(
+@@ -10070,10 +10079,10 @@
+                 *dn_args,
+                 order,
+                 tile_expert,
+-                y_strips[strip_idx] if in_place else y,
++                y_strips[strip_idx] if direct else y,
+                 n_block_offset,
+             )
+-            if not in_place:
++            if not direct:
+                 scatter_fn(y, route_pos, y_strips[strip_idx], self.strip_cols)
+         return dispatch, layout
+ 
