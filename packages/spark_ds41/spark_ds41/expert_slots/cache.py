@@ -2555,6 +2555,9 @@ BORROW_MIN_ROWS = 1024
 MEMORY_BACK_STEPS = 4
 MEMORY_BACK_MIN_AVAILABLE = 3 << 30
 MEMORY_BACK_RETRY_STEPS = 256
+# While the slots are allocated the loader keeps its hold on the small free pieces, as long as
+# this much stays available: the guard of a start stops the engine at 3 GiB, or 5.
+SLOTS_MIN_AVAILABLE = 8 << 30
 
 
 class GlobalExpertSlotPool:
@@ -3098,10 +3101,12 @@ class GlobalExpertSlotPool:
     def _ensure_allocated(self) -> None:
         if self._allocated:
             return
-        with contextlib.suppress(Exception):
-            from spark_ds41.direct_io.direct_loader import release_held_buddy_sponges
+        from spark_ds41.direct_io.direct_loader import release_held_buddy_sponges
 
-            release_held_buddy_sponges(self.device)
+        # The loader still holds the small free pieces. The slots are read in every step, so
+        # they come from the larger blocks; what is allocated later gets the small pieces.
+        spare = _mem_available_bytes() - self.estimated_allocation_bytes()
+        release_held_buddy_sponges(self.device, SLOTS_MIN_AVAILABLE - spare)
         S = self.total_slots
         block_K = 128
         m = self.meta
@@ -3177,6 +3182,7 @@ class GlobalExpertSlotPool:
             (S, m.hidden),
             torch.uint8,
         )
+        release_held_buddy_sponges(self.device)
 
         meta_stride = m.w13_meta_aligned_bytes + m.w2_meta_aligned_bytes
         meta_slots = max(1, min(S, self._requested_meta_staging_slots))
