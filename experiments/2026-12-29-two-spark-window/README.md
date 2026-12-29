@@ -111,6 +111,10 @@ with less than 23 minutes left, checks both holds before each, compares after ea
 **Dry run.** `dry/dry.sh` runs both scripts from the first to the last line on one machine without a GPU, with two directories as the two nodes. The checkouts, the client, the guards, the samplers and the
 comparisons are the real ones; `ssh`, `docker`, the start, the stop and the engine are stand-ins. Done on 29 December before the window:
 
+With the prompts of rising length (`db0dd8562e1`, 02:47 to 02:55 UTC): `base-1 base-2 proven-1` ran through, the extra test only in `base-2`, with both nodes' `state.py` files, and the boots' own lowest memory was the same with and
+without it. In the case `rising`, dgx2 fell below 2 GiB during these prompts: the guard ended its engine, `base-2` counted as failed although its timed part was complete, and the window stopped before `proven-1`.
+The stand-in server knows nothing of PyTorch's cache, so the dry run says nothing about the client's result.
+
 | Case | Result |
 | --- | --- |
 | dgx2 falls to 1.4 GiB in the second boot | its guard ends the engine, the client stops at once although the other engine only hangs, both engines are stopped, no further boot |
