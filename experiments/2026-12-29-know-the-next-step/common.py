@@ -6,7 +6,8 @@ import torch.nn.functional as F
 from safetensors import safe_open
 from text import *
 
-MODEL, DEV, W = os.environ.get("MODEL", "/model"), "cuda", 5120
+MODEL, DEV, W = os.environ.get("MODEL", "/model"), os.environ.get("DEV", "cuda"), int(os.environ.get("WIDTH", 5120))
+TURNS = float(os.environ.get("TURNS", 1))  # less than 1 only for a trial of the scripts
 t0 = time.time()
 say = lambda *a: print(f"[{time.time() - t0:6.1f}]", *a, flush=True)
 index = json.load(open(f"{MODEL}/model.safetensors.index.json"))["weight_map"]

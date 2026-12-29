@@ -1,7 +1,7 @@
 """usage: soon.py OUT_DIR [TOKENS]    Which experts the next TOKENS (32) tokens of the answer will use, FITTED OFFLINE, three folds by prompt. Judged against what the pool can count while serving. Writes soon.npy, [position, 40, 384] chances x 255."""
 from common import *
 OUT, H = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 32
-torch.set_grad_enabled(False); RT = at_(routes[:, :, 0].astype(np.int64)); tfold, inner = at_(fold), at_(ask % 7 == 3)
+TURN = int(1200 * TURNS); torch.set_grad_enabled(False); RT = at_(routes[:, :, 0].astype(np.int64)); tfold, inner = at_(fold), at_(ask % 7 == 3)
 use = torch.zeros((P, L, E), dtype=torch.bool, device=DEV); late, slow, last = (torch.zeros((P, L, E), dtype=torch.float16, device=DEV) for _ in range(3)); u = torch.zeros((L, E), device=DEV); v = u.clone()
 one = lambda p: torch.zeros((L, E), device=DEV).scatter_(1, RT[p], 1.0)
 for p in range(P):
@@ -34,8 +34,8 @@ for states in (False, True):
     for k in range(FOLDS):
         torch.manual_seed(k); net = Chance(5 if states else 4).to(DEV); opt = torch.optim.AdamW(net.parameters(), lr=3e-3); pr = (full & (tfold != k)).nonzero()[:, 0]
         with torch.enable_grad():
-            for it in range(1200):
-                for g in opt.param_groups: g["lr"] = 3e-3 * min(1, 2 * (1 - it / 1200))
+            for it in range(TURN):
+                for g in opt.param_groups: g["lr"] = 3e-3 * min(1, 2 * (1 - it / TURN))
                 i = pr[torch.randint(len(pr), (16,), device=DEV)]; opt.zero_grad(); F.binary_cross_entropy_with_logits(net(numbers(i, states)), use[i].float()).backward(); opt.step()
         for i in (tfold == k).nonzero()[:, 0].split(64): q[i] = net(numbers(i, states)).sigmoid().half()
     f = full.nonzero()[:, 0]; pick = f[torch.randperm(len(f), device=DEV)[:1500]]; Q, U = q[pick].float(), use[pick]; bce = F.binary_cross_entropy(Q.clamp(1e-4, 1 - 1e-4), U.float()).item(); idle = last[pick] == 0; rare = late[pick] < .3

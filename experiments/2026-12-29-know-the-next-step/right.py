@@ -51,7 +51,7 @@ def during(l):
     x = inputs(l); full, few, low = (np.zeros((len(y), 5)) for _ in range(3)); pens = []; head_f = head.float()
     for k in range(FOLDS):
         a = src[(fold[src] != k) & ~inner]; h = src[(fold[src] != k) & inner]; f = lambda i: x[at_(i), 0].float(); g = lambda i: last[at_(i + 1)]
-        m = f(a).mean(0); err, pen, B = ridge(f(a) - m, g(a), (.003, .03, .3), (f(h) - m, g(h))); pens.append(pen); U, Sv, V = torch.svd_lowrank((f(a) - m) @ B, q=288, niter=4); V = V[:, :256]; down = B @ V; t = np.flatnonzero(usable & (f_ == k))
+        m = f(a).mean(0); err, pen, B = ridge(f(a) - m, g(a), (.003, .03, .3), (f(h) - m, g(h))); pens.append(pen); U, Sv, V = torch.svd_lowrank((f(a) - m) @ B, q=min(288, len(a), W), niter=4); V = V[:, :256]; down = B @ V; t = np.flatnonzero(usable & (f_ == k))
         for i in np.array_split(t, max(1, len(t) // 1024)):
             ti = at_(i); xx = x[tp[ti], tj[ti]].float() - m; d = at_(ids[p_[i], j_[i] + 1]); lp = ((xx @ B) @ head_f.T).log_softmax(-1); full[i] = weigh(lp, lp.gather(1, d[:, None])[:, 0])
             list_ = torch.cat([d[:, None], torch.where(short[ti] == d[:, None], -1, short[ti])], 1)

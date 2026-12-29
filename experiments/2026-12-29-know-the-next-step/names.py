@@ -11,7 +11,7 @@ gate, bias, norm = (torch.stack([tensor(f"layers.{l}.{k}").float() for l in main
 def scaled(l, d): p, n = norm[l], norm[l + d]; return gate[l + d] * torch.where(p.abs() >= 1e-3, (n / p).clamp(-8, 8), torch.ones_like(n))
 def score(lg, T): return torch.sqrt(torch.where(lg > 20, lg, F.softplus(lg))) + bias[T]
 def margin(s): v = s.topk(7).values; return s - (v[..., 5:6] + v[..., 6:7]) / 2
-ROWS = 6
+ROWS, TURN = 6, int(3000 * TURNS)
 alive = at_((routes[:, 0, :ROWS, 0] >= 0)); held = at_(np.unpackbits(np.load(f"{DATA}/held.npy"), axis=2).astype(bool)); tfold = at_(fold); inner = at_(ask % 7 == 3); RT = at_(routes[:, :, :ROWS].astype(np.int64))
 
 # --- the true router scores, and the engine's look-ahead
@@ -46,12 +46,12 @@ for k in range(FOLDS):
         for i in pr.split(4096): X = features(i[:, 0], i[:, 1]); Y = (true[i[:, 0], i[:, 1]].float() - centre).flatten(1); G[s] += X.T @ X; R_[s] += X.T @ Y
     best = None
     for pen in (.003, .01, .03, .1):
-        C = torch.linalg.cholesky(G[0].double() + torch.eye(D, device=DEV, dtype=torch.float64) * pen * G[0].diagonal().mean()); B = torch.cholesky_solve(R_[0].double(), C).float(); del C
+        C = torch.linalg.cholesky(G[0].double() + torch.eye(D, device=DEV, dtype=torch.float64) * pen * G[0].diagonal().mean()); B = torch.cholesky_solve(R_[0], C.float()); del C
         err = float((B * (G[1] @ B)).sum() - 2 * (B * R_[1]).sum())  # on the inner prompts, up to a constant
         say("fold", k, "penalty", pen, "error", round(err / 1e6, 3))
         if best is None or err < best[0]: best = (err, pen, B)
         else: break
-    pen = best[1]; del B, best; g = G[0] + G[1]; C = torch.linalg.cholesky(g.double() + torch.eye(D, device=DEV, dtype=torch.float64) * pen * g.diagonal().mean()); B = torch.cholesky_solve((R_[0] + R_[1]).double(), C).float(); del C, G, R_
+    pen = best[1]; del B, best; g = G[0] + G[1]; C = torch.linalg.cholesky(g.double() + torch.eye(D, device=DEV, dtype=torch.float64) * pen * g.diagonal().mean()); B = torch.cholesky_solve(R_[0] + R_[1], C.float()); del C, G, R_
     # the rank: the directions of the scores that the fit moves most
     M = torch.linalg.cholesky(g.double() + 1e-3 * g.diagonal().mean() * torch.eye(D, device=DEV, dtype=torch.float64)).float().T @ B; U, Sv, V = torch.svd_lowrank(M, q=RANK + 32, niter=4); V = V[:, :RANK]; down = B @ V; del M, U, B, g
     for i in (tfold == k).nonzero()[:, 0].split(1024):
@@ -85,8 +85,8 @@ def fit_kind(tag, kind, first, dense=False):
     for k in range(FOLDS):
         torch.manual_seed(k); net = Chance(n_in).to(DEV); opt = torch.optim.AdamW(net.parameters(), lr=3e-3); pr = (alive & (tfold != k)[:, None]).nonzero()
         with torch.enable_grad():
-            for it in range(3000):
-                for g in opt.param_groups: g["lr"] = 3e-3 * min(1, 2 * (1 - it / 3000))
+            for it in range(TURN):
+                for g in opt.param_groups: g["lr"] = 3e-3 * min(1, 2 * (1 - it / TURN))
                 T = int(torch.randint(first, L, (1,), device=DEV, generator=rng)); i = pr[torch.randint(len(pr), (256,), device=DEV, generator=rng)]; x = numbers(kind, i[:, 0], i[:, 1], T); y = torch.zeros((256, E), device=DEV).scatter_(1, RT[i[:, 0], T, i[:, 1]], 1.0); w = ~held[i[:, 0], T]
                 opt.zero_grad(); (F.binary_cross_entropy_with_logits(net(x, torch.full((256, E), T, device=DEV)), y, reduction="none") * w).sum().div(w.sum()).backward(); opt.step()
         for T in range(first, L):
