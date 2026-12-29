@@ -24,22 +24,14 @@ If the index or the tiles fail, they come out, and the prompt scores and the lat
 
 ## Which shapes lose memory to prompt scores
 
-All of them run the same code. Measured is one Spark only: 14 prompts of 100 to 787 tokens took 4.7 GiB, three of 330, 560 and 800 took 0.77. The rest is read from the code. On several Sparks each node makes its own part of the vocabulary and then holds the whole, so a prompt's row takes more there:
-
-| Sparks | New memory for each token of a longer prompt with scores, KiB | Tokens in all until 1 GiB is gone |
-| ---: | ---: | ---: |
-| 1 | 505 | 2,080 |
-| 2 | 505 + 253 | 1,380 |
-| 3 | 505 + 168 | 1,560 |
-| 4 | 505 + 126 | 1,660 |
-
-"In all" is the sum over the prompts, each longer than all before it and at most 1,024 tokens. Ten like those above take 3.0, 4.5, 4.0 and 3.8 GiB. How many it takes depends on what a node has left above the guard's limit (2 GiB, 3 on three and four Sparks). I found no recorded number for that on two to four Sparks, so
-no count is given.
+All of them run the same code. Measured is one Spark only: 14 prompts of 100 to 787 tokens took 4.7 GiB, three of 330, 560 and 800 took 0.77. The rest is read from the code. A prompt with scores that is longer than all before it, up to 1,024 tokens, takes at least 505 KiB a token on every node (129,280 FP32 values), because every node ends up with the whole vocabulary's logits.
+On several Sparks the node's own part of them, before they are gathered, comes on top; its size was not measured. So 1 GiB lasts for at most 2,080 tokens, summed over such prompts, and ten like those above take at least 3.0 GiB on each node.
+How many it takes to reach the guard depends on what a node has left above its limit (2 GiB, 3 on three and four Sparks). I found no recorded number for that on two to four Sparks, so no count is given for them.
 
 What gives the blocks back: on one Spark every prompt step of 1,024 to 4,095 rows, and the end of every longer prompt, when the lent slots take their memory back. So there it takes prompts with scores in a row, with nothing longer between them. On the others only a prompt with scores of 1,024 tokens or more while less than
 8 GiB are available, or a prompt step of more than 4,096 rows (`exp/2026-12-29-memory-of-many-lengths`).
 
-With pieces of 256 rows the most is one block of 126 MiB on one Spark, and 63 MiB more on two for its part of the vocabulary.
+With pieces of 256 rows the most is one block of 126 MiB, on several Sparks with the node's own part beside it.
 
 ## Commands
 
