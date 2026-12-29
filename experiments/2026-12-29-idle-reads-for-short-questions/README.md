@@ -1,8 +1,8 @@
 # Reads in idle times: for a short question, from the moment the last answer ends
 
 - **Date:** 2026-12-29
-- **Status:** written; unit tests and boots still to come
-- **Base commit:** `306854ebea5` (`exp/2026-12-29-prompt-plan-for-candidate-91`); moves to the tip of round six when that is there
+- **Status:** written, unit tests passed; the list is not chosen yet, boots still to come
+- **Base commit:** `8705c124767` (`exp/2026-12-29-rounds-four-to-six`), merged with its tip `fc2d1255d47` in `caf79abd130`; written on `306854ebea5`
 - **Builds on:** `2026-12-28-idle-expert-loads` (the reads themselves), `2026-12-29-short-question-two-sparks` (the question and the replays)
 
 ## Why
@@ -49,8 +49,30 @@ nodes differ more than that, so the first boot on two Sparks still compares ever
 
 By the replays, against no reads in idle times on two Sparks and against today's reads on one:
 
-- to be filled in from `short10` before the first boot
+- to be written before the first boot, when the list is chosen
+
+**Replays so far** (simulated, `runs/`, `replay/short10.py`; recorded order; prompts of up to 2,100 rows and one of 110,000 before them). Missing experts in the first step / in each later step. "Mean" is the list in the code, "share" the share of the
+recent prompt steps alone; both read from 0.3, keep from 0.2 and take 64 a layer.
+
+| | one question | four at once | about a text | copying | all missing experts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| one Spark, mean | -35.8 / +1.3% | -10.1 / 0.0% | +0.8 / +0.1% | -5.3 / -0.2% | -1.8% |
+| one Spark, share | -23.7 / -0.1% | -3.9 / 0.0% | -1.8 / +0.2% | -4.2 / -0.2% | -1.6% |
+| two Sparks, mean | -29.0 / +1.8% | -31.1 / -0.6% | +0.4 / +0.9% | -3.3 / +0.1% | -2.9% |
+| two Sparks, share | -23.8 / +5.4% | -15.2 / -0.6% | -2.9 / +0.1% | -19.5 / +0.9% | -2.8% |
+
+One Spark is `rec-base` with 5,640 slots, against today's reads before the groups of four; two Sparks are `rec-a2` with 10,240 slots, against no reads. So far the share loses nothing in the answers on one Spark, and the mean loses less on two.
+A pause that is over after 32, 64 or 128 reads, by calculation 0.05, 0.1 and 0.2 s, still saves 2.9, 5.7 and 10.8% of the first step's misses for one question on one Spark. Runs with shuffled groups and five other lists were not finished.
 
 ## Cluster shapes
 
 One and two Sparks, where experts are read from the drive. Three and four Sparks hold all experts, and nothing of this runs there.
+
+## Unit tests
+
+On dgx2 on 29 December, 07:16 to 07:19 UTC, `8aacca26a6b`, nine files (the pool's, the reads in idle times, copied text and prompt memory): 108 passed, 1 skipped.
+
+## Together with the return of PyTorch's cache
+
+`exp/2026-12-29-cache-back-with-round-seven` watches the available memory in the thread that this change removes. The joined form is `exp/2026-12-29-idle-reads-with-cache-back`, `b38ffc5f96a`: the watch has a thread of its own, four times a second and
+never during a step. Its unit tests have not run.
