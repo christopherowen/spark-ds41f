@@ -26,6 +26,7 @@ part() {
 }
 M=tests/kernels/moe jobs=()
 declare -A parts=(
+  [idle]="$M/test_expert_idle_reads.py"
   [pool]="$M/test_expert_pool_optimizations.py $M/test_expert_pool_prefill_plan.py tests/kernels/attention/test_deepseek_v41_ced_replay.py"
   [fast]="$M/test_prompt_victims.py $M/test_expert_pool_fast_decode.py $M/test_expert_idle_reads.py $M/test_expert_first_fill.py tests/test_native_reader_failures.py tests/test_expert_guess.py tests/v1/attention/test_deepseek_v41_ced_metadata.py"
   [memory]="$M/test_tp12_vision_and_mem.py $M/test_deepseek_v41_expert_slots.py tests/models/deepseek_v4_1/test_expert_hotlist_and_fast_lookahead.py tests/test_lite.py")
