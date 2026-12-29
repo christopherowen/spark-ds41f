@@ -1598,20 +1598,30 @@ def adaptive_offsets_kernel(width: int, idx_dtype: str):
             for chunk in T.serial(T.ceildiv(num_reqs, _SCAN)):
                 req = chunk * _SCAN + tx
                 inside = req < num_reqs
+                nd = T.alloc_var(
+                    T.int32,
+                    init=T.if_then_else(
+                        inside,
+                        T.max(0, non_draft[T.min(req, num_reqs - 1)]),
+                        0,
+                    ),
+                )
+                nb = T.alloc_var(
+                    T.int32,
+                    init=T.if_then_else(inside, T.max(0, T.min(bonus, nd)), 0),
+                )
                 capacity = T.alloc_var(
                     T.int32,
                     init=T.if_then_else(
-                        inside & (drafted != 0),
+                        inside & (drafted != 0) & (nd > 0),
                         capacities[T.min(req, num_reqs - 1)],
                         0,
                     ),
                 )
-                if inside & (drafted == 0):
+                if inside & ((drafted == 0) | (nd <= 0)):
                     capacities[req] = 0
-                a[tx] = T.if_then_else(inside, capacity + bonus, 0)
-                b[tx] = T.if_then_else(
-                    inside, capacity + non_draft[T.min(req, num_reqs - 1)], 0
-                )
+                a[tx] = T.if_then_else(inside, capacity + nb, 0)
+                b[tx] = T.if_then_else(inside, capacity + nd, 0)
                 T.sync_threads()
                 _scan_step(a, b, tx, 1)
                 _scan_step(a, b, tx, 2)
@@ -1627,12 +1637,17 @@ def adaptive_offsets_kernel(width: int, idx_dtype: str):
                     query_start_loc[req + 1] = carry_b + b[tx]
                     state = T.alloc_var(idx_dtype, init=idx_mapping[req])
                     for j in T.serial(width):
-                        if j < capacity + bonus:
-                            expanded_idx_mapping[end - capacity - bonus + j] = state
-                            expanded_local_pos[end - capacity - bonus + j] = j
+                        if j < capacity + nb:
+                            expanded_idx_mapping[end - capacity - nb + j] = state
+                            expanded_local_pos[end - capacity - nb + j] = j
                 carry_a = carry_a + a[_SCAN - 1]
                 carry_b = carry_b + b[_SCAN - 1]
                 T.sync_threads()
+            for chunk in T.serial(T.ceildiv(expanded_len, _SCAN)):
+                tail_idx = chunk * _SCAN + tx
+                if (tail_idx >= carry_a) & (tail_idx < expanded_len):
+                    expanded_idx_mapping[tail_idx] = T.cast(0, idx_dtype)
+                    expanded_local_pos[tail_idx] = 0
             for chunk in T.serial(T.ceildiv(starts_len, _SCAN)):
                 index = chunk * _SCAN + tx
                 if (index > num_reqs) & (index < starts_len):
