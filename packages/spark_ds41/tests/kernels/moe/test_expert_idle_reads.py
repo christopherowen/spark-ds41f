@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -82,6 +83,13 @@ def missing(views) -> int:
     count = sum(len({0, 1, 2} - view.resident_experts()) for view in views)
     assert count >= 3
     return count
+
+
+def wait_for(condition, seconds: float = 20.0) -> None:
+    end = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.01)
 
 
 def test_an_idle_engine_reads_what_a_question_needs(chat):
@@ -195,6 +203,27 @@ def test_a_failed_read_stops_only_the_idle_reads(chat, monkeypatch):
     assert not pool.reads_in_idle_times and pool.idle_reads == 0
     pool.read_while_idle()
     assert pool._first_fill is None
+
+
+def test_the_available_memory_is_watched_while_idle(chat, monkeypatch):
+    pool, views, run, prompts, answer = chat
+    monkeypatch.setattr(cache, "MEMORY_WATCH_SECONDS", 0.05)
+    monkeypatch.setattr(pool, "memory_slots", 1)
+    looked = []
+    monkeypatch.setattr(pool, "_watch_cache", lambda: looked.append(pool._nothing_runs))
+    pool.reads_in_idle_times = False  # it does not depend on the reads
+    pool.read_while_idle()
+    pool.watch_memory_while_idle()
+    wait_for(lambda: len(looked) > 2)  # again and again, not once for each idle time
+    pool.begin_step()
+    count = len(looked)
+    time.sleep(0.5)
+    assert len(looked) == count  # never while a step runs
+    pool.read_while_idle()
+    wait_for(lambda: len(looked) > count)
+    assert set(looked) == {True}
+    pool.close()
+    assert pool._memory_watch is None
 
 
 def test_few_prompts_tell_nothing(chat):

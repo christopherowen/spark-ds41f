@@ -444,6 +444,7 @@ def log_startup_memory_breakdown(
         # that another does not. That changes nothing but the wait for its own reads: every node
         # sums the experts' output over its own waves before the one exchange of a layer.
         pool.reads_in_idle_times = True
+        pool.watch_memory_while_idle()
     return breakdown
 
 

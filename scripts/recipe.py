@@ -2089,6 +2089,11 @@ def _with_additional_config(
                 raise SystemExit(f"host.display_carveout_weights must be true or false, got {val!r}")
             additional["display_carveout_weights"] = val
             forbidden_env.add("SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS")
+        if "expert_offload" in additional and "memguard_gib" in host:
+            # The engine gives memory back before the guard would stop it.
+            if not _is_int(host["memguard_gib"]) or host["memguard_gib"] < 1:
+                raise SystemExit("host.memguard_gib must be an integer >= 1")
+            additional["memguard_gib"] = host["memguard_gib"]
 
     args = list(cluster.get("serve_args", []))
     tau = _existing_dead_rows_tau(args) if dead_rows_tau is _KEEP_TAU else dead_rows_tau

@@ -145,6 +145,14 @@ def get_display_carveout_weights(vllm_config: Any = None) -> bool | None:
     return None
 
 
+def get_memory_guard_bytes(vllm_config: Any = None) -> int:
+    """What the host's guard keeps available while the engine serves (``host.memguard_gib``).
+
+    Below it the guard stops the engine. 3 GiB, the largest of our profiles, if nothing says so.
+    """
+    return int(get_additional_config(vllm_config).get("memguard_gib") or 3) << 30
+
+
 LATE_ADMISSION_LAYER = 30
 
 
@@ -423,6 +431,7 @@ __all__ = [
     "get_display_carveout_weights",
     "get_expert_offload_config",
     "get_late_admission_layer",
+    "get_memory_guard_bytes",
     "get_prefill_layer_segments_config",
     "get_lite_feature_config",
     "provenance_fingerprint",
