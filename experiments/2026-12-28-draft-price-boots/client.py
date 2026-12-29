@@ -1,4 +1,4 @@
-"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of straight, four, mid, long, copy)
+"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of straight, four, mid, long, copy, copies; `copies` is only `copy-four` and `copy-two`, four minutes with the warm-up)
 
 The client of 2026-12-28-pair-counts-by-row, unchanged, and at its very end two copying requests at once (`copy-two`): with all their
 drafts they make steps of 32 rows, the widest that run as decode steps. Then two copies beside two answers (`mix-four`) and eight answers
@@ -144,7 +144,7 @@ if "long" in GROUPS:
     source = "".join(open(f"docs/{name}.md").read() for name in ("methodology", "setup", "switchless-topology", "testing", "upstreams"))
     for i in range(2):
         group("long", [f"Part {i}. Say in a few sentences what this text is about.\n\n{source[i * 1000:][:120000]}"], 4, tokens=64)
-if "copy" in GROUPS:
+if "copy" in GROUPS or "copies" in GROUPS:
     library = pathlib.Path(sysconfig.get_paths()["stdlib"])
     files = sorted(p for p in library.glob("*.py") if p.stat().st_size > 9000)
 
@@ -152,14 +152,17 @@ if "copy" in GROUPS:
         text = random.Random(seed).choice(files).read_text(encoding="utf-8", errors="replace")[: size * 4]
         return f"Repeat the following text exactly, from its first character to its last, and write nothing else.\n\n{text}"
 
-    for seed in (11, 12):
+    whole = "copy" in GROUPS
+    for seed in (11, 12) if whole else ():
         group("copy-one", [repeat(seed, 1500)], 0, tokens=1400, ignore_eos=False)
     group("copy-four", [repeat(seed, 1000) for seed in (21, 22, 23, 24)], 0, tokens=900, ignore_eos=False)
-    group("after-four-prose", PROSE[:4], 4)
-    group("after-four-code", CODE[:4], 4)
+    if whole:
+        group("after-four-prose", PROSE[:4], 4)
+        group("after-four-code", CODE[:4], 4)
     group("copy-two", [repeat(seed, 1000) for seed in (31, 32)], 0, tokens=900, ignore_eos=False)
-    group("mix-four", [repeat(41, 1000), PROSE[1], repeat(42, 1000), CODE[1]], 4, tokens=[600, 160, 600, 160])
-    group("eight", PROSE[:4] + CODE[:4], 4, tokens=160)
+    if whole:
+        group("mix-four", [repeat(41, 1000), PROSE[1], repeat(42, 1000), CODE[1]], 4, tokens=[600, 160, 600, 160])
+        group("eight", PROSE[:4] + CODE[:4], 4, tokens=160)
 
 
 def journal():
