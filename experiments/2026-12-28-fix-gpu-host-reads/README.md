@@ -4,10 +4,10 @@
 
 | Question | Answer |
 |---|---|
-| What is proven | On one node: kernels read wrong words from memory that is only registered, and none from locked memory (table below). The new code's own tests and SparkNet's CPU tests pass, except for the limit in the last row. Reading is as fast as before, 0 to 1% slower for scattered rows |
+| What is proven | On one node: kernels read wrong words from memory that is only registered, and none from locked memory (table below). The new code's own tests and SparkNet's CPU tests pass. Reading is as fast as before, 0 to 1% slower for scattered rows |
 | What is not proven | No engine and no cluster has run it. Prompts, answers and first token on two or more Sparks are open (see "Cluster shapes") |
 | What it needs | A new image. SparkNet and the package are both in it, and the r15 image has neither change. The profiles still name r15 but expect the new labels, so a start is refused until the image is built and named |
-| Which test fails | One limit in SparkNet's simulation, on slow cores, with and without this change: four idle relays may use 0.10 s of CPU time in 2 s, and on a Spark's slow cores they use 0.07 to 0.18 s. Run that file with `--cpuset-cpus 0,5-9,15-19` (see "The simulation that failed") |
+| Which test failed | One limit in SparkNet's simulation, on a Spark's slow cores, with and without this change. Patch 0017 repairs it (see "The simulation that failed") |
 
 **One variable:** how SparkNet takes the host memory that kernels read: private memory registered with CUDA (r14), or the same memory locked with `mlock` first.
 
@@ -55,7 +55,7 @@ So the lock removes a dependence on a container flag. It does not explain a wron
 - Locked memory is unlimited in the container for every shape (`--ulimit=memlock=-1:-1`, `--cap-add=IPC_LOCK`).
 
 r14 is built with the 14 patches of `experiments/2026-12-27-candidate-91/sparknet-r12/series`, not with the five of the root `upstreams.lock.json`. The two changes are
-two patches after them, in `experiments/2026-12-27-candidate-91/sparknet-r16/`: 0015 (`close()`) and 0016 (the locked memory). `changes/` holds the first drafts against
+two patches after them, in `experiments/2026-12-27-candidate-91/sparknet-r16/`: 0015 (`close()`) and 0016 (the locked memory). A third, 0017, changes only a test. `changes/` holds the first drafts against
 plain SparkNet 0.9.4; `tree.py` prepares the 14-patch tree. That tree equals the locked one (`d069462c32be`).
 
 Since r11 the torch backend for CUDA groups (`sparknet/distributed/torch_backend.py`) also takes a DirectMesh region for each group. The engine's groups use Gloo; the
@@ -88,8 +88,8 @@ The branch is complete up to the image. It already changes, for the next build (
 
 | File in `experiments/2026-12-27-candidate-91/` | Now |
 |---|---|
-| `sparknet-r16/series` | includes `../sparknet-r12/series`, then 0015 and 0016 |
-| `upstreams.lock.json`, `sources.sparknet` | that series, 16 patches, tree `65b4945f4b11`, head `99ab8e9a703e` |
+| `sparknet-r16/series` | includes `../sparknet-r12/series`, then 0015, 0016 and 0017 |
+| `upstreams.lock.json`, `sources.sparknet` | that series, 17 patches, tree `1a74aef1ff11`, head `7af4d9de99a3` |
 | `source-manifest.json`, `sparknet` | the same values, and `tree` and the text by hand |
 | all 12 profiles (`tp1.json` to `tp8-switched.json`) | the labels `sparknet.tree` and `spark_ds41.tree` (`819b24299aca`, computed from the merged package; also `sources.spark_ds41` in the lock) |
 
@@ -100,6 +100,8 @@ Still to do:
    The label of the package covers its tests too, so any other branch changes it.
 3. That command does not write three values: `patch_count` in the lock, `tree` in the manifest, and the number of patches in both texts. They are right on this branch.
 4. To take only 0015, stop at commit `e44b615f4cf`.
+5. The last commits name a test image in the profiles, `spark-ds41f:exp-candidate-91-r15-locked`, for the runs of this branch. For a candidate merge `653e10ac050`, the commit before that name,
+   or keep the candidate's own tag.
 
 ## Cluster shapes
 
@@ -152,12 +154,22 @@ Cause: the limit counts CPU seconds, and a Spark has ten fast and ten slow cores
 | ten fast (5-9, 15-19) | 0.047 to 0.093 | 0 of 20 |
 | any | 0.050 to 0.120 | 3 of 20 |
 
-So the test fails now and then on every tree, depending on where Linux puts the relays. The relays do not misbehave. A lasting repair counts their wake-ups instead of seconds. It is not made here,
-as it belongs to neither patch.
+So the test failed now and then on every tree, depending on where Linux put the relays. The relays did not misbehave.
 
-Third run, on the fast cores without CPU 0: it passed everything up to the check of the thread placement, which needs CPU 0. The checks from the idle relays to the end then passed
-three times on the fast cores and CPU 0 (`last-checks.sh`). So with the patches every check has passed, but never all in one run. Run this file with
-`--cpuset-cpus 0,5-9,15-19`.
+**Repair (patch 0017, the test only):** the simulation counts how often each relay checks for work. A parked relay checks once per wait of 3 ms, a spinning one once per 64 empty passes.
+Allowed is twice the number of 3 ms waits that fit the time; no check at all is refused too, because such a relay would not see a late node's data. On dgx2, beside other work
+(`relay-checks.sh`, `runs/relay-checks.txt`):
+
+| Relays | Cores | Checks a relay in 2 s, 1 to 1,334 allowed | Result |
+|---|---|---:|---|
+| as they are | ten slow (0-4, 10-14) | 576 to 647 | 20 of 20 pass |
+| as they are | two fast (18, 19) | 629 to 654 | 20 of 20 pass |
+| as they are | these twelve | 620 to 654 | 20 of 20 pass |
+| broken on purpose: spin again after every wait | slow, fast | 147,711; 103,700 | refused |
+| broken on purpose: wait without an end | slow, fast | 0; 0 | refused |
+
+Before the repair, on 29 December: third run, on the fast cores without CPU 0: it passed everything up to the check of the thread placement, which needs CPU 0. The checks from the idle relays to the end then passed
+three times on the fast cores and CPU 0 (`last-checks.sh`).
 
 What the tests found in the patches themselves, both repaired:
 
