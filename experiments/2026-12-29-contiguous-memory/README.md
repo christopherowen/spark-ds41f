@@ -110,6 +110,46 @@ Decode differs by 0.2% and the first token by 0.3% at most, in both directions: 
 - `who_holds_blocks.py`: what lies in every 512 MiB block; stopped.
 - `unit.sh`, `boot.sh`, `slots_got.py`: the tests and the boot of the change.
 
+## Where the small pieces come from: the kernel's own timer (measured, 08:04 to 08:07 UTC)
+
+`log_one_start.sh` logged one start of somebody else's engine on dgx4 (`names-1`, 5,869 slots, a node in use for a day): the free lists four
+times a second beside the counters of `/proc/vmstat` and the processor time of the kernel's threads (`runs/names-1/`, read with `what_moved.py`).
+
+| `kcompactd` runs | processor time | moved | pause since the last run ended |
+|---|---|---|---|
+| 08:04:54.6 to 54.9 | 120 ms | 433 MiB | (just after the start's own tidying) |
+| **08:05:26.9 to 31.4** | **4,500 ms, a whole core** | **4,803 MiB** | **32.1 s** |
+| 08:06:03.7 to 04.2 | 180 ms | 2,193 MiB | 32.3 s |
+
+During the second run, free pieces below 2 MiB grew from 0.9 to 4.86 GiB, and free blocks of 32 MiB and more shrank by 3 GiB. Nothing else
+happened in those seconds: about 10 MiB taken per reading, no page cache dropped, no process ended.
+
+**Cause.** Linux compacts memory by itself (`vm.compaction_proactiveness`, 20 by default). Every 500 ms `kcompactd` asks how much of the free
+memory is not in blocks of the largest huge page, here 512 MiB; above 90% it moves programs' memory and page cache together to make such
+blocks. If that brings nothing, it waits 64 times as long: **32 seconds**. On a node in use no block of 512 MiB can be made (0 of 250 have
+only movable pages, see above), so it tries again every 32 seconds for ever, and leaves the places it moved memory out of and into as small
+pieces. No allocation asks for it: the counter for that (`compact_daemon_wake`) did not change during any of these runs, and no allocation
+stalled. So it is neither the loader nor the driver, and asking for memory in another order does not prevent the run itself.
+
+**Why it hits the slots.** The start's tidying ends with such a run. The next one comes 32 seconds later, and the slots are allocated about 47
+seconds after the tidying (08:05:40). So one run always falls in between; in `slots-first-1` it fell on the second in which the drafter
+loads, which is why the drafter looked guilty. That boot was logged without the counters, so for it this is a conclusion, not a measurement;
+there the pieces grew within one second instead of 4.5, and I have not explained that difference.
+
+**On a freshly restarted node** (dgx3, 08:02 UTC, 233 free blocks of 512 MiB) more than 10% of the free memory is in whole blocks, and no run
+came until the slots were taken. What the slots got, in GiB:
+
+| | below 2 MiB | 2 to 16 | 32 to 64 | 128 to 256 | 512 MiB |
+|---|---|---|---|---|---|
+| dgx3, restarted | 0.06 | 0.9 | 1.8 | 0.3 | **84.5** |
+| dgx4, in use | 3.1 | 34.2 | 38.1 | 9.6 | 0 |
+
+**What would prevent it.** (a) In code: take the slots before the weights. The engine reaches the GPU about 18 seconds after the tidying, inside
+the 32 seconds. (b) As a setting: the start already writes to `/proc/sys/vm` as root and could stop the timer until the slots are taken. Neither
+is built. Whether 3 to 4 GiB of small pieces cost any speed at all is what the test below is for.
+
+Once an engine runs, the runs are short (0 to 20 ms every 32 seconds on dgx3, a few MiB moved).
+
 ## Plan: does the size of the blocks alone change speed? (written 29 December, 08:05 UTC, before the run)
 
 **Question.** Reads within one memory half are 7 to 9% faster than mixed reads; that is known. Not known is whether the size of the
@@ -141,4 +181,3 @@ something in the script has to be corrected.
 
 **What it cannot say.** The table is at most 24 GiB and the engine's is 87. If the GPU's address translation covers 24 GiB of 2 MiB blocks
 but not 87, the loss with 2 MiB blocks is larger in the engine than here. The run on dgx3 before and after its restart covers that case.
-
