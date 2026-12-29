@@ -28,6 +28,15 @@ For the prompt of 138,400 tokens, five chunks:
 - A goes in if the first token of the longest prompt comes no later than without it, in both rounds and with and without B. Its own kernel timing (`expert_kernels.py copy`) counts as well.
 - B is judged by its own boot, not here. This engine shows only what the two do together.
 
+## When it runs
+
+On dgx4, directly after the first pair of boots of the read-ahead (about 10:00 UTC on 2026-12-29), and only if
+
+- the unit tests of A have passed: the order of launches, and equal bits in two and three waves;
+- B has had its first boot.
+
+The boots of the candidate come first. If those need all four nodes, this one moves back as a whole.
+
 ## How to run it
 
     HOLDER=<name in the hold file> experiments/2026-12-29-copy-and-read-ahead/boot.sh OUT HHMM
