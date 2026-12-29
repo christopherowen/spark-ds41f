@@ -1,6 +1,6 @@
 diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py w/packages/spark_ds41/spark_ds41/expert_slots/cache.py
 --- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-28 14:06:43
-+++ w/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-29 01:01:39
++++ w/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-29 01:04:24
 @@ -54,6 +54,7 @@
  import torch
  import torch.nn.functional as F
@@ -21,7 +21,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py w/
              )
          if rows > 1 and not self.nowait_decode:
              p._record_step_heat_snapshot(self.view_id, topk_np)
-+        route_log.layer(p, self, topk_np, uniq[self.expert_to_slot_np[uniq] < 0], x)
++        route_log.layer(p, self, topk_np, uniq[self.expert_to_slot_np[uniq] < 0], lookahead_hidden)
          p.update_pair_gain(self.view_id, uniq)
          return self._run_resident_first_decode(
              plan,
@@ -30,15 +30,15 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py w/
              ) = split_res
              live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
 +        route_log.layer(
-+            p, self, stage_host.numpy()[:n_elem].reshape(rows, topk), np.frombuffer(miss_bytes, dtype=np.int32), x
++            p, self, stage_host.numpy()[:n_elem].reshape(rows, topk), np.frombuffer(miss_bytes, dtype=np.int32), lookahead_hidden
 +        )
          if p.pair_gain is not None:
              p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
          if p.counts_prompt:
 diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/spark_ds41/spark_ds41/route_log.py
 --- a/packages/spark_ds41/spark_ds41/route_log.py	1970-01-01 01:00:00
-+++ w/packages/spark_ds41/spark_ds41/route_log.py	2026-12-29 01:01:39
-@@ -0,0 +1,170 @@
++++ w/packages/spark_ds41/spark_ds41/route_log.py	2026-12-29 01:04:24
+@@ -0,0 +1,173 @@
 +"""Measurement only: one record per decode step with its drafts, confidences and expert routes.
 +
 +/cache/route-log/mode names the recording and how it drafts: "natural" leaves the engine as it is, "all" keeps
@@ -151,6 +151,9 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/
 +def _keep_inputs(index, count, x) -> None:
 +    """The router input of one layer, on the GPU: its routes are already on the CPU, so nothing waits for this copy."""
 +    global _inputs, _inputs_host
++    if x is None:
++        return
++    x = x.reshape(-1, x.shape[-1])
 +    if _inputs is None:
 +        _inputs = torch.zeros((count, INPUTS, x.shape[-1]), dtype=torch.bfloat16, device=x.device)
 +        _inputs_host = torch.zeros(_inputs.shape, dtype=torch.int16, pin_memory=True)
