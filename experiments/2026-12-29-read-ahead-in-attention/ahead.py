@@ -2,7 +2,8 @@
 
 The same prompts with 128 and no experts read ahead, each with the marks taken off in the stream and with the old reset of the L2 cache, and 128 with the limit
 of the L2 cache kept, in the order 1 2 3 4 5 5 4 3 2 1, so each variant has two rounds. A round: one chunk (27,600 tokens), two (41,400) and five (138,400), 48
-tokens each, then prose and code without a long prompt. A new round starts only if it fits into SECONDS."""
+tokens each, then prose and code without a long prompt. A new round starts only if it fits into SECONDS. If there is time left, "128 any": the two long prompts once
+more, with any missing expert read ahead in every chunk and not in the first one only."""
 import glob, hashlib, json, subprocess, sys, time, urllib.request, uuid
 
 URL, CONTAINER, OUT, SECONDS = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
@@ -43,5 +44,11 @@ for variant in ("128", "0", "128 reset", "0 reset", "128 keep", "128 keep", "0 r
     rounds.append(dict(variant=variant, at=time.strftime("%T", time.gmtime(start)), **got))
     json.dump(rounds, open(OUT, "w"), indent=1)
     print(f"{variant:10}", " | ".join(f"{name} {g['prompt']}: {g['first']:.2f} s, {g['rate']:.1f}/s {g['answer'][:6]}" for name, g in got.items()), flush=True)
-different = [name for name, _, _ in PROMPTS if len({r[name]["answer"] for r in rounds}) > 1]
+if time.time() - began + 90 < SECONDS:
+    subprocess.run(["docker", "exec", "-u", "0", CONTAINER, "sh", "-c", "echo '128 any' > /tmp/ahead"], check=True)
+    got = {name: ask(text, n) for name, text, n in PROMPTS if name in ("two", "five")}
+    rounds.append(dict(variant="128 any", at=time.strftime("%T", time.gmtime()), **got))
+    json.dump(rounds, open(OUT, "w"), indent=1)
+    print("128 any   ", " | ".join(f"{name} {g['prompt']}: {g['first']:.2f} s, {g['answer'][:6]}" for name, g in got.items()), flush=True)
+different = [name for name, _, _ in PROMPTS if len({r[name]["answer"] for r in rounds if name in r}) > 1]
 print("answers:", "all the same" if not different else f"DIFFERENT for {different}")

@@ -27,7 +27,7 @@ Three things keep it at 14:
   for the copies each time, as every poll did before. Once, when the layer knows its routes, is enough.
 - When attention ends, nobody waits. What has arrived counts as in memory and runs first. What is on its way or queued, and is used, becomes the layer's next wave, ahead of its other misses. What is not used and
   has not started is dropped, and its slot goes back to the expert that was there.
-- A prompt's first chunk of 8,192 rows or more reads any missing expert, since it uses about nine of ten. A smaller one, and every later chunk, asks for a chance of 0.6 from the chunks before (`start_chunk`, since the commit after 4452c862b7a;
+- A prompt's first chunk of 8,192 rows or more reads any missing expert, since it uses about nine of ten. A smaller one, and every later chunk, asks for a chance of 0.6 from the chunks before (`start_chunk`, since 1add62ead3e;
   until then every chunk of 8,192 rows read any). Why: "Two Sparks" below.
 - A prompt of one chunk does the same for the layers that run all of its rows, but only in slots of waves that are done. The later layers and prompts below 8,192 tokens stay as they are.
 
@@ -99,7 +99,7 @@ The 20 bursts counted for a prompt of one chunk may include a few of layers 20 t
 what the prompt did not use: the second chunk reads about 65 experts in all 20 layers, the later ones about 20. Reading all that is missing would fetch several hundred for these few, and take their slots from
 layers 20 to 39, which the last chunk needs. So "any missing expert" holds for a prompt's first chunk only; from the second one on the chunks before say what is likely, as they already do for small chunks. That is a rule from what the
 pool counts, the same on every shape. On one Spark it should change little, since what a layer misses there was used before. The first boot shows how much: `rare` in `variants.patch` counts the experts read ahead that
-only the first rule asks for, and how many of them are used. That boot runs 4452c862b7a, where the first rule holds for every chunk. From then on "any" in `/tmp/ahead` brings it back for a comparison.
+only the first rule asks for, and how many of them are used. "any" in `/tmp/ahead` brings the first rule back for every chunk, and the boot ends with two long prompts that way.
 
 ## Unit tests (dgx4, 2026-12-29, 01:35 to 01:52 UTC)
 
