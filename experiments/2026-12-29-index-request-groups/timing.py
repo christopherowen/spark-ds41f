@@ -33,7 +33,9 @@ gen, start = torch.Generator(device=DEVICE).manual_seed(29), time.time()
 def scorers(width):
     publishes, old = width > 524288, load("indexer")
     kernels = {"old": old.indexer_score_blockmax_v41(width, PAGE, publishes, row_group=4)}
-    kernels.update({k: new.indexer_score_blockmax_v41(width, PAGE, publishes, **v) for k, v in VARIANTS.items()})
+    for k, v in VARIANTS.items():  # the first build of a kernel takes 20 to 80 s: say so, or it looks like a hang
+        kernels[k] = new.indexer_score_blockmax_v41(width, PAGE, publishes, **v)
+        print(f"{width} {k} built after {time.time() - start:.0f} s", flush=True)
     print(width, sources(kernels), fit(kernels), flush=True)
     return kernels
 
@@ -129,7 +131,7 @@ def main():
         stages = sys.argv[1:] or ["eight", "twenty", "losses", "layers", "rest"]
         if stages != ["tune"]:
             scorers(524288), plans(524288), plans(1048576)
-        print(f"kernels ready after {time.time() - start:.0f} s", flush=True)
+            print(f"kernels ready after {time.time() - start:.0f} s", flush=True)
         for stage in stages:
             STAGES[stage]()
             print(f"{stage} done after {time.time() - start:.0f} s", flush=True)
