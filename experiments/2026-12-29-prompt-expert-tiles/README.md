@@ -96,7 +96,7 @@ The step's make-up is known before it is launched: whether it holds one prompt c
 
 ## What it can bring
 
-Experts take 3.0 to 4.4 ms a layer at 192 to 384 rows on four Sparks: 120 to 175 ms of a short prompt's first token. With 40 layers the gains of `strips` above are 3 to 12 ms from 258 rows on, less the copy. Short prompts are common: the new turn of a conversation whose text before is in the cache.
+Experts take 3.0 to 4.4 ms a layer at 192 to 384 rows on four Sparks: 60 to 90 ms of a short prompt's first token in layers 0 to 19. Over these 20 layers the gains of `strips` above are 1.7 to 6.2 ms from 258 rows on, less the copy. Layers 20 to 39 see only a prompt's last 128 rows (`replay_window`) and gain nothing. An earlier version counted 40 layers, twice as much. Short prompts are common: the new turn of a conversation whose text before is in the cache.
 
 ## Cluster shapes
 
