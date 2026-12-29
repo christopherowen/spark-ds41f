@@ -43,6 +43,7 @@ import os
 from pathlib import Path
 import queue
 import random
+import re
 import shutil
 import struct
 import threading
@@ -57,6 +58,7 @@ import torch.nn.functional as F
 from spark_ds41 import prompt_memory
 
 from . import _native
+from .copied_text import CopiedText
 
 try:
     from spark_ds41.tilelang import expert_offload as _tilelang_offload
@@ -82,6 +84,20 @@ IDLE_PROMPT_ROWS = 4096  # a longer prompt step uses nearly every expert, which 
 IDLE_PROMPT_STEPS = 8  # a prompt step's weight in the shares is one in this many
 IDLE_READ_SHARE = 0.5  # read an expert that at least this share of the prompt steps used
 IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used
+
+# Pair counts (``update_pair_gain``): the requests whose latest rows are kept, and the
+# limits that _reader.c has under the same names.
+PAIR_SEATS = 64
+PAIR_PROMPT_ROWS = 256
+PAIR_ROWS_BACK = 12
+PAIR_TOPK_MAX = 16
+# An expert that at least this share of the recent prompt steps used has no smaller weight than
+# this in an answer: another text's experts go first, but the next prompt still finds most of its own.
+# An answer also pushes out what only another kind of prompt uses, and holding that as well costs
+# the later steps more than it saves. So what all prompts share is held firmly enough to make up for it.
+PROMPT_HELD_SHARE = 0.75
+PROMPT_HELD_WEIGHT = 1 / 12
+
 # Bytes of missing experts a decode layer asks the drive for before it launches the experts it
 # has. Starting a read takes the CPU 0.2 ms an expert, and the drive needs 0.6 ms for this
 # much: the wait for the rest, after the launch, starts them in time.
@@ -91,6 +107,12 @@ READS_BEFORE_LAUNCH_BYTES = 8 * 1024 * 1024
 # reads; how many go out is limited by how many still wait for the drive.
 GUESS_LEAST_CHANCE = 0.2
 MAX_BG_INFLIGHT = 64  # guesses asked for and not landed: only a bound, the drive is the limit
+
+# Copied text (``copied_text``): a longer step than this is followed, with so many experts
+# waiting for the drive at most, and the weight that keeps a named expert in its slot.
+COPY_ROWS = 8
+COPY_READS_WAITING = 16
+COPY_KEEP = 64.0
 DEFAULT_PIN_ALIGN = 65536
 # Tile staging of the reader, in pieces of 1 MiB (PIECE_BYTES in _reader.c). The reader's
 # queue limits keep at most about 135 MiB of reads in flight; the rest covers copies.
@@ -428,6 +450,45 @@ def _mem_available_bytes() -> int:
         return next(
             int(line.split()[1]) * 1024 for line in meminfo if line.startswith("MemAvailable:")
         )
+
+
+_libc = ctypes.CDLL(None)
+_CPU_LIST = re.compile(r"cpu: (\d+)\s+count:\s+(\d+)")
+
+
+def _cpu_list_bytes(cpu: int | None = None) -> int:
+    """Free pages on the kernel's per-CPU lists, or on the list of ``cpu``.
+
+    What the driver frees in blocks of one page, as it does with 64 KiB pages, goes to a list of
+    the CPU that frees it, up to an eighth of the memory divided by the number of CPUs (0.8 GiB).
+    The next allocation on that CPU takes it from there; otherwise it comes back at a few MiB a
+    second. ``MemFree`` and ``MemAvailable`` leave it out.
+    """
+    try:
+        with open("/proc/zoneinfo") as zoneinfo:
+            found = _CPU_LIST.findall(zoneinfo.read())
+    except OSError:
+        return 0
+    pages = sum(int(count) for on, count in found if cpu is None or int(on) == cpu)
+    return pages * os.sysconf("SC_PAGE_SIZE")
+
+
+@contextlib.contextmanager
+def _on_one_cpu():
+    """Keep this thread, and no other, on the CPU it is on, and yield that CPU.
+
+    Memory that is freed and taken again on one CPU leaves its list (``_cpu_list_bytes``) as it
+    was. If the thread changes CPUs in between, up to 0.8 GiB stays on the first one's list for
+    minutes, and the memory guard sees that much less. The driver frees and allocates in the
+    calling thread. A thread that starts in here would keep the one CPU: start none.
+    """
+    allowed = os.sched_getaffinity(0)
+    cpu = _libc.sched_getcpu()
+    os.sched_setaffinity(0, {cpu})
+    try:
+        yield cpu
+    finally:
+        os.sched_setaffinity(0, allowed)
 
 
 class _CUmemProp(ctypes.Structure):
@@ -2518,6 +2579,14 @@ class GlobalExpertSlotPool:
     # [layer, expert] weight on the use count when a decode step picks victims, or
     # ``None`` to go by the use count alone. See ``update_pair_gain``.
     pair_gain: np.ndarray | None = None
+    # The step's requests: where each one's rows end, and its seat in every layer's
+    # ``pair_past``. ``None`` before the first step: all rows are one request's.
+    pair_ends: np.ndarray | None = None
+    pair_seats: np.ndarray | None = None
+    # Where copied text comes from and which experts it used there.
+    copied: CopiedText | None = None
+    _copying = False
+    _copy_asked = 0  # the layers whose named experts were asked for, over two steps
     # [layer, expert] uses per chunk of a long prompt, or ``None`` without
     # ``prefill_next_use``. See ``plan_prefill``.
     prefill_use: np.ndarray | None = None
@@ -2654,6 +2723,7 @@ class GlobalExpertSlotPool:
             self.pair_gain = np.ones(
                 (self.layer_slot_count.size, pair_width), dtype=np.float32
             )
+        self._pair_seat_of: dict[str, int] = {}  # by request, the latest used last
         # Long prompts (plan_prefill): how often each layer's experts were used per chunk,
         # and the layers that the prompt's remaining chunks run (0: no plan).
         self.prefill_use: np.ndarray | None = (
@@ -2668,6 +2738,7 @@ class GlobalExpertSlotPool:
             (self.layer_slot_count.size, meta_template.num_experts), dtype=np.float32
         )
         self._prompt_steps = np.zeros(self.layer_slot_count.size, dtype=np.int64)
+        self._prompt_held: dict[int, np.ndarray] = {}  # by layer: PROMPT_HELD_SHARE
         self._plan_request: str | None = None
         self._plan_decode_steps: int = -1
         self._next_view: int = 0
@@ -2912,12 +2983,15 @@ class GlobalExpertSlotPool:
         used[ids[ids >= 0]] = 1.0
         row += (used - row) / IDLE_PROMPT_STEPS
         self._prompt_steps[view_id] += 1
+        if self.pair_gain is not None:
+            shares = self.prompt_shares(view_id, least=2)
+            self._prompt_held[view_id] = np.flatnonzero(shares >= PROMPT_HELD_SHARE)
 
-    def prompt_shares(self, view_id: int) -> np.ndarray:
+    def prompt_shares(self, view_id: int, least: int = IDLE_PROMPT_STEPS // 2) -> np.ndarray:
         """The share of the recent prompt steps that used each expert of the layer. All zero
-        until there were enough steps to tell."""
+        until there were ``least`` steps."""
         row, steps = self._prompt_use[view_id], int(self._prompt_steps[view_id])
-        if steps < IDLE_PROMPT_STEPS // 2:
+        if steps < least:
             return np.zeros_like(row)
         return row / (1.0 - (1.0 - 1.0 / IDLE_PROMPT_STEPS) ** steps)
 
@@ -2947,23 +3021,26 @@ class GlobalExpertSlotPool:
                     and last != filled_after
                     and time.monotonic() - last >= IDLE_SECONDS
                 ):
-                    filled_after = last
                     reads = self._plan_idle_reads()
+                    if reads is not None:
+                        filled_after = last  # else the steps' own reads come first: look again
                     if reads:
                         self._idle_filling = True
                         self._start_first_fill(reads, IDLE_BATCH)
 
-    def _plan_idle_reads(self) -> list[tuple[int, int, int]]:
+    def _plan_idle_reads(self) -> list[tuple[int, int, int]] | None:
         """Give slots to the experts that most prompts use and that have none.
 
         Returns ``(layer, expert, slot)``, the most used first. The slots come from the
-        experts that decode misses least, but never from one that prompts use often.
+        experts that decode misses least, but never from one that prompts use often. None
+        while reads that a step started are under way.
         """
+        self.poll_completed_bg()  # no step will land what the last one read ahead
         reader = self._mod.stats(self._reader)
         if self.bg_inflight_map or any(
             int(reader[key]) for key in ("pending_w13", "pending_w2", "pending_bg", "bg_queue_active")
         ):
-            return []  # both readers would use the same staging
+            return None  # both readers would use the same staging
         wanted: list[tuple[float, int, int]] = []
         kept = np.zeros(self.total_slots, dtype=bool)
         for view in self.views:
@@ -3938,31 +4015,37 @@ class GlobalExpertSlotPool:
         first = self.total_slots - self.memory_slots
         self._empty_slots(first, self.total_slots)
         torch.cuda.synchronize(self.device)
-        for array in self._mapped_arrays:
-            array.unmap_tail()
-        prompt_memory.map_tails()
+        with _on_one_cpu():
+            for array in self._mapped_arrays:
+                array.unmap_tail()
+            prompt_memory.map_tails()
         self.mapped_slots = first
 
     def _take_memory_back(self) -> bool:
         torch.cuda.synchronize(self.device)
         if self.lent_slots > 0:
             self.return_scratch()
-        prompt_memory.back_workspaces()
-        torch.cuda.empty_cache()
-        need = (
-            sum(array.tail_bytes for array in self._mapped_arrays)
-            - prompt_memory.mapped_tail_bytes()
-        )
-        available = _mem_available_bytes()
-        if available - need < MEMORY_BACK_MIN_AVAILABLE:
-            logger.warning(
-                "%d expert slots stay without memory: %.2f GiB is available and they need %.2f",
-                self.memory_slots, available / (1 << 30), need / (1 << 30),
+        with _on_one_cpu() as cpu:
+            prompt_memory.back_workspaces()
+            torch.cuda.empty_cache()
+            need = (
+                sum(array.tail_bytes for array in self._mapped_arrays)
+                - prompt_memory.mapped_tail_bytes()
             )
-            return False
-        prompt_memory.unmap_tails()
-        for array in self._mapped_arrays:
-            array.map_tail()
+            # What was just freed waits for this CPU, and the slots take it first. The other
+            # CPUs' lists would not help at once, and the memory guard does not count them.
+            available = _mem_available_bytes() + _cpu_list_bytes(cpu)
+            if available - need < MEMORY_BACK_MIN_AVAILABLE:
+                logger.warning(
+                    "%d expert slots stay without memory: %.2f GiB is available and they need %.2f "
+                    "(%.2f more waits on the lists of other CPUs)",
+                    self.memory_slots, available / (1 << 30), need / (1 << 30),
+                    (_cpu_list_bytes() - _cpu_list_bytes(cpu)) / (1 << 30),
+                )
+                return False
+            prompt_memory.unmap_tails()
+            for array in self._mapped_arrays:
+                array.map_tail()
         self._open_slots(self.mapped_slots, self.total_slots)
         self.mapped_slots = self.total_slots
         return True
@@ -4243,63 +4326,208 @@ class GlobalExpertSlotPool:
                 self.slot_score[slots], v.expert_scores[exps]
             )
 
-    def update_pair_gain(self, view_id: int, ids: np.ndarray) -> None:
+    def note_copy_sources(self, slots, lengths, chosen, slot_of) -> None:
+        """After the drafter: see ``CopiedText.note_sources``."""
+        if self.pair_gain is None or not self._n_target_views:
+            return
+        if self.copied is None:
+            self.copied = CopiedText(self._n_target_views)
+        self.copied.note_sources(slots, lengths, chosen, slot_of)
+
+    def hold_copied_text(self, view_id: int) -> None:
+        """Hold on to the experts that the copied rows of this step and the next will use.
+        After ``update_pair_gain``, before the eviction."""
+        text = self.copied
+        if text is None or view_id >= text.layers:
+            return
+        if view_id == 0:
+            self._copying = text.find_copies(COPY_ROWS)
+            self._copy_asked = 0
+            for layer in range(1, text.layers) if self._copying else ():
+                self.pair_gain[layer][text.named(layer, 0)[0]] *= COPY_KEEP
+        if self._copying:
+            self.pair_gain[view_id][text.named(view_id, 1)[0]] *= COPY_KEEP
+
+    def keep_copied_text(self, view_id: int, ids: np.ndarray) -> None:
+        """Keep a layer's routes, and count which of its names were right."""
+        text = self.copied
+        if text is None or view_id >= text.layers:
+            return
+        if self._copying:
+            text.learn(view_id, ids)
+        text.keep(view_id, ids)
+
+    def read_copied_ahead(self, view_id: int, tick: int, protected_slots: set[int] | None) -> None:
+        """Ask for the missing experts of the copied rows: this step's layers after
+        ``view_id`` first, then the next step's layers up to it. The drive takes them after
+        the guesses for the next layer, which are needed sooner."""
+        if not self._copying:
+            return
+        layers = self.copied.layers
+        self._copy_asked = max(self._copy_asked, view_id + 1)
+        while self._copy_asked < view_id + layers:
+            room = COPY_READS_WAITING - len(self.bg_demand_set)
+            if room <= 0:
+                return
+            step, layer = divmod(self._copy_asked, layers)
+            names, chances = self.copied.named(layer, step)
+            missing = [
+                (e, c)
+                for e, c in zip(names.tolist(), chances.tolist())
+                if self.views[layer].expert_to_slot_np[e] < 0 and (layer, e) not in self.bg_inflight_map
+            ]
+            if missing and self.views[layer].prefetch_async(
+                (),
+                ranked_with_probs=missing,
+                max_prefetch=room,
+                exclude_view_id=view_id,
+                protected_slots=protected_slots,
+                allow_behind_demand=True,
+                max_bg_inflight=MAX_BG_INFLIGHT,
+                stream_synced=True,
+                demand_nowait=True,
+                target_step=tick + self._copy_asked - view_id,
+                bg_tier=int(getattr(self._mod, "BG_TIER_PRED", 0)),
+            ) < len(missing):
+                return
+            self._copy_asked += 1
+
+    def set_step_requests(self, req_ids: Sequence[str], rows: np.ndarray) -> None:
+        """Name the requests of the coming step in the order of their rows, for the pair
+        counts. ``rows`` is each one's number of rows as the CPU knows it: a batch whose
+        drafts the GPU hands out may end a request a row or two earlier or later, which
+        made no difference to the misses in a replay. No requests: the step's rows are
+        not counted, as in the warm-up."""
+        if self.pair_gain is None:
+            return
+        seat_of = self._pair_seat_of
+        if not any(req_id in seat_of for req_id in req_ids):
+            self.pair_gain.fill(1.0)  # the weights of texts that have ended
+        seats = np.empty(len(req_ids), dtype=np.int32)
+        for i, req_id in enumerate(req_ids):
+            seat = seat_of.pop(req_id, None)
+            if seat is None:
+                if len(seat_of) < PAIR_SEATS:
+                    seat = min(set(range(PAIR_SEATS)) - set(seat_of.values()))
+                else:
+                    seat = seat_of.pop(next(iter(seat_of)))
+                for v in self.views:
+                    if v.pair_past is not None:
+                        v.pair_past[seat] = -1
+            seat_of[req_id] = seats[i] = seat
+        self.pair_seats = seats
+        self.pair_ends = np.cumsum(rows, dtype=np.int32)
+
+    def update_pair_gain(self, view_id: int, ids: np.ndarray, *, weigh: bool = True) -> None:
         """Weigh a layer's experts by how often they were used together with the
-        experts ``ids`` of this decode step, then count the step.
+        experts ``ids`` ([rows, top-k], -1 for a dead row) of this decode step, then
+        count the step's rows.
 
         The victim choice multiplies an expert's use count by this weight. An expert
         of another text then goes before one that is as warm and usually runs
-        together with the current experts. Rows of rejected drafts count too: the
-        same text routed them."""
+        together with the current experts. Each row is counted with the rows shortly
+        before it in its request, whatever the step's size, and a step's requests are
+        weighed one by one. Rows of rejected drafts count too: the same text routed
+        them. A prompt step only counts (``weigh`` false), at most the last
+        PAIR_PROMPT_ROWS rows of each request: its victims are chosen by another rule,
+        but the answer that follows is of the same text."""
         if self.pair_gain is None:
             return
         v = self.views[view_id]
         width = int(self.pair_gain.shape[1])
-        if v.num_experts > width:
+        n_rows, topk = ids.shape
+        if v.num_experts > width or topk > PAIR_TOPK_MAX:
             return
         if v.pair_counts is None:
             v.pair_counts = np.zeros((width, width), dtype=np.uint16)
             v.pair_uses = np.zeros(width, dtype=np.int32)
-            v.pair_prev = np.zeros(width, dtype=np.uint16)
+            v.pair_past = np.full((PAIR_SEATS, PAIR_ROWS_BACK, topk), -1, dtype=np.int16)
             v.pair_ptrs = tuple(
-                int(a.ctypes.data) for a in (v.pair_counts, v.pair_uses, v.pair_prev)
+                int(a.ctypes.data) for a in (v.pair_counts, v.pair_uses, v.pair_past)
             )
+        if self.pair_ends is None:
+            ends, seats = np.array([n_rows], np.int32), np.zeros(1, np.int32)
+        else:
+            if n_rows < self.pair_ends[-1:].sum() and self.pair_ends.size > 1:
+                # A layer that runs some of the prompts' rows: whose is not known.
+                self.pair_gain[view_id].fill(1.0)  # no old weights
+                return
+            # Rows past the last request's are padding.
+            ends, seats = np.minimum(self.pair_ends, n_rows), self.pair_seats
         gain = self.pair_gain[view_id]
         if self.fast_host_route and self._mod is not None:
             dtype = np.int64 if ids.dtype == np.int64 else np.int32
             ids = np.ascontiguousarray(ids, dtype=dtype)
             v.pair_steps = self._mod.update_pair_gain(
                 int(ids.ctypes.data),
-                int(ids.size),
+                n_rows,
+                topk,
                 1 if ids.dtype == np.int64 else 0,
+                int(ends.ctypes.data),
+                int(seats.ctypes.data),
+                int(ends.size),
+                PAIR_SEATS,
                 int(v.num_experts),
                 width,
                 *v.pair_ptrs,
                 int(gain.ctypes.data),
                 int(v.pair_steps),
+                weigh,
             )
+            if weigh:
+                self._hold_prompt_experts(view_id)
             return
         # The same arithmetic as update_pair_gain in _reader.c, which explains it.
-        cur = np.unique(ids[(ids >= 0) & (ids < v.num_experts)])
-        if cur.size == 0:
-            return
         f32 = np.float32
+        ids = np.where((ids >= 0) & (ids < v.num_experts), ids, -1)
         lift = f32(16 * (v.pair_steps + 1)) / (v.pair_uses + 1).astype(f32)
-        seen = v.pair_counts[cur].astype(f32) * lift + f32(256)
-        expected = v.pair_uses[cur].astype(f32) * f32(32) + f32(256)
-        diff = seen.view(np.int32) - expected.view(np.int32)[:, None]
-        log2_gain = np.clip((diff >> 10).sum(axis=0) >> 2, -20 * 8192, 20 * 8192)
-        gain[:] = (0x3F800000 + log2_gain * 1024).astype(np.int32).view(f32)
-        v.pair_counts[np.ix_(cur, cur)] += 1
-        v.pair_counts[np.ix_(np.flatnonzero(v.pair_prev), cur)] += 1
-        v.pair_uses[cur] += 1
-        v.pair_prev[:] = 0
-        v.pair_prev[cur] = 1
-        v.pair_steps += 1
-        if v.pair_steps >= 8192:
-            v.pair_steps //= 2
-            v.pair_uses //= 2
-            v.pair_counts //= 2
+        total, weighed, start = np.zeros(width, dtype=f32), 0, 0
+        for end in ends if weigh else ():
+            cur = np.unique(ids[start:end])
+            cur, start = cur[cur >= 0], end
+            if cur.size == 0:
+                continue
+            weighed += 1
+            seen = v.pair_counts[cur].astype(f32) * lift + f32(128)
+            chance = f32(16 * (PAIR_ROWS_BACK + 1))
+            expected = v.pair_uses[cur].astype(f32) * chance + f32(128)
+            diff = seen.view(np.int32) - expected.view(np.int32)[:, None]
+            share = 12 * 1024 // max(cur.size, 12)
+            log2_gain = (diff >> 10).sum(axis=0, dtype=np.int64) * share >> 12
+            log2_gain = np.clip(log2_gain, -20 * 8192, 20 * 8192)
+            total += (0x3F800000 + log2_gain * 1024).astype(np.int32).view(f32)
+        if weigh:
+            if weighed == 0:
+                return
+            gain[:] = total * (f32(1) / f32(weighed))
+            self._hold_prompt_experts(view_id)
+        start = 0
+        for end, seat in zip(ends, seats):
+            for row in ids[start if weigh else max(start, end - PAIR_PROMPT_ROWS) : end]:
+                cur = row[row >= 0]
+                cur = cur[np.sort(np.unique(cur, return_index=True)[1])]
+                if cur.size == 0:
+                    continue
+                past = v.pair_past[seat]
+                v.pair_counts[np.ix_(cur, cur)] += 1
+                for before in past:
+                    v.pair_counts[np.ix_(before[before >= 0], cur)] += 1
+                v.pair_uses[cur] += 1
+                past[:-1] = past[1:].copy()
+                past[-1] = -1
+                past[-1, : cur.size] = cur
+                v.pair_steps += 1
+                if v.pair_steps >= 4096:
+                    v.pair_steps //= 2
+                    v.pair_uses //= 2
+                    v.pair_counts //= 2
+            start = end
+
+    def _hold_prompt_experts(self, view_id: int) -> None:
+        held = self._prompt_held.get(view_id)
+        if held is not None:
+            gain = self.pair_gain[view_id]
+            gain[held] = np.maximum(gain[held], np.float32(PROMPT_HELD_WEIGHT))
 
     def _pair_args(self, is_prefill: bool) -> tuple[int, ...]:
         """The last arguments of ``pool_select_victims``. Taken anew for every call,
@@ -4686,7 +4914,7 @@ class PooledLayerSlotView:
         # Which experts of this layer are used together (``pool.update_pair_gain``).
         self.pair_counts: np.ndarray | None = None
         self.pair_uses: np.ndarray | None = None
-        self.pair_prev: np.ndarray | None = None
+        self.pair_past: np.ndarray | None = None
         self.pair_ptrs: tuple[int, ...] = ()  # the addresses of these three
         self.pair_steps: int = 0
 
@@ -5270,6 +5498,7 @@ class PooledLayerSlotView:
         live_row_mask: int | None = None,
     ) -> int:
         p = self.pool
+        p.read_copied_ahead(self.view_id, tick, protected_slots)
         if (
             next_lookahead is None
             or pre_staged_la_rows <= 0
@@ -5323,7 +5552,8 @@ class PooledLayerSlotView:
         # Only so many guesses wait for the drive: what limits a layer is what the drive
         # can still read before the next one runs, and later guesses are better ones.
         most, _ = p.scaled_lookahead_budget(n_live, behind_demand=True)
-        room = most - int(p._mod.guesses_waiting(p._reader))
+        # Named experts of copied text do not take their places.
+        room = most - max(0, int(p._mod.guesses_waiting(p._reader)) - len(p.bg_demand_set))
         if not experts or room <= 0:
             return 0
         return next_view.prefetch_async(
@@ -5668,6 +5898,10 @@ class PooledLayerSlotView:
             )
 
         if is_prefill:
+            if not self.nowait_decode:
+                p.update_pair_gain(self.view_id, topk_np, weigh=False)
+                p.hold_copied_text(self.view_id)
+                p.keep_copied_text(self.view_id, topk_np)
             return self._run_prefill(
                 plan,
                 x,
@@ -5682,7 +5916,9 @@ class PooledLayerSlotView:
                 allow_banded=allow_banded,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
-        p.update_pair_gain(self.view_id, uniq)
+        p.update_pair_gain(self.view_id, topk_np)
+        p.hold_copied_text(self.view_id)
+        p.keep_copied_text(self.view_id, topk_np)
         return self._run_resident_first_decode(
             plan,
             x,
@@ -6578,7 +6814,8 @@ class PooledLayerSlotView:
         if n_misses > 0:
             self._start_first_read(miss_bytes)
         if p.pair_gain is not None:
-            p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
+            p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem].reshape(rows, topk))
+            p.hold_copied_text(self.view_id)
         if n_misses > 0:
             raw_misses, miss_slots = self._read_missing(miss_bytes, hit_bytes, tick)
 
@@ -6588,6 +6825,7 @@ class PooledLayerSlotView:
             routes = stage_host.numpy()[:n_elem]
             if p.counts_prompt:
                 p.count_prompt_experts(self.view_id, routes)
+            p.keep_copied_text(self.view_id, routes.reshape(rows, topk))
             self.hits += int(n_hits)
             self.lookahead_hits += int(la_promoted)
             if p._guess is not None:

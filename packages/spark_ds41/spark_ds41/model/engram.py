@@ -4,6 +4,7 @@
 
 import hashlib
 import os
+import re
 from contextlib import suppress
 from functools import lru_cache
 
@@ -681,9 +682,9 @@ def _engram_packed_source_digest(
 
 
 def _prune_stale_packed_tables(packed_dir: str, packed_prefix: str, keep_name: str) -> None:
-    """Remove obsolete packed tables for this (layer, tp_size, tp_rank) after a fresh repack."""
+    """Remove obsolete packed tables for this (layer, tp_size, tp_rank) once keep_name is valid."""
     legacy_name = f"{packed_prefix}.packed"
-    tagged_prefix = f"{packed_prefix}-"
+    tagged_re = re.compile(rf"^{re.escape(packed_prefix)}-[0-9a-f]{{16}}\.packed$")
     try:
         entries = os.listdir(packed_dir)
     except OSError:
@@ -691,7 +692,7 @@ def _prune_stale_packed_tables(packed_dir: str, packed_prefix: str, keep_name: s
     for name in entries:
         if name == keep_name:
             continue
-        if name == legacy_name or (name.startswith(tagged_prefix) and name.endswith(".packed")):
+        if name == legacy_name or tagged_re.fullmatch(name) is not None:
             try:
                 os.unlink(os.path.join(packed_dir, name))
             except OSError:
@@ -994,8 +995,8 @@ class ParallelEngramEmbedding(nn.Module):
                     owned_rows,
                 )
                 os.replace(tmp_path, packed_path)
-                _prune_stale_packed_tables(ENGRAM_PACKED_DIR, packed_prefix, packed_name)
                 pack_seconds = time.monotonic() - pack_started
+            _prune_stale_packed_tables(ENGRAM_PACKED_DIR, packed_prefix, packed_name)
             logger.info(
                 "Engram packed rows layer=%d tp=%d rank=%d layout=264-v1 "
                 "bytes=%d written_bytes=%d reused=%s pack_s=%.6f path=%s",

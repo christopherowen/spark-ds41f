@@ -145,8 +145,23 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
         layer.packed_bf16_exceptions = exceptions
         layer._already_called_process_weights_after_loading = True
         if self.tilelang:
+            from spark_ds41.tilelang import vocab_halves
             from spark_ds41.tilelang.vocab import _ensure_screen_weights
 
+            # The model's head dtype: FP32 logits as DeepSeek's reference head, or
+            # the model dtype. The projection is declared with it when the worker
+            # prepares kernels (declare_layer_kernels).
+            model_config = get_current_vllm_config().model_config
+            layer.tilelang_vocab_dtype = (
+                model_config.head_dtype if model_config else torch.bfloat16
+            )
+            # A rank that holds the whole head always compares with the best score of the
+            # step, so it reads the screening copy 4 bits a weight at a time.
+            layer.tilelang_head_halves = (
+                getattr(layer, "tp_size", 0) == 1
+                and in_features >= 1024
+                and layer.tilelang_vocab_dtype == torch.float32
+            )
             if getattr(layer, "_carveout_screen_wq", None) is None:
                 wq = display_carveout.allocate(
                     (int(values.shape[0]), in_features),
@@ -157,14 +172,10 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
                 )
                 if wq is not None:
                     layer._carveout_screen_wq = wq
-            _ensure_screen_weights(layer)
-            # The model's head dtype: FP32 logits as DeepSeek's reference head, or
-            # the model dtype. The projection is declared with it when the worker
-            # prepares kernels (declare_layer_kernels).
-            model_config = get_current_vllm_config().model_config
-            layer.tilelang_vocab_dtype = (
-                model_config.head_dtype if model_config else torch.bfloat16
-            )
+            if layer.tilelang_head_halves:
+                vocab_halves.ensure(layer)
+            else:
+                _ensure_screen_weights(layer)
         logger.info_once(
             "Packed the BF16 LM head exactly into 12 bits per weight: "
             "exponents %d..%d, %d out-of-window values kept exactly per shard.",

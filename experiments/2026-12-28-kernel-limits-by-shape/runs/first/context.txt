@@ -1,0 +1,80 @@
+2026-12-28 19:07:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `late_writer` with `out_idx=None`
+2026-12-28 19:07:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `late_writer`
+2026-12-28 19:07:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `late_writer` with `out_idx=None`
+2026-12-28 19:07:14  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `late_writer`
+2026-12-28 19:07:14  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `attention_front` with `out_idx=None`
+2026-12-28 19:07:17  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `attention_front`
+rows=1 base: 0 chained launches wrote other records
+2026-12-28 19:07:19  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `attention_front` with `out_idx=None`
+2026-12-28 19:07:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `attention_front`
+rows=1 new: 0 chained launches wrote other records
+kernel=context_front rows=1                                control          same  cold     3.61 >     3.61 us   -0.1% [-0.2, +0.0]  served     3.31 >     3.32 us   -0.0% [-0.0, +0.1]  warm     2.91 >     2.92 us   -0.3% [-0.5, +0.6]
+kernel=context_front rows=1                                new              same  cold     3.61 >     2.67 us  +35.1% [+23.8, +35.8]  served     3.32 >     2.37 us  +39.8% [+39.5, +40.1]  warm     2.92 >     2.05 us  +42.1% [+41.4, +42.8]
+kernel=writer+front rows=1                                 control          same  warm     5.39 >     5.39 us   +0.1% [-0.2, +0.3]
+kernel=writer+front rows=1                                 new              same  warm     5.39 >     4.17 us  +29.3% [+15.7, +30.3]
+rows=2 base: 0 chained launches wrote other records
+rows=2 new: 0 chained launches wrote other records
+kernel=context_front rows=2                                control          same  cold     3.58 >     3.58 us   +0.0% [-0.8, +0.8]  served     3.23 >     3.23 us   +0.0% [-0.0, +0.1]  warm     2.84 >     2.84 us   -0.0% [-0.3, +0.4]
+kernel=context_front rows=2                                new              same  cold     3.57 >     2.67 us  +33.5% [+33.2, +34.6]  served     3.23 >     2.36 us  +37.0% [+36.5, +37.2]  warm     2.84 >     2.05 us  +38.5% [+38.1, +39.0]
+kernel=writer+front rows=2                                 control          same  warm     7.25 >     7.24 us   +0.1% [-0.4, +0.3]
+kernel=writer+front rows=2                                 new              same  warm     7.64 >     6.59 us  +16.6% [+13.3, +17.4]
+rows=3 base: 0 chained launches wrote other records
+rows=3 new: 0 chained launches wrote other records
+kernel=context_front rows=3                                control          same  cold     3.62 >     3.62 us   -0.0% [-0.3, +0.4]  served     3.32 >     3.31 us   +0.0% [-0.1, +0.1]  warm     3.06 >     3.05 us   +0.1% [-0.3, +0.6]
+kernel=context_front rows=3                                new              same  cold     3.62 >     2.66 us  +35.6% [+35.2, +36.3]  served     3.31 >     2.38 us  +39.5% [+39.5, +39.5]  warm     3.06 >     2.06 us  +48.7% [+48.2, +49.0]
+kernel=writer+front rows=3                                 control          same  warm     9.31 >     9.31 us   +0.0% [-0.1, +0.1]
+kernel=writer+front rows=3                                 new              same  warm     9.30 >     8.11 us  +14.8% [+14.4, +15.2]
+rows=6 base: 0 chained launches wrote other records
+rows=6 new: 0 chained launches wrote other records
+kernel=context_front rows=6                                control          same  cold     3.68 >     3.69 us   -0.2% [-0.3, +0.3]  served     3.33 >     3.33 us   +0.1% [-0.4, +0.6]  warm     3.03 >     3.03 us   -0.0% [-0.5, +0.5]
+kernel=context_front rows=6                                new              same  cold     3.69 >     2.69 us  +37.1% [+36.7, +37.3]  served     3.34 >     2.42 us  +37.9% [+36.6, +39.5]  warm     3.03 >     2.07 us  +46.7% [+45.8, +47.2]
+kernel=writer+front rows=6                                 control          same  warm    11.27 >    11.26 us   +0.0% [-0.2, +0.3]
+kernel=writer+front rows=6                                 new              same  warm    11.26 >     9.83 us  +14.5% [+14.5, +14.7]
+rows=12 base: 0 chained launches wrote other records
+rows=12 new: 0 chained launches wrote other records
+kernel=context_front rows=12                               control          same  cold     3.76 >     3.77 us   -0.0% [-0.8, +0.3]  served     3.32 >     3.32 us   -0.0% [-0.0, +0.0]  warm     3.05 >     3.05 us   -0.1% [-0.3, +0.4]
+kernel=context_front rows=12                               new              same  cold     3.77 >     2.76 us  +36.6% [+35.9, +36.7]  served     3.31 >     2.38 us  +39.2% [+38.8, +39.4]  warm     3.06 >     2.06 us  +48.5% [+47.8, +49.1]
+kernel=writer+front rows=12                                control          same  warm    11.37 >    11.37 us   -0.0% [-0.1, +0.1]
+kernel=writer+front rows=12                                new              same  warm    11.37 >    10.34 us  +10.0% [+9.9, +10.1]
+rows=16 base: 0 chained launches wrote other records
+rows=16 new: 0 chained launches wrote other records
+kernel=context_front rows=16                               control          same  cold     3.86 >     3.86 us   +0.1% [-0.4, +0.5]  served     3.40 >     3.40 us   -0.0% [-0.1, +0.0]  warm     3.08 >     3.08 us   -0.1% [-0.3, +0.1]
+kernel=context_front rows=16                               new              same  cold     3.85 >     2.85 us  +35.4% [+34.8, +35.8]  served     3.40 >     2.48 us  +37.1% [+36.5, +37.6]  warm     3.08 >     2.08 us  +48.0% [+47.5, +48.3]
+kernel=writer+front rows=16                                control          same  warm    11.37 >    11.37 us   -0.0% [-0.1, +0.0]
+kernel=writer+front rows=16                                new              same  warm    11.37 >    10.58 us   +7.5% [+7.3, +7.5]
+rows=24 base: 0 chained launches wrote other records
+rows=24 new: 0 chained launches wrote other records
+kernel=context_front rows=24                               control          same  cold     4.59 >     4.58 us   +0.1% [-14.2, +19.8]  served     3.39 >     3.39 us   +0.1% [-0.3, +0.4]  warm     3.06 >     3.07 us   -0.2% [-0.6, +0.5]
+kernel=context_front rows=24                               new              same  cold     4.03 >     3.02 us  +33.7% [+27.7, +34.4]  served     3.39 >     2.59 us  +30.9% [+30.7, +31.2]  warm     3.06 >     2.08 us  +47.2% [+46.7, +47.5]
+kernel=writer+front rows=24                                control          same  warm    11.37 >    11.37 us   -0.0% [-0.1, +0.1]
+kernel=writer+front rows=24                                new              same  warm    11.37 >    10.34 us  +10.0% [+9.9, +10.3]
+rows=48 base: 0 chained launches wrote other records
+rows=48 new: 0 chained launches wrote other records
+kernel=context_front rows=48                               control          same  cold     4.50 >     4.49 us   +0.2% [-0.2, +0.8]  served     3.44 >     3.44 us   -0.0% [-0.0, +0.0]  warm     3.36 >     3.30 us   -0.0% [-8.1, +17.0]
+kernel=context_front rows=48                               new              same  cold     4.50 >     3.57 us  +26.2% [+25.6, +26.9]  served     3.44 >     2.85 us  +20.9% [+19.8, +21.0]  warm     3.08 >     2.09 us  +47.3% [+47.0, +47.5]
+kernel=writer+front rows=48                                control          same  warm    11.34 >    11.34 us   +0.1% [-0.1, +0.3]
+kernel=writer+front rows=48                                new              same  warm    11.34 >    10.34 us   +9.7% [+9.5, +9.8]
+rows=96 base: 0 chained launches wrote other records
+rows=96 new: 0 chained launches wrote other records
+kernel=context_front rows=96                               control          same  cold     5.52 >     5.52 us   -0.2% [-0.4, +0.6]  served     3.79 >     3.79 us   -0.0% [-0.7, +0.5]  warm     3.10 >     3.10 us   -0.1% [-8.9, +0.2]
+kernel=context_front rows=96                               new              same  cold     5.53 >     4.75 us  +16.5% [+15.9, +17.0]  served     3.79 >     3.36 us  +12.5% [+12.2, +13.4]  warm     3.10 >     2.11 us  +47.4% [+29.9, +65.2]
+kernel=writer+front rows=96                                control          same  warm    11.49 >    11.50 us   -0.0% [-0.3, +0.5]
+kernel=writer+front rows=96                                new              same  warm    11.39 >    10.48 us   +8.7% [+8.3, +8.8]
+rows=192 base: 0 chained launches wrote other records
+rows=192 new: 0 chained launches wrote other records
+kernel=context_front rows=192                              control          same  cold    16.08 >    16.08 us   +0.0% [-0.7, +0.7]  served    11.99 >    11.99 us   +0.0% [-0.0, +1.3]  warm     3.31 >     3.31 us   +0.0% [-0.6, +2.1]
+kernel=context_front rows=192                              new              same  cold    16.01 >    14.02 us  +13.9% [+13.1, +15.2]  served    11.99 >     9.94 us  +20.6% [+20.5, +20.7]  warm     3.31 >     2.47 us  +33.7% [+33.1, +34.2]
+kernel=writer+front rows=192                               control          same  warm    11.69 >    11.69 us   -0.1% [-0.2, +0.2]
+kernel=writer+front rows=192                               new              same  warm    11.69 >    10.88 us   +7.5% [+7.3, +7.8]
+rows=512 base: 0 chained launches wrote other records
+rows=512 new: 0 chained launches wrote other records
+kernel=context_front rows=512                              control          same  cold    30.94 >    30.93 us   +0.1% [-0.7, +1.0]  served    19.64 >    19.68 us   -0.1% [-2.2, +1.8]  warm     5.97 >     5.97 us   +0.0% [-11.5, +3.4]
+kernel=context_front rows=512                              new              same  cold    30.92 >    27.85 us  +10.9% [+10.3, +11.7]  served    19.61 >    17.10 us  +15.0% [+12.2, +16.0]  warm     5.97 >     5.37 us  +11.2% [+10.8, +11.6]
+kernel=writer+front rows=512                               control          same  warm    14.53 >    14.53 us   +0.0% [-0.3, +0.1]
+kernel=writer+front rows=512                               new              same  warm    14.52 >    12.91 us  +12.5% [+12.3, +12.6]
+rows=4608 base: 0 chained launches wrote other records
+rows=4608 new: 0 chained launches wrote other records
+kernel=context_front rows=4608                             control          same  cold   139.04 >   138.99 us   +0.1% [-0.3, +0.2]  served    62.37 >    62.37 us   +0.2% [-1.3, +0.8]  warm    51.49 >    51.55 us   +0.3% [-1.5, +8.5]
+kernel=context_front rows=4608                             new              same  cold   139.94 >   139.89 us   +0.1% [-0.4, +1.7]  served    62.79 >    59.17 us   +6.3% [+5.2, +8.9]  warm    51.56 >    49.36 us   +5.1% [+1.6, +8.9]
+kernel=writer+front rows=4608                              control          same  warm   197.09 >   197.05 us   +0.0% [-2.3, +0.4]
+kernel=writer+front rows=4608                              new              same  warm   197.50 >   195.36 us   +1.2% [-0.4, +2.8]

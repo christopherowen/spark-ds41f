@@ -235,6 +235,7 @@ def replay_rows(
     prefix_start,
     keep_full,
     prompt_lens=None,
+    continued=None,
 ) -> tuple[list[int], list[int]]:
     """Each request's replay floor and kept-row limit, anchored at its prompt end.
 
@@ -253,8 +254,12 @@ def replay_rows(
     decoder layers consume.
 
     A decoding request keeps up to one replay window of rows from its prefix start: its
-    rows lie past the prompt's floor, whose window no longer reaches it. A
-    ``keep_full`` request (prompt logprobs) keeps every row from its prefix start.
+    rows lie past the prompt's floor, whose window no longer reaches it. So does a
+    ``continued`` request, whose cached decoder rows reach past its own floor: its new
+    rows see the whole window, as if the request before it had decoded them. Cut at its
+    own floor instead, a row would depend on where in the cached rows the request
+    started. A ``keep_full`` request (prompt logprobs) keeps every row from its prefix
+    start.
     """
     floors, limits = [], []
     for i, (q, start, total, prefix, full) in enumerate(
@@ -266,7 +271,7 @@ def replay_rows(
         if full:
             floors.append(prefix)
             limits.append(KEEP_ALL)
-        elif start < total:
+        elif start < total and not (continued is not None and continued[i]):
             floor = max(prefix, prompt_end - win)
             floors.append(floor)
             limit = max(start + int(q) - floor, 1)

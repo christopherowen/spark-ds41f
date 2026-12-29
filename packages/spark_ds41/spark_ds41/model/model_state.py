@@ -51,6 +51,8 @@ class DeepseekV41ModelState(DefaultModelState):
     """
 
     _ced_streaming_prefix_start: tuple[str, int] | None = None
+    # Requests whose cached decoder rows reach past their own replay floor.
+    _ced_continued: frozenset[str] = frozenset()
     supports_captured_full_attn_metadata: bool = True
     mm_prefix_ranges: dict[str, Any] | None = None
 
@@ -430,19 +432,16 @@ class DeepseekV41ModelState(DefaultModelState):
         pending = self._ced_streaming_prefix_start
         streaming = pending is not None and pending[0] == new_req_data.req_id
         prefix_start = pending[1] if streaming else new_req_data.num_computed_tokens
-        # Only the local, all-group lookup can cross the reconstruction floor.
-        # The new suffix can read the prior window already held in its pages.
-        if (
-            prefix_start > 0 and not streaming
-            and sampling is not None
-            and getattr(new_req_data, "replay_start", 0) == prefix_start
-            and not getattr(new_req_data, "is_streaming_input", False)
-            and new_req_data.prompt_len
-            - (getattr(self, "_prompt_replay", None) or ced.PROMPT_REPLAY).prefix_reserve
-            < prefix_start < new_req_data.prompt_len
-        ):
+        # Only the local, all-group lookup can cross the reconstruction floor, and it
+        # says from where on the cached decoder rows were computed. The new rows read
+        # the window before them from the cached pages.
+        cached_from = getattr(new_req_data, "decoder_rows_from", None)
+        if cached_from is not None and not streaming:
             window = int(self.model_config.hf_config.sliding_window)
-            prefix_start = max(0, prefix_start - window)
+            prefix_start = max(cached_from, prefix_start - window)
+            self._ced_continued |= {new_req_data.req_id}
+        else:
+            self._ced_continued -= {new_req_data.req_id}
         self._ced_streaming_prefix_start = None
         self._ced_prefix_start[new_req_data.req_id] = prefix_start
         prefill_ids = new_req_data.prefill_token_ids
@@ -465,6 +464,7 @@ class DeepseekV41ModelState(DefaultModelState):
         self._ced_prompt_logprobs.discard(req_id)
         self._ced_prefix_start.pop(req_id, None)
         self._ced_recovery_prompt_end.pop(req_id, None)
+        self._ced_continued -= {req_id}
         steered_ids = getattr(self, "_steered_req_ids", None)
         if steered_ids is not None:
             steered_ids.discard(req_id)
@@ -542,6 +542,7 @@ class DeepseekV41ModelState(DefaultModelState):
                 if self._ced_recovery_prompt_end
                 else None
             ),
+            [req_id in self._ced_continued for req_id in req_ids],
         )
         return keep_full, floors, limits
 
@@ -595,10 +596,19 @@ class DeepseekV41ModelState(DefaultModelState):
         rows = np.asarray(batch.num_scheduled_tokens[:n], dtype=np.int64)
         starts = np.asarray(batch.num_computed_prefill_tokens_np[:n], dtype=np.int64)
         ends = starts + rows
+        live = self.__dict__.get("_live_requests", ())
+        served = all(req_id in live for req_id in batch.req_ids[:n])  # else the warm-up's
+        in_prompt = starts < np.asarray(batch.prefill_len_np[:n])
+        # ``num_scheduled_tokens`` still has the drafts that the step's budget left out.
+        run = np.diff(np.asarray(batch.query_start_loc_np[: n + 1], dtype=np.int64))
+        pool.set_step_requests(batch.req_ids[:n] if served else (), run if served else run[:0])
+        if pool.copied is not None:
+            pool.copied.begin_step(batch.req_ids[:n] if served else (), run, starts, in_prompt)
         pool.counts_prompt = bool(
             n > 0
+            and served
             and rows.sum() <= IDLE_PROMPT_ROWS
-            and (starts < np.asarray(batch.prefill_len_np[:n])).all()
+            and in_prompt.all()
         )
         if pool.memory_slots == 0:
             return

@@ -1,0 +1,11 @@
+211 buffers written by the kernel launched just before, 211 of them given to a build in /out/early.json; read before the wait:
+('moe_grouped_fp8_fp4_gemm_kernel', 'A', 'moe_grouped_fp8_fp4_gemm_kernel', 'UTMALDG.3D', (), 4)
+('moe_grouped_fp8_fp4_gemm_kernel', 'A', 'moe_swiglu_cast_kernel_kernel', 'UTMALDG.3D', (), 5)
+('moe_grouped_fp8_fp4_gemm_kernel', 'A', 'ws_gate_up_96_kernel', 'UTMALDG.3D', (), 4)
+('moe_grouped_fp8_fp4_gemm_kernel', 'SFA', 'moe_grouped_fp8_fp4_gemm_kernel', 'UTMALDG.3D', (), 4)
+('moe_grouped_fp8_fp4_gemm_kernel', 'SFA', 'moe_swiglu_cast_kernel_kernel', 'UTMALDG.3D', (), 5)
+('moe_grouped_fp8_fp4_gemm_kernel', 'SFA', 'ws_gate_up_96_kernel', 'UTMALDG.3D', (), 4)
+('moe_w2_fused_combine_1bit_kernel', 'A', 'moe_w13_fused_swiglu_1bit_kernel', 'UTMALDG.3D', (), 9)
+('moe_w2_fused_combine_1bit_kernel', 'SFA', 'moe_w13_fused_swiglu_1bit_kernel', 'UTMALDG.3D', (), 9)
+('moe_w2_fused_combine_1bit_kernel', 'Shared', 'gemm_mxfp8_kernel', 'UTMALDG.3D', (), 9)
+('pdl_early_reader_kernel', 'dst', 'pdl_slow_copy_kernel', 'LDG.E', ('dst',), 1)

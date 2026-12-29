@@ -14,13 +14,21 @@ first launch and, when the session ends, checks every ``__global__`` function:
   has no PDL: its producer warps' loads would have to follow the wait too;
 - any other kernel that waits (the casts, norms and top-k gate, which the
   deployment launches through ``pdl``'s wrappers with their PDL switch on) waits
-  before it names a pointer parameter.
+  before it names a pointer parameter;
+- no kernel reads as constant memory a buffer that the kernel launched just before it
+  writes (``deepseek_v41_pdl_launches``, on the session's own launches).
 
-A violation fails the session. ``EXEMPT`` names the PDL test's deliberate early
-reader.
+A violation fails the session. ``EXEMPT`` names the tests' deliberately wrong
+readers.
 """
 
 import re
+
+from tests.kernels.deepseek_v41_pdl_launches import (
+    Launches,
+    problems as constant_reads,
+    recording,
+)
 
 CHAIN = {
     "zero_packs",
@@ -95,8 +103,9 @@ CHAIN = {
     "sparse_mla",
 }
 WARP_SPECIALIZED = {"gemm_bf16", "gemm_bf16_two"}
-# test_deepseek_v41_tilelang_pdl's reader that loads before its wait on purpose
-EXEMPT = {"pdl_early_reader"}
+# Readers that are wrong on purpose: test_deepseek_v41_tilelang_pdl's loads before its
+# wait, test_deepseek_v41_tilelang_constant_reads' reads its input as constant memory
+EXEMPT = {"pdl_early_reader", "pdl_constant_reader"}
 # Predecessor-independent weights and RoPE/sink metadata that may be pre-loaded
 # before cudaGridDependencySynchronize().
 EARLY_PARAMETERS: dict[str, set[str]] = {
@@ -111,9 +120,10 @@ EARLY_PARAMETERS: dict[str, set[str]] = {
         "weight",
     },
     "compress_gather_partial_state": {"counts", "positions", "starts", "table"},
+    "gemm_packed_bf16_partials": {"exception_entries", "row_offsets"},
     "indexer_mxfp4_quantize": {"CosSin", "Positions", "Slots", "Weight"},
     "mhc_finalize": {"base", "scale", "weight"},
-    "moe_combine": {"RoutePos", "Shared", "Weights"},
+    "moe_combine": {"RoutePos", "Weights"},
     "moe_grouped_fp8_fp4_gemm": {
         "B",
         "BT",
@@ -146,6 +156,7 @@ EARLY_PARAMETERS: dict[str, set[str]] = {
     },
     "rope": {"cos_sin", "positions"},
     "sparse_mla": {"CosSin", "Positions", "Sinks"},
+    "norm_forward_and_per_token_cast_kernel": {"weight"},
 }
 WAIT = "cudaGridDependencySynchronize()"
 TRIGGER = "cudaTriggerProgrammaticLaunchCompletion()"
@@ -154,6 +165,7 @@ _GLOBAL = re.compile(
 )
 
 _kernels: dict[int, object] = {}
+_launches = Launches()
 
 
 def _matching(text: str, start: int, open_: str, close: str) -> int:
@@ -225,6 +237,9 @@ def pytest_configure(config):
         return launch(self, *args, **kwargs)
 
     kernel_module.JITKernel.__call__ = recorded
+    recorder = recording(_launches)
+    recorder.__enter__()
+    config.add_cleanup(lambda: recorder.__exit__(None, None, None))
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -241,9 +256,12 @@ def pytest_sessionfinish(session, exitstatus):
         checked += 1
         waiting += WAIT in source
         problems.extend(violations(source, warp_specialized))
+    fresh = [f for f in _launches.findings() if not f[0].startswith(tuple(EXEMPT))]
+    problems.extend(constant_reads(fresh))
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     lines = [
         f"PDL sources: {checked} kernels launched, {waiting} with PDL, "
+        f"{len({f[:2] for f in fresh})} inputs written by the kernel launched just before, "
         f"{len(problems)} violations"
     ] + [f"  {problem}" for problem in sorted(set(problems))]
     for line in lines:

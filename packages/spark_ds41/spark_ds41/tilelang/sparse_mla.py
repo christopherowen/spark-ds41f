@@ -78,6 +78,11 @@ import torch
 
 from . import pdl, prepare
 from .gemm import _AMAX_FLOOR, _FP8_MAX_INV, _reference_roundtrip
+from .throughput import (
+    MMA_THROUGHPUT_HEADER,
+    THROUGHPUT_SPARSE_MLA,
+    mma_throughput,
+)
 
 # Two conversions in TileLang's CUDA templates, and what replaces them.
 _FP4_TO_BF16 = (
@@ -564,6 +569,15 @@ def sparse_mla_fwd_v41(
         and threads == 256
         and not pad_heads
     )
+    throughput = use_smla4_qk or (
+        (heads, swa_width, idx_width, idx_page_size, schedule)
+        + (block_H, threads, compact_smem)
+        in THROUGHPUT_SPARSE_MLA
+        and swa_page_size == 128
+        and emit_mxfp8
+        and not apply_q_rope
+    )
+    split_sums = use_fast_extend and not use_smla4_qk
     use_compact_decode = (
         compact_smem
         and schedule == "decode"
@@ -1219,10 +1233,12 @@ def sparse_mla_fwd_v41(
             )
             slots = T.alloc_shared([slot_count], T.int32)
             if use_smla4_qk:
-                T.import_source(_SMLA_4W_QK_HEADER)
+                T.import_source(_SMLA_4W_QK_HEADER + MMA_THROUGHPUT_HEADER)
                 red_max_sh = T.alloc_shared([block_H, 20], accum_dtype)
                 red_sum_sh = T.alloc_shared([3, block_H], accum_dtype)
-            elif use_fast_extend:
+            elif throughput:
+                T.import_source(MMA_THROUGHPUT_HEADER)
+            if split_sums:
                 # Stride 20 (BI // 2 + 4): 8 rows x 4 cols per warp map to all 32
                 # distinct SMEM banks (0 bank conflicts vs stride 17's 2-way conflict).
                 red_max_sh = T.alloc_shared([block_H, 20], accum_dtype)
@@ -1253,6 +1269,8 @@ def sparse_mla_fwd_v41(
                 cs_shared[i] = CosSin[pos_ext, i]
 
             pdl.chain()
+            if throughput:
+                mma_throughput()
 
             if row_active(SwaLengths, IdxLengths, row):
                 # Resolve the row's slots once, so record copies never wait on index loads.
@@ -1593,6 +1611,9 @@ def sparse_mla_fwd_v41(
     ):
         with T.Kernel(segments, head_blocks, rows, threads=threads) as (seg, hb, row):
             pdl.chain()
+            if throughput:
+                T.import_source(MMA_THROUGHPUT_HEADER)
+                mma_throughput()
             h0 = hb * block_H
             if use_compact_decode:
                 # 50,176 B SMEM (Q 16 KiB + KV 32 KiB + P 1 KiB) -> 2 CTAs/SM on GB10.
@@ -2145,6 +2166,8 @@ def sparse_mla_fwd_v41(
 
         # Fold the segment partials in order from the sink; store WO-A's input.
         with T.Kernel(heads, rows, threads=128) as (hc, rc):
+            if throughput:
+                mma_throughput()
             o = T.alloc_fragment([D], accum_dtype)
             O_shared = T.alloc_shared([1, D], dtype)
             cs_shared = T.alloc_shared([ROPE_DIM], accum_dtype)
@@ -2595,20 +2618,24 @@ class SparseMlaV41Plan:
             # measured 0-ULP crossover schedules keep c1/c2 decode (M=6..16 on
             # TP4/TP3) on split-K decode across topk=512..4096 while handing wide
             # ranks (TP1 64H, TP2 32H) off to single-wave compact 16H extend.
+            # Up to five segments the limits come from the rows a
+            # decode step launches, 6 a request, of which 1 to 6 are live: each is the
+            # highest count where decode wins or ties at every number of live rows
+            # (experiments/2026-12-28-kernel-limits-by-shape).
             if segments <= 1:
                 decode_max_rows = 0
             elif heads in (8, 16) and head_blocks == 1:
                 # Eight heads run padded in the same 16-head block.
-                base = 12 if segments <= 9 else (16 if segments <= 24 else 20)
+                base = 24 if segments <= 5 else 12 if segments <= 9 else 16 if segments <= 24 else 20
                 decode_max_rows = max(1, round(base * sms / 48))
             elif heads == 24 and head_blocks == 1:
-                base = 9 if segments <= 5 else 12
+                base = 24 if segments <= 5 else 12
                 decode_max_rows = max(1, round(base * sms / 48))
             elif use_extend_compact and heads == 32:
-                base = 8 if segments <= 5 else (10 if segments <= 12 else 12)
+                base = 12 if segments <= 5 else (10 if segments <= 12 else 12)
                 decode_max_rows = max(1, round(base * sms / 48))
             elif use_extend_compact and heads == 64:
-                base = 4 if segments <= 5 else (5 if segments <= 12 else 6)
+                base = 6 if segments <= 5 else (5 if segments <= 12 else 6)
                 decode_max_rows = max(1, round(base * sms / 48))
             elif use_extend_compact:
                 decode_max_rows = (
@@ -2625,7 +2652,8 @@ class SparseMlaV41Plan:
             if segments <= 1 or not split_block_H or tp3_single_block:
                 split_max_rows = 0
             elif use_extend_compact:
-                split_max_rows = decode_max_rows
+                # Up to five segments the 32-head blocks win from 6 rows on.
+                split_max_rows = min(decode_max_rows, 4) if segments <= 5 else decode_max_rows
             elif heads == 32 and split_block_H == 16:
                 split_max_rows = tilelang.cdiv(
                     4 * sms, segments * tilelang.cdiv(heads, split_block_H)

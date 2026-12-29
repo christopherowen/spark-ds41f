@@ -1,0 +1,129 @@
+{
+ "options": {
+  "out": "/t/here/join100-never.json",
+  "first": [],
+  "second": [],
+  "refine_grid": null,
+  "rows": "1-127",
+  "timed": 30,
+  "repeats": 5,
+  "parts": true,
+  "check": false,
+  "one_pass": "never",
+  "join": 100,
+  "directions": null
+ },
+ "cases": [
+  {
+   "kind": "greedy",
+   "best": 1,
+   "rows": [
+    65,
+    127
+   ],
+   "steps": 76,
+   "timed": 30,
+   "old_us": 3941.1,
+   "new_us": 5018.5,
+   "saved_us": -1077.4,
+   "saved_p10_p90": [
+    -1905.7,
+    -113.7
+   ],
+   "slower": 28,
+   "full_old": 111.6,
+   "after_first": 23859.0,
+   "after_first_p90": 42929,
+   "full_new": 241.7,
+   "parts_us": {
+    "norm": 14.0,
+    "products": 48.1,
+    "norms": 5.4,
+    "first": 3238.9,
+    "cut": 23.5,
+    "compact": 402.3,
+    "second": 1254.5,
+    "full": 95.3,
+    "finish": 5.3
+   }
+  },
+  {
+   "kind": "greedy",
+   "best": 4,
+   "rows": [
+    65,
+    127
+   ],
+   "steps": 76,
+   "timed": 30,
+   "old_us": 4018.4,
+   "new_us": 7712.3,
+   "saved_us": -3693.9,
+   "saved_p10_p90": [
+    -4874.2,
+    -2268.2
+   ],
+   "slower": 30,
+   "full_old": 381.5,
+   "after_first": 85562.1,
+   "after_first_p90": 116438,
+   "full_new": 964.4,
+   "parts_us": {
+    "norm": 13.9,
+    "products": 47.8,
+    "norms": 5.2,
+    "first": 3242.2,
+    "cut": 49.7,
+    "compact": 403.2,
+    "second": 3899.8,
+    "full": 108.2,
+    "finish": 8.2
+   }
+  },
+  {
+   "kind": "sampled",
+   "best": 1,
+   "rows": [
+    65,
+    127
+   ],
+   "steps": 46,
+   "timed": 30,
+   "old_us": 6823.7,
+   "new_us": 6832.7,
+   "saved_us": -9.0,
+   "saved_p10_p90": [
+    -1518.6,
+    1372.2
+   ],
+   "slower": 9,
+   "full_old": 116.5,
+   "after_first": 22042.5,
+   "after_first_p90": 46337,
+   "full_new": 252.8
+  },
+  {
+   "kind": "sampled",
+   "best": 4,
+   "rows": [
+    65,
+    127
+   ],
+   "steps": 46,
+   "timed": 30,
+   "old_us": 6408.1,
+   "new_us": 8223.7,
+   "saved_us": -1815.6,
+   "saved_p10_p90": [
+    -2602.2,
+    -946.5
+   ],
+   "slower": 30,
+   "full_old": 474.2,
+   "after_first": 89468.0,
+   "after_first_p90": 114588,
+   "full_new": 1297.8
+  }
+ ],
+ "differ": 0
+}

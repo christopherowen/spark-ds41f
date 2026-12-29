@@ -1,0 +1,60 @@
+{
+  "notes": "off.json with the directive in every kernel (MMA_ALL of tools/mma_pairs.py), in a TileLang cache of its own.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-mma.local.json",
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/mma-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{home}/mma-throughput/tilelang-all",
+          "/cache/spark-ds41f/jit/tilelang",
+          "rw"
+        ],
+        [
+          "{home}/mma-throughput/base/packages/spark_ds41/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-28-mma-throughput/tools",
+          "/b",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-28-mma-throughput/tools/mma_pairs.pth",
+          "/usr/local/lib/python3.14/dist-packages/mma_pairs.pth",
+          "ro"
+        ],
+        [
+          "{home}/mma-throughput",
+          "/mma",
+          "rw"
+        ]
+      ]
+    },
+    "environment": {
+      "MMA_ALL": "/mma/all"
+    },
+    "host": {
+      "fan_control": false
+    },
+    "deployment": {
+      "path": "{home}/mma-throughput/repo"
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    }
+  }
+}

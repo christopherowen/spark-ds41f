@@ -1,0 +1,127 @@
+{
+ "options": {
+  "out": "/t/here/one-pass-9-16.json",
+  "first": [],
+  "second": [],
+  "refine_grid": null,
+  "rows": "9-16",
+  "timed": 30,
+  "repeats": 5,
+  "parts": true,
+  "check": true,
+  "one_pass": "always",
+  "join": 0,
+  "directions": null
+ },
+ "cases": [
+  {
+   "kind": "greedy",
+   "best": 1,
+   "rows": [
+    9,
+    16
+   ],
+   "steps": 93,
+   "timed": 30,
+   "old_us": 2696.6,
+   "new_us": 2873.0,
+   "saved_us": -176.4,
+   "saved_p10_p90": [
+    -180.1,
+    -172.0
+   ],
+   "slower": 30,
+   "full_old": 15.1,
+   "after_first": 25.4,
+   "after_first_p90": 43,
+   "full_new": 25.4,
+   "parts_us": {
+    "norm": 7.7,
+    "products": 30.8,
+    "norms": 5.4,
+    "both": 2823.5,
+    "cut": 7.6,
+    "compact": 7.6,
+    "full": 24.1,
+    "finish": 5.0
+   }
+  },
+  {
+   "kind": "greedy",
+   "best": 4,
+   "rows": [
+    9,
+    16
+   ],
+   "steps": 93,
+   "timed": 30,
+   "old_us": 2724.2,
+   "new_us": 2904.6,
+   "saved_us": -180.4,
+   "saved_p10_p90": [
+    -186.2,
+    -173.1
+   ],
+   "slower": 30,
+   "full_old": 71.7,
+   "after_first": 162.9,
+   "after_first_p90": 235,
+   "full_new": 162.9,
+   "parts_us": {
+    "norm": 7.7,
+    "products": 30.5,
+    "norms": 5.3,
+    "both": 2816.5,
+    "cut": 22.0,
+    "compact": 9.4,
+    "full": 25.1,
+    "finish": 5.1
+   }
+  },
+  {
+   "kind": "sampled",
+   "best": 1,
+   "rows": [
+    9,
+    16
+   ],
+   "steps": 121,
+   "timed": 30,
+   "old_us": 2722.6,
+   "new_us": 2897.5,
+   "saved_us": -174.9,
+   "saved_p10_p90": [
+    -181.0,
+    -169.0
+   ],
+   "slower": 30,
+   "full_old": 16.0,
+   "after_first": 29.3,
+   "after_first_p90": 54,
+   "full_new": 29.3
+  },
+  {
+   "kind": "sampled",
+   "best": 4,
+   "rows": [
+    9,
+    16
+   ],
+   "steps": 121,
+   "timed": 30,
+   "old_us": 2758.2,
+   "new_us": 2935.9,
+   "saved_us": -177.7,
+   "saved_p10_p90": [
+    -184.3,
+    -167.9
+   ],
+   "slower": 30,
+   "full_old": 74.7,
+   "after_first": 173.6,
+   "after_first_p90": 252,
+   "full_new": 173.6
+  }
+ ],
+ "differ": 0
+}

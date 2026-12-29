@@ -488,7 +488,7 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
             expert_scores=np.zeros(E, dtype=np.float32),
             pair_counts=None,
             pair_uses=None,
-            pair_prev=None,
+            pair_past=None,
             pair_ptrs=(),
             pair_steps=0,
         )
@@ -496,6 +496,10 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
     ]
     pool.views[0].expert_to_slot_np[S:] = -1
     pool.views[1].expert_to_slot_np[:] = -1
+    pool._pair_seat_of = {}
+    pool._prompt_use = np.zeros((2, E), dtype=np.float32)
+    pool._prompt_steps = np.zeros(2, dtype=np.int64)
+    pool._prompt_held = {}
     return pool
 
 
@@ -508,8 +512,8 @@ def test_eviction_keeps_the_experts_that_run_together(pair_eviction: bool):
     rng = np.random.default_rng(3)
     for first in (0, 8):
         for _ in range(64):
-            pool.update_pair_gain(0, first + rng.choice(8, 4, replace=False))
-    pool.update_pair_gain(0, np.array([0, 1, 1, -1]))
+            pool.update_pair_gain(0, first + rng.choice(8, (1, 4), replace=False))
+    pool.update_pair_gain(0, np.array([[0, 1, 1, -1]]))
     gain = pool.pair_gain[0]
     assert gain[2:8].min() > 1.0 > gain[8:16].max()
     assert (pool.pair_gain[1] == 1.0).all()
@@ -552,7 +556,7 @@ def test_eviction_when_a_layer_is_wider_than_the_weights(in_c: bool):
             16, 0, 0, 0,  # meta staging slots; pinned slots have no tile staging
         )
 
-    pool.update_pair_gain(0, np.array([30, 39]))
+    pool.update_pair_gain(0, np.array([[30, 39]]))
     assert wide.pair_counts is None and (pool.pair_gain[0] == 1.0).all()
     _, victims = pool.allocate_slots(1, range(8), stream_synced=True, tick=2)
     assert sorted(victims) == list(range(8, 16))
@@ -568,25 +572,177 @@ def test_pair_eviction_is_off_beyond_1024_experts(experts: int, width: int | Non
     assert (None if pool.pair_gain is None else pool.pair_gain.shape[1]) == width
 
 
+def _routes(rng, rows: int) -> np.ndarray:
+    likely = 1.0 / np.arange(1, 21)
+    return np.stack([rng.choice(20, 6, p=likely / likely.sum()) for _ in range(rows)])
+
+
 def test_pair_gain_is_the_same_in_c_and_python():
-    """Same weights and counts to the bit, for int32 and int64 routes, dead rows, an
-    empty step, an unknown expert and the halving of the counts after 8,192 steps."""
+    """Same weights and counts to the bit, for int32 and int64 routes, one to four
+    requests, dead rows, padding, a step or a request without a live row, an unknown
+    expert and the halving of the counts after 4,096 rows."""
     c, py = _pair_pool(_load_native()), _pair_pool()
     rng = np.random.default_rng(5)
-    likely = 1.0 / np.arange(1, 21)
-    likely /= likely.sum()
-    for step in range(8200):
-        ids = rng.choice(20, 6, p=likely)
-        ids[rng.random(6) < 0.1] = -1
+    for step in range(1000):
+        rows = rng.integers(1, 5, size=1 + step % 4)
+        names = [f"r{step // 50 + i}" for i in range(rows.size)]
+        ids = _routes(rng, int(rows.sum()) + step % 3)
+        ids[rng.random(ids.shape) < 0.1] = -1
         if step == 7:
             ids[:] = -1
         elif step == 9:
             ids[0] = 25  # beyond the layer's 20 experts, inside the table
-        c.update_pair_gain(0, ids.astype(np.int32 if step % 2 else np.int64))
-        py.update_pair_gain(0, ids)
-        if step % 64 < 2 or step > 8180:
-            np.testing.assert_array_equal(c.pair_gain, py.pair_gain)
+        elif step % 10 == 3:
+            ids[: rows[0]] = -1
+        for pool, dtype in ((c, np.int32 if step % 2 else np.int64), (py, np.int64)):
+            pool.set_step_requests(names, rows)
+            pool.update_pair_gain(0, ids.astype(dtype), weigh=step % 7 > 0)
+        np.testing.assert_array_equal(c.pair_gain, py.pair_gain)
     a, b = c.views[0], py.views[0]
-    assert a.pair_steps == b.pair_steps < 8192
+    assert a.pair_steps == b.pair_steps < 4096
     np.testing.assert_array_equal(a.pair_counts, b.pair_counts)
     np.testing.assert_array_equal(a.pair_uses, b.pair_uses)
+    np.testing.assert_array_equal(a.pair_past, b.pair_past)
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+def test_pair_counts_do_not_depend_on_the_size_of_the_steps(in_c: bool):
+    """The same 96 tokens in steps of 1, 3 and 32 rows, alone or beside another request,
+    leave the same counts."""
+    text, other = _routes(np.random.default_rng(1), 96), _routes(np.random.default_rng(2), 96)
+    counts = {}
+    for size in (1, 3, 32):
+        for beside in (False, True):
+            pool = _pair_pool(_load_native() if in_c else None)
+            for at in range(0, 96, size):
+                if beside:
+                    pool.set_step_requests(["a", "b"], np.array([size, size]))
+                    ids = np.concatenate([text[at : at + size], other[at : at + size]])
+                else:
+                    pool.set_step_requests(["a"], np.array([size]))
+                    ids = text[at : at + size]
+                pool.update_pair_gain(0, ids)
+            counts[size, beside] = pool.views[0].pair_counts
+    assert counts[1, False].any()
+    for (size, beside), got in counts.items():
+        np.testing.assert_array_equal(got, counts[1, beside])
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+def test_a_prompt_step_counts_the_last_rows_of_each_request(in_c: bool):
+    """At most PAIR_PROMPT_ROWS rows of each, and the weights stay as they are. A layer
+    that ran only some rows of several prompts is not counted."""
+    last = slot_cache.PAIR_PROMPT_ROWS
+    a, b = _routes(np.random.default_rng(1), last + 40), _routes(np.random.default_rng(2), 30)
+    both = np.concatenate([a, b])
+    prompt, steps = (_pair_pool(_load_native() if in_c else None) for _ in range(2))
+    prompt.set_step_requests(["a", "b"], np.array([len(a), len(b)]))
+    prompt.update_pair_gain(0, both[:-1], weigh=False)
+    assert prompt.views[0].pair_steps == 0
+    prompt.update_pair_gain(0, both, weigh=False)
+    assert (prompt.pair_gain == 1.0).all()
+    steps.set_step_requests(["a", "b"], np.array([last, len(b)]))
+    steps.update_pair_gain(0, both[40:])
+    got, want = prompt.views[0], steps.views[0]
+    assert got.pair_steps == want.pair_steps == last + len(b)
+    np.testing.assert_array_equal(got.pair_counts, want.pair_counts)
+    np.testing.assert_array_equal(got.pair_past, want.pair_past)
+
+
+def test_pair_gain_is_the_mean_over_the_requests():
+    """Two requests in one step weigh the experts as the mean of what each would alone."""
+    rng = np.random.default_rng(4)
+    seen, a, b = _routes(rng, 400), _routes(rng, 2), _routes(rng, 3)
+
+    def gain(ids, rows):
+        pool = _pair_pool()
+        pool.set_step_requests(["earlier"], np.array([400]))
+        pool.update_pair_gain(0, seen)
+        pool.set_step_requests([f"r{i}" for i in range(len(rows))], np.array(rows))
+        pool.update_pair_gain(0, ids)
+        return pool.pair_gain[0].copy()
+
+    np.testing.assert_allclose(
+        gain(np.concatenate([a, b]), [2, 3]), (gain(a, [2]) + gain(b, [3])) / 2, rtol=1e-6
+    )
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+def test_what_most_prompts_use_keeps_some_weight(in_c: bool):
+    """Experts 8..11 run in every prompt, 12..15 in the first only, and none of them in the long
+    answer. From the second prompt on, 8..11 keep PROMPT_HELD_WEIGHT; one prompt tells nothing."""
+    least = slot_cache.PROMPT_HELD_WEIGHT
+    rng = np.random.default_rng(3)
+    weights = []
+    for prompts in ([[8, 9, 10, 11, 12, 13, 14, 15]], [[8, 9, 10, 11, 12, 13, 14, 15], [8, 9, 10, 11]]):
+        pool = _pair_pool(_load_native() if in_c else None)
+        for prompt in prompts:
+            pool.count_prompt_experts(0, np.array(prompt))
+        pool.set_step_requests(["other"], np.array([400]))
+        pool.update_pair_gain(0, 8 + _routes(rng, 400) % 8)
+        pool.set_step_requests(["answer"], np.array([4]))
+        for _ in range(200):
+            pool.update_pair_gain(0, _routes(rng, 4) % 8)
+        weights.append(pool.pair_gain[0].copy())
+    assert weights[0][8:16].max() < least
+    np.testing.assert_array_equal(weights[1][8:12], np.float32(least))
+    assert weights[1][12:16].max() < least < weights[1][:8].min()
+
+
+def test_a_step_of_new_requests_forgets_the_weights_of_ended_texts():
+    """A new request beside one that goes on leaves them: that one's layers still need them."""
+    pool = _pair_pool()
+    pool.set_step_requests(["a"], np.array([3]))
+    for names, kept in ((["a", "b"], True), (["b"], True), (["c", "d"], False)):
+        pool.pair_gain[:] = 5.0
+        pool.set_step_requests(names, np.ones(len(names), dtype=np.int64))
+        assert (pool.pair_gain == (5.0 if kept else 1.0)).all()
+
+
+def test_a_request_that_takes_a_seat_starts_without_rows_before_it():
+    """Seats go to the requests used last. The warm-up's steps are not counted."""
+    pool = _pair_pool()
+    pool.set_step_requests((), np.zeros(0, dtype=np.int64))
+    pool.update_pair_gain(0, np.array([[1, 2]]))
+    assert not pool.views[0].pair_counts.any() and (pool.pair_gain == 1.0).all()
+    for i in range(slot_cache.PAIR_SEATS):
+        pool.set_step_requests([f"r{i}"], np.array([1]))
+        pool.update_pair_gain(0, np.array([[1, 2]]))
+    pool.set_step_requests(["r0", "new"], np.array([1, 1]))
+    assert pool.pair_seats.tolist() == [0, 1]
+    past = pool.views[0].pair_past
+    assert past[0, -1].tolist() == [1, 2] and (past[1] == -1).all()
+    assert past[2, -1].tolist() == [1, 2]
+
+
+def test_a_step_counts_the_rows_that_run_not_the_drafts_its_budget_left_out(monkeypatch):
+    """Four requests with five drafts each, of which the budget admits three in all: the
+    batch still says six rows each, the layers run seven rows and padding."""
+    from spark_ds41.model.model_state import DeepseekV41ModelState
+
+    pool = _pair_pool()
+    pool.pause_first_fill = lambda: None
+    pool.memory_slots = 0
+    monkeypatch.setattr(GlobalExpertSlotPool, "_active_pool", pool)
+    state = object.__new__(DeepseekV41ModelState)
+    state.__dict__["_live_requests"] = set("abcd")
+    state._prepare_slot_memory(
+        SimpleNamespace(
+            num_reqs=4,
+            req_ids=list("abcd"),
+            num_scheduled_tokens=np.full(4, 6),
+            query_start_loc_np=np.array([0, 2, 4, 6, 7, 7, 7]),
+            num_computed_prefill_tokens_np=np.full(4, 100),
+            prefill_len_np=np.full(4, 100),
+        )
+    )
+    assert pool.pair_ends.tolist() == [2, 4, 6, 7]
+    ids = _routes(np.random.default_rng(5), 8)
+    ids[7] = -1
+    pool.pair_gain[0] = 7.0
+    pool.update_pair_gain(0, ids)
+    assert (pool.pair_gain[0] != 7.0).all()
+    assert pool.views[0].pair_steps == 7
+    # A layer that runs fewer rows than the requests have weighs nothing.
+    pool.update_pair_gain(0, ids[:5])
+    assert (pool.pair_gain[0] == 1.0).all() and pool.views[0].pair_steps == 7

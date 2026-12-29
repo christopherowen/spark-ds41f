@@ -1,0 +1,93 @@
+2026-12-28 19:33:01  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-28 19:33:01  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+plain read 234 GB/s
+rows 1 experts 6.0 us 918 us an expert 152.9 GB/s 123
+USDT:2026-12-28 19:33:03 1:1 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-28 19:33:03 1:1 SyncActivityProfilerHandler.cpp:46] profiler_stop
+        560.8 us a run, 1 launches  moe_w13_fused_swiglu_1bit_kernel
+        517.8 us a run, 1 launches  moe_w2_fused_combine_1bit_kernel
+        287.5 us a run, 1 launches  Memset (Device)
+          5.7 us a run, 1 launches  moe_dispatch_kernel
+          0.0 us a run, 1 launches  cudaMemsetAsync
+          0.0 us a run, 0 launches  Activity Buffer Request
+          0.0 us a run, 3 launches  cuLaunchKernelEx
+rows 2 experts 11.9 us 1563 us an expert 131.6 GB/s 143
+USDT:2026-12-28 19:33:03 1:1 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-28 19:33:03 1:1 SyncActivityProfilerHandler.cpp:46] profiler_stop
+       1561.5 us a run, 1 launches  moe_mega_decode_1bit_kernel
+        286.1 us a run, 1 launches  Memset (Device)
+          6.1 us a run, 1 launches  moe_dispatch_kernel
+          0.0 us a run, 1 launches  cudaMemsetAsync
+          0.0 us a run, 0 launches  Activity Buffer Request
+          0.0 us a run, 2 launches  cuLaunchKernelEx
+          0.0 us a run, 2 launches  cudaPeekAtLastError
+rows 3 experts 17.8 us 3227 us an expert 181.8 GB/s 103
+USDT:2026-12-28 19:33:03 1:1 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-28 19:33:03 1:1 SyncActivityProfilerHandler.cpp:46] profiler_stop
+       2171.7 us a run, 1 launches  moe_w13_fused_swiglu_1bit_kernel
+       1202.3 us a run, 1 launches  moe_w2_fused_combine_1bit_kernel
+        288.1 us a run, 1 launches  Memset (Device)
+          6.6 us a run, 1 launches  moe_dispatch_kernel
+          0.0 us a run, 1 launches  cudaMemsetAsync
+          0.0 us a run, 0 launches  Activity Buffer Request
+          0.0 us a run, 3 launches  cuLaunchKernelEx
+rows 6 experts 34.5 us 6169 us an expert 178.8 GB/s 105
+USDT:2026-12-28 19:33:03 1:1 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-28 19:33:03 1:1 SyncActivityProfilerHandler.cpp:46] profiler_stop
+       4145.6 us a run, 1 launches  moe_w13_fused_swiglu_1bit_kernel
+       2161.5 us a run, 1 launches  moe_w2_fused_combine_1bit_kernel
+        286.1 us a run, 1 launches  Memset (Device)
+          6.6 us a run, 1 launches  moe_dispatch_kernel
+          0.0 us a run, 1 launches  cudaMemsetAsync
+          0.0 us a run, 0 launches  Activity Buffer Request
+          0.0 us a run, 3 launches  cuLaunchKernelEx
+rows 12 experts 66.2 us 11714 us an expert 176.8 GB/s 106
+USDT:2026-12-28 19:33:04 1:1 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-28 19:33:04 1:1 SyncActivityProfilerHandler.cpp:46] profiler_stop
+       7870.1 us a run, 1 launches  moe_w13_fused_swiglu_1bit_kernel
+       3980.2 us a run, 1 launches  moe_w2_fused_combine_1bit_kernel
+        288.2 us a run, 1 launches  Memset (Device)
+          7.4 us a run, 1 launches  moe_dispatch_kernel
+          0.0 us a run, 1 launches  cudaMemsetAsync
+          0.0 us a run, 0 launches  Activity Buffer Request
+          0.0 us a run, 3 launches  cuLaunchKernelEx
+rows 24 experts 121.5 us 21373 us an expert 175.9 GB/s 107
+USDT:2026-12-28 19:33:06 1:1 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-28 19:33:06 1:1 SyncActivityProfilerHandler.cpp:46] profiler_stop
+      14352.6 us a run, 1 launches  moe_w13_fused_swiglu_1bit_kernel
+       7155.1 us a run, 1 launches  moe_w2_fused_combine_1bit_kernel
+        287.3 us a run, 1 launches  Memset (Device)
+          8.3 us a run, 1 launches  moe_dispatch_kernel
+          0.0 us a run, 1 launches  cudaMemsetAsync
+          0.0 us a run, 0 launches  Activity Buffer Request
+          0.0 us a run, 3 launches  cuLaunchKernelEx
+rows 48 experts 206.2 us 36198 us an expert 175.5 GB/s 107
+USDT:2026-12-28 19:33:08 1:1 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-28 19:33:08 1:1 SyncActivityProfilerHandler.cpp:46] profiler_stop
+      24291.6 us a run, 1 launches  moe_w13_fused_swiglu_1bit_kernel
+      12005.4 us a run, 1 launches  moe_w2_fused_combine_1bit_kernel
+        289.6 us a run, 1 launches  Memset (Device)
+         10.5 us a run, 1 launches  moe_dispatch_kernel
+          0.0 us a run, 1 launches  cudaMemsetAsync
+          0.0 us a run, 0 launches  Activity Buffer Request
+          0.0 us a run, 3 launches  cuLaunchKernelEx
+rows 96 experts 297.4 us 52213 us an expert 175.6 GB/s 107
+USDT:2026-12-28 19:33:12 1:1 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-28 19:33:12 1:1 SyncActivityProfilerHandler.cpp:46] profiler_stop
+      34999.4 us a run, 1 launches  moe_w13_fused_swiglu_1bit_kernel
+      17319.9 us a run, 1 launches  moe_w2_fused_combine_1bit_kernel
+        290.7 us a run, 1 launches  Memset (Device)
+         23.5 us a run, 3 launches  moe_dispatch_kernel
+          0.0 us a run, 1 launches  cudaMemsetAsync
+          0.0 us a run, 0 launches  Activity Buffer Request
+          0.0 us a run, 5 launches  cuLaunchKernelEx
+rows 256 experts 376.8 us 66577 us an expert 176.7 GB/s 106
+USDT:2026-12-28 19:33:17 1:1 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-28 19:33:17 1:1 SyncActivityProfilerHandler.cpp:46] profiler_stop
+      44384.1 us a run, 1 launches  moe_w13_fused_swiglu_1bit_kernel
+      22329.0 us a run, 1 launches  moe_w2_fused_combine_1bit_kernel
+        294.3 us a run, 1 launches  Memset (Device)
+         26.3 us a run, 3 launches  moe_dispatch_kernel
+          0.0 us a run, 1 launches  cudaMemsetAsync
+          0.0 us a run, 0 launches  Activity Buffer Request
+          0.0 us a run, 5 launches  cuLaunchKernelEx

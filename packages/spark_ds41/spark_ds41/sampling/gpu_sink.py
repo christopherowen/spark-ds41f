@@ -332,6 +332,20 @@ class SinkSampler:
             limit,
         )
 
+    def unread_alternates(self, num_reqs: int) -> SinkAlternates:
+        """What a step that verifies from the vocabulary head hands the policy: no
+        candidates. Since a sunk row is done again with its token (``sink_policy``),
+        nothing reads the alternates' tokens; their logprobs and ranks are read, and
+        such a step returns none."""
+        return SinkAlternates(
+            torch.full(
+                (num_reqs, self.num_alternates),
+                -1,
+                dtype=torch.int64,
+                device=self.device,
+            )
+        )
+
     def alternates_of(
         self,
         logits: torch.Tensor,
