@@ -102,14 +102,14 @@ def _column_strip_width(
 # = 568-row prefill encoder layers L0..19).
 DECODE_1BIT_MAX_ROWS = 768
 # With a slot map the 32-row and 64-row tiles start at 96 and 192 rows for one Spark's
-# 2,304-wide experts, above its decode and draft steps, and at 205 and 768 for the narrower ones
+# 2,304-wide experts, above its decode and draft steps, and at 205 and 568 for the narrower ones
 # of two. 205 rows is the first step whose output is split over two Sparks, which never runs the
 # one-bit kernels, and is above their decode steps. A 16-row tile reads an expert again for
 # every 16 routes to it, and text routes unevenly: timed with the experts of recorded answers
-# (experiments/2026-12-28-kernel-limits-next).
+# (experiments/2026-12-29-expert-tiles-one-spark and -two-sparks).
 SLOT_WIDE_INTER = 2048
 SLOT_WIDE_MID_ROWS, SLOT_WIDE_PREFILL_ROWS = 96, 192
-SLOT_MID_ROWS, SLOT_PREFILL_ROWS = 205, 768
+SLOT_MID_ROWS, SLOT_PREFILL_ROWS = 205, 568
 # GB10 exposes 18 MiB max persisting L2 out of 24 MiB, with a hard L2
 # way-partition cliff at >=14 MiB on concurrent prefill GEMMs/mHC; 12 MiB matches
 # mhc.l2_persist_scope so both share one persisting carve-out with zero per-layer
@@ -8775,7 +8775,7 @@ class MoeExpertsV41Plan:
         """The tile height of a call of ``rows`` tokens: 96-row ``tall_`` tiles from
         ``self.tall_min_rows`` (512; with a slot map 1,280) when enabled,
         ``prefill_block_M`` once ``rows * topk >= self.prefill_min_routes`` (1,536 tokens for V4.1's
-        384 experts at top-6; with a slot map 192 and 768),
+        384 experts at top-6; with a slot map 192 and 568),
         ``block_M`` once ``rows * topk >= self.mid_min_routes`` (86 tokens for V4.1's
         warp-specialized 32-row W1/W3, else ``decode_block_M * num_experts``), else
         ``decode_block_M``."""
