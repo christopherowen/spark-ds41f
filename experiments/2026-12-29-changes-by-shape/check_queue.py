@@ -10,8 +10,8 @@ Faults it names:
   by patch) and belongs to no row. queue-commits.tsv says which commit belongs to which row; the same patch or the same title elsewhere
   belongs to that row too;
 - a row "in the candidate" whose commit is not in it;
-- a row "next" whose branch does not merge with the candidate's tip, holds 569d197ceb2, `class MappedTable` or a commit of REPAIRS without its
-  repair, or that lacks a step, a person or a time, or whose time has passed;
+- a row "next" whose branch does not merge with the candidate's tip, has unsafe memory code or a commit of FAULTS without its cure, or
+  that lacks a step, a person or a time, or whose time has passed. A branch for one Spark without 16c1ccecd16 gets a warning;
 - a row "parked" without what it lacks, or "dropped" without a reason.
 - a commit of a "next" row that is not on the row's branch, unless queue-commits.tsv calls it `older`: its newer form is there.
 Merge commits count when they add at least 5 lines that no parent has. It reads Git and changes no branch.
@@ -27,10 +27,16 @@ from pathlib import Path
 CANDIDATE = "origin/exp/2026-12-27-candidate-91"
 SINCE = ["--no-merges", "--since-as-filter=2026-12-27T00:00:00Z"]
 CODE = ["--", "packages", "patches"]
-UNSAFE = "569d197ceb2"  # memory that kernels read without a lock; the clean branches have it written anew
-REPAIRS = {  # commits with a known fault, by title -> title of the commit that must come with it
-    "Read the idle time's experts also after an answer that read ahead": "Take back the landing of reads by the idle thread (5aff3c52cf7)",
-}
+IDLE = "Read the idle time's experts also after an answer that read ahead"
+FAULTS = [  # commits with a known fault, by the start of their titles; what cures a branch that has one, also by title
+    # 5aff3c52cf7, bc9c20312fd: the thread that reads in idle times ends with "io_uring_submit failed: File exists". Cure: 338894b2e36
+    ("5aff3c52cf7, the idle thread ends", IDLE, ("Take back the landing of reads by the idle thread", f'Revert "{IDLE}')),
+]
+# 569d197ceb2, 493b8aaeda6, ca44cd5547e: kernels read host memory that is a file's or not locked. The cure is the form of
+# 2026-12-29-freed-memory-for-candidate-91, so this is judged by content: no MappedTable, the others only with lock_for_kernels.
+UNSAFE_CLASS, LOCKED_CLASS, LOCK = "class MappedTable", "class (HostRows|PositionTable)", "lock_for_kernels"
+# Late moves overwrite experts just read (one Spark). r15 and r16 have the fault, 16c1ccecd16 cures it.
+MOVES = "Read new experts into a slot only after a move has filled it"
 HERE = Path(__file__).resolve().parent
 STATES = ("next", "parked", "dropped", "in the candidate")
 COLUMNS = ("order", "name", "state", "branch", "gives", "shapes", "lacks", "who", "when")
@@ -101,7 +107,16 @@ def late(when: str, build: int) -> str | None:
     return "no time"
 
 
-def check_next(row: dict, build: int) -> list[str]:
+def unsafe_memory(tip: str) -> str | None:
+    if run("grep", "-q", UNSAFE_CLASS, tip, "--", "packages").returncode == 0:
+        return UNSAFE_CLASS
+    for file in run("grep", "-lE", LOCKED_CLASS, tip, "--", "packages/*/spark_ds41/*.py").stdout.splitlines():
+        if "/tests/" not in file and LOCK not in git("show", file):
+            return f"{Path(file).name} without {LOCK}"
+    return None
+
+
+def check_next(row: dict, build: int, warnings: list[str]) -> list[str]:
     faults = [f"no {what}" for column, what in (("lacks", "missing step"), ("who", "person")) if row[column] in ("", "-")]
     if fault := late(row["when"], build):
         faults.append(f"{fault}: {row['when']}")
@@ -116,12 +131,14 @@ def check_next(row: dict, build: int) -> list[str]:
         if merged.returncode:
             files = [file for file in merged.stdout.splitlines()[1:] if file]
             faults.append(f"{branch} does not merge: {', '.join(files[:4])}{' ...' if len(files) > 4 else ''}")
-        if run("grep", "-q", "class MappedTable", tip, "--", "packages").returncode == 0:
-            faults.append(f"{branch} has class MappedTable")
-        if run("merge-base", "--is-ancestor", UNSAFE, tip).returncode == 0:
-            faults.append(f"{branch} holds {UNSAFE}")
-        held = set(git("log", *SINCE, "--format=%s", f"{CANDIDATE}..{tip}").splitlines())
-        faults += [f'{branch} has a known fault, "{bad}", without its repair' for bad, repair in REPAIRS.items() if bad in held and repair not in held]
+        if fault := unsafe_memory(tip):
+            faults.append(f"{branch} has unsafe memory code: {fault}")
+        held = git("log", *SINCE, "--format=%s", tip).splitlines()
+        for name, bad, cures in FAULTS:
+            if any(title.startswith(bad) for title in held) and not any(title.startswith(cures) for title in held):
+                faults.append(f"{branch} has a known fault without its cure: {name}")
+        if MOVES not in held and re.search(r"\b(one|all)\b", row["shapes"]) and row["key"] != "reads-after-moves":
+            warnings.append(row["key"])
         faults += [f"{commit} is not on {branch}" for commit in row["commits"] if run("merge-base", "--is-ancestor", commit, tip).returncode]
     return [f"next, {row['key']}: {fault}" for fault in faults]
 
@@ -163,9 +180,10 @@ def main() -> int:
                 if title not in held and run("merge-base", "--is-ancestor", commit, tip).returncode:
                     faults.append(f"next, {row['key']}: {commit} is not on {row['branches'][0]}: {title}")
 
+    warnings: list[str] = []
     build = max(int(number) for number in re.findall(r"candidate-91 r(\d+)", git("log", "-30", "--format=%s", CANDIDATE)))
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        for found in pool.map(lambda row: check_next(row, build), [row for row in rows if row["state"] == "next"]):
+        for found in pool.map(lambda row: check_next(row, build, warnings), [row for row in rows if row["state"] == "next"]):
             faults += found
     for row in rows:
         if row["state"] == "in the candidate":
@@ -185,7 +203,11 @@ def main() -> int:
             f"dropped {count['dropped']}.** Counted against candidate-91 r{build} (`{tip}`).\n<!-- /counts -->"
         )
         page.write_text(re.sub(r"<!-- counts -->.*?<!-- /counts -->", head, text, count=1, flags=re.S))
-    print("\n".join(faults), end="\n" if faults else "")
+    if warnings and MOVES not in git("log", *SINCE, "--format=%s", CANDIDATE).splitlines():
+        faults_and_warnings = [*faults, f"warning, without 16c1ccecd16, do not time or serve one Spark from these branches alone: {', '.join(sorted(warnings))}"]
+    else:
+        faults_and_warnings = faults
+    print("\n".join(faults_and_warnings), end="\n" if faults_and_warnings else "")
     return bool(faults)
 
 

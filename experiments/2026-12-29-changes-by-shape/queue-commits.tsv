@@ -52,6 +52,7 @@ shared-window-blocks	ec5a6463ea2	-	Test the ends of four Sparks: nothing is read
 shared-window-blocks	eca1c296bc8	-	Read an end from the drive that spares 16 rows
 memory-on-one-cpu	443f9e94ab8	-	Empty the lists also when all of them are long
 memory-on-one-cpu	a34616dabea	-	Merge candidate-91 r15 (ae5f6e51511) into the memory of the start
+memory-on-one-cpu	af6ae1f1084	-	Test the cores of a cluster's node with the variable that the recipe sets
 memory-on-one-cpu	da0dd964282	older	Merge the start's change; the helpers for the CPUs' lists live in cpu_lists.py
 memory-on-one-cpu	f640a1befcc	-	Bring free memory on the CPUs' lists back during the start
 prompt-gaps	a65149c3195	-	Less time between a prompt layer's routes and its expert kernels
@@ -130,7 +131,8 @@ last-chunk-two	1c05533e137	-	Merge the two-Spark prompt plan: one order of victi
 last-chunk-two	42804f6b4a7	-	Give a planned prompt's slots back layer by layer in its last chunk
 idle-reads	338894b2e36	-	Take back the landing of reads by the idle thread (5aff3c52cf7)
 idle-reads	5aff3c52cf7	-	Read the idle time's experts also after an answer that read ahead
-idle-reads	6b3af52e8ad	-	Log an error once when the thread that reads in idle times ends
+idle-reads	92b81d78147	-	Revert "Read the idle time's experts also after an answer that read ahead"
+idle-reads	9e62dfee5ad	-	Log an error once when the thread that reads in idle times ends
 two-pass-head	2ef5d5e19ae	-	Hand the ratio of the halves to the decoder by address
 two-pass-head	43cc108a1cf	-	Compare one candidate with four on the captured steps and on replies whose rows collapse
 two-pass-head	52820df0c5d	-	Ask the head for one candidate a row where nothing reads more
