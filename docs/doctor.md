@@ -295,6 +295,12 @@ a start cannot survive, on every node, and refuses to launch on any failure:
   serves the stock model only; where it is present it has `glp.sha256` and the
   image's own GLP reader accepts it on the head (above);
 - the image is present with the expected tree labels;
+- the engine runs the checkout's `packages/spark_ds41`: the image was built from it, or the profile mounts
+  the package over the image's. Otherwise the refusal names the commit the image is from and the files
+  that differ, and there is no switch for it. Tests and text do not count. A released image starts from every
+  later checkout, and the plan says so. The patched vLLM, TileLang and SparkNet are covered by local
+  `doctor`: a patch the source manifest does not know is an error;
+- what the profile mounts over the image's code is the same on every node;
 - no container with the serving name exists unless you pass `--replace`. The
   refusal says whether it is running (serving, or an earlier start still
   compiling kernels) or stopped (left by an earlier start or stop);
@@ -302,9 +308,10 @@ a start cannot survive, on every node, and refuses to launch on any failure:
 
 The plan, without `--apply`, opens with the live engine (state, shape, image and
 the profile it was started from), the planned engine and whether the shape
-changes, and says when `--apply` would refuse; `--verbose` adds each rank's
+changes, names the code the engine would run (`code:`, with the commit it is from), and says when `--apply` would refuse; `--verbose` adds each rank's
 `docker run`. Each container is labelled `spark.cluster-config=<profile>`, so the
-next plan can name the profile that stops it.
+next plan can name the profile that stops it, and `spark.code=<JSON>`: the image's package, and
+the git object and commit of everything mounted over it. `bin/spark bench` copies that into the run's identity.
 
 The plan also runs the checks above, which only read, so every problem `--apply`
 would stop on shows before it. When a node's checkout, profile or image differs
