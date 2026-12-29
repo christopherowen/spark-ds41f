@@ -12,7 +12,7 @@ rec, inputs, client, model, out = sys.argv[1:6]
 ROWS, DRAFTS = 8, 7
 os.makedirs(out, exist_ok=True)
 asked = json.load(open(client))["requests"]; starts = np.array([a["started"] for a in asked])
-S = {k: [] for k in ("ask", "t", "at", "n", "ids", "conf", "routes", "missing", "input", "state", "target", "cutoff", "price")}; P, prompt = [], {}
+S = {k: [] for k in ("ask", "t", "at", "n", "ids", "conf", "routes", "missing", "input", "state", "target", "cutoff", "price")}; P, prompt, odd = [], {}, []
 shape = None
 with open(rec, "rb") as f:
     while True:
@@ -22,15 +22,15 @@ with open(rec, "rb") as f:
         if i < 0: continue
         if kind == "prefill": P.append((i, rest[0], rest[2])); continue
         s = rest[0]; shape = s["inputs_shape"]
-        if not s["staged"]: continue
+        if not s["staged"]:  # a short prompt runs like a decode step, without drafts
+            r = np.stack([x[:, :6] for x in s["routes"]]); prompt[i] = np.concatenate([prompt[i], r], 1) if i in prompt else r; odd.append((i, s["rows"])); continue
         seq, n, _ = (int(v) for v in s["misc"])
-        if seq == n: prompt[i] = np.stack([x[:n] for x in s["routes"]]); continue
         m = min(n, ROWS); r = np.full((len(s["routes"]), ROWS, 6), -1, np.int16); r[:, :m] = np.stack([x[:m, :6] for x in s["routes"]])
         ids = np.full(ROWS, -1, np.int64); ids[:m] = s["ids"][:m]
         for k, v in dict(ask=i, t=s["t"], at=seq - n, n=n, ids=ids, conf=s["conf"][:DRAFTS].astype(np.float32), routes=r, missing=[len(x) for x in s["missing"]], input=s["inputs"],
                          state=s["state"], target=s["target"][0], cutoff=s["plan"].get("cutoff", np.nan), price=s["plan"].get("price", np.nan)).items(): S[k].append(v)
 S = {k: np.array(v) for k, v in S.items()}
-print(len(S["ask"]), "positions of", len(set(S["ask"])), "answers;", {k: v.shape for k, v in S.items()}, "inputs", shape, flush=True)
+print(len(S["ask"]), "positions of", len(set(S["ask"])), "answers;", {k: v.shape for k, v in S.items()}, "inputs", shape, flush=True); print("steps without drafts, (answer, rows):", odd[:20], len(odd))
 np.save(f"{out}/state.npy", S["state"]); np.save(f"{out}/target.npy", S["target"])
 pre = {f"pre_{j}": np.concatenate([[i, layer], ids]).astype(np.int32) for j, (i, layer, ids) in enumerate(P)} | {f"prompt_{i}": r for i, r in prompt.items()}
 np.savez(f"{out}/steps.npz", names=np.array([a["name"] for a in asked]), questions=np.array([a["question"] for a in asked]), tps=np.array([a["tps"] for a in asked]), sha=np.array([a["sha"] for a in asked]),
