@@ -195,6 +195,7 @@ for name in GROUPS:
         same = [a["same"] for a in result["again"]]
         print(f"sent again: {sum(same)} of {len(same)} answers the same", flush=True)
         json.dump(result, open(OUT, "w"), indent=1)
+    elif name == "nocache":
         for i, n in enumerate((3_000, 5_000, 7_000, 9_000, 12_000, 15_000, 20_000)):
             talk, kept = [dict(role="user", content=ASK + TEXT[2_000_000 + i * 30_000:][:n])], uuid.uuid4().hex
             answer, = group("same-first", [talk], 48, [kept])

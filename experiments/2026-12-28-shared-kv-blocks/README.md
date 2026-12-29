@@ -1,7 +1,8 @@
 # Shared window blocks, and the ends of finished requests on the drive
 
 - **Date:** 2026-12-28
-- **Status:** open; one pair of boots on one Spark with 4 KiB pages is done, the pairs with 64 KiB pages and the test on the ring are written and have not run
+- **Status:** measured on one Spark, two boots each with 64 KiB pages: +0.7 to +2.6% decode, first tokens 1 to 2% sooner, a chat that returns after a full prompt 54% sooner, no answer changed by it.
+  The test on the ring is written and has not run
 - **Base commit:** `f952a8872d0` (`exp/2026-12-28-one-spark-gains-no-memory`: candidate-91 r13 with the day's decode gains, without the freed memory). `exp/2026-12-28-shared-kv-blocks` has the
   same ten commits on `22cf6915478`, which also has the freed memory
 - **One variable:** how many blocks the KV pool of one Spark needs. The change is only complete with both parts, since a small pool alone loses conversations. What the pool gives up becomes expert slots.
@@ -89,7 +90,8 @@ In a third boot (`results/sp4/same-1`) the same next turn gave the same answer f
   show whether an answer depends on where the engine starts without any part of this change.
 - At the end of all four a new prompt of 100,000 tokens takes the blocks in memory, and every next turn of a chat is sent once more as it was. Its answer must be the same as the first time; each is
   counted. On this kernel the GPU may read wrong words from memory that CUDA did not allocate, and conversations travel to the drive and back through such memory.
-- `base-2` also runs seven next turns from memory and once more without a cache: the check of `same-1` on the engine without the change.
+- All four also run seven next turns from memory and once more without a cache: the check of `same-1`. (Planned for `base-2` only. A line missing in `client.py` made it part of `again` in the first three, and
+  `base-2` was given it too, so all four are alike.)
 - Two of the short questions go on for the first time after the long prompt, from about 80 tokens. That is the read of an end that spares 16 tokens or more.
 - `compare.py` gives each group's boots side by side and every returning turn as a whole.
 - All four start with `PYTHONPROFILEIMPORTTIME=1`, which logs every import, to see what the first requests import (`exp/2026-12-28-drive-save-imports`).
@@ -105,10 +107,77 @@ the same answer. So these differences come from what was computed again, not fro
 
 A different answer in a boot with the change, where the number of cached tokens is the same both times, would be a fault to look for.
 
+## Four boots with 64 KiB pages
+
+dgx2, 2026-12-28 22:36 to 23:57 UTC, `7.0.0-1027-nvidia-64k`, code `f952a8872d0` without and `eca1c296bc8` with the change (`results/dgx2`; `compare.txt` has every group). The drive did not throttle in any boot.
+Each column is one boot; they ran in the order 1, 3, 4, 2.
+
+| | without | | with | | |
+|---|---:|---:|---:|---:|---:|
+| Decode, 1 request, prose, tok/s | 19.33 | 19.33 | 19.46 | 19.47 | +0.7% |
+| Decode, 1 request, code | 23.55 | 23.52 | 23.81 | 23.84 | +1.2% |
+| Decode, 4 requests, prose | 28.97 | 28.67 | 29.55 | 29.59 | +2.6% |
+| Decode, 4 requests, code | 29.17 | 28.96 | 29.63 | 29.55 | +1.8% |
+| Decode in next turns of chats | 22.38 | 22.33 | 22.75 | 22.80 | +1.9% |
+| First token, 1 request, prose, s | 1.810 | 1.808 | 1.779 | 1.780 | -1.6% |
+| First token, 1 request, code | 1.578 | 1.572 | 1.542 | 1.544 | -2.0% |
+| First token, 4 requests, prose | 3.970 | 3.975 | 3.896 | 3.915 | -1.7% |
+| First token, 4 requests, code | 4.053 | 4.123 | 4.053 | 4.074 | within the spread |
+| First token, chats of 6,000 tokens | 10.96 | 10.96 | 10.89 | 10.92 | -0.5% |
+| First token, 120,000 characters | 20.39 | 20.43 | 20.21 | 20.25 | -0.9% |
+| First token, 400,000 characters | 40.99 | 41.09 | 40.65 | 40.53 | -1.1% |
+| First token, 1,046,941 tokens | 319.6 | | 316.1 | | -1.1%, one boot each |
+| Lowest available memory while serving, GiB | 2.33 | 2.72 | 2.35 | 2.87 | |
+| Lowest available memory while starting, GiB | 3.58 | 3.78 | 3.62 | 3.79 | |
+
+The decode rate behind the two long prompts and the first token of four code requests are within the spread. No group is slower in both boots with the change.
+
+**The whole returning turn**, first token + the other 63 tokens, mean:
+
+| | without | with |
+|---|---|---|
+| Four chats, everything in memory (two boots each) | 0.67 + 2.85 = 3.52 s | 0.66 + 2.79 = 3.45 s |
+| The same after the prompt of 1,046,941 tokens (one boot each) | 4.45 + 2.36 = 6.81 s | 0.56 + 2.54 = 3.10 s |
+| Two short questions after it | 4.81 + 1.34 = 6.15 s | 0.94 + 2.12 = 3.05 s |
+| Two short questions that go on for the first time after it | 3.90 + 2.59 = 6.49 s | 0.82 + 2.90 = 3.72 s |
+
+**What got slower:** in the last three rows the 63 tokens behind the first one take 0.2 to 0.8 s longer. One boot each; the cause is being looked into.
+
+**Written to the drive:** 4.0 and 4.8 GB with the full prompt, 1.4 and 2.1 GB without it. The ends add 0.7 to 0.8 GB a boot.
+
+### Answers
+
+- **Between the two boots without the change, 16 of 114 answers differ.** Between the second one and the two boots with the change, 1 and 2 of 114. So the difference does not come from this change.
+- **The odd case is the same in all four boots, with and without the change.** The next turn of 6,063 tokens gets answer A when it goes on from 6,050 cached tokens (`base-2`, `shared-1`) and answer B from 6,048 (`base-1`,
+  `shared-2`, and `shared-1` the second time). From where it goes on depends on whether the answer's last draft had been accepted, which differs from boot to boot.
+- **The same next turn a second time**, after a prompt that pushes it out: 12 of 22 the same in `base-1`, 22 of 22 in `base-2`, 21 and 22 of 22 with the change. The one of `shared-1` is the odd case.
+- **What was written before the runs, and what came:** `shared-1` and `shared-2` were to give the same answers, all 22. One did not, and its cached tokens were not the same both times (6,050 and 6,048), which had not been
+  expected. `base-2` was to show the same kind of difference as `base-1` and showed none: it had no full prompt, so its chats never left the memory and nothing was computed again. That fits the cause but is not the check that was announced.
+- **From memory against no cache at all:** 4 of 7 the same, in all four boots.
+
+The cause is the decoder's window in continued turns, a fault that is older than this change, and next to it DeepSeek's own bounded replay: `exp/2026-12-29-prompt-against-decode`.
+
+### What does not count
+
+- **The times of the last four of the seven questions with and without a cache, in all four boots.** In `base-2` a search over the whole file system ran beside the fourth to sixth (23:55:20 to 23:56:52), on the
+  same drive. In `base-1` 526 slots that had been lent to a prompt of 4,105 tokens stayed without memory from 22:58:41 on ("9.63 GiB is available and they need 6.66"), so the last three ran with 5,114 slots. That is a known
+  fault of the lent slots; `exp/2026-12-29-memory-of-middle-prompts` repairs it. The rows for these questions in `compare.txt` include these times. No table above uses them; the answers count.
+- A shorter search of some seconds ran a minute or two earlier. The groups of the tables had ended at 23:52:12.
+
+### Imports after the start
+
+All four boots logged every import. After the server was ready 7 modules were imported, 5.8 to 7.2 ms together: six with the first request, and `zmq.utils.garbage` after about 465 s. None of the packages that the Python drive
+engine imports is among them. So the fault of `exp/2026-12-28-drive-save-imports` does not act in a server, as its record says from the source.
+
+### Decision
+
+Taken with 5,040 blocks and the ends on the drive. The shared window blocks without the ends would need about 9,000 (+38 slots instead of +88) to keep most next turns that go on today; that is only simulated.
+
 ## Unit tests
 
 On dgx1 at 21:39 UTC, without an engine, on `2d91ecdd6d3` of `exp/2026-12-28-shared-kv-blocks` (`results/dgx1-tests`): 42 + 71 + 1,771 (1 skipped) + 263 + 11 + 33 passed. One of the 33,
-`test_blocks_come_back_as_they_were`, took 236 s and is not counted as passed: a debug script had been attached to it seconds before it ended. `exp/2026-12-28-drive-save-imports` looks for the cause.
+`test_blocks_come_back_as_they_were`, took 236 s and is not counted as passed: a debug script had been attached to it seconds before it ended. The cause is older than this change and only acts in tests: the Python drive engine imported 902 modules on
+its own thread (`exp/2026-12-28-drive-save-imports`, 269 s before and 0.016 s after the fix).
 
 The engine reserves 16 GB of the drive for saved conversations. Everything a boot sends would fill about a quarter of it: at most 4,096 blocks of the full context, seven window blocks for every
 1,024 tokens, and 60 ends of 7 MB, together below 4 GB (arithmetic; the client records what is written).
@@ -122,6 +191,15 @@ git -C $main fetch -q origin exp/2026-12-28-shared-kv-blocks-no-memory
 git -C $work/repo checkout -q --detach COMMIT && cp $work/repo/experiments/2026-12-28-shared-kv-blocks/node.sh $work/
 setsid -f bash $work/node.sh all SLOTS PROMPT_SLOTS > $work/node.txt 2>&1 < /dev/null      # or: node.sh tests
 ```
+
+## Cluster shapes
+
+- **Acts on:** every shape with the KV cache on the drive. One Spark: the pool shrinks from 12,076 to 5,040 blocks, and 1.49 GiB become 88 expert slots. Two, three and four Sparks keep their pool; 0.70, 0.61 and
+  0.84 GiB of it on each node are no longer needed for the prompt being read and hold conversations (table above). The ends on the drive act on all of them.
+- **Measured on:** one Spark, with 4 KiB and with 64 KiB pages.
+- **To test on four Sparks:** `ring.sh four`, about 12 minutes: the full context, the ends on four drives at once, and that every node takes the same decision. On three: `ring.sh three`. The commands are in the next section.
+- **To test on two Sparks:** nothing is written that starts a pair. `ring.sh served` asks a pair that runs a build with this change, in about 5 minutes. Whether two Sparks gain from a smaller pool and more
+  expert slots, as one Spark does, is open: they hold 10,240 slots a Spark.
 
 ## Three and four Sparks, written before the first run
 

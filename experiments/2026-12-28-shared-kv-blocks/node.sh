@@ -131,9 +131,9 @@ change=$(git log -1 --format=%h --abbrev=11 -- packages/spark_ds41/spark_ds41)
 if ! grep -qs "^$change\$" "$out/tests-passed"; then tests && echo "$change" > "$out/tests-passed" || stop "tests failed, see out/tests"; fi
 [[ $1 == all ]] || { say "TESTS DONE"; exit; }
 talks=c1,c4,chats,short,long,huge,back
-boot base-1 $BASE "$slots" "$prompts" $KV_BASE $talks,full,back,once,again
-boot shared-1 "$change" $(( slots + MORE )) "$prompts" $KV_SHARED $talks,full,back,once,again
-boot shared-2 "$change" $(( slots + MORE )) "$prompts" $KV_SHARED $talks,back,once,again
+boot base-1 $BASE "$slots" "$prompts" $KV_BASE $talks,full,back,once,again,nocache
+boot shared-1 "$change" $(( slots + MORE )) "$prompts" $KV_SHARED $talks,full,back,once,again,nocache
+boot shared-2 "$change" $(( slots + MORE )) "$prompts" $KV_SHARED $talks,back,once,again,nocache
 boot base-2 $BASE "$slots" "$prompts" $KV_BASE $talks,back,once,again,nocache
 python3 $here/compare.py "$out" > "$out/compare.txt"; cat "$out/compare.txt"
 docker rm $name > /dev/null
