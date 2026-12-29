@@ -755,6 +755,14 @@ def test_model_state_cudagraph_specialization_with_lora_and_steering():
     assert s_lite_ultra.lite_moe.capture_enabled is None
     assert s_lite_ultra.lora_runtime.capture_enabled is None
 
+    # Expert slots on several Sparks: LoRA batches share the graphs with both kinds.
+    s_lite_ultra._lora_graphs_hold_both = True
+    assert s_lite_ultra.cudagraph_capture_cases == [0, 1, 3]
+    for req_ids, case in ((["r0"], 0), (["t1"], 1), (["l1"], 3), (["t1", "l1"], 3)):
+        assert (
+            s_lite_ultra.cudagraph_dispatch_case(SimpleNamespace(req_ids=req_ids)) == case
+        )
+
     # One Spark: stock graphs and one set for every secondary batch, with both kinds.
     s_lite_ultra._one_secondary_graph = True
     assert s_lite_ultra.cudagraph_capture_cases == [0, 3]
