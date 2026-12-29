@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 201 in all. **As of 02:18 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 206 in all. **As of 02:25 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -11,13 +11,13 @@ Whoever pushes to a branch changes its line, or the script names it.
 | State | Branches |
 |---|---:|
 | 1. In the candidate | 34 |
-| 2. Proven, on its way | 11 |
-| 3. Open | 73 |
+| 2. Proven, on its way | 13 |
+| 3. Open | 76 |
 | 4. Replaced | 26 |
 | 5. Did not work, or not taken | 17 |
 | 6. Combined, for tests only | 28 |
 | 7. Records or data only | 12 |
-| All | 201 |
+| All | 206 |
 
 ## Do not merge: unsafe memory code
 
@@ -56,7 +56,8 @@ Good parts that no later branch has, or that were built and never run. Nothing o
 | F4 | A late move could overwrite an expert that was just read into its slot; `test_a_planned_prompt_reads_less_and_computes_the_same` failed once because of it | The candidate from 26 December to r16, one Spark | **Repaired in r17** by `16c1ccecd16`. How often it happened in service is not known | One boot of one Spark | 29 December, by 03:05 UTC |
 | F5 | Reads that are started from the idle thread end that thread, and nothing is read in idle times any more | Not in the candidate. 26 branches had `5aff3c52cf7` at 02:03 UTC | `338894b2e36` of `2026-12-29-idle-thread-off-the-ring` takes it back. `check_queue.py` refuses a planned branch that has the one without the other | A repair with a test on a real ring | After the order of a prompt's victims |
 | F6 | A unit test process gave no output for 4.5 minutes and was stopped | dgx2, 01:44:27 to 01:49:05 UTC, `test_expert_pool_moves.py` at r15, beside another run with the same kernel cache | Probably a slow kernel build, not shown: kernels were still stored until 01:47:53, the last 72 s are open. It did not come back in five later runs | None. To try again: `beside.sh` and `once.sh` of `2026-12-29-reads-after-moves` | Nobody looks for it now |
-| F7 | A step's drafter could read the sampling settings of a later step | The candidate, every shape. By reading, no answer could change so far | **Repair written**, `91040fb8183` of `2026-12-29-settings-buffers`: one buffer more. This was the suspicion on this page | A start of an engine | No time agreed |
+| F7 | A step's drafter could read the sampling settings of a later step | The candidate, every shape. By reading, no answer could change so far | **Repair written**, `61a0b4cc2ca` of `2026-12-29-settings-buffers-for-candidate-91`: one buffer more. This was the suspicion on this page | A start of an engine | No time agreed |
+| F8 | When a layer takes over more than 64 queued reads at once, the others are dropped without an error and their slots are called ready, with the expert that was there before | The candidate, one and two Sparks. **Nothing served meets it today:** at most 64 guesses are under way. A larger number in `cache.py` would | **Repair written**, `6bebe3eac1d` of `2026-12-29-reader-takes-over-all-reads-for-candidate-91` | Its unit test | No time agreed |
 
 ### Asked for by the owner
 
@@ -78,7 +79,7 @@ Good parts that no later branch has, or that were built and never run. Nothing o
 | 7 | The next layer's weights into the L2 while a layer waits for the drive | `2026-12-28-weights-in-the-l2` | `be5109df3e4`, `db0eb35acf2` | With a test, never timed. On no other branch. Worth a look once the new pace of the prefetch is in. | Time it in the kernel work | Kernel work on dgx1 or dgx2, 29 December, after the two-Spark window (about 07:30 UTC) |
 | 8 | A middle pass in the output head | `2026-12-28-head-middle-pass` | `dc0a229f609` | Reads after the first pass fall from 10.3 to 2.7 MB by calculation. Never compiled or run. The code was taken out of `2026-12-28-two-pass-head` again. Needs 512 fitted directions. | Fit 512 directions, compile, test | After the eviction boots |
 | 9 | Second version of the third step: a decode layer in two passes | `2026-12-28-start-kernels-before-reads` | `9efb14c779b`, `5d9cc412feb` | The first version lost 1.9 to 4.6% because it threw work away. This one throws nothing away. Never compiled for the GPU or run. | Compile and test it | With the reads beside a decode step |
-| 10 | Test: kernels read the second half of a missing expert only after its wait | `2026-12-28-missing-experts-sooner` | `3d42e37c867` | Removed there in `11cd2baf1d5` together with the idea. Brought back on `2026-12-29-second-half-after-its-wait` (`74b9fd73223`). Not run yet. | Run it with the unit tests of the proven branch | With those tests |
+| 10 | Test: kernels read the second half of a missing expert only after its wait | `2026-12-28-missing-experts-sooner` | `3d42e37c867` | Removed there in `11cd2baf1d5` together with the idea. Brought back on `2026-12-29-second-half-after-its-wait` (`74b9fd73223`). Not run yet. | Goes in with `2026-12-29-proven-additions`, once it has run | With that branch |
 
 ### Gained in part, or worth another try
 
@@ -95,8 +96,8 @@ Good parts that no later branch has, or that were built and never run. Nothing o
 
 | | What | Branch | Commit | State | Next step | When |
 |---:|---|---|---|---|---|---|
-| 17 | Memory writeup | `2026-12-29-memory-writeup-start` | `1b637e7129a` | `docs/memory-management.md` is not in the candidate. | Put it on the proven branch, as a document | Now |
-| 18 | The end of the record of the guesses | `2026-12-28-send-guesses-well` | `b73790f85cd`, `eecd3e3acf3` | Why four requests were slow in one boot (the drive slows down when hot) and what was still open. The candidate has the record without it. | Put it on the proven branch, as a document | Now |
+| 17 | Memory writeup | `2026-12-29-memory-writeup-start` | `1b637e7129a` | `docs/memory-management.md` is not in the candidate. | Goes in with `2026-12-29-proven-additions` | With that branch |
+| 18 | The end of the record of the guesses | `2026-12-28-send-guesses-well` | `b73790f85cd`, `eecd3e3acf3` | Why four requests were slow in one boot (the drive slows down when hot) and what was still open. The candidate has the record without it. | Goes in with `2026-12-29-proven-additions` | With that branch |
 | 19 | Token rows from the checkpoint file | `2026-12-28-one-spark-gains-64k` | `84e637e5e11` | 0.92 GiB, taken out because the GPU can hang on file pages. Open again if the rows can be read another way. | None | Closed until file pages can be read safely |
 
 ### Ideas that are only in records
@@ -156,7 +157,7 @@ sending every step of up to 60 rows over all positions (item 11 has the reason);
 
 ### Without a line in the overview
 
-Open changes that `README.md` in this folder does not list yet: `2026-12-28-attention-route`, `2026-12-28-one-spark-tile-starts`, `2026-12-29-counts-of-copies`, `2026-12-29-display-reserve-waits`, `2026-12-29-draft-price-on-proven`, `2026-12-29-idle-thread-error-on-proven`, `2026-12-29-idle-thread-off-the-ring`, `2026-12-29-index-scorer-for-candidate-91`, `2026-12-29-kernel-limits-for-candidate-91`, `2026-12-29-locked-host-memory-r16`, `2026-12-29-memory-of-many-lengths`, `2026-12-29-one-spark-decode-gains`, `2026-12-29-prepare-next-turn`, `2026-12-29-prompt-gaps-for-candidate-91`, `2026-12-29-prompt-victims-for-candidate-91`, `2026-12-29-proven-second-tip`, `2026-12-29-remove-sparse-pool`, `2026-12-29-settings-buffers`, `2026-12-29-slots-before-scraps`, `2026-12-29-slots-before-scraps-on-freed-memory`.
+Open changes that `README.md` in this folder does not list yet: `2026-12-28-attention-route`, `2026-12-28-one-spark-tile-starts`, `2026-12-29-counts-of-copies`, `2026-12-29-display-reserve-waits`, `2026-12-29-draft-price-on-proven`, `2026-12-29-idle-thread-error-on-proven`, `2026-12-29-idle-thread-off-the-ring`, `2026-12-29-index-scorer-for-candidate-91`, `2026-12-29-kernel-limits-for-candidate-91`, `2026-12-29-locked-host-memory-r16`, `2026-12-29-memory-of-many-lengths`, `2026-12-29-one-spark-decode-gains`, `2026-12-29-prepare-next-turn`, `2026-12-29-prompt-gaps-for-candidate-91`, `2026-12-29-prompt-gaps-on-victims`, `2026-12-29-prompt-victims-for-candidate-91`, `2026-12-29-proven-additions`, `2026-12-29-proven-next`, `2026-12-29-proven-second-tip`, `2026-12-29-reader-takes-over-all-reads-for-candidate-91`, `2026-12-29-remove-sparse-pool`, `2026-12-29-settings-buffers`, `2026-12-29-settings-buffers-for-candidate-91`, `2026-12-29-slots-before-scraps`, `2026-12-29-slots-before-scraps-on-freed-memory`.
 
 ## 1. In the candidate
 
@@ -231,7 +232,9 @@ On `exp/2026-12-29-proven-for-candidate-91`, not in the candidate yet. "No engin
 | `2026-12-29-drop-buffers-when-idle` | `3651ab80de7` | proven | `b1d67e59724`, record `3651ab80de7`. A dropped prompt buffer waits for the GPU. Unit tests show the fault without it. Handed over at 01:52 UTC, not in r17 | The second boot on dgx1, then the proven branch | 29 December, by 03:05 UTC |
 | `2026-12-29-memory-on-one-cpu` | `a34616dabea` | proven | `fc2160b3216`, merged as `a34616dabea` on the second tip. One Spark, two boots: 0.55 to 1.0 GiB more free at the lowest point, first start 62 s shorter | The second boot on dgx1, then the proven branch | 29 December, by 03:05 UTC |
 | `2026-12-29-one-spark-decode-gains` | `df7f0fe0914` | proven | `df7f0fe0914`: `2026-12-28-one-spark-decode` and `2026-12-28-even-misses-r13` alone on r15, the branch to merge for both. Handed over at 01:52 UTC, not in r17 | Into the candidate | Handed over at 01:52 UTC |
+| `2026-12-29-proven-additions` | `007e742c682` | proven | Small things for the proven branch: the test of the second half of a missing expert, the memory writeup, the end of the record of the guesses | Its tests, then onto the proven branch | No time agreed |
 | `2026-12-29-proven-for-candidate-91` | `33c4fb8b685` | proven | The way into the candidate, on r16 and `16c1ccecd16`. Its first boot on one Spark is prepared (`eade82c456f`). F4 is repaired in it | Its first boot, two starts of one Spark, `first-boot.sh` | 29 December, by 03:05 UTC |
+| `2026-12-29-proven-next` | `3854f40dc72` | proven | The next form of the proven branch, on r17: the second tip, the display's reserve in pieces and the order of victims for prompts. Not run yet | The second boot on dgx1, then the place of the proven branch | 29 December, by 03:05 UTC |
 | `2026-12-29-proven-second-tip` | `5275374613e` | proven | The proven branch with `2026-12-29-memory-on-one-cpu`, `-slot-count-of-a-failed-move` and `-drop-buffers-when-idle`, and three repairs of tests (`2998284687f`, `af6ae1f1084`, `d9f20f03f4d`) | The second boot on dgx1, then the place of the proven branch | 29 December, by 03:05 UTC |
 | `2026-12-29-slot-count-of-a-failed-move` | `3a95a3b2cfe` | proven | `b76f61c2829`, record `3a95a3b2cfe`. The slot count is right after a failed move. No effect on what is served today. Handed over at 01:52 UTC, not in r17 | The second boot on dgx1, then the proven branch | 29 December, by 03:05 UTC |
 | `2026-12-29-slots-in-gpu-memory` | `65695624919` | proven | `1fc90644672`, `b2f0913fb00`, merged as `74b3f5010d3`. The setting `slot_memory` and the slots in locked host memory are gone; what is served stays the same. Unit tests as on the base; the kernels' own tests were stopped before their end. **No engine has run it** | One boot of one Spark, one each of `tp2-direct` and `tp2-switched` | No date. The first boot of the proven branch can do the first |
@@ -271,7 +274,7 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-28-two-spark-prompt-plan` | `653cf0ef7ee` | open | `42804f6b4a7`. Arithmetic only. No test, no boot. | The plan itself: arms `all` and `no-plan`. The order of its last chunk is not in them | Two-Spark window, dgx1 and dgx2, 29 December, about 03:15 to 07:30 UTC |
 | `2026-12-29-attention-limits` | `2c7a7ae3682` | open | **do not merge: unsafe memory code (569d197ceb2 / 493b8aaeda6).** Take instead: `2026-12-29-attention-limits-for-candidate-91`. `2c7a7ae3682`. Kernels timed and tested. No engine has run it. | In its clean form | See there |
 | `2026-12-29-attention-limits-for-candidate-91` | `eed2b33bd10` | open | `a386d625901`. The clean form of `2026-12-29-attention-limits` and `2026-12-28-attention-route`, on the proven branch and the kernel limits. Kernels timed. No engine has run it. | `2026-12-29-kernel-limits-boots`, two boots of one Spark; three and four Sparks with the candidate's own boots | 29 December, by 03:12 UTC; the ring after 08:00 |
-| `2026-12-29-attention-pair` | `f44c0998005` | open | **do not merge: unsafe memory code (569d197ceb2 / 493b8aaeda6).** Take instead: **clean branch missing** for `f44c0998005`. `f44c0998005`. The live rows choose the attention kernel. Written; not compiled or tested | A clean branch on `2026-12-29-attention-limits-for-candidate-91`, then compile, test and time it | No time agreed |
+| `2026-12-29-attention-pair` | `c3946b0503a` | open | **do not merge: unsafe memory code (569d197ceb2 / 493b8aaeda6).** Take instead: **clean branch missing** for `f44c0998005`. `f44c0998005`. The live rows choose the attention kernel. Unit tests passed, not timed | A clean branch on `2026-12-29-attention-limits-for-candidate-91`, then time it | No time agreed |
 | `2026-12-29-compile-process-memory` | `aefc8f2fe68` | open | `471c2f45789`. One GiB is counted for a compile process, so nine can run. | Arm `new` of `visit.sh` (`2026-12-29-memory-of-middle-prompts`): starts with an empty kernel cache | No date. One node, about 30 minutes |
 | `2026-12-29-copy-length` | `23ceb0d4cad` | open | How long a copy may be (D3). Replays: with pair counts by row the length of a copy no longer costs later work. Client, step log and scripts are ready, no engine has run | Boots with 15, 20, 24 and 30, and one without copying | dgx4, 29 December, after about 06:10 UTC |
 | `2026-12-29-counts-of-copies` | `144b9460a3f` | open | `144b9460a3f`. The rows of copied text are counted apart. Replay: 3.1 to 3.6% fewer misses after copying. | Unit tests, then an arm of the boots of `2026-12-29-copy-length` | With those boots |
@@ -283,7 +286,7 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-expert-tiles-one-spark-for-candidate-91` | `0d9d81a6b38` | open | `a54fadff90d`. The clean form of `2026-12-29-expert-tiles-one-spark`. Kernels +0.7 to +18.6%. No boot yet. | `2026-12-29-kernel-limits-boots`, two boots of one Spark | 29 December, by 03:12 UTC |
 | `2026-12-29-expert-tiles-two-sparks` | `baec2492a8f` | open | **do not merge: unsafe memory code (569d197ceb2 / 493b8aaeda6).** Take instead: `2026-12-29-expert-tiles-two-sparks-for-candidate-91`. `baec2492a8f`. Kernels +1.0 to +14.6% at 205 to 1,023 rows. | In its clean form | See there |
 | `2026-12-29-expert-tiles-two-sparks-for-candidate-91` | `59a210b3f49` | open | `a32b5813ab1`, `fe94509683c`. The clean form of `2026-12-29-expert-tiles-two-sparks`. Kernels +1.0 to +14.6% at 205 to 1,023 rows. | Arm `all`, first token at 205 to 2,000 rows | Two-Spark window, dgx1 and dgx2, 29 December, about 03:15 to 07:30 UTC |
-| `2026-12-29-freed-memory-for-candidate-91` | `48d4f7a4829` | open | The freed memory for more slots in the form for the candidate, on r16 and `16c1ccecd16` (`48d4f7a4829`): 5,781 slots, memory that kernels read is locked and registered. Proven in its first form (`dc0597a3b74`), two boots each: one request +1.2 to +2.1%, four +4.0 to +4.3%, same answers. This form has not run | `2026-12-29-many-lengths-boots`, one boot | dgx4, 29 December, before 02:42 UTC |
+| `2026-12-29-freed-memory-for-candidate-91` | `8fe4a084934` | open | The freed memory for more slots in the form for the candidate, on r16 and `16c1ccecd16` (`48d4f7a4829`): 5,781 slots, memory that kernels read is locked and registered. Proven in its first form (`dc0597a3b74`), two boots each: one request +1.2 to +2.1%, four +4.0 to +4.3%, same answers. This form has not run | `2026-12-29-many-lengths-boots`, one boot | dgx4, 29 December, before 02:42 UTC |
 | `2026-12-29-idle-thread-error-on-proven` | `9e62dfee5ad` | open | `9e62dfee5ad`. Only that log line, on the proven branch. Its test has not run | Its test | No time agreed |
 | `2026-12-29-idle-thread-off-the-ring` | `6b3af52e8ad` | open | `338894b2e36` takes `5aff3c52cf7` back, whose idle thread ended in four of four boots; `6b3af52e8ad` logs such an end. Its test has not run | Its test; merge it wherever `5aff3c52cf7` is | Now |
 | `2026-12-29-index-request-groups` | `e89a24a802a` | open | A group of the index scorer holds up to six rows of one request, on top of `2026-12-29-index-scorer`. A split of a text between pages of keys was tried and taken out again (`5fd2d8c50da`). Not timed yet | The tests again, then the timing: is this one as fast as both other ways of scoring everywhere | With or after the timing of `2026-12-29-index-scorer` |
@@ -301,15 +304,18 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-pair-eviction-only-way` | `47a3fb6cf0d` | open | `8fadd7c299a`. Takes the setting `pair_eviction` out and evicts by pairs wherever experts live in slots. Written. No test, no boot. | Arms `all` and `no-pairs`; then a merge with the candidate, with which it conflicts | Two-Spark window, dgx1 and dgx2, 29 December, about 03:15 to 07:30 UTC |
 | `2026-12-29-pair-weights-by-rows` | `13802da9a7a` | open | `4022855548d`. Replays. Not compiled yet. | Arm `whole` of the eviction boots, and of the arm `all` on two Sparks | Eight boots in one turn on dgx4, 29 December, over by 06:15 UTC |
 | `2026-12-29-prepare-next-turn` | `1154f140b0e` | open | A record, no code: the next turn could be computed while the person reads. By estimate 4 to 7 s down to about 1 s with thinking on and no tools | The client's test, 5 to 7 minutes in a boot | Parked; among the first to start again |
-| `2026-12-29-prompt-gaps-for-candidate-91` | `4432f17ce20` | open | `3741804dc25`. The prompt gaps on the proven branch, conflicts resolved. Unit tests and the last decode repeats run | The unit tests and decode repeats that run | 29 December, by 03:30 UTC |
+| `2026-12-29-prompt-gaps-for-candidate-91` | `4432f17ce20` | open | `3741804dc25`. The prompt gaps on the proven branch, conflicts resolved. **Git merges it wrongly with `2026-12-29-prompt-victims-for-candidate-91` and reports no conflict;** take `2026-12-29-prompt-gaps-on-victims`. Unit tests and the last decode repeats run | The unit tests and decode repeats that run | 29 December, by 03:30 UTC |
+| `2026-12-29-prompt-gaps-on-victims` | `e5a7c9b3b9a` | open | `6984e1ac858`, `dc461b7ec17`. Prompt gaps and the order of victims together, with the routes counted once and a test. **The branch to merge for both:** Git merges the two parts wrongly and reports no conflict | The last decode repeats, under way | 29 December, by 03:30 UTC |
 | `2026-12-29-prompt-gaps-with-read-ahead` | `cc6e192e166` | open | `cc6e192e166`. No record of its own and no test result. | Write its record. Then the arms `both-unit`, `both-1` and `both-code-1`, which `window.sh` has but does not run by itself | After `ahead-1` in the long-prompt window on dgx4 |
 | `2026-12-29-prompt-plan-only-way` | `59c08e6e049` | open | `79fbd19cd5a`. Takes the setting `prefill_next_use` out and plans every long prompt. Written. No test, no boot. | Arms `all` and `no-plan`; then a merge with the candidate, with which it conflicts | Two-Spark window, dgx1 and dgx2, 29 December, about 03:15 to 07:30 UTC |
 | `2026-12-29-prompt-victims-for-candidate-91` | `2fe5b7949ad` | open | `2fe5b7949ad`. What a prompt evicts, on the proven branch, with the pair counts by row, their 8,192 rows and the weight 1/6. One Spark, two boots with it and one without: first token 13 to 17% sooner at 1,500 to 4,000 tokens. 292 unit tests passed | The pair of boots on dgx4, with a look at four copying requests | 29 December, by 06:35 UTC |
 | `2026-12-29-read-ahead-in-attention` | `55138e626ef` | open | `82992b43ad4`. Not measured. By calculation up to 1 s of a 7.7 s chunk. No test, no boot. | Arms `ahead-unit` and `ahead-1`; for the rule a second boot | Long-prompt window on dgx4, 29 December |
+| `2026-12-29-reader-takes-over-all-reads-for-candidate-91` | `6bebe3eac1d` | open | `6bebe3eac1d`. The reader has room for every queued read that a layer takes over; from the 65th on they were dropped without an error (F8). Nothing served meets it today | Its unit test, then onto the proven branch | No time agreed |
 | `2026-12-29-reads-beside-steps` | `b35472278ea` | open | Likely experts are read beside each step. Replays. No engine has run it. | Boots on one Spark: single prose and code, four at once, first token after a pause | No date. After the eviction boots, whose rules it builds on |
 | `2026-12-29-remove-sparse-pool` | `54d39b28109` | open | `6c74dac48eb`. The pool of KV values shared by all conversations is gone, no served profile uses it. All unit tests pass. No engine on its own | Onto the proven branch after its first boot | 29 December, by 04:00 UTC |
 | `2026-12-29-second-half-after-its-wait` | `a5f6c038630` | open | `74b9fd73223`. A test that no kernel reads the second half of a missing expert too early, on the proven branch. | Run it with the unit tests of the proven branch | With those tests |
 | `2026-12-29-settings-buffers` | `2e53fde1ad9` | open | `91040fb8183`. One more buffer for a step's sampling settings: a late drafter could read those of a later step. By reading, no answer could change so far. The new test fails without it and passes with it. No engine has started with it | A start of an engine | No time agreed |
+| `2026-12-29-settings-buffers-for-candidate-91` | `674a5fe3018` | open | `61a0b4cc2ca`. The same as `2026-12-29-settings-buffers`, on r17. No engine has started with it | A start of an engine | No time agreed |
 | `2026-12-29-shared-window-blocks-on-proven` | `978373e31f2` | open | The shared window blocks and the ends of finished requests on the drive, merged on the proven branch (`7508dadefdc`, `ccae1396575`) without anything else. Its first form is measured, see `2026-12-28-shared-kv-blocks-no-memory`. This merge is untested | `2026-12-29-window-blocks-and-freed-memory`, one boot on dgx4 | 29 December, by 06:50 UTC |
 | `2026-12-29-slots-before-scraps` | `504e5f5dfac` | open | `e2159fb8ba1`, `530e1d15f8a`. The expert slots are allocated before the loader gives the small free pieces back; in one start they had taken 10.6 GiB of them. 27 unit tests passed. No boot yet. | `2026-12-29-slots-before-scraps-boot`, on dgx4 | 29 December, by 06:10 UTC |
 | `2026-12-29-slots-before-scraps-on-freed-memory` | `e4195b93366` | open | The same three commits on the freed memory. Not run | As that branch | With it |
@@ -394,7 +400,7 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-28-two-pass-head-alone` | `ba9d33ac5d8` | combined | The two-pass head with the drafter's own copy, for timing |
 | `2026-12-29-continued-turns-one-boot` | `6178a61ae7f` | combined | The proven changes with two switches, so that one boot can compare the old and the new rule for the window and for start tokens. For that boot only, not for merging |
 | `2026-12-29-display-reserve-on-freed-memory` | `f507af7bfe9` | combined | The display's reserve in pieces with the freed memory |
-| `2026-12-29-eviction-boots` | `07dc5c6b194` | combined | All eviction rules (arm `whole`), and the scripts of the turn of eight boots that also serves the draft price. No result yet |
+| `2026-12-29-eviction-boots` | `ff64f96f97d` | combined | All eviction rules (arm `whole`), and the scripts of the turn of eight boots that also serves the draft price. No result yet |
 | `2026-12-29-freed-memory-on-the-stack` | `6e8d079fe84` | combined | The freed memory on the one-Spark stack, 5,816 slots, with an image name of its own |
 | `2026-12-29-kernel-limits-boots` | `7e45d86fb58` | combined | The three clean kernel branches together, with the script for two boots of one Spark. No result yet |
 | `2026-12-29-many-lengths-boots` | `7cfd3728680` | combined | The freed memory on r16, then the same with one block for prompt steps, one boot each. No result yet |
@@ -408,7 +414,7 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-slots-before-scraps-boot` | `d73c1ac646a` | combined | One boot of the slots before the small free pieces against the freed memory alone. No result yet |
 | `2026-12-29-two-phase-load-window-blocks` | `93724436503` | combined | The removed two-phase load merged with the shared window blocks, conflicts resolved (`93724436503`). 376 tests passed |
 | `2026-12-29-two-spark-test-build` | `c89455c0236` | combined | Everything for two Sparks, with the script for the boots, a dry run on one machine, and prompt chunks of 32K tokens for the time after them (D2) |
-| `2026-12-29-window-blocks-and-freed-memory` | `bffa77a2b7e` | combined | The shared window blocks with the freed memory and the proven changes, for one boot. No result yet |
+| `2026-12-29-window-blocks-and-freed-memory` | `0f02b1bfae6` | combined | The shared window blocks with the freed memory and the proven changes, for one boot. No result yet |
 
 ## 7. Records or data only
 
