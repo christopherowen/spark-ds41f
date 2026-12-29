@@ -1,7 +1,7 @@
 # A prompt evicted the experts of the layers it still had to run
 
 - **Date:** 2026-12-29
-- **Status:** rule, tests, replays (simulations) and the scripts for one node written. **No engine has run with it, and no result of its unit tests is recorded here.**
+- **Status:** the unit tests passed on dgx1 (349 passed, 1 skipped, `runs/tests-with/summary.txt`). The boots run there now, with 5,600 slots, see "The boots on dgx1".
 - **Change:** `148876b9107`, and `8262b18c686` with two small ones on top (see "After the first commit"), in `expert_slots/cache.py` and one place in `model/model_state.py`; tests in `tests/kernels/moe/test_prompt_victims.py`
 - **Base commit:** `840ec68f5be`. The change does not need the pair counts it builds on, but alone it does not apply to candidate-91 r14 without a conflict.
 - **One variable:** which experts a step with a prompt's rows evicts, when the prompt has no chunk plan
@@ -139,6 +139,23 @@ One Spark, 5,640 slots, candidate-91 r12's image. Boots without, with, with, wit
 start 2 to 3 s sooner. The two running answers miss 6 to 13% fewer in the ten steps after such a prompt. Decode of prose and code, one and four at once, about as before.
 For 12,000 and 30,000 tokens only the last chunk changes, 4 to 5% fewer.
 
+## The boots on dgx1
+
+**5,600 slots, not 5,640, in all arms.** With 5,640 the memory guard stopped the first boot (`without`, none of the changes in it) at 2.49 GiB available, when the prompt of 4,000 tokens came. The guard's
+limit is 2.5 GiB and stayed as it was.
+
+- On dgx1 the output head did not fit into the memory reserved for the display, in each start that was looked at: 1,720 MiB in 5 buffers there, the head in ordinary memory, 9.44 GiB of weights.
+- dgx2 holds all three large tables in the display memory, 1,957 MiB in 3 buffers, and 8.93 GiB of weights, with the same code. Yesterday's boots there went down to 3.2 to 3.5 GiB.
+- dgx1 is the only node with a screen connected. Whether that takes the room is being looked into elsewhere; it is not shown yet.
+
+40 slots fewer give back 0.66 GiB. **So these boots compare with each other only,** not with boots of 5,640 slots, here or on another node.
+
+Two starts do not count, and are kept:
+
+- `runs/killed-without-1`: the boot with 5,640 slots, 19 of the 50 requests done;
+- `runs/compiling-without-1`: the first start with 5,600. The number of slots is part of what a kernel is compiled for, so all 629 kernels were compiled again. After that the start-up guard (3 GiB) stopped
+  it at 2.96 GiB while the graphs were captured. The next start found the kernels and had 3.5 GiB available when it was ready.
+
 ## How to run
 
 `node.sh` does all of it on one dgx node whose hold names prompt-victims, with a checkout, a container and a file for saved conversations of its own; its head says
@@ -146,5 +163,6 @@ how to start it. `arm.sh` is one boot, `tests.sh` the unit tests, `compare.py` t
 
 ## Files
 
+- `runs/killed-without-1/`, `runs/compiling-without-1/`: the two starts that do not count
 - `runs/two-sparks.txt`, `runs/chunks.txt`, `runs/two-rules.txt`: the replays named above
 - `../2026-12-28-pair-counts-by-row/runs/replays-prompt-victims.txt`: all other replays
