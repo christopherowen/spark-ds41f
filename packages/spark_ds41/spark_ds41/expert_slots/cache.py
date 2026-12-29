@@ -91,6 +91,11 @@ PAIR_ROWS_BACK = 12
 PAIR_HALVE_ROWS = 8192
 PAIR_HALVE_USES = 4096
 PAIR_TOPK_MAX = 16
+# A request that runs more rows than this in a step of its answer copies text: the drafter's own
+# block is no longer. What its rows count for is kept apart (``CopyCounts``) until that many steps
+# have passed without such a one.
+COPY_MIN_ROWS = 9
+COPY_ENDS_AFTER = 8
 # An expert that at least this share of the recent prompt steps used has no smaller weight than
 # this in an answer: another text's experts go first, but the next prompt still finds most of its own.
 # An answer also pushes out what only another kind of prompt uses, and holding that as well costs
@@ -2532,6 +2537,62 @@ MEMORY_BACK_MIN_AVAILABLE = 3 << 30
 MEMORY_BACK_RETRY_STEPS = 256
 
 
+class CopyCounts:
+    """What the rows of copied text count for, apart from everything else.
+
+    A copy runs a text's experts with near certainty, many rows a step. Counted like an answer's
+    rows they speak for that text long after it has ended, and the next answers miss more. So
+    while a request copies, the pool works with the counts it had plus those of copies, and when
+    the copying ends it goes back to the counts it had, plus what other requests ran meanwhile.
+    The copies' use counts are kept for the next copy, which is often of the same text; their
+    pairs are not.
+    """
+
+    def __init__(self, pool: GlobalExpertSlotPool):
+        self.views = [v for v in pool.views if not v.nowait_decode and v.pair_counts is not None]
+        self.running = False
+        self.quiet = 0  # steps since one with copied rows
+        self.copies = np.zeros(0, dtype=bool)  # which of the step's requests copy
+        self.own = {v.view_id: v.expert_scores.copy() for v in self.views}  # the others' uses
+        self.aside = {v.view_id: np.zeros_like(v.expert_scores) for v in self.views}
+        # The table of pairs that is not in use: while copies run, the others'.
+        self.pairs = {}
+        for v in self.views:
+            tables = tuple(np.empty_like(a) for a in (v.pair_counts, v.pair_uses, v.pair_past))
+            self.pairs[v.view_id] = (*tables, tuple(int(a.ctypes.data) for a in tables), 0)
+
+    def swap_pairs(self, view: PooledLayerSlotView) -> None:
+        mine = (view.pair_counts, view.pair_uses, view.pair_past, view.pair_ptrs, view.pair_steps)
+        (view.pair_counts, view.pair_uses, view.pair_past, view.pair_ptrs, view.pair_steps) = (
+            self.pairs[view.view_id]
+        )
+        self.pairs[view.view_id] = mine
+
+    def begin(self, pool: GlobalExpertSlotPool) -> None:
+        self.running = True
+        for v in self.views:
+            now = (v.pair_counts, v.pair_uses, v.pair_past)
+            for table, other in zip(now, self.pairs[v.view_id][:3]):
+                other[...] = table
+            steps = v.pair_steps
+            self.swap_pairs(v)
+            v.pair_steps = steps
+            self.own[v.view_id][:] = v.expert_scores
+            np.minimum(
+                v.expert_scores + self.aside[v.view_id], pool.max_score, out=v.expert_scores
+            )
+            pool.score_slots(v)
+
+    def end(self, pool: GlobalExpertSlotPool) -> None:
+        self.running = False
+        for v in self.views:
+            self.swap_pairs(v)
+            own = self.own[v.view_id]
+            np.maximum(v.expert_scores - own, 0.0, out=self.aside[v.view_id])
+            v.expert_scores[:] = own
+            pool.score_slots(v)
+
+
 class GlobalExpertSlotPool:
     """Shared MoE expert slot pool across all target (and optional DSpark draft) layers
     on unified-memory SM121 (GB10). ``slot_memory`` is ``"device"`` or ``"pinned"``: see
@@ -2551,6 +2612,8 @@ class GlobalExpertSlotPool:
     prefill_layers: int = 0
     # Whether the step has a prompt's rows. See ``start_prompt``.
     runs_prompt: bool = False
+    # From the first copied text on. See ``set_step_requests``.
+    copy_counts: CopyCounts | None = None
     _ahead_view: int = -1
 
     @classmethod
@@ -3004,6 +3067,8 @@ class GlobalExpertSlotPool:
         while reads that a step started are under way.
         """
         self.poll_completed_bg()  # no step will land what the last one read ahead
+        if self.copy_counts is not None and self.copy_counts.running:
+            self.copy_counts.end(self)
         reader = self._mod.stats(self._reader)
         if self.bg_inflight_map or any(
             int(reader[key]) for key in ("pending_w13", "pending_w2", "pending_bg", "bg_queue_active")
@@ -3384,6 +3449,10 @@ class GlobalExpertSlotPool:
                     self._la_col_hits = np.minimum(
                         self._la_col_tot, np.maximum(0.5, self._la_col_hits * 0.5)
                     )
+                if self.copy_counts is not None and self.copy_counts.running:
+                    for v in self.copy_counts.views:
+                        own = self.copy_counts.own[v.view_id]
+                        np.maximum(own * self._decay, v.hotlist_prior, out=own)
                 if self._decay < 1.0:
                     for v in self.views:
                         if not v.nowait_decode:
@@ -3392,20 +3461,20 @@ class GlobalExpertSlotPool:
                                 v.hotlist_prior,
                                 out=v.expert_scores,
                             )
-                            res_exps = np.flatnonzero(v.expert_to_slot_np >= 0)
-                            if res_exps.size > 0:
-                                res_slots = v.expert_to_slot_np[res_exps]
-                                mask_unprob = ~self.slot_probationary[res_slots]
-                                if np.any(mask_unprob):
-                                    s_upd = res_slots[mask_unprob]
-                                    e_upd = res_exps[mask_unprob]
-                                    self.slot_score[s_upd] = v.expert_scores[e_upd]
+                            self.score_slots(v)
                 if (
                     self._log_timing_steps > 0
                     and (self.decode_steps % self._log_timing_steps) == 0
                 ):
                     self._maybe_log_timing_step()
         return self.call_counter
+
+    def score_slots(self, view: PooledLayerSlotView) -> None:
+        """Give the slots of a layer the use counts of their experts, but for probationary ones."""
+        experts = np.flatnonzero(view.expert_to_slot_np >= 0)
+        slots = view.expert_to_slot_np[experts]
+        kept = ~self.slot_probationary[slots]
+        self.slot_score[slots[kept]] = view.expert_scores[experts[kept]]
 
     def timing_summary(self) -> dict[str, int | float]:
         rstats = (
@@ -4359,14 +4428,19 @@ class GlobalExpertSlotPool:
                 self.slot_score[slots], v.expert_scores[exps]
             )
 
-    def set_step_requests(self, req_ids: Sequence[str], rows: np.ndarray) -> None:
+    def set_step_requests(
+        self, req_ids: Sequence[str], rows: np.ndarray, in_prompt: np.ndarray | None = None
+    ) -> None:
         """Name the requests of the coming step in the order of their rows, for the pair
         counts. ``rows`` is each one's number of rows as the CPU knows it: a batch whose
         drafts the GPU hands out may end a request a row or two earlier or later, which
         made no difference to the misses in a replay. No requests: the step's rows are
-        not counted, as in the warm-up."""
+        not counted, as in the warm-up. ``in_prompt``: whose rows are of a prompt. A step
+        without any may copy text, and then ``copy_counts`` takes over; one with any ends that."""
         if self.pair_gain is None:
             return
+        answers = in_prompt is not None and len(rows) > 0 and not in_prompt.any()
+        self._note_copies(np.asarray(rows) >= COPY_MIN_ROWS if answers else None)
         seat_of = self._pair_seat_of
         if not any(req_id in seat_of for req_id in req_ids):
             self.pair_gain.fill(1.0)  # the weights of texts that have ended
@@ -4381,9 +4455,59 @@ class GlobalExpertSlotPool:
                 for v in self.views:
                     if v.pair_past is not None:
                         v.pair_past[seat] = -1
+                if self.copy_counts is not None and self.copy_counts.running:
+                    for _, _, past, _, _ in self.copy_counts.pairs.values():
+                        past[seat] = -1
             seat_of[req_id] = seats[i] = seat
         self.pair_seats = seats
         self.pair_ends = np.cumsum(rows, dtype=np.int32)
+
+    def _note_copies(self, copies: np.ndarray | None) -> None:
+        """Begin or end counting copied rows apart. ``copies``: which of the step's requests copy
+        text, None for a step that ends it: one of a prompt, or of none."""
+        counts = self.copy_counts
+        if copies is None or not copies.any():
+            if counts is not None and counts.running:
+                counts.quiet += 1
+                counts.copies = np.zeros(0 if copies is None else copies.size, dtype=bool)
+                if copies is None or counts.quiet >= COPY_ENDS_AFTER:
+                    counts.end(self)
+            return
+        if counts is None:
+            counts = self.copy_counts = CopyCounts(self)
+        counts.quiet, counts.copies = 0, copies
+        if not counts.running:
+            counts.begin(self)
+
+    def _count_beside_copies(self, view_id: int, ids: np.ndarray) -> None:
+        """Count the rows of the requests that do not copy, in the counts that stay."""
+        counts = self.copy_counts
+        if view_id not in counts.pairs or counts.copies.size != self.pair_ends.size:
+            return
+        starts = np.concatenate(([0], self.pair_ends[:-1]))
+        beside = [
+            (ids[start:end], seat)
+            for start, end, seat, copy in zip(starts, self.pair_ends, self.pair_seats, counts.copies)
+            if not copy and end > start
+        ]
+        if not beside:
+            return
+        rows = np.concatenate([part for part, _ in beside])
+        used = np.unique(rows)
+        used = used[(used >= 0) & (used < counts.own[view_id].size)]
+        own = counts.own[view_id]
+        own[used] = np.minimum(own[used] + 1.0, self.max_score)
+        step, view = (self.pair_ends, self.pair_seats), self.views[view_id]
+        self.pair_ends = np.cumsum([len(part) for part, _ in beside], dtype=np.int32)
+        self.pair_seats = np.array([seat for _, seat in beside], dtype=np.int32)
+        counts.swap_pairs(view)
+        counts.running = False
+        try:
+            self.update_pair_gain(view_id, rows, weigh=False)
+        finally:
+            counts.running = True
+            counts.swap_pairs(view)
+            self.pair_ends, self.pair_seats = step
 
     def update_pair_gain(self, view_id: int, ids: np.ndarray, *, weigh: bool = True) -> None:
         """Weigh a layer's experts by how often they were used together with the
@@ -4400,6 +4524,8 @@ class GlobalExpertSlotPool:
         but the answer that follows is of the same text."""
         if self.pair_gain is None:
             return
+        if self.copy_counts is not None and self.copy_counts.running:
+            self._count_beside_copies(view_id, ids)
         v = self.views[view_id]
         width = int(self.pair_gain.shape[1])
         n_rows, topk = ids.shape

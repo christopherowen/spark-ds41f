@@ -482,6 +482,7 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
     pool.pair_gain = np.ones((2, 32), dtype=np.float32)
     pool.views = [
         SimpleNamespace(
+            view_id=i,
             num_experts=E,
             nowait_decode=False,
             expert_to_slot_np=np.arange(E, dtype=np.int32),
@@ -492,7 +493,7 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
             pair_ptrs=(),
             pair_steps=0,
         )
-        for _ in range(2)
+        for i in range(2)
     ]
     pool.views[0].expert_to_slot_np[S:] = -1
     pool.views[1].expert_to_slot_np[:] = -1
@@ -605,6 +606,92 @@ def test_pair_gain_is_the_same_in_c_and_python():
     np.testing.assert_array_equal(a.pair_counts, b.pair_counts)
     np.testing.assert_array_equal(a.pair_uses, b.pair_uses)
     np.testing.assert_array_equal(a.pair_past, b.pair_past)
+
+
+def _count_step(pool, rows_of: dict[str, np.ndarray]) -> None:
+    """A step of answers in layer 0: name its requests, weigh and count its rows, and give the
+    experts their uses, as the layer does."""
+    rows = np.array([len(ids) for ids in rows_of.values()])
+    pool.set_step_requests(list(rows_of), rows, np.zeros(rows.size, dtype=bool))
+    ids = np.concatenate(list(rows_of.values()))
+    pool.update_pair_gain(0, ids)
+    scores = pool.views[0].expert_scores
+    used = np.unique(ids)
+    scores[used] = np.minimum(scores[used] + 1.0, pool.max_score)
+
+
+def _counts(pool) -> list[np.ndarray]:
+    view = pool.views[0]
+    parts = (view.pair_counts, view.pair_uses, view.pair_past, view.expert_scores)
+    return [part.copy() for part in parts] + [np.array(view.pair_steps)]
+
+
+def _answer(rng, first: int, rows: int) -> np.ndarray:
+    return first + np.array([rng.choice(8, 4, replace=False) for _ in range(rows)])
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+@pytest.mark.parametrize("beside", [False, True])
+def test_copied_rows_leave_the_counts_as_they_were(in_c: bool, beside: bool):
+    """An answer copies text of the experts 8..15 for a while, alone or beside another answer.
+    Afterwards the counts are those of a pool that never saw the copied rows."""
+    native = _load_native() if in_c else None
+    pool, never = _pair_pool(native), _pair_pool(native)
+    rng = np.random.default_rng(5)
+    for _ in range(20):
+        step = {"a": _answer(rng, 0, 3), "b": _answer(rng, 0, 2)}
+        _count_step(pool, step)
+        _count_step(never, step)
+    for _ in range(6):
+        other = {"b": _answer(rng, 0, 2)} if beside else {}
+        _count_step(pool, {"a": _answer(rng, 8, slot_cache.COPY_MIN_ROWS), **other})
+        if beside:
+            _count_step(never, other)
+    assert pool.copy_counts.running
+    assert pool.views[0].expert_scores[8:16].min() > 0.0  # while it copies, they count
+    assert pool.pair_gain[0, 8:16].min() > 1.0
+    pool.set_step_requests(["c"], np.array([100]), np.array([True]))
+    never.set_step_requests(["c"], np.array([100]), np.array([True]))
+    assert not pool.copy_counts.running
+    for mine, other in zip(_counts(pool), _counts(never)):
+        np.testing.assert_array_equal(mine, other)
+    np.testing.assert_array_equal(pool.slot_score, pool.views[0].expert_scores[:16])
+
+
+def test_when_copied_rows_are_counted_apart():
+    """From a step with many rows of one answer until COPY_ENDS_AFTER steps without, but never
+    for a prompt. Rows of the last steps in between count for good."""
+    pool = _pair_pool()
+    rng = np.random.default_rng(6)
+    many = slot_cache.COPY_MIN_ROWS
+    _count_step(pool, {"a": _answer(rng, 0, many - 1), "b": _answer(rng, 0, many - 1)})
+    pool.set_step_requests(["c"], np.array([many]), np.array([True]))
+    pool.set_step_requests((), np.zeros(0, dtype=np.int64))
+    assert pool.copy_counts is None
+    _count_step(pool, {"a": _answer(rng, 8, many)})
+    before = pool.copy_counts.own[0].copy()
+    for _ in range(slot_cache.COPY_ENDS_AFTER - 1):
+        _count_step(pool, {"a": np.array([[0, 1, 2, 3]])})
+        assert pool.copy_counts.running
+    _count_step(pool, {"a": np.array([[0, 1, 2, 3]])})
+    assert not pool.copy_counts.running
+    after = pool.views[0].expert_scores
+    np.testing.assert_array_equal(after[:4], before[:4] + slot_cache.COPY_ENDS_AFTER)
+    np.testing.assert_array_equal(after[4:], before[4:])
+
+
+def test_the_next_copy_begins_with_the_uses_of_the_last():
+    pool = _pair_pool()
+    rng = np.random.default_rng(7)
+    _count_step(pool, {"a": _answer(rng, 0, 3)})
+    for _ in range(4):
+        _count_step(pool, {"a": _answer(rng, 8, slot_cache.COPY_MIN_ROWS)})
+    copied = pool.views[0].expert_scores.copy()
+    pool.set_step_requests((), np.zeros(0, dtype=np.int64))
+    assert (pool.views[0].expert_scores[8:16] == 0.0).all() and copied[8:16].min() >= 1.0
+    pool.set_step_requests(["a"], np.array([slot_cache.COPY_MIN_ROWS]), np.array([False]))
+    np.testing.assert_array_equal(pool.views[0].expert_scores, copied)
+    np.testing.assert_array_equal(pool.slot_score, copied[:16])
 
 
 @pytest.mark.parametrize("in_c", [False, True])

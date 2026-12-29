@@ -600,7 +600,10 @@ class DeepseekV41ModelState(DefaultModelState):
         in_prompt = starts < np.asarray(batch.prefill_len_np[:n])
         # ``num_scheduled_tokens`` still has the drafts that the step's budget left out.
         run = np.diff(np.asarray(batch.query_start_loc_np[: n + 1], dtype=np.int64))
-        pool.set_step_requests(batch.req_ids[:n] if served else (), run if served else run[:0])
+        if served:
+            pool.set_step_requests(batch.req_ids[:n], run, in_prompt)
+        else:
+            pool.set_step_requests((), run[:0])
         pool.counts_prompt = bool(
             n > 0
             and served
