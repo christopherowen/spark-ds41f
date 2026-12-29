@@ -49,7 +49,7 @@ norms and casts. The projection (``project_streams``' ``"mixes"`` mode) and
 import contextlib
 import ctypes
 import threading
-from functools import cache
+from functools import cache, partial
 
 import tilelang
 import tilelang.language as T
@@ -111,6 +111,7 @@ _PREFILL_CHUNK_PASS_CONFIGS = {
     tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
 }
 _PREFILL_CHUNK_MIN_ROWS = 128
+_FINALIZE_FEW_BLOCKS, _FINALIZE_FEW_ROWS = 6, range(128, 208)
 _PREFILL_PROJECT_CHUNK_PASS_CONFIGS = {
     tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
     tilelang.PassConfigKey.TL_DISABLE_VECTORIZE_256: False,
@@ -681,10 +682,12 @@ def finalize_prefill(
     post_mult: float = 2.0,
     block_H: int = BLOCK_H,
     threads: int = 160,
+    min_blocks: int = 0,
 ):
     """Zero-barrier 160-thread prefill finalize reading coalesced ``(M, splits, ...)``
     partials from L2-persisting scratch and skipping BF16 ``y`` writes when
-    ``write_bf16=False`` (93 regs, 0 spills, 0-ULP bit-exact)."""
+    ``write_bf16=False`` (93 regs, 0 spills, 0-ULP bit-exact). ``min_blocks``: how many
+    blocks the registers must leave room for on an SM (0: the compiler's choice)."""
     assert hidden_size % VEC == 0
     splits = hidden_size // block_H
     chunks = hidden_size // VEC
@@ -711,6 +714,8 @@ def finalize_prefill(
         ysf: T.Tensor((Mq, sf_width), T.uint8),
     ):
         with T.Kernel(M, threads=threads) as pid:
+            if min_blocks:
+                T.annotate_min_blocks_per_sm(min_blocks)
             tx = T.get_thread_binding()
             xv = T.alloc_local((VEC,), T.bfloat16)
             wv = T.alloc_local((steps * VEC,), T.bfloat16)
@@ -3609,7 +3614,9 @@ def _finalize_prefill_call(
     hc_eps: float,
     iterations: int,
     write_bf16: bool = True,
+    min_blocks: int = 0,
 ) -> prepare.TileLangCall:
+    bound = {"min_blocks": min_blocks} if min_blocks else {}
     return prepare.call(
         finalize_prefill,
         hidden,
@@ -3619,6 +3626,7 @@ def _finalize_prefill_call(
         iterations,
         rms_eps,
         write_bf16=write_bf16,
+        **bound,
     )
 
 
@@ -3635,10 +3643,20 @@ def _finalize_prefill(
     hc_eps: float,
     iterations: int,
     write_bf16: bool = True,
+    min_blocks: int = 0,
 ):
     return _make(
-        _finalize_prefill_call(hidden, k, rms_eps, hc_eps, iterations, write_bf16)
+        _finalize_prefill_call(
+            hidden, k, rms_eps, hc_eps, iterations, write_bf16, min_blocks
+        )
     )
+
+
+def _finalize_prefill_blocks(rows: int) -> int:
+    """The bound of blocks an SM for a piece of ``rows`` tokens. With 6 blocks nearly every
+    row of up to 207 runs at once on 48 SMs; at 300 rows the rest waits for whole blocks to end,
+    which is slower (experiments/2026-12-29-small-kernel-limits)."""
+    return _FINALIZE_FEW_BLOCKS if rows in _FINALIZE_FEW_ROWS else 0
 
 
 _ASYNC_SINKHORN_MAX_ROWS = 128
@@ -3881,8 +3899,8 @@ def _mhc_pre(
         x_in = x if x.ndim in (3, 4) else x.unsqueeze(0)
         r_out_2d = updated.view(tokens, streams)
         proj_c = _project_chunk(hidden, world, bands, mode)
-        fin_c = _finalize_prefill(
-            hidden, k, rms_eps, hc_eps, iterations, bool(write_bf16)
+        fin_c = partial(
+            _finalize_prefill, hidden, k, rms_eps, hc_eps, iterations, bool(write_bf16)
         )
         dev = residual.device
         dev_idx = _normalize_device(dev).index or 0
@@ -3941,7 +3959,7 @@ def _mhc_pre(
                     int(ready_bands),
                     int(bands - ready_bands),
                 )
-                fin_c(
+                fin_c(_finalize_prefill_blocks(ov_rows))(
                     P_ov,
                     S_ov,
                     C_ov,
@@ -4050,7 +4068,7 @@ def _mhc_pre(
                             Q_c,
                             int(m_off),
                         )
-                    fin_c(
+                    fin_c(_finalize_prefill_blocks(mc))(
                         P_c,
                         S_c,
                         C_c,
@@ -4763,9 +4781,10 @@ class TileLangMHC(nn.Module):
                     == 0
                 ),
                 *(
-                    _finalize_prefill_call(hidden, k, *mix, write_bf16=wb)
+                    _finalize_prefill_call(hidden, k, *mix, write_bf16=wb, min_blocks=few)
                     for k in widths
                     for wb in (True, False)
+                    for few in (0, _FINALIZE_FEW_BLOCKS)
                 ),
                 _finalize_norm_call(hidden, self.rms_eps),
                 _finalize_norm_call(hidden, self.rms_eps, write_bf16=False),
@@ -4835,8 +4854,9 @@ class TileLangMHC(nn.Module):
             for k in widths:
                 _finalize(hidden, k, *mix)
                 _finalize_sinkhorn(hidden, k, *mix)
-                _finalize_prefill(hidden, k, *mix, True)
-                _finalize_prefill(hidden, k, *mix, False)
+                for few in (0, _FINALIZE_FEW_BLOCKS):
+                    _finalize_prefill(hidden, k, *mix, True, few)
+                    _finalize_prefill(hidden, k, *mix, False, few)
             _project(hidden, "mixes", 1)
             _finalize_norm(hidden, self.rms_eps)
             _finalize_norm(hidden, self.rms_eps, False)
