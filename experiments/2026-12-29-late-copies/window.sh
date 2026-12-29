@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# One window of about 40 minutes on a dgx node: the record of the late copies, a boot with 2026-12-29-read-ahead-in-attention, then four code requests repeated with even misses and with prompt gaps.
-# window.sh [ARM...]   ARM: pieces-N, ahead-unit, ahead-N, ahead-code-N, even-code-N, gaps-code-N; both-unit, both-N, both-code-N are the read-ahead merged with prompt gaps. A boot with the read-ahead needs its unit tests passed. Needs a hold that names two-chunks-a-layer, and ~/prompt-gaps as node.sh of 2026-12-28-prompt-gaps leaves it.
+# One window of about 45 minutes on a dgx node: the record of the late copies, a boot with 2026-12-29-read-ahead-in-attention, then four code requests repeated with even misses and with prompt gaps.
+# window.sh [ARM...]   ARM: pieces-N, ahead-unit, pages (staging in huge pages, without an engine), ahead-N, ahead-code-N, even-code-N, gaps-code-N; both-unit, both-N, both-code-N are the read-ahead merged with prompt gaps. A boot with the read-ahead needs its unit tests passed. Needs a hold that names two-chunks-a-layer, and ~/prompt-gaps as node.sh of 2026-12-28-prompt-gaps leaves it.
 #   cd ~/prompt-gaps/repo && git fetch -q origin exp/2026-12-29-late-copies && git checkout -q --detach FETCH_HEAD \
 #     && setsid -f bash experiments/2026-12-29-late-copies/window.sh > ~/prompt-gaps/window.txt 2>&1 < /dev/null
 set -uo pipefail
 cd ~/prompt-gaps/repo || exit 1
 here=experiments/2026-12-28-prompt-gaps out=~/prompt-gaps/runs
-arms=("$@"); (( $# )) || arms=(${ARMS:-pieces-1 ahead-unit ahead-1 even-code-1 gaps-code-1})
+arms=("$@"); (( $# )) || arms=(${ARMS:-pieces-1 ahead-unit pages ahead-1 even-code-1 gaps-code-1})
 [[ -f $here/tp1.local.json && -f config/nodes-tp1.local.json ]] || { echo "node.sh has not prepared this checkout"; exit 1; }
 export SONAR=$(ls -d ~/projects/spark-ds41f/.work/sonar/"$(jq -r .revision config/sonar.json)") || exit 1
 echo "$(date -u +%T) at $(git log --oneline -1)"
@@ -27,6 +27,7 @@ for arm in "${arms[@]}"; do
             READER=1ffdec0efaa $here/unit.sh ahead-old-reader "$ahead" $out/unit-ahead-old-reader.txt tests/test_native_reader_failures.py -k any_number \
                 && echo "the test of the reader passes without its fix"
             $here/unit.sh ahead "$ahead" $out/unit-ahead.txt ;;
+        pages) experiments/2026-12-29-late-copies/huge-pages.sh $out/huge-pages.txt ;;
         both-unit) $here/unit.sh both "$both" $out/unit-both.txt ;;
         ahead-*|both-*) kind=${arm%%-*}
             grep -q "^exit 0" $out/unit-$kind.txt || { echo "no passed unit tests, $arm left out"; continue; }
