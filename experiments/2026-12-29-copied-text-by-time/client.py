@@ -23,7 +23,7 @@ WARM = ["Summarise the plot of Hamlet.", "Write a Python script that renames pho
         "Explain how a heat pump works.", "Write a C++ matrix class with operator overloading."]
 get = lambda p: urllib.request.urlopen(URL + p, timeout=30).read().decode()
 MODEL = json.loads(get("/v1/models"))["data"][0]["id"]
-result, samples = dict(started=time.strftime("%FT%TZ", time.gmtime()), groups=[]), []
+times, result, samples = [], dict(started=time.strftime("%FT%TZ", time.gmtime()), groups=[]), []
 
 
 def disk():
@@ -93,6 +93,7 @@ def group(name, jobs, pause=0):
     c1, t0, first, last = counters(), min(g["t0"] for g in got), max(g["first"] for g in got), max(g["last"] for g in got)
     time.sleep(0.1)
     marks = got[0]["marks"]
+    times.append((name, [g["marks"] for g in got]))
     for g in got:
         g.pop("answer"); g.pop("marks")
     g = dict(name=name, t0=t0, first=first, last=last, gb_first=round((read_by(first) - read_by(t0)) / 1e9, 2),
@@ -154,4 +155,6 @@ for at in (2000, 40000):
 group("copy-3000", [(repeat(source(13, 3000)), 1400, False)], 4)
 group("copying", [(repeat(one_file(seed, 1000)), 900, False) for seed in (21, 22, 23, 24)], 4)
 group("after-copies", [(t, 256) for t in CODE], 0)
+# When every token came, and what this clock said at a known time of day.
+json.dump(dict(clock=time.perf_counter(), utc=time.time(), groups=times), open(OUT.replace("client.json", "times.json"), "w"))
 print("ok")
