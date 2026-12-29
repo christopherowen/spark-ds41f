@@ -141,7 +141,9 @@ def test_a_fill_that_the_start_paused_goes_on_after_it(parts, held):
     assert second.wait(30)
     step(views, 0, [[0, 8], [1, 0]])
     go.set()
+    assert pool.starting
     pool.resume_first_fill()
+    assert not pool.starting
     finish(pool)
     assert views[0].resident_experts() == {0, 1, 2, 8}
     assert views[1].resident_experts() == {4, 5, 6}
@@ -159,7 +161,7 @@ def test_the_end_of_the_start_leaves_a_running_fill_alone(parts, held):
     assert second.wait(30)
     fill = pool._first_fill
     pool.resume_first_fill()
-    assert pool._first_fill is fill
+    assert pool._first_fill is fill and not pool.starting
     go.set()
     finish(pool)
     assert [v.resident_experts() for v in views] == [{0, 1, 2}, {4, 5, 6}]

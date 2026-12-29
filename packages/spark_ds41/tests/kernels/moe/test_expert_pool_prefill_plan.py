@@ -291,6 +291,10 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 assert torch.equal(got, want), (on, lid, n)
 
             pool.finalize_allocation()
+            for _ in range(8):  # the start's own steps
+                pool.prepare_memory(1, prompt_under_way=False)
+            assert pool.mapped_slots == slots - away
+            pool.resume_first_fill()
             for _ in range(4):
                 pool.prepare_memory(1, prompt_under_way=False)
             assert pool.mapped_slots == slots

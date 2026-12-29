@@ -406,11 +406,12 @@ def test_the_last_slots_get_no_memory_during_the_start(monkeypatch):
     slot, slots, lent = 15 << 20, 100, 40
     pool = _pool_of_slots(slot, slots, lent)
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: 1 << 40)
-    before = free()
+    before, pool.starting = free(), True
     for rows in (1, 30000, 1, 2000, *[1] * 3 * cache.MEMORY_BACK_RETRY_STEPS):
-        pool.prepare_memory(rows, prompt_under_way=False, served=False)
+        pool.prepare_memory(rows, prompt_under_way=False)
         assert pool.mapped_slots == slots - lent and not pool.opened
     assert free() > before - (64 << 20)
+    pool.starting = False
     _small_steps(pool, cache.MEMORY_BACK_STEPS - 1)  # the first request
     assert pool.mapped_slots == slots - lent
     _small_steps(pool, 1)
