@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A longer last chunk, for a prompt that is alone in the engine.
+
+A layer's experts are read, and its weights passed over, once a chunk. On one Spark, which
+reads most experts from its drive, the rest of a prompt after its last whole chunk costs a pass
+and a set of reads in every layer, however few tokens it has. So the last whole chunk takes the
+rest along. The memory for its rows is taken from the expert slots only while it runs
+(``GlobalExpertSlotPool.prepare_memory``). All other chunks end where they always do.
+
+A chunk with more tokens than a usual one always pauses between layers. A request that arrives
+meanwhile runs in the pauses, if it may pass the long prompt at all, so it waits for a few
+layers and not for the rest of the chunk.
+
+A chunk keeps the KV blocks of its whole length until its output is back, in every layer with a
+window. The cache has room for two usual chunks, or for the longest one. So the last chunk may
+have to wait until the one before it is back, and while it runs other prompts get what the free
+blocks can take.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from spark_ds41.cluster_features import LONG_CHUNK_GRID, ChunkSizes, get_chunk_sizes
+
+if TYPE_CHECKING:
+    from vllm.v1.request import Request
+
+# Steps that other requests get in each pause of a long chunk: about what they get beside
+# chunks of 8,192 tokens in the same time.
+PAUSE_STEPS = 4
+# KV blocks left over for the decodes when the next chunk is chosen.
+_SPARE_BLOCKS = 256
+
+
+class LongChunks:
+    """When a prompt's last chunk takes the rest along, and what others may do beside it."""
+
+    def __init__(self, sizes: ChunkSizes) -> None:
+        self.sizes = sizes
+        self.longest = 0  # the most tokens a last chunk may have in this step, or 0
+        self.running: Request | None = None  # whose long chunk runs, or is paused
+        self.beside = 0  # tokens of another prompt's chunk while a long one runs, at most
+        # The prompt with this many tokens done gets no chunk now.
+        self._waits_at = -1
+
+    def begin_step(self, scheduler: Any) -> int:
+        """Choose what chunks this step may have; returns its token budget."""
+        self.longest = 0
+        self._waits_at = -1
+        request = self.running
+        if request is not None:
+            if self._is_paused(scheduler, request) or self._is_in_flight(scheduler, request):
+                self.beside = self._room(scheduler) // LONG_CHUNK_GRID * LONG_CHUNK_GRID
+                return self.sizes.usual_rows
+            self.running = None
+        if len(scheduler.requests) == 1:
+            (request,) = scheduler.requests.values()
+            if self._may_run_long(request):
+                self.longest = min(self.sizes.long, self._room(scheduler))
+                left = request.num_tokens - request.num_computed_tokens
+                if (
+                    request.num_in_flight_tokens > 0
+                    and self.longest < left <= self.sizes.long
+                    and self._leaves_a_rest(request.num_computed_tokens, left)
+                ):  # the blocks of the chunk before it are free once that is back
+                    self._waits_at = request.num_computed_tokens
+                return self.sizes.most_rows
+        return self.sizes.usual_rows
+
+    def _leaves_a_rest(self, computed: int, remaining: int) -> bool:
+        """Whether a chunk that ends where it always does leaves a part of the prompt."""
+        return self.sizes.usual - computed % self.sizes.usual < remaining
+
+    def _is_paused(self, scheduler: Any, request: Request) -> bool:
+        paused = scheduler._paused_prefill
+        return (
+            paused is not None
+            and paused.req_id == request.request_id
+            and self.is_long(paused.chunk_tokens)
+        )
+
+    def _is_in_flight(self, scheduler: Any, request: Request) -> bool:
+        """Whether all layers of the long chunk are scheduled and its output is not back."""
+        return (
+            scheduler.requests.get(request.request_id) is request
+            and request.num_in_flight_tokens > self.sizes.usual
+        )
+
+    @staticmethod
+    def _may_run_long(request: Request) -> bool:
+        params = request.sampling_params
+        return (
+            not request.has_encoder_inputs
+            and params is not None
+            and params.prompt_logprobs is None
+        )
+
+    @staticmethod
+    def _room(scheduler: Any) -> int:
+        """The tokens that the free KV blocks can take."""
+        manager = scheduler.kv_cache_manager
+        blocks = manager.block_pool.get_num_free_blocks() - _SPARE_BLOCKS
+        per_block = sum(1 / m.block_size for m in manager.coordinator.single_type_managers)
+        return max(0, int(blocks / per_block))
+
+    @property
+    def threshold(self) -> int:
+        """More than any chunk of this step, so that ``chunk`` sees what is left of the prompt."""
+        return self.longest and max(self.longest, self.sizes.usual) + 1
+
+    def chunk(self, computed: int, remaining: int, usual: int) -> int | None:
+        """The next chunk of a prompt with ``computed`` tokens done, or None for a usual one of
+        up to ``usual`` tokens. ``remaining`` counts up to ``threshold``.
+
+        More than the step's budget means that the prompt gets no chunk in this step."""
+        if computed == self._waits_at:
+            return self.sizes.most_rows + 1
+        if self.longest:
+            if remaining <= self.longest and self._leaves_a_rest(computed, remaining):
+                return remaining
+            return min(remaining, self.sizes.usual - computed % self.sizes.usual)
+        if self.running is None:
+            return None
+        if self.beside == 0:
+            return self.sizes.most_rows + 1
+        limit = min(self.beside, usual)
+        return min(remaining, limit - computed % LONG_CHUNK_GRID)
+
+    def is_long(self, chunk_tokens: int) -> bool:
+        return chunk_tokens > self.sizes.usual
+
+    @classmethod
+    def for_engine(cls, vllm_config: Any) -> LongChunks | None:
+        sizes = get_chunk_sizes(vllm_config)
+        return cls(sizes) if sizes.long else None
+
+
+def install_in_flight_limit() -> None:
+    """Let ``VllmConfig.max_in_flight_tokens`` count one long chunk, not one a batch.
+
+    The KV cache's admission limit and its size check at the start go by it."""
+    from vllm.config import VllmConfig
+
+    counted = VllmConfig.max_in_flight_tokens
+    if getattr(counted.fget, "_spark_long_chunks", False):
+        return
+
+    def max_in_flight_tokens(self: Any) -> int:
+        sizes = get_chunk_sizes(self)
+        if not sizes.long:
+            return counted.fget(self)
+        return max(self.max_concurrent_batches * sizes.usual_rows, sizes.most_rows)
+
+    max_in_flight_tokens._spark_long_chunks = True  # type: ignore[attr-defined]
+    VllmConfig.max_in_flight_tokens = property(max_in_flight_tokens)  # type: ignore[assignment]

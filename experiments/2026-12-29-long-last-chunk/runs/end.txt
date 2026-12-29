@@ -1,0 +1,24 @@
+rec-base prompts [(14, 'ask1', 1877), (15, 'ask1', 1544), (16, 'ask1', 1530), (17, 'copy1', 2111), (18, 'copy1', 1435), (19, 'copy1', 1397)]
+layers 20-39, last 128 rows: experts used a layer 147.0 in all [2917 2763 3196 2819 2930 3012]
+hit rate of the k experts of layers 20-39 most likely by the answers: {200: 0.761, 500: 0.668, 1000: 0.635, 1500: 0.615, 2000: 0.598, 3000: 0.575}
+  rows   used held+used not used | swaps  fewer reads (counted)  s of the drive | read ahead GB
+   128   3164      2762      1858 |  2228          367                 0.51               39.0
+   256   3989      3359      1261 |  1455          143                 0.20               25.5
+   512   4880      3909       711 |   694           30                 0.04               12.1
+  1000   5488      4208       412 |    97           21                 0.03                1.7
+  2000   6568      4590        30 |     0            0                 0.00                0.0
+  4000   6937      4620         0 |     0            0                 0.00                0.0
+  8000   7104      4620         0 |     0            0                 0.00                0.0
+ 16000   7190      4620         0 |     0            0                 0.00                0.0
+rec-a2 prompts [(14, 'ask1', 1877), (15, 'ask1', 1544), (16, 'ask1', 1530), (17, 'copy1', 2111), (18, 'copy1', 1435), (19, 'copy1', 1397)]
+layers 20-39, last 128 rows: experts used a layer 147.0 in all [2917 2763 3196 2819 2930 3012]
+hit rate of the k experts of layers 20-39 most likely by the answers: {200: 0.765, 500: 0.67, 1000: 0.634, 1500: 0.616, 2000: 0.598, 3000: 0.575}
+  rows   used held+used not used | swaps  fewer reads (counted)  s of the drive | read ahead GB
+   128   3164      2762      1858 |  2224          367                 0.51               38.9
+   256   3989      3359      1261 |  1457          142                 0.20               25.5
+   512   4880      3909       711 |   695           31                 0.04               12.2
+  1000   5488      4208       412 |    97           21                 0.03                1.7
+  2000   6568      4590        30 |     0            0                 0.00                0.0
+  4000   6937      4620         0 |     0            0                 0.00                0.0
+  8000   7104      4620         0 |     0            0                 0.00                0.0
+ 16000   7190      4620         0 |     0            0                 0.00                0.0

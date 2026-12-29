@@ -1,0 +1,39 @@
+   rest slots more   GiB  saved s
+    256          6   0.1     0.95
+   1000         24   0.4     1.91
+   2000         47   0.8     2.94
+   4000         95   1.5     3.26
+   8192        194   3.2     3.13
+  12000        284   4.6     3.00
+  16384        388   6.3     2.58
+  20000        474   7.7     2.07
+  24576        582   9.5     1.43
+  28672        679  11.1     0.86
+
+  prompt   rest  today s  saved s     %
+   34000   1232     17.6     2.15  12.2
+   40000   7232     20.0     3.16  15.8
+   50000  17232     21.6     2.46  11.4
+   70000   4464     27.2     3.25  11.9
+   80000  14464     29.0     2.85   9.8
+  104059   5755     35.2     3.21   9.1
+  120000  21696     37.4     1.84   4.9
+  200000   3392     57.7     3.17   5.5
+  350000  22320     91.5     1.75   1.9
+
+all lengths in a range alike, by the longest rest that may join: share of the prompts that profit, and the mean saving over all of them
+  32769-65536   up to   2048:    6% of prompts,  0.7% sooner
+  32769-65536   up to   4096:   13% of prompts,  1.7% sooner
+  32769-65536   up to   8192:   25% of prompts,  3.7% sooner
+  32769-65536   up to  16384:   50% of prompts,  7.2% sooner
+  32769-65536   up to  28672:   87% of prompts, 10.1% sooner
+  65537-131072  up to   2048:    6% of prompts,  0.4% sooner
+  65537-131072  up to   4096:   12% of prompts,  1.0% sooner
+  65537-131072  up to   8192:   25% of prompts,  2.4% sooner
+  65537-131072  up to  16384:   50% of prompts,  4.6% sooner
+  65537-131072  up to  28672:   88% of prompts,  6.6% sooner
+ 131073-393216  up to   2048:    6% of prompts,  0.2% sooner
+ 131073-393216  up to   4096:   12% of prompts,  0.5% sooner
+ 131073-393216  up to   8192:   25% of prompts,  1.1% sooner
+ 131073-393216  up to  16384:   50% of prompts,  2.2% sooner
+ 131073-393216  up to  28672:   87% of prompts,  3.2% sooner

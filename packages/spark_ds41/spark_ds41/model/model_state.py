@@ -638,11 +638,13 @@ class DeepseekV41ModelState(DefaultModelState):
             )
         if pool.memory_slots == 0:
             return
-        paused = getattr(self.model, "has_paused_prefill", None)
+        paused = getattr(self.model, "paused_prefill_rows", None)
+        paused_rows = int(paused()) if callable(paused) else 0
         pool.prepare_memory(
             int(rows.sum()),
             prompt_under_way=bool((ends < np.asarray(batch.prefill_len_np[:n])).any())
-            or bool(callable(paused) and paused()),
+            or paused_rows > 0,
+            paused_rows=paused_rows,
         )
 
     def _plan_expert_slots(self, batch, encoder_only: bool) -> None:

@@ -9,7 +9,7 @@ import traceback
 import pytest
 import torch
 
-from spark_ds41 import prompt_memory
+from spark_ds41 import cluster_features, prompt_memory
 from spark_ds41.expert_slots import cache
 from spark_ds41.prompt_memory import BODY_ROWS
 
@@ -21,6 +21,8 @@ def on(monkeypatch):
     monkeypatch.setattr(prompt_memory, "enabled", lambda: True)
     monkeypatch.setattr(prompt_memory, "_buffers", [])
     monkeypatch.setattr(prompt_memory, "_trimmers", [])
+    # Not those of an engine that an earlier test configured.
+    monkeypatch.setattr(cluster_features, "get_chunk_sizes", cluster_features.ChunkSizes)
 
 
 def free() -> int:
@@ -101,6 +103,53 @@ def test_rows_past_the_body_come_and_go():
     assert not x[BODY_ROWS + 256 :].any()
 
 
+def test_rows_past_a_usual_chunk_have_memory_only_for_a_long_one(monkeypatch):
+    sizes = cluster_features.ChunkSizes(32768, 61440, 32816, 61488)
+    monkeypatch.setattr(cluster_features, "get_chunk_sizes", lambda: sizes)
+    x = prompt_memory.chunk_buffer(61488, 5120, dtype=torch.bfloat16, device="cuda", fill=7)
+    address, (buffer,) = x.data_ptr(), prompt_memory._buffers
+    everything = buffer.array().end
+    torch.cuda.synchronize()
+    prompt_memory.unmap_tails(32816)
+    usual = buffer.array().end
+    assert 32816 * 10240 <= usual < everything - (250 << 20)
+    prompt_memory.map_tails(40000)  # a little more than a usual chunk gets a little more
+    assert 40000 * 10240 <= buffer.array().end <= 41008 * 10240 + (2 << 20)
+    prompt_memory.unmap_tails(32816)
+    x[:32816].fill_(3)
+    prompt_memory.map_tails(61440)
+    assert buffer.array().end == everything and x.data_ptr() == address
+    assert (x[:32816] == 3).all() and (x[32816 + 256 :] == 7).all()
+    prompt_memory.unmap_tails()
+    assert (x[:BODY_ROWS] == 3).all() and prompt_memory.mapped_tail_bytes() == 0
+    prompt_memory.map_tails(5000)  # any chunk of up to the usual size
+    assert buffer.array().end == usual
+    prompt_memory.map_tails(100)  # never less
+    assert buffer.array().end == usual
+
+
+def test_a_workspace_gives_a_chunk_what_it_asks_for(monkeypatch):
+    """Its need may not go by the rows, so the share of a usual chunk is only where it starts."""
+    from vllm.v1.worker import workspace
+
+    sizes = cluster_features.ChunkSizes(32768, 61440, 32816, 61488)
+    monkeypatch.setattr(cluster_features, "get_chunk_sizes", lambda: sizes)
+    manager = workspace.WorkspaceManager(torch.device("cuda:0"))
+    monkeypatch.setattr(workspace, "_manager", manager)
+    (big,) = manager.get_simultaneous(((300 << 20,), torch.uint8))
+    del big
+    prompt_memory.back_workspaces()
+    (buffer,) = prompt_memory._buffers
+    prompt_memory.unmap_tails(32816)
+    assert buffer.array().end < 170 << 20
+    manager.lock()
+    (a,) = manager.get_simultaneous(((280 << 20,), torch.uint8))
+    a.fill_(5)
+    assert (a == 5).all()
+    prompt_memory.unmap_tails()
+    assert prompt_memory.mapped_tail_bytes() == 0
+
+
 def test_a_captured_graph_keeps_working_on_the_first_rows():
     x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
     y = torch.zeros(5120, device="cuda")
@@ -153,8 +202,8 @@ def _pool_with_a_tail(nbytes: int):
     pool.device = torch.device("cuda:0")
     pool.lent_slots, pool.memory_slots, pool.total_slots, pool.mapped_slots = 0, 1, 2, 2
     pool._empty_slots = pool._open_slots = lambda first, end: None
-    pool._mapped_arrays = [cache._MappedDeviceArray(nbytes + cache.MAP_GRANULE, 1, 0)]
-    pool._mapped_arrays[0].map_tail()
+    pool._mapped_arrays = [cache._MappedDeviceArray(2 * nbytes, [nbytes], 0)]
+    pool._mapped_arrays[0].map_to(2 * nbytes)
     return pool
 
 
@@ -175,10 +224,10 @@ def test_long_prompts_leave_no_memory_on_other_cpus():
     try:
         for i, cpu in enumerate(cpus):
             os.sched_setaffinity(0, {cpu})
-            pool._release_memory()
+            pool._release_memory(1, 32816)
             assert prompt_memory.mapped_tail_bytes() > 1600 << 20
             os.sched_setaffinity(0, {cpus[(i + 7) % len(cpus)]})
-            assert pool._take_memory_back()
+            assert pool._take_memory_back(2)
             assert os.sched_getaffinity(0) == {cpus[(i + 7) % len(cpus)]}
     finally:
         os.sched_setaffinity(0, allowed)
@@ -209,20 +258,20 @@ def test_the_slots_get_their_memory_back_if_the_scheduler_moves_the_thread(monke
         for _ in range(3)
     ]
     prompt_memory.unmap_tails()
-    pool._mapped_arrays[0].unmap_tail()
-    pool._mapped_arrays[0].map_tail()
+    pool._mapped_arrays[0].map_to(0)
+    pool._mapped_arrays[0].map_to(4 << 30)
     # All but 0.3 GiB of what is available now has to stay available.
     room = cache._mem_available_bytes() - (300 << 20)
     monkeypatch.setattr(cache, "MEMORY_BACK_MIN_AVAILABLE", room)
     map_tails = prompt_memory.map_tails
 
-    def moved_before_the_buffers_take_their_memory():
+    def moved_before_the_buffers_take_their_memory(rows):
         _another_cpu_if_allowed()
-        map_tails()
+        map_tails(rows)
 
     monkeypatch.setattr(prompt_memory, "map_tails", moved_before_the_buffers_take_their_memory)
-    pool._release_memory()
-    assert pool._take_memory_back()
+    pool._release_memory(1, 32816)
+    assert pool._take_memory_back(2)
     del buffers
 
 
@@ -240,17 +289,17 @@ def test_the_thread_gets_its_cpus_back_even_if_a_move_fails(monkeypatch):
         pool = _pool_with_a_tail(64 << 20)
         before, seen = cpus_of_all_threads(), []
         monkeypatch.setattr(cache, "MEMORY_BACK_MIN_AVAILABLE", 0)
-        pool._release_memory()
-        assert pool._take_memory_back()
+        pool._release_memory(1, 32816)
+        assert pool._take_memory_back(2)
         assert not left_on_one_cpu(before)  # nor a thread that started meanwhile
 
-        def fails():
+        def fails(rows):
             seen.append(os.sched_getaffinity(0))
             raise RuntimeError("no memory")
 
         monkeypatch.setattr(prompt_memory, "map_tails", fails)
         monkeypatch.setattr(prompt_memory, "unmap_tails", fails)
-        for move in (pool._release_memory, pool._take_memory_back):
+        for move in (lambda: pool._release_memory(1, 32816), lambda: pool._take_memory_back(2)):
             with pytest.raises(RuntimeError, match="no memory"):
                 move()
             assert len(seen.pop()) == 1 and os.sched_getaffinity(0) == some
@@ -262,14 +311,14 @@ def test_the_thread_gets_its_cpus_back_even_if_a_move_fails(monkeypatch):
 
 def test_the_slots_count_what_waits_for_their_cpu(monkeypatch):
     pool = _pool_with_a_tail(1 << 30)
-    pool._release_memory()
+    pool._release_memory(1, 32816)
     room = cache.MEMORY_BACK_MIN_AVAILABLE + (1 << 30)
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: room - (100 << 20))
     waits = {"bytes": 50 << 20}
     monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: waits["bytes"])
-    assert not pool._take_memory_back() and not pool._mapped_arrays[0].tail_mapped
+    assert not pool._take_memory_back(2) and not pool._mapped_arrays[0].tail_mapped
     waits["bytes"] = 150 << 20
-    assert pool._take_memory_back() and pool._mapped_arrays[0].tail_mapped
+    assert pool._take_memory_back(2) and pool._mapped_arrays[0].tail_mapped
 
 
 @compares_free_memory
