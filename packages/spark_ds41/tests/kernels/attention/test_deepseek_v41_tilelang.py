@@ -1427,7 +1427,7 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     r16 = SparseMlaV41Plan.routes(16, 128, 512, 128, swa_page_size=128, max_rows=2048)
     assert r16.segments == 5
     assert r16.split_max_rows == 9
-    assert r16.decode_max_rows == 24
+    assert r16.decode_max_rows == 32
     assert r16.kernels["extend"][2]["block_H"] == 16
     assert r16.kernels["extend"][2]["threads"] == 128
     assert r16.kernels["decode"][2]["block_H"] == 16
@@ -1471,7 +1471,7 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     assert list(swa24.kernels) == ["extend"]
 
     # TP1 (64 heads) and TP2 (32 heads) at the served 512 indexed keys, five segments.
-    for heads, decode, compact in ((64, 6, 12), (32, 12, 24)):
+    for heads, decode, compact in ((64, 8, 12), (32, 18, 24)):
         routes = SparseMlaV41Plan.routes(heads, 128, 512, 128, swa_page_size=128, max_rows=2048)
         assert routes.segments == 5
         assert (routes.split_max_rows, routes.decode_max_rows, routes.extend_compact_max_rows) == (4, decode, compact)

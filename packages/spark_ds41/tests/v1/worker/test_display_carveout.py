@@ -9,6 +9,7 @@ import pathlib
 import subprocess
 import sys
 import time
+import types
 
 import pytest
 import torch
@@ -169,6 +170,14 @@ def test_allocate_leaves_small_and_non_cuda_weights_alone(required, monkeypatch)
 def test_selects_large_tables_once(tables):
     names = [name for name, _ in display_carveout.streamed_weights(_model("cuda"))]
     assert names == ["embed_tokens.weight", "lm_head.weight"]
+
+
+@needs_cuda
+def test_a_table_read_from_its_file_need_not_be_in_the_carveout(tables):
+    model = _model("cuda")
+    model.embed_tokens.quant_method = types.SimpleNamespace(reads_rows_from_file=True)
+    names = [name for name, _ in display_carveout.streamed_weights(model)]
+    assert names == ["lm_head.weight"]
 
 
 @pytest.mark.parametrize(
@@ -645,7 +654,7 @@ def test_deferred_lm_head_after_compaction(required, monkeypatch, compact_embedd
             params_dtype=torch.bfloat16,
         )
     assert not display_carveout.holds(model.lm_head.weight)
-    assert getattr(model.lm_head.weight, "_display_carveout_deferred", False)
+    assert getattr(model.lm_head.weight, "_direct_own_storage", False)
     assert display_carveout.total_bytes() == 128 << 20
 
     if not compact_embedding:

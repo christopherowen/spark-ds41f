@@ -37,6 +37,7 @@ from vllm.model_executor.layers.linear import (
 )
 from vllm.model_executor.parameter import BlockQuantScaleParameter
 from vllm.model_executor.utils import set_weight_attrs
+from spark_ds41.direct_io import position_table
 from spark_ds41.direct_io.weight_transfer import copy_weight
 from spark_ds41.model import ced, kernels, l2_prefetch, sp_prefill
 from spark_ds41.model.compressor import DeepseekCompressor
@@ -742,6 +743,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     )
                 else:
                     self.rotary_emb.cos_sin_cache = trimmed
+        position_table.keep_in_file(self.rotary_emb)
         self.swa_cache_layer = _Cache(
             vllm_config,
             f"{prefix}.swa_cache",

@@ -27,6 +27,7 @@ from contextlib import contextmanager, suppress
 import numpy as np
 import torch
 
+from spark_ds41 import prompt_memory
 from spark_ds41.engram_rows._native import load
 from spark_ds41.worker.mem_utils import mlock_memory, munlock_memory
 
@@ -265,8 +266,8 @@ class EngramDiskRows:
         try:
             self.ids = torch.empty(self.max_lookups, dtype=torch.int64, pin_memory=True)
             self._ids_mlocked = mlock_memory(self.ids.data_ptr(), self.ids.nbytes)
-            self.weights = self._mapped((self.max_owned_lookups, ROW_BYTES), torch.uint8, True)
-            self.scales = self._mapped((self.max_owned_lookups, SCALE_BYTES), torch.uint8, True)
+            self.weights = self._chunk_rows(ROW_BYTES)
+            self.scales = self._chunk_rows(SCALE_BYTES)
             self.control = self._mapped((self.native.CTRL_WORDS,), torch.int32, False)
             self.control.host.zero_()
             self._control = self.control.host.numpy().view(np.uint32)
@@ -280,6 +281,7 @@ class EngramDiskRows:
             )
             self._ids_seq_device = self.control.device_view.data_ptr() + 4 * self.native.CTRL_IDS_SEQ
             self._sequence = 0
+            prompt_memory.trim_after_prompts(self.trim)
         except Exception:
             self.close()
             raise
@@ -288,6 +290,16 @@ class EngramDiskRows:
         allocation = MappedHostAllocation(shape, dtype, self.device, write_combined=write_combined)
         self._allocations.append(allocation)
         return allocation
+
+    def _chunk_rows(self, row_bytes: int) -> MappedHostAllocation | prompt_memory.HostRows:
+        """The step's rows for the GPU, one per lookup of the largest step."""
+        rows = prompt_memory.host_rows(
+            self.max_owned_lookups, row_bytes, self.owned_cols, self.device
+        )
+        if rows is None:
+            return self._mapped((self.max_owned_lookups, row_bytes), torch.uint8, True)
+        self._allocations.append(rows)
+        return rows
 
     def _mark_source_registered(self) -> None:
         if not self._counted_active:
@@ -382,6 +394,12 @@ class EngramDiskRows:
         self.raise_if_failed()
         arr = np.ascontiguousarray(ids, dtype=np.int64).reshape(-1)
         self.native.prefetch(self._reader, arr, 60.0)
+
+    def trim(self) -> None:
+        """Give back the memory of the reader that only prompt chunks use, after its queued
+        steps."""
+        if self._reader is not None:
+            self.native.trim(self._reader)
 
     def pause_timeout(self) -> None:
         """Suspend the reader's GPU-wait liveness clock (nestable)."""
