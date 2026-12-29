@@ -65,7 +65,7 @@ def read(which):
 
 
 began = time.time()
-with multiprocessing.Pool(min(10, COUNT)) as pool: done = pool.map(read, picked, chunksize=1)
+with multiprocessing.get_context("fork").Pool(min(10, COUNT)) as pool: done = pool.map(read, picked, chunksize=1)
 rows, everything, shapes = [d[0] for d in done], sum(d[1] for d in done), done[0][2]
 names = ("matrix", "sign", "scale", "row", "left", "up", "spread", "zlib", "lzma", "scale_bits", "scale_bits_in_row", "scale_bits_after_left")
 mean = {n: {m: round(float(np.mean([r["matrices"][m][n] for r in rows])), 4) for m in ("w1", "w2", "w3")} for n in names}
