@@ -21,6 +21,12 @@ and `fe768cd23e8` (whole). The commits named above are the same without it.
 
 They are booted together, because each alone is within the spread of two boots and they meet in the same function. If a group loses, the arm is split.
 
+
+**29 December, 03:07 UTC: without the hold.** The tests of `held`'s package ended with 225 passed and one failed in both of its forms: `test_pool_prefill_current_chunk_recency_prevents_cross_layer_ping_pong`. No boot had started.
+The hold keeps what has been used since the running layer ran before. A layer that never ran has the time 0 there, and the slots filled at a start carry the time 1. So in the first step after a start everything counts as held,
+the protection says nothing, and a layer evicts what the layer before it has just read. The repair is to use the old rule, the last ticks of as many layers as there are, for a layer that has not run yet. The hold waits for it.
+The price does not need the hold: `four.sh` (`RUN=four.sh start-eight.sh ...`) runs that test on the packages of `without` and `with`, then `without-1 with-1 with-2 without-2`. Rules 1 to 5 of the draft price hold unchanged, rules 6 to 8 are open.
+
 ## Run
 
 One turn on dgx4 serves this record and `2026-12-28-draft-price-boots`: eight boots, `without-1 held-1 with-1 whole-1 whole-2 with-2 held-2 without-2`, the same read backwards. The two `held` boots are
