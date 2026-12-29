@@ -3,7 +3,8 @@
 **Status: kernels timed and tested on one node on 28 December 2026; no engine yet.**
 
 **One variable:** from how many rows a step on two Sparks uses the 32-, 64- and 96-row expert tiles: 205, 568 and 1,280 instead of 512, 1,024 and 2,048.
-Base: `exp/2026-12-29-expert-tiles-one-spark` (`bad3672fa96`), whose limits by rows this change also uses.
+Base: `exp/2026-12-29-expert-tiles-one-spark-for-candidate-91`, whose limits by rows this change also uses; below it lie the kernel limits and candidate-91 r16 at `3d00bb63515`.
+The older `exp/2026-12-29-expert-tiles-two-sparks` stands on commits that let kernels read file pages. Do not merge that one.
 
 ## Why
 
