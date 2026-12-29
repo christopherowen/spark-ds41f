@@ -101,6 +101,10 @@ if __name__ == "__main__":
         if part == "pack":  # experts that take fewer bytes: on the drive, unpacked on arrival; in memory, as more slots, if the kernels read the packed form; both
             now = dict(near=NEAR1); less = (.05, .1, .15, .2); pol |= {f"{x_:.0%} less on the drive, unpacked in {u} ms": Policy(c, .3, size=1 - x_, unpack=u, **now) for u in (0., .1, .3) for x_ in less}
             pol |= {f"{x_:.0%} less in memory": Policy(c, .3, slots=int(SLOTS / (1 - x_)), **now) for x_ in less} | {f"{x_:.0%} less in both": Policy(c, .3, size=1 - x_, slots=int(SLOTS / (1 - x_)), **now) for x_ in less}
+        if part == "packed":  # the sizes measured on real weights: 7.5% less with a start position for every 256 weights, unpacked on the GPU; 8.6% less as one stream, unpacked by the CPU's cores
+            now = dict(near=NEAR1); pol |= {f"{x_:.1%} less on the drive, unpacked in {u} ms": Policy(c, .3, size=1 - x_, unpack=u, **now) for x_, u in ((.075, 0.), (.075, .05), (.075, .1), (.075, .2), (.086, .2), (.086, .3), (.046, .1))}
+        if part == "two":  # names two layers ahead as well, for several requests; with own uses in the fading form
+            now = dict(own=(.5, 24., 0.), ramp=192); pol |= {f"two ahead, from {lo}": Policy(c, .3, near=two, near_low=lo) for lo in (.2, .3, .4)} | ({"own uses, fading": Policy(c, .3, near=NEAR1, **now)} | {f"own uses, fading, two ahead, from {lo}": Policy(c, .3, near=two, near_low=lo, **now) for lo in (.3, .4)} if MANY > 1 else {})
         if part == "row":  # own uses from two requests on, with a least count for what most prompts use; one request: the same count on top of the shared score. MANY requests; JOIN=0: they start together
             o = dict(near=NEAR1) | (dict(own=(.5, 24., 0.)) if MANY > 1 else {}); pol |= ({"own uses": Policy(c, .3, **o)} if MANY > 1 else {}) | {f"held at least {f_} from {h} of the prompts": Policy(c, .3, floor=f_, hold_own=h, **o) for f_, h in ((.3, .9), (.2, .9), (.5, .9), (1., .9), (.3, .8), (.3, .85), (.3, .95))}
         if part == "idle":  # reads in the pause before every question: today's list and one by the rate in the rows of recent prompts
