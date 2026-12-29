@@ -1,5 +1,5 @@
 diff --git a/packages/spark_ds41/spark_ds41/model/model_state.py b/packages/spark_ds41/spark_ds41/model/model_state.py
-index 88fabdf230d..ef9bae06773 100644
+index ffde0baa21d..279b508214c 100644
 --- a/packages/spark_ds41/spark_ds41/model/model_state.py
 +++ b/packages/spark_ds41/spark_ds41/model/model_state.py
 @@ -324,7 +324,10 @@ class DeepseekV41ModelState(DefaultModelState):
@@ -12,8 +12,8 @@ index 88fabdf230d..ef9bae06773 100644
 +        alone = len(self.__dict__.get("_live_requests", ())) == 1
 +        return sizes.next_chunk(done, left, alone=alone and _switched_on())
  
-     def _prefetch_chunk0_engram(
-         self, tokens: np.ndarray, num_computed_tokens: int
+     def _long_chunk_follows(self, done: int, left: int) -> bool:
+         """Whether the Engram rows of a chunk that is longer than the usual ones are read ahead
 diff --git a/packages/spark_ds41/spark_ds41/prompt_memory.py b/packages/spark_ds41/spark_ds41/prompt_memory.py
 index 7705c348bf3..0c599185e55 100644
 --- a/packages/spark_ds41/spark_ds41/prompt_memory.py

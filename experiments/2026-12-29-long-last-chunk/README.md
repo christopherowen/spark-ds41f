@@ -65,8 +65,10 @@ KV cache was taken off. The sum, from the source:
 | mHC's constant mixes | 32 | 1.0 MiB | 1.9 MiB | once at the start, every step | always |
 | token ids, positions, masks, rows of the last layers, sink columns, tickets and other single columns | about 110 | 3.4 MiB | 6.5 MiB | step preparation or the step | always |
 
-One host buffer comes earlier than the slots' memory: the Engram rows read ahead, 6.3 KB a token, are written while the usual chunk before the long one runs. With 28,672 tokens more they take 174 MiB more in that
-chunk, out of the memory that stays free. The boot shows the lowest value in that chunk too.
+One host buffer comes earlier than the rest: the Engram rows read ahead, 6.3 KB a token, are written while the usual chunk before the long one runs. With 28,672 tokens more they take 173 MiB more in that chunk. It is an ordinary
+buffer that the reader fills with the CPU, so nothing about it changes. The usual chunk before a long one takes the memory of 11 slots more instead, 574 and not 563 (`_memory_slots_before_long`), and the long chunk then takes what it always
+takes. The price is 11 experts to read again, 0.015 s once a prompt. Two cases still use the free memory: a prompt whose first chunk is the long one, whose rows are read from the moment it arrives until the slots have made room, and
+a long chunk that was expected and does not come, because another request arrived.
 
 What is always there grows by about 1.1 KB a token: 33 MB, or what two slots hold. Everything large is lent already. The 33 MB cannot come from the slots for one pass only: the row numbers are written before the pass, partly while the step
 before it runs, pinned memory cannot come and go in parts, the constant mixes are read in every step, and the rest is many arrays of 0.03 to 0.5 MiB, each less than a mapping call is worth. So they come out of the memory that stays free
