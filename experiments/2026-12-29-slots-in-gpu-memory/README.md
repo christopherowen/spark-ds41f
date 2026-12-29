@@ -1,6 +1,6 @@
 # The expert slots are in GPU memory on every shape
 
-Status: the unit tests pass, but for the kernels' own tests, which were stopped (see Tests). No engine has run it yet.
+Status: the unit tests pass. No engine has run it yet; the first one is on 29 December, with the other proven changes.
 
 Base: `ae5f6e51511` (`exp/2026-12-27-candidate-91`, r15). Two commits with the removals, and three that correct tests and this record. What is served stays the same: every profile that keeps experts in slots already has them in GPU memory.
 
@@ -69,9 +69,11 @@ dgx4, 2026-12-29, 01:17 to 01:29 UTC, image r12 with the code of each commit mou
 
 - **The failures in `test_prompt_memory.py`, on the base as well,** come from how it was run. It compares the free memory of the whole node before and after a step (`torch.cuda.mem_get_info`, the same memory that the CPU uses), and ten containers with other tests took and gave back memory meanwhile. Alone, all its tests pass on both.
 - **The two tests that failed only with the change** counted on what is gone. One built its layer with vLLM's own method, which goes by the removed variable; it now uses ours, which is served. The other gave the pool a CPU as its device, and with slots in host memory the pool never asked for a GPU stream. No code that is served changed for either.
-- **Not finished:** the kernels' own tests (`test_deepseek_v41_tilelang_moe.py`, `_router.py`, `test_tilelang_moe_column_strips.py`) were stopped after a good third, base and change without a failure up to there, to free the node. The change touches none of the files that they test.
+- **The kernels' own tests** were stopped after a good third on dgx4, base and change without a failure up to there, to free the node. They ran again on dgx2 on `exp/2026-12-29-proven-for-candidate-91`, where this change is merged: `test_deepseek_v41_tilelang_moe.py` 149 passed (at `3d00bb63515`), `_router.py` and `test_tilelang_moe_column_strips.py` 161 passed (at `6ebbef961c1`).
 
 ## For the merge
+
+- **Two tests of other branches still asked for slots in host memory** and were repaired where this change is merged with them: `test_expert_pool_moves.py` (`4a164643dcb`) and one case of `test_a_read_without_room_waits_for_its_slot` (`f56dd19caed`). A branch that merges this one with those takes both commits.
 
 Most open branches that change the same files merge as well with this one as with candidate-91 alone, `exp/2026-12-29-proven-for-candidate-91` among them. `git merge-tree`, 01:13 UTC, conflicts that come from this branch:
 
