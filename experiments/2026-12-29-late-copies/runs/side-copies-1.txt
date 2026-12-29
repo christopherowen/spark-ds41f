@@ -1,0 +1,56 @@
+connections 32
+side copies         KiB  streams back       work    first     last
+nothing               0        0 no        172.3      0.2      1.8
+nothing               4        1 yes       167.6      0.2      3.1
+nothing               4        2 yes       160.7      0.2      1.8
+nothing               4        4 yes       168.9      0.2      1.8
+nothing               4        8 yes       159.6      0.2      1.8
+nothing               4       20 yes       159.2      0.2      1.8
+nothing            2048        1 yes       162.2      0.2      1.8
+nothing            2048        2 yes       158.4      0.2      1.8
+nothing            2048        4 yes       159.5      0.2      1.8
+nothing            2048        8 yes       161.3      0.2      1.8
+nothing            2048       20 yes       157.7      0.2      1.8
+GPU to GPU            4        1 yes       158.6      0.2      1.8
+GPU to GPU            4        2 yes       159.7      0.2      1.8
+GPU to GPU            4        4 yes       169.4      0.2      1.9
+GPU to GPU            4        8 yes       210.2      0.2      2.9
+GPU to GPU            4       20 yes       360.9      0.2      5.4
+GPU to GPU         2048        1 yes       166.4      0.2      1.8
+GPU to GPU         2048        2 yes       159.8      0.2      1.8
+GPU to GPU         2048        4 yes       169.6      0.2      1.9
+GPU to GPU         2048        8 yes       208.9      0.2      2.9
+GPU to GPU         2048       20 yes       367.8      0.2      5.5
+pinned to GPU         4        1 yes       159.9      0.2      1.8
+pinned to GPU         4        2 yes       158.7      0.2      1.8
+pinned to GPU         4        4 yes       191.0      0.2      1.8
+pinned to GPU         4        8 yes       397.7      0.2      2.7
+pinned to GPU         4       20 yes       642.1      0.2      5.9
+pinned to GPU      2048        1 yes       379.4      0.2      2.7
+pinned to GPU      2048        2 yes       490.1      0.2      2.1
+pinned to GPU      2048        4 yes       384.1      0.2      2.4
+pinned to GPU      2048        8 yes       399.3      0.2      2.8
+pinned to GPU      2048       20 yes       234.0      0.2      5.2
+GPU to pinned         4        1 yes       160.6      0.2      1.8
+GPU to pinned         4        2 yes       162.5      0.2      1.8
+GPU to pinned         4        4 yes       161.8      0.2      1.9
+GPU to pinned         4        8 yes       187.1      0.2      2.6
+GPU to pinned         4       20 yes       230.9      0.2      5.2
+GPU to pinned      2048        1 yes       204.9      0.2      1.8
+GPU to pinned      2048        2 yes       315.7      0.2      1.8
+GPU to pinned      2048        4 yes       374.3      0.2      3.7
+GPU to pinned      2048        8 yes       195.1      0.2      2.6
+GPU to pinned      2048       20 yes       251.3      0.2      5.1
+memset                4        1 yes       184.3      0.2      1.8
+memset                4        2 yes       184.8      0.2      1.9
+memset                4        4 yes       196.6      0.2      2.0
+memset                4        8 yes       217.7      0.2      2.7
+memset                4       20 yes       382.3      0.2      4.8
+memset             2048        1 yes       341.9      0.2      3.6
+memset             2048        2 yes       188.2      0.2      1.9
+memset             2048        4 yes       192.1      0.2      2.6
+memset             2048        8 yes       210.7      0.2      2.9
+memset             2048       20 yes       380.6      0.2      5.5
+GPU to GPU         2048       20 no        357.8      0.2      5.4
+pinned to GPU      2048       20 no        277.2      0.2      5.3
+GPU to pinned      2048       20 no        238.9      0.2      5.3

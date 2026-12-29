@@ -1,0 +1,38 @@
+connections 32, a kernel of 1 ms has 72 turns
+kernels   chained  the copy stream                                        work    first     last
+40        no       a stream of its own                                   158.9      0.2      1.8
+40        no       others wait for the work                              158.3      0.2      1.8
+40        no       it waits for the work itself                          156.8    156.8    158.6
+40        no       the 33rd stream                                       158.8      0.2      1.8
+40        no       to mapped memory                                      156.4      0.2      1.8
+40        yes      a stream of its own                                   157.1      0.2      1.8
+40        yes      others wait for the work                              162.3      0.2      1.8
+40        yes      it waits for the work itself                          156.7    156.7    158.5
+40        yes      the 33rd stream                                       195.1      0.2      1.9
+40        yes      to mapped memory                                      222.1      0.2      3.1
+1600      no       a stream of its own                                   124.9      0.2      2.1
+1600      no       others wait for the work                              126.6      0.2      2.2
+1600      no       it waits for the work itself                          124.7    124.7    126.5
+1600      no       the 33rd stream                                       126.4      0.2      2.1
+1600      no       to mapped memory                                      124.0      0.2      2.2
+1600      yes      a stream of its own                                   124.0      0.2      2.2
+1600      yes      others wait for the work                              124.2      0.2      2.2
+1600      yes      it waits for the work itself                          125.5    125.5    127.3
+1600      yes      the 33rd stream                                       124.3      0.2      2.2
+1600      yes      to mapped memory                                      125.6      0.2      2.1
+400       no       among the kernels: 1 x pinned to GPU 4 KiB            164.9      0.2      1.9
+400       no       among the kernels: 8 x pinned to GPU 4 KiB            164.5      0.2      2.0
+400       no       among the kernels: 40 x pinned to GPU 4 KiB           172.2      0.2      1.9
+400       no       among the kernels: 200 x pinned to GPU 4 KiB          166.4      0.2      1.8
+400       no       among the kernels: 1 x GPU to pinned 4 KiB            164.5      0.2      1.9
+400       no       among the kernels: 8 x GPU to pinned 4 KiB            218.0      0.2      2.1
+400       no       among the kernels: 40 x GPU to pinned 4 KiB           165.0      0.2      2.1
+400       no       among the kernels: 200 x GPU to pinned 4 KiB          183.1      0.2      1.9
+400       no       among the kernels: 1 x GPU to GPU 1 MiB               164.2      0.2      1.9
+400       no       among the kernels: 8 x GPU to GPU 1 MiB               166.1      0.2      2.0
+400       no       among the kernels: 40 x GPU to GPU 1 MiB              167.9      0.2      2.0
+400       no       among the kernels: 200 x GPU to GPU 1 MiB             166.2      0.2      1.9
+400       no       among the kernels: 1 x memset 1 MiB                   167.0      0.2      1.9
+400       no       among the kernels: 8 x memset 1 MiB                   166.8      0.2      2.0
+400       no       among the kernels: 40 x memset 1 MiB                  164.6      0.2      1.9
+400       no       among the kernels: 200 x memset 1 MiB                 165.0      0.2      2.0

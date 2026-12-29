@@ -1,7 +1,8 @@
 # One Spark: why the copies of experts read ahead finish late
 
 - **Date:** 2026-12-29
-- **Status:** parked on 2026-12-29 at 02:00 UTC, cause not found. Next step: `probe.sh`, one minute on a node without an engine (see "Where to go on")
+- **Status:** cause found on 2026-12-29 at 03:09 UTC: mHC resets the whole L2 cache at the end of an entry, and what other streams get after that call waits for all kernels queued before it ("Third record"). The cure is a change of
+  its own, `exp/2026-12-29-l2-marks-in-stream`
 - **Base commit:** `exp/2026-12-28-prompt-gaps-r13` (9898f30a6fa), candidate-91 r13 with that day's decode changes, the 96-row prompt kernels, even misses and prompt gaps
 - **One variable:** what a poll during attention does besides collecting reads.
 
@@ -57,18 +58,29 @@ The same prompt of 104,059 tokens started after 36.55 s with 8 and 36.56 s with 
 | The memory domain? | no (2) |
 | A stream shared with others, or its priority? | no (8, 16) |
 
-## Where to go on
+## Third record: the reset of the L2 cache
 
-`probe.sh` has not given a result yet: twice it did not compile, the third time it was not started. It has, without an engine, what the engine has and `copy_queue.cu` had not:
+dgx4, 03:00 to 03:10 UTC, no engine. Every probe queues about 150 ms of kernels and then gives another stream 96 copies of 1 MiB. "Last" is when the last one is done, after the last launch.
 
-1. **Many copies or memsets among the kernels**, 1, 8, 40 and 200 of them. The first guess now: streams share the queues of the copy engine, and one queue that waits for the compute stream is not in the way, but all of them are.
-2. Slots in mapped memory (`cuMemMap`) instead of `cudaMalloc`.
-3. Kernels chained by programmatic launch, and 1,600 short kernels.
-4. Other streams that wait for the compute stream, with 32 and with 8 queues.
+| Among or after the kernels | Last copy done | File |
+|---|---:|---|
+| nothing | 1.8 ms | `runs/l2-reset-1.txt` |
+| kernels chained by programmatic launch, 1,600 short kernels, 32 streams that wait, slots in mapped memory | 1.8 to 3.1 ms | `runs/chain-queue-1.txt` |
+| 1 to 200 copies or memsets on the compute stream | 1.8 to 2.1 ms | `runs/chain-queue-1.txt` |
+| copies or memsets on 1 to 20 streams that wait for each other | 1.8 to 5.9 ms | `runs/side-copies-1.txt` |
+| a cache window set on the compute stream and taken off | 1.8 ms | `runs/l2-reset-1.txt` |
+| **`cudaCtxResetPersistingL2Cache` after kernel 1, 20, 40 of 40** | **5, 74, 146 ms** | `runs/l2-reset-1.txt` |
+| `cudaDeviceSetLimit` for the L2 cache after kernel 1, 20, 40 | 1.8 ms, but the call holds the CPU for 4, 72, 145 ms | `runs/l2-reset-1.txt` |
+
+The reset returns at once, and the copies wait for all kernels queued before it. mHC (`_mhc_pre`) makes this call at the end of each entry with 512 rows or more, when the layer's attention is queued. That fits everything seen
+above: only attention does it, all pieces end together with its last kernel, and no property of the copies or of their stream matters. The unit test of the cure shows the same with the engine's own mHC entry.
+
+`l2_demote.cu` asked how else a mark goes away: when the line is read under a window with the normal property. That is what the cure does.
+
+Two things seen beside it and not followed: the same kernels took up to four times as long when 4 to 20 other streams copied among them (`runs/side-copies-1.txt`, "work"), and that table was made once only.
 
 **Only attention does it** (`runs/when.txt`, made with `when.py` from the first prompts of both boots): copies issued while the experts' kernels run are done after 4 ms (nine of ten within 10 ms, all within 17), those issued
-in attention after 161 ms. So look for what attention's launches have that the experts' kernels do not: a copy, a memset, a wait for another stream,
-or one certain kernel. Leaving out one after another in a test of one attention would show it. The records themselves (about 160 MB) were not kept.
+in attention after 161 ms. That is what led to mHC. The records themselves (about 160 MB) were not kept.
 
 What it is worth: the read-ahead (`exp/2026-12-29-read-ahead-in-attention`) reads more than 11 experts in an attention only if copies are done during it.
 
