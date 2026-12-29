@@ -1,0 +1,42 @@
+{
+  "notes": "The stack as it is: 0.38 is where the fit of step times starts. Written out in both arms, so that no other profile decides it. One Spark, 64 KiB pages, with the spark_ds41 that arm.sh unpacks; 16 GiB for saved conversations and a container name of its own.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {
+      "path": "{home}/projects/draft-price"
+    },
+    "container": {
+      "name": "spark-ds41f-draft-price",
+      "image": "spark-ds41f:exp-candidate-91-r12",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "b5f4d98f11700a98ce3287dffe555a24a4287c893696b30d379add7b9f6ea7c4"
+      },
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/draft-price-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/draft-price/engine",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "speculative": {
+      "adaptive_verification_row_cost": 0.38
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    }
+  }
+}

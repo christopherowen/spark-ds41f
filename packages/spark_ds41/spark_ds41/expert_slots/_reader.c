@@ -3708,7 +3708,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     Py_buffer prot_buf = {0};
     int is_prefill = 0;
     int n_target = 40;
-    long long tick = 0;
+    long long held_since = 0;
     double lru_window_frac = 0.5;
     unsigned long long owner_layer_ptr = 0;
     unsigned long long slot_score_ptr = 0;
@@ -3732,7 +3732,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             &prot_buf,
             &is_prefill,
             &n_target,
-            &tick,
+            &held_since,
             &lru_window_frac,
             &owner_layer_ptr,
             &slot_score_ptr,
@@ -3860,13 +3860,14 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             prio = -1e6 + (double)lc * 1e-9;
         } else {
             bool mru_hit = (use_mru_cut && lc > lc_cut);
+            /* What has run since this layer last did goes after everything else: the step
+             * before used it, and its layers come before this one's next turn. A step of
+             * many rows uses more than the window keeps, and would evict what it needs. */
             int pf_hit = 0;
-            if (is_prefill) {
-                if (lc > 0 && ((int64_t)tick - lc) < (int64_t)n_target) {
-                    pf_hit = 2;
-                } else if (scores[s] >= 1.0f) {
-                    pf_hit = 1;
-                }
+            if (lc > 0 && lc > (int64_t)held_since) {
+                pf_hit = 2;
+            } else if (is_prefill && scores[s] >= 1.0f) {
+                pf_hit = 1;
             }
             bool flr_hit = (ow >= 0 && ow < lim_l)
                 ? (layer_at_floor[ow] != 0u)
@@ -3905,7 +3906,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             }
             /* Phase-aware expected next-use distance (d/L + 1/p, equivalent to
              * circular-layer distance d + L/p); invert to bounded keep priority
-             * in (0, 100) so MRU (+1e3), prefill (+2e3), and floor (+1e4) bands
+             * in (0, 100) so MRU (+1e3), last-step (+2e3), and floor (+1e4) bands
              * stay strictly separated. */
             prio = 100.0 / (d_norm + (1.0 / p)) + (double)lc * 1e-12;
             if (mru_hit) {
