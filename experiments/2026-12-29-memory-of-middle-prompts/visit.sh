@@ -27,6 +27,8 @@ printf '{\n  "schema_version": 1,\n  "ssh_user": "%s",\n  "nodes": [\n    {"name
 echo "$(date -u +%T) $(git log --oneline -1)"
 $here/unit.sh $out/unit-memory.txt "$new" tests/test_prompt_memory.py -s
 $here/unit.sh $out/unit-pool.txt "$new" tests/kernels/moe/test_expert_pool_prefill_plan.py
+# The same change merged with the three other memory fixes of 2026-12-29.
+git fetch -q origin exp/2026-12-29-memory-fixes-together && $here/unit.sh $out/unit-together.txt "$(git rev-parse FETCH_HEAD)" tests/test_prompt_memory.py tests/test_cpu_lists.py tests/kernels/moe/test_expert_pool_prefill_plan.py
 grep -q "exit 0" $out/unit-memory.txt && grep -q "exit 0" $out/unit-pool.txt || { echo "a test failed, no boots"; exit 1; }
 for boot in new-1 old-1 old-2 new-2; do
     mine || { echo "the hold names somebody else, stopped before $boot"; exit 3; }

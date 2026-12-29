@@ -91,6 +91,12 @@ its own, `exp/2026-12-29-slot-count-of-a-failed-move` (`b76f61c2829`), and is pa
 - **To test on others:** nothing, until another shape lends slots. Then: this `visit.sh` with that shape's profile, and
   `STEP_MEMORY` from the `memory_marks` lines, because the hidden states of a step do not get smaller with more Sparks.
 
+## Merging
+
+Clean with `exp/2026-12-28-one-spark-gains-64k` and with `exp/2026-12-29-drop-buffers-when-idle`. It conflicts with `2026-12-29-memory-on-one-cpu` and with
+`2026-12-29-slot-count-of-a-failed-move`, because all three change the same function. `exp/2026-12-29-memory-fixes-together` has all four merged, for tests only;
+its unit tests are part of `visit.sh`.
+
 ## Commands
 
 ```
