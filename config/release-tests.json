@@ -254,6 +254,7 @@
     "packages/spark_ds41/tests/test_cpu_lists.py": "Free memory on the CPUs' own lists: reading it and bringing it back to the shared free memory",
     "packages/spark_ds41/tests/test_custom_op_fill_defaults.py": "the env_override fill-defaults patch every custom op runs under",
     "packages/spark_ds41/tests/test_expert_guess.py": "guesses of the next layer's experts: their chances (C, no GPU) and the corrected router scores (GPU)",
+    "packages/spark_ds41/tests/test_host_memory_for_kernels.py": "host memory that kernels read is locked or allocated by CUDA, not only registered",
     "packages/spark_ds41/tests/test_lite.py": "lite model selector policy, BaseServing request authentication, reasoning/sampling defaults, KV block-hash isolation, decode MoE tail-expert pruning, and guarded near-tie greedy verification",
     "packages/spark_ds41/tests/test_lora_endpoint.py": "LoRA (ultra) endpoint per-request routing: row marks, anti-spoofing scrub, generation defaults, and orthogonality with weightless and lite",
     "packages/spark_ds41/tests/test_native_reader_failures.py": "The native expert and Engram readers when the kernel takes part of a batch or a read fails",
