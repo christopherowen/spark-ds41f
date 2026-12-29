@@ -104,6 +104,7 @@ kernel-limits	d6beb8a1c92	-	Padding rows of the drafter's head and the 8-bit dec
 kernel-limits	f6de2f2bbb6	-	Rotations of the index query are read before the multiply; a list of loops that read and store in turn
 kernel-limits	fc121cb62b2	-	Index scorers: padding rows no longer decide how a group reads its keys; chunks sized by the text; timing tools with a control
 index-all-positions	ce14be5467d	-	Score the index over all positions in every decode step
+memory-tests	a6f6a8832c8	-	Name what failed in the skip, and test that a loss on a quiet node still fails
 memory-tests	e5db10e087c	-	Skip a comparison of the node's free memory that another container broke, with the reason
 expert-tiles-one-spark	87fd83fc3e1	older	Name the tile heights of the test's 64 experts
 expert-tiles-one-spark	a6308e22605	-	One Spark: taller expert tiles from 96, 192 and 1,280 rows
@@ -261,6 +262,7 @@ weights-in-l2	db0eb35acf2	-	Test when the next layer's weights are loaded
 head-middle-pass	dc0a229f609	-	Middle pass over 512 coded directions; results of the grouped bound, held out and shipped
 attention-pair	bd2cd67c129	-	Route index selection by whole requests, and let a decode attention block take several segments
 attention-pair	f44c0998005	-	Attention: let the live rows decide how the keys are scanned (not run yet)
+dead-expert-rows	fe0b7f3c7d3	-	Expert kernels of a decode step: blocks take the used tiles in turn (not compiled yet)
 attention-kernel-pairs	3764fa45d8a	-	Pass the scanning kernel of an attention pair its own arguments when it is launched by name
 attention-kernel-pairs	fbef59fc571	-	Launch a pair of attention kernels where the live rows decide which is faster, instead of several segments a block
 second-half-test	74b9fd73223	-	Test that no kernel reads the second half of a missing expert before its wait
