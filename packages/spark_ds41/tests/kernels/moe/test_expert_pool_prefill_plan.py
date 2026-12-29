@@ -507,6 +507,73 @@ def test_the_answers_do_not_depend_on_what_is_read_ahead(
         assert taken_over > 64
 
 
+class _Noted:
+    """The native reader, with a note of every call that asks for a layer's own reads."""
+
+    def __init__(self, module, notes):
+        self._module, self._notes = module, notes
+
+    def __getattr__(self, name):
+        return getattr(self._module, name)
+
+    def submit_pool_reads(self, reader, files, experts, *args):
+        if experts:
+            self._notes.append(("reads", len(experts) // 4))
+        return self._module.submit_pool_reads(reader, files, experts, *args)
+
+
+@pytest.mark.parametrize("ahead", [0, 60])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_kernels_start_before_more_reads_while_the_drive_is_busy(
+    tmp_path: Path, ahead: int, monkeypatch: pytest.MonkeyPatch
+):
+    """A layer that misses more than ``KERNELS_BEFORE_READS`` experts asks for them before it
+    launches the kernels of those it has: the drive has nothing else to do. While it still reads
+    ahead for this layer it has, so there the kernels, which the GPU waits for, come first."""
+    from spark_ds41.expert_slots import cache
+    from spark_ds41.tilelang import linear
+
+    experts, topk, rows, slots = 384, 6, 1024, 450
+    monkeypatch.setattr(cache, "READ_AHEAD_ANY_ROWS", rows)
+    monkeypatch.setattr(cache, "READ_AHEAD_EXPERTS", ahead)
+    monkeypatch.setattr(cache, "SPLIT_MIN_ROWS", rows)
+    _, plan, meta, _, packs = _wide_layers(tmp_path, 2, experts, topk)
+    gen = torch.Generator(device="cuda").manual_seed(9601)
+    x = linear.cast_mxfp8(torch.randn(rows, 256, generator=gen, device="cuda").bfloat16())
+    weights = torch.softmax(torch.randn(rows, topk, generator=gen, device="cuda"), dim=-1)
+    ids = torch.rand((rows, experts), generator=gen, device="cuda").argsort(dim=1)[:, :topk]
+    ids = ids.to(torch.int32).contiguous()
+    pool = GlobalExpertSlotPool(
+        meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
+        prefill_next_use=True, meta_staging_slots=16,
+    )
+    notes: list[tuple[str, int]] = []
+    try:
+        views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
+        pool.finalize_allocation()
+        views[1].preload_experts_from_disk(list(range(200)))
+        pool._mod = _Noted(pool._mod, notes)
+        for name in ("run_routed", "run_stripped_scatter"):
+            def launch(*args, _run=getattr(plan, name), **kwargs):
+                notes.append(("kernels", 0))
+                return _run(*args, **kwargs)
+
+            monkeypatch.setattr(plan, name, launch)
+        pool.plan_prefill("a", 2, 40000, alone=True)
+        pool.prefill_use[:] = 50.0
+        pool._next_view = 1
+        reads = pool.prefetch_next_target_hotlist_for_prefill(0, rows=rows)
+        assert reads == ahead
+        # As when attention ends at once: what was read ahead is still on its way.
+        out = torch.empty(rows, 256, dtype=torch.bfloat16, device="cuda")
+        views[1].run(plan, x, ids, weights, out)
+        torch.cuda.synchronize()
+        assert [kind for kind, _ in notes[:2]] == (["kernels", "reads"] if ahead else ["reads", "kernels"])
+        assert sum(count for kind, count in notes if kind == "reads") > cache.KERNELS_BEFORE_READS
+    finally:
+        pool.close()
+
+
 @pytest.mark.parametrize("kept", [EXPERTS, EXPERTS - 16, 8])
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_the_ranks_need_not_hold_the_same_experts(tmp_path: Path, kept: int):
