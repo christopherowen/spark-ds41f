@@ -1,6 +1,12 @@
 # Eviction by expert pairs is the only way
 
-**State: written, no test and no boot has run.** It waits for the two-Spark window (`2026-12-29-two-spark-window` on `exp/2026-12-29-two-spark-test-build`).
+**State: measured on two Sparks, waits for a repair.** The two-Spark window (`2026-12-29-two-spark-window` on `exp/2026-12-29-two-spark-test-build`) ran it in the arm `all`: two boots, no error, all answers the same.
+
+- Answers miss 25 to 33% fewer experts with four requests, which gives +1 to +5% in decode, and four short code questions at once get their first token 32% sooner.
+- Four prose questions right after answers in code get it 15% later: 0.819 instead of 0.713 s, 868 instead of 738 experts. While code is written, the pairs evict prose's experts more thoroughly. By the window's rule a group that loses is repaired first.
+- With one request the counting costs more host time than two Sparks gain. `exp/2026-12-29-pair-counts-after-launch` moves it behind the launch.
+
+**This branch is not merged as it is.** Its `tp1.json` names the test image r14 and that image's package label. The repaired change gets its own branch on the newest round, as the prompt plan has with `exp/2026-12-29-prompt-plan-for-candidate-91`; image name and label are then written with the new image.
 
 `expert_offload.pair_eviction` was a setting: off in the code, on only in one Spark's profile, and there is no record of a run on two Sparks. A better way to evict has to be the only one. So this change
 removes the setting, and with it the order by use counts alone.
