@@ -127,10 +127,10 @@ def test_a_failed_read_stops_only_the_idle_reads(chat, quick, monkeypatch):
     wait_for(lambda: pool._first_fill_error is not None)
     run(0, PROMPT, prompt=True)
     run(1, PROMPT, prompt=True)
-    assert pool._idle_stop.is_set() and pool.idle_reads == 0
+    assert pool._idle_reads_failed and pool.idle_reads == 0
 
 
-def test_the_log_says_when_the_idle_thread_ends(chat, quick, monkeypatch):
+def test_the_log_says_when_the_idle_reads_end(chat, quick, monkeypatch):
     pool, views, run, prompts, answer = chat
     prompts(6)
     answer()
@@ -142,10 +142,26 @@ def test_the_log_says_when_the_idle_thread_ends(chat, quick, monkeypatch):
 
     monkeypatch.setattr(GlobalExpertSlotPool, "_plan_idle_reads", broken)
     pool.read_while_idle()
-    wait_for(lambda: not pool._idle_thread.is_alive())
-    assert len(said) == 1 and "No more experts are read" in said[0]
+    wait_for(lambda: said)
+    assert said == ["No more experts are read while nothing runs"]
     run(0, PROMPT, prompt=True)  # the steps go on
     run(1, PROMPT, prompt=True)
+    assert pool._idle_thread.is_alive()  # it still looks at the available memory
+
+
+def test_the_available_memory_is_watched_while_idle(chat, quick, monkeypatch):
+    pool, views, run, prompts, answer = chat
+    monkeypatch.setattr(pool, "memory_slots", 1)
+    looked = []
+    monkeypatch.setattr(pool, "_watch_cache", lambda: looked.append(pool._steps_running))
+    pool.read_while_idle()
+    wait_for(lambda: len(looked) > 2)  # again and again, not once for each idle time
+    with pool.step():
+        count = len(looked)
+        time.sleep(0.5)
+        assert len(looked) == count  # never while a step runs
+    wait_for(lambda: len(looked) > count)
+    assert set(looked) == {0}
 
 
 def test_few_prompts_tell_nothing(chat):
