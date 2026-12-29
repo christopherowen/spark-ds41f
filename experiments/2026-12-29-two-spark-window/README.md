@@ -91,6 +91,11 @@ So it wins from three chunks of 16,384 on, where a loss of up to 2 s was expecte
 **Pair eviction gains in answers and where the kind of text stays, and loses where it changes.** It misses 25 to 33% fewer experts in answers with four requests, and four short code questions at once, one group after the other, get their first token 32% sooner (rule 5 is met). But four prose questions right after
 an answer in code read 660 experts before the first token instead of 543, and after four code answers 1,060 instead of 928: while code is written, prose's experts are evicted more thoroughly. By rule 8 it waits for a repair.
 
+### The plan alone on round four (`plan-1`, 05:12 to 05:22 UTC)
+
+`263b46c2805`, one boot. No error, 109 of 109 answers the same. First token 7.98 s at 40,000 tokens and 16.16 s at 100,000 tokens, 8.4 and 7.1% sooner than `proven`, with 3,858 and 3,837 experts read. All other groups are level with `proven`: decode 43.8 and 61.3 tokens a second
+with one request, 78.5 and 102.3 with four, 105.9 with eight. It is also the first boot of round four's package on two Sparks. Record: `2026-12-29-prompt-plan-only-way`.
+
 ### What a missing expert costs on two Sparks
 
 All arms run the same steps, so the pool's own times can be compared. Steps 1,537 to 1,792 of the boots, mostly four requests, ms a step:
@@ -120,7 +125,6 @@ All arms run the same steps, so the pool's own times can be compared. Steps 1,53
 ### Not settled
 
 - `all` was built before `537981faad1`, so its 1% below `proven` with one prose request is not a clean comparison; `no-pairs` explains it by the host's work.
-- The plan's number is from one boot without and two with pair eviction. `plan-1` follows.
 
 ## What is measured
 
