@@ -20,7 +20,7 @@ both 'test $(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) -gt 45' || stop "le
 commit=$(git rev-parse HEAD); both "test \$(git rev-parse HEAD) = $commit && test -z \"\$(git status --porcelain)\"" || stop "a checkout is not clean at $commit"
 [[ $(bash -c "ls $main/cache/spark-ds41f/engram-264-v1/*-tp2-rank0-*.packed | wc -l") == 2 && $(far "ls $main/cache/spark-ds41f/engram-264-v1/*-tp2-rank1-*.packed | wc -l") == 2 ]] || stop "Engram files of two Sparks are missing"
 patches="$here/variants.patch"; [[ ! -e $ways/ways.patch ]] || patches="$ways/ways.patch $patches"
-both "sudo -n rm -rf $work/arm $work/kv; mkdir -p $work/arm $work/kv config && git archive HEAD:packages/spark_ds41 | tar -x -C $work/arm && for p in $patches; do patch -s -p3 -d $work/arm < \$p || exit 1; done \
+both "sudo -n rm -rf $work/arm $work/kv; mkdir -p $work/arm $work/kv config && git archive HEAD:packages/spark_ds41 | tar -x -C $work/arm && for p in $patches; do patch -s --no-backup-if-mismatch -p3 -d $work/arm < \$p || exit 1; done \
     && mkdir $work/arm/vllm && docker run --rm --network none --entrypoint tar $image -C /opt/spark-ds41f/candidate/vllm -c vllm/tokenizers tests/tokenizers_ | tar -x -C $work/arm/vllm \
     && patch -s -p1 -d $work/arm/vllm < \$(ls experiments/2026-12-27-candidate-91/vllm-shared-vocabulary/0061-*.patch)" || stop "the package"
 [[ $(cd $work/arm && find . -type f | sort | xargs sha256sum | sha256sum) == $(far "cd $work/arm && find . -type f | sort | xargs sha256sum | sha256sum") ]] || stop "the nodes have different packages"
