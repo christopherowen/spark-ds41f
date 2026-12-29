@@ -638,14 +638,15 @@ class DeepseekV41ModelState(DefaultModelState):
         if pool is None or pool.prefill_use is None:
             return
         layers = tokens_left = 0
-        if encoder_only and batch.num_reqs == 1:
-            end = int(batch.num_computed_prefill_tokens_np[0]) + int(
-                batch.num_scheduled_tokens[0]
-            )
-            layers = min(int(m.ced_decoder_start) for m in self.ced_models)
-            tokens_left = int(batch.prefill_len_np[0]) - end
+        request = None
+        if batch.num_reqs == 1:
+            start, length = int(batch.num_computed_prefill_tokens_np[0]), int(batch.prefill_len_np[0])
+            request = batch.req_ids[0] if start < length else None
+            if encoder_only:
+                layers = min(int(m.ced_decoder_start) for m in self.ced_models)
+                tokens_left = length - start - int(batch.num_scheduled_tokens[0])
         pool.plan_prefill(
-            batch.req_ids[0] if layers else None,
+            request,
             layers,
             tokens_left,
             alone=len(self.__dict__.get("_live_requests", ())) == 1,

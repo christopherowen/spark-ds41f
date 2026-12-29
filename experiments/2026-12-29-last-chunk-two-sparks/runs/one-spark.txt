@@ -1,0 +1,33 @@
+The last chunk of a planned prompt on one Spark, simulated: 5,114 slots, one recording (rec-base), no plan before it. ahead: experts of layers 20 to 39 read after
+each of layers 0 to 19. waits: experts that a layer waits for; later: missing experts of each of the next 10 / 40 answer steps.
+runs/rec-base held of layers 20-39 after the answers: 2403
+4000 rows, r12's order, ahead 0            waits  7042 (0-19  4755, 20-39  2287) ahead     0 all read  7042 | later 247.6 294.2
+4000 rows, r12's order, ahead 60           waits  7132 (0-19  4955, 20-39  2177) ahead  1200 all read  8332 | later 264.1 301.4
+4000 rows, r12's order, ahead 128          waits  6660 (0-19  5113, 20-39  1547) ahead  2560 all read  9220 | later 278.0 306.6
+4000 rows, prompt order, ahead 0           waits  5980 (0-19  4183, 20-39  1797) ahead     0 all read  5980 | later 223.5 284.7
+4000 rows, prompt order, ahead 60          waits  5940 (0-19  4183, 20-39  1757) ahead  1200 all read  7140 | later 223.5 284.8
+4000 rows, prompt order, ahead 128         waits  5932 (0-19  4183, 20-39  1749) ahead  2560 all read  8492 | later 223.5 284.8
+runs/rec-base held of layers 20-39 after the answers: 2403
+13500 rows, r12's order, ahead 0           waits  7469 (0-19  5163, 20-39  2306) ahead     0 all read  7469 | later 242.3 292.1
+13500 rows, r12's order, ahead 60          waits  7523 (0-19  5361, 20-39  2162) ahead  1200 all read  8723 | later 259.5 299.4
+13500 rows, r12's order, ahead 128         waits  7043 (0-19  5511, 20-39  1532) ahead  2560 all read  9603 | later 274.8 304.7
+13500 rows, prompt order, ahead 0          waits  6445 (0-19  4608, 20-39  1837) ahead     0 all read  6445 | later 219.9 282.9
+13500 rows, prompt order, ahead 60         waits  6394 (0-19  4608, 20-39  1786) ahead  1200 all read  7594 | later 220.0 282.9
+13500 rows, prompt order, ahead 128        waits  6367 (0-19  4608, 20-39  1759) ahead  2560 all read  8927 | later 219.3 282.6
+runs/rec-base held of layers 20-39 after the answers: 2403
+13500 rows, r12's order, ahead 0           waits  5469 (0-19  3155, 20-39  2314) ahead     0 all read  5469 | later 235.9 285.7
+13500 rows, r12's order, ahead 60          waits  5419 (0-19  3332, 20-39  2087) ahead  1200 all read  6619 | later 252.2 294.4
+13500 rows, r12's order, ahead 128         waits  5313 (0-19  3723, 20-39  1590) ahead  2560 all read  7873 | later 270.7 300.1
+13500 rows, prompt order, ahead 0          waits  5269 (0-19  2955, 20-39  2314) ahead     0 all read  5269 | later 213.0 277.9
+13500 rows, prompt order, ahead 60         waits  5082 (0-19  2998, 20-39  2084) ahead  1200 all read  6282 | later 213.3 277.9
+13500 rows, prompt order, ahead 128        waits  5022 (0-19  2974, 20-39  2048) ahead  2560 all read  7582 | later 213.5 277.8
+
+What became of the reads ahead:
+4000 rows, r12's order, ahead 60 | waits 7132 | reads ahead 1200 different experts 1200 there when the layer runs 1200 used by it 555
+4000 rows, r12's order, ahead 128 | waits 6660 | reads ahead 2560 different experts 2558 there when the layer runs 2471 used by it 1195
+4000 rows, prompt order, ahead 60 | waits 5940 | reads ahead 1200 different experts 563 there when the layer runs 339 used by it 99
+4000 rows, prompt order, ahead 128 | waits 5932 | reads ahead 2560 different experts 826 there when the layer runs 463 used by it 134
+13500 rows, r12's order, ahead 60 | waits 7523 | reads ahead 1200 different experts 1200 there when the layer runs 1200 used by it 565
+13500 rows, r12's order, ahead 128 | waits 7043 | reads ahead 2560 different experts 2560 there when the layer runs 2496 used by it 1211
+13500 rows, prompt order, ahead 60 | waits 6394 | reads ahead 1200 different experts 641 there when the layer runs 331 used by it 97
+13500 rows, prompt order, ahead 128 | waits 6367 | reads ahead 2560 different experts 821 there when the layer runs 418 used by it 130

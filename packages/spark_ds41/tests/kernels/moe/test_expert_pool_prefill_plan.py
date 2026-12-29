@@ -84,6 +84,66 @@ def test_victims_are_the_slots_the_prompt_misses_least():
     assert 8 not in pool._next_use_victims(15, [])
 
 
+def _start_prompt(pool: GlobalExpertSlotPool, step: str, layers: int, rows: int) -> None:
+    """A step of one prompt with ``rows`` rows, 8 of them from layer ``layers`` on."""
+    pool.start_prompt(step, np.array([rows]), layers, np.array([8]), answering=False)
+
+
+def test_the_last_chunk_reads_back_what_the_later_layers_lack():
+    pool = _bare_pool(2 * EXPERTS)  # as many as the plan's two layers have
+    pool.views = [
+        SimpleNamespace(
+            expert_scores=np.zeros(EXPERTS, dtype=np.float32),
+            expert_to_slot_np=np.full(EXPERTS, -1),
+        )
+        for _ in range(4)
+    ]
+    for slot in range(pool.total_slots):
+        pool.views[slot % 4].expert_to_slot_np[slot // 4] = slot
+    pool.plan_prefill("a", 2, 40000, alone=True)
+    pool.plan_prefill("a", 0, 0, alone=True)
+    assert (pool.prefill_layers, pool.closing_layers) == (0, 2)
+
+    pool.views[2].expert_scores[[1, 40, 41]] = 5.0, 3.0, 1.0  # expert 1 is in memory
+    pool.views[3].expert_scores[[50, 51]] = 4.0, 2.0
+    assert pool._experts_to_read_back(0, set()) == {}  # nothing is done yet
+    assert pool._experts_to_read_back(1, set()) == {3: [50, 51], 2: [40, 41]}
+    spare = set(range(0, 128, 4)) - {0, 4}  # of layer 0's slots only two are free to go
+    assert pool._experts_to_read_back(1, spare) == {3: [50], 2: [40]}
+    assert pool._experts_to_read_back(2, set()) == {3: [50, 51]}  # layer 2 runs already
+    assert pool._experts_to_read_back(3, set()) == {}
+
+    pool.plan_prefill(None, 0, 0, alone=True)
+    assert pool.closing_layers == 0
+    pool.plan_prefill("a", 2, 40000, alone=True)
+    pool.plan_prefill("b", 0, 0, alone=True)  # another prompt's
+    assert pool.closing_layers == 0
+    pool.plan_prefill("a", 2, 40000, alone=True)
+    pool.decode_steps += 1
+    pool.plan_prefill("a", 0, 0, alone=False)  # somebody decodes
+    assert pool.closing_layers == 0
+    small = _bare_pool(2 * EXPERTS - 1)  # the plan's layers do not fit
+    small.plan_prefill("a", 2, 40000, alone=True)
+    small.plan_prefill("a", 0, 0, alone=True)
+    assert small.closing_layers == 0
+
+
+def test_the_running_layer_keeps_its_experts_while_a_later_ones_are_read():
+    """Which experts give their slots to a later layer's depends on the layer that runs."""
+    for running, stay in ((0, {0, 2, 4, 6}), (None, {1, 3, 5, 7})):
+        pool = _bare_pool(8, layers=2)
+        _start_prompt(pool, "last", 1, 4096)
+        pool._prompt_need[:, :4] = 0.9  # this step uses all that are there
+        pool.views = [SimpleNamespace(expert_scores=np.zeros(EXPERTS)) for _ in range(2)]
+        pool._set_owner = lambda *_: None
+        gone = []
+        pool._clear_owner = gone.append
+        _, slots = pool.allocate_slots(
+            1, [10, 11, 12, 13], is_prefill=True, stream_synced=True, tick=1, running=running
+        )
+        assert set(slots) == set(gone) == set(range(8)) - stay
+
+
 def test_use_is_an_average_over_chunks():
     pool = _bare_pool()
     pool.count_prefill_use(1, np.array([3, 3, 3, 3, 5]))
@@ -263,9 +323,12 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             for _ in range(8):  # a decode step between two chunks takes nothing back
                 pool.prepare_memory(1, prompt_under_way=True)
             assert pool.mapped_slots == slots - away
-            pool.plan_prefill(None, 0, 0, alone=True)
+            pool.plan_prefill("a", 0, 0, alone=True)
+            assert pool.closing_layers == 0  # the plan's layers do not fit
             for lid in range(layers):
                 step(lid, chunks[-1][lid])
+            assert pool.ahead_reads == ahead
+            pool.plan_prefill(None, 0, 0, alone=True)
             for _ in range(4):
                 pool.prepare_memory(1, prompt_under_way=False)
             assert pool.mapped_slots == slots
@@ -346,3 +409,74 @@ def test_the_ranks_need_not_hold_the_same_experts(tmp_path: Path, kept: int):
     finally:
         kernels._AB_FFN_STATE.reset(state)
         pool.close()
+
+
+@pytest.mark.usefixtures("slot_memory")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_the_last_chunk_waits_for_fewer_experts_and_computes_the_same(tmp_path: Path):
+    from spark_ds41.tilelang import linear, moe
+
+    layers, planned, slots, topk, hidden, inter, rows = 8, 3, 256, 4, 256, 128, 1024
+    ref_plan = moe.MoeExpertsV41Plan(EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False)
+    plan = moe.MoeExpertsV41Plan(
+        EXPERTS, topk, hidden, inter, num_slots=slots, narrow_codes=False, slot_map=True
+    )
+    ref_plan.declare_kernels()
+    plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(plan)
+    refs, packs = [], []
+    for lid in range(layers):
+        raw = _make_random_weights(EXPERTS, hidden, inter, seed=9500 + lid)
+        refs.append(ref_plan.prepare_weights(*raw))
+        packs.append(pack_layer_experts(tmp_path / f"l{lid}.bin", meta, *plan.prepare_weights(*raw)))
+    rng = np.random.default_rng(12)
+
+    def routes(experts: range, n: int) -> torch.Tensor:
+        ids = np.stack([rng.permutation(len(experts))[:topk] for _ in range(n)]) + experts.start
+        return torch.from_numpy(ids.astype(np.int32)).cuda()
+
+    chunks = [[routes(range(EXPERTS), rows) for _ in range(planned)] for _ in range(2)]
+    # The later layers run 32 rows of the last chunk, with 20 experts that decode used too.
+    last = [*(routes(range(EXPERTS), rows) for _ in range(planned))]
+    last += [routes(range(20), 32) for _ in range(planned, layers)]
+    x = linear.cast_mxfp8(torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda"))
+    tw = torch.softmax(torch.randn(rows, topk, device="cuda"), dim=-1)
+
+    def serve(request: str) -> tuple[int, int]:
+        pool = GlobalExpertSlotPool(
+            meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8, prefill_next_use=True
+        )
+        try:
+            views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
+
+            def step(name: str, routes: list[torch.Tensor]) -> None:
+                _start_prompt(pool, name, planned, rows)
+                for lid, ids in enumerate(routes):
+                    n = ids.shape[0]
+                    got, want = (
+                        torch.empty(n, hidden, dtype=torch.bfloat16, device="cuda") for _ in "ab"
+                    )
+                    part = type(x)(*(t[:n] for t in x)) if isinstance(x, tuple) else x[:n]
+                    views[lid].run(plan, part, ids, tw[:n], got)
+                    ref_plan.run(part, ids, tw[:n], refs[lid], want)
+                    torch.cuda.synchronize()
+                    assert torch.equal(got, want), (request, name, lid)
+
+            pool.finalize_allocation()
+            for view in views[planned:]:
+                view.expert_scores[:20] = 5.0
+            for i, chunk in enumerate(chunks):
+                pool.plan_prefill("a", planned, 40000 - i, alone=True)
+                step(f"chunk {i}", chunk)
+            pool.plan_prefill(request, 0, 0, alone=True)
+            assert (pool.closing_layers > 0) == (request == "a")
+            before = -sum(v.misses for v in views), -pool.ahead_reads
+            step("last", last)
+            return before[0] + sum(v.misses for v in views), before[1] + pool.ahead_reads
+        finally:
+            pool.close()
+
+    waited, ahead = serve("a")
+    alone, none = serve("another")
+    assert ahead > 0 and none == 0
+    assert waited < alone

@@ -2549,6 +2549,7 @@ class GlobalExpertSlotPool:
     # ``prefill_next_use``. See ``plan_prefill``.
     prefill_use: np.ndarray | None = None
     prefill_layers: int = 0
+    closing_layers: int = 0
     # Whether the step has a prompt's rows. See ``start_prompt``.
     runs_prompt: bool = False
     _ahead_view: int = -1
@@ -2692,6 +2693,9 @@ class GlobalExpertSlotPool:
             else None
         )
         self.prefill_layers: int = 0
+        # In a planned prompt's last chunk that reads the later layers' experts back, the layers
+        # that the plan served; 0 otherwise.
+        self.closing_layers: int = 0
         # The share of the recent prompt steps that used each expert, before the correction
         # for how few steps a layer has seen (``prompt_shares``).
         self._prompt_use = np.zeros(
@@ -3818,6 +3822,11 @@ class GlobalExpertSlotPool:
         alone: the others' experts are not needed before the last chunk. Taking their slots
         costs reads there, so a plan starts only if enough of the prompt follows and nobody
         decodes, and ends when somebody does.
+
+        The last chunk (``layers`` 0, the same ``request``) runs all layers, and few experts of
+        the later ones are left. If the slots hold all experts of the plan's layers, the drive has
+        time during those layers to read the others': see ``_experts_to_read_back``. Else those
+        layers read a lot themselves, and most of what is read early is gone before its turn.
         """
         if self.prefill_use is None:
             return
@@ -3829,7 +3838,10 @@ class GlobalExpertSlotPool:
             going_on or tokens_left >= PLAN_MIN_TOKENS_LEFT
         ):
             self.prefill_layers, self._plan_request = int(layers), request
+            self.closing_layers = 0
         else:
+            fits = self.total_slots >= self.prefill_layers * self.prefill_use.shape[1]
+            self.closing_layers = self.prefill_layers if quiet and going_on and fits else 0
             self.prefill_layers, self._plan_request = 0, None
 
     def count_prefill_use(self, view_id: int, experts: np.ndarray) -> None:
@@ -4087,37 +4099,51 @@ class GlobalExpertSlotPool:
         """Start reading the experts that the layer after ``view_id`` will probably miss.
 
         Called when the layer's own reads are done; the drive would idle until the next
-        layer's routes are known. ``finish_read_ahead`` waits for the rest there.
+        layer's routes are known. ``finish_read_ahead`` waits for the rest there. In the last
+        chunk of a planned prompt, see ``_experts_to_read_back``.
         """
         if self._reader is None or self._w2_pending or self.prefill_use is None:
             return 0
-        view = self.views[self._next_view]
-        use = self.prefill_use[view.view_id, : view.num_experts]
-        cold = np.flatnonzero(
-            (view.expert_to_slot_np < 0) & (use >= -np.log(1.0 - READ_AHEAD_MIN_CHANCE))
-        )
-        cold = cold[np.argsort(-use[cold], kind="stable")][: self._ahead_budget]
-        experts = [int(e) for e in cold if (view.view_id, int(e)) not in self.bg_inflight_map]
-        if not experts:
-            return 0
-        file_idx = view._ensure_file_registered()
-        experts, slots = self.allocate_slots(
-            view.view_id,
-            experts,
-            protected_slots=protected_slots,
-            is_prefill=True,
-            stream_synced=True,
-            tick=self.call_counter,
-        )
+        if self.closing_layers > 0:
+            wanted = self._experts_to_read_back(view_id, protected_slots)
+        else:
+            view = self.views[self._next_view]
+            use = self.prefill_use[view.view_id, : view.num_experts]
+            cold = np.flatnonzero(
+                (view.expert_to_slot_np < 0) & (use >= -np.log(1.0 - READ_AHEAD_MIN_CHANCE))
+            )
+            cold = cold[np.argsort(-use[cold], kind="stable")][: self._ahead_budget]
+            wanted = {view.view_id: cold.tolist()}
+        files: list[int] = []
+        experts: list[int] = []
+        slots: list[int] = []
+        for layer, chosen in wanted.items():
+            chosen = [e for e in chosen if (layer, e) not in self.bg_inflight_map]
+            if not chosen:
+                continue
+            view = self.views[layer]
+            file_idx = view._ensure_file_registered()
+            read, into = self.allocate_slots(
+                layer,
+                chosen,
+                protected_slots=protected_slots,
+                is_prefill=True,
+                stream_synced=True,
+                tick=self.call_counter,
+                running=view_id,
+            )
+            files += [file_idx] * len(read)
+            experts += read
+            slots += into
         if not experts:
             return 0
         # The reader's byte count when these are all read.
         self._ahead_end = int(self._mod.stats(self._reader)["total_bytes_read"]) + (
-            len(experts) * view.meta.expert_stride
+            len(experts) * self.meta.expert_stride
         )
         self._mod.submit_pool_reads(
             self._reader,
-            np.full(len(experts), file_idx, dtype=np.int32).tobytes(),
+            np.asarray(files, dtype=np.int32).tobytes(),
             np.asarray(experts, dtype=np.int32).tobytes(),
             np.asarray(slots, dtype=np.int32).tobytes(),
             False,
@@ -4125,9 +4151,34 @@ class GlobalExpertSlotPool:
             READ_AHEAD_CAP_BYTES,
         )
         self._w2_pending = True
-        self._ahead_view = view.view_id
+        self._ahead_view = view_id
         self.ahead_reads += len(experts)
         return len(experts)
+
+    def _experts_to_read_back(
+        self, view_id: int, protected_slots: set[int] | None
+    ) -> dict[int, list[int]]:
+        """By layer, the experts to read while layer ``view_id`` of a planned prompt's last
+        chunk runs: the most used in decode of those that the later layers lack, as many as
+        the layers before ``view_id`` have slots for. Those layers are done.
+        """
+        ready = self.slot_ready_np != 0
+        ready[np.fromiter(protected_slots or (), dtype=np.intp)] = False
+        owner = self.slot_owner_layer
+        spare = ready & (((owner >= 0) & (owner < view_id)) | self.slot_probationary | (owner < 0))
+        budget = min(self._ahead_budget, int(np.count_nonzero(spare)))
+        layers = range(max(self.closing_layers, view_id + 1), self._n_target_views)
+        if budget == 0 or not layers:
+            return {}
+        scores = np.stack([self.views[n].expert_scores for n in layers])
+        held = np.stack([self.views[n].expert_to_slot_np for n in layers]) >= 0
+        scores = np.where(held, 0.0, scores)
+        best = np.argsort(-scores, axis=None, kind="stable")[:budget]
+        wanted: dict[int, list[int]] = {}
+        for layer, expert in zip(*np.unravel_index(best, scores.shape)):
+            if scores[layer, expert] > 0.0:
+                wanted.setdefault(layers[layer], []).append(int(expert))
+        return wanted
 
     def read_ahead_until(self, tensor: torch.Tensor) -> None:
         """Keep ``read_ahead``'s reads going until the GPU has computed ``tensor``.
@@ -4171,7 +4222,7 @@ class GlobalExpertSlotPool:
         during long-context prefill attention/indexer compute using ONLY free or
         already-probationary overflow slots (zero eviction of active decode/tail slots).
         With a plan for the prompt, read ahead by the plan instead."""
-        if self.prefill_layers > 0:
+        if self.prefill_layers > 0 or self.closing_layers > 0:
             return self.read_ahead(cur_view_id, protected_slots=protected_slots)
         if self._reader is None or self._mod is None or self._w2_pending:
             return 0
@@ -4532,7 +4583,10 @@ class GlobalExpertSlotPool:
         tick: int,
         candidate_probs: dict[int, float] | None = None,
         prefill_init_score: float = 0.20,
+        running: int | None = None,
     ) -> tuple[list[int], list[int]]:
+        """Slots for ``experts`` of layer ``view_id``; returns both, sorted. ``running``: the
+        layer that runs, if the experts are read ahead for another one."""
         k = len(experts)
         if k == 0:
             return [], []
@@ -4551,7 +4605,8 @@ class GlobalExpertSlotPool:
                 torch.cuda.current_stream(self.device).synchronize()
             if is_prefill and (self.prefill_layers > 0 or self.runs_prompt):
                 held = () if protected_slots is None else protected_slots
-                planned = self._next_use_victims(rem, [*held, *chosen], view_id)
+                layer = view_id if running is None else running
+                planned = self._next_use_victims(rem, [*held, *chosen], layer)
                 if planned is not None:
                     picked_victims, rem = planned, 0
             if (
