@@ -1,13 +1,15 @@
 # Host memory that kernels read must not be aged
 
-**Status: ready to merge into candidate-91; it needs a new image.** Base commit: `9f61dd05632` (candidate-91 r14). The candidate at `50d5ef3e3d9` (r17) is merged in on `exp/2026-12-29-locked-host-memory-r16`, which differs from it only by this change.
+**Status: ready for the candidate. An engine on two Sparks has started and answered with it twice; three and four Sparks have not run it.** It needs a new image. Base commit: `9f61dd05632`
+(candidate-91 r14). This branch, `exp/2026-12-29-locked-host-memory-r16`, has the candidate at `50d5ef3e3d9` (r17) merged in and differs from it only by this change.
 
-| Question | Answer |
-|---|---|
-| What is proven | On one node: kernels read wrong words from memory that is only registered, and none from locked memory (table below). The new code's own tests and SparkNet's CPU tests pass, except for the limit in the last row. Reading is as fast as before, 0 to 1% slower for scattered rows |
-| What is not proven | No engine and no cluster has run it. Prompts, answers and first token on two or more Sparks are open (see "Cluster shapes") |
-| What it needs | A new image. SparkNet and the package are both in it, and the r17 image has neither change. The profiles are left as the candidate has them, see "For the integrator". A start from this branch is refused until that is done, because the image has another package than the checkout |
-| Which test fails | None that is known. One limit in SparkNet's simulation failed now and then on slow cores, with and without this change (see "The simulation that failed"); patch 0017 replaces it by a count that does not depend on the core |
+| Question | Answer | On which code |
+|---|---|---|
+| Is the fault real, and does the lock stop it? | Kernels read wrong words from memory that is only registered, and none from locked memory (table below) | a test program on one node, no engine |
+| Do the tests pass? | The new code's own tests and all 133 of SparkNet's CPU tests, in the built image. One limit in SparkNet's simulation failed now and then on slow cores, with and without this change; patch 0017 repairs it (see "The simulation that failed") | r15 with this change, `5a3b86bea1e` |
+| Does an engine start and serve with it? | Yes, on two Sparks, two boots: no error and no hang in 218 requests and 46 prompts of rising length, 109 of 109 answers the same in both boots, the memory really locked on both nodes, no memory used up by the prompts (see "Two Sparks") | r15 with this change, image `spark-ds41f:exp-candidate-91-r15-locked` |
+| What does it cost? | Reading is as fast as before, 0 to 1% slower for scattered rows | a test program on one node. A boot on two Sparks without the lock, to compare with, is planned for 29 December, 05:35 UTC |
+| What is open? | Any run on three or four Sparks, any run on r18's code, and answers and speed against an engine without it | SparkNet is the same there, tree `1a74aef1ff11`; vLLM and our package differ from r15 |
 
 **One variable:** how SparkNet takes the host memory that kernels read: private memory registered with CUDA (r14), or the same memory locked with `mlock` first.
 
@@ -55,7 +57,7 @@ So the lock removes a dependence on a container flag. It does not explain a wron
 - Locked memory is unlimited in the container for every shape (`--ulimit=memlock=-1:-1`, `--cap-add=IPC_LOCK`).
 
 r14 is built with the 14 patches of `experiments/2026-12-27-candidate-91/sparknet-r12/series`, not with the five of the root `upstreams.lock.json`. The two changes are
-two patches after them, in `experiments/2026-12-27-candidate-91/sparknet-locked-host-memory/`: 0015 (`close()`) and 0016 (the locked memory). `changes/` holds the first drafts against
+two patches after them, in `experiments/2026-12-27-candidate-91/sparknet-locked-host-memory/`: 0015 (`close()`) and 0016 (the locked memory). A third, 0017, changes only a test. `changes/` holds the first drafts against
 plain SparkNet 0.9.4; `tree.py` prepares the 14-patch tree. That tree equals the locked one (`d069462c32be`).
 
 Since r11 the torch backend for CUDA groups (`sparknet/distributed/torch_backend.py`) also takes a DirectMesh region for each group. The engine's groups use Gloo; the
@@ -103,14 +105,51 @@ The command does not write `patch_count` in the lock, `tree` in the manifest, an
 
 To take only 0015, stop at commit `e44b615f4cf`.
 
+## The image
+
+`spark-ds41f:exp-candidate-91-r15-locked`, ID `sha256:aceac8a38dfca37eef334df892b2d8db85545999cb7c6f442f45c708b53f7037`, built on dgx2 from `5a3b86bea1e` (candidate-91 r15 with this change, on `exp/2026-12-28-fix-gpu-host-reads`) in 1,004 s with five compile
+jobs beside other work; the least memory available was 56.2 GiB. The build's own checks passed: GPU, TileLang, SparkNet, `torch.distributed`.
+
+Tests inside it (`image-tests.sh`, `runs/image-tests/`), 28 and 29 December:
+
+| Test | Result |
+|---|---|
+| SparkNet and the package in the image against the sources | the same files |
+| Exchange region of 64 MiB (`region.py`) | locked; released after a failed setup |
+| The same in the r12 image, which has the fault | not locked; still registered after a failed setup |
+| SparkNet's memory and mesh tests | 18 passed |
+| `test_host_memory_for_kernels.py`, `test_prompt_memory.py` | 16 passed |
+| All of SparkNet's CPU tests, twelve cores, with the whole simulation | 133 passed in 270 s |
+
+`memory-old.txt` proves nothing about the fault: the r12 image fails there because it lacks the new module.
+
+## Two Sparks
+
+Two boots on dgx1 and dgx2 on 29 December 2026, 03:50 to 04:10 UTC, with this image. They were the first runs of the two-Spark window, which reported these numbers; its records are in `~/two-spark-out/base-1` and `base-2` on dgx1 and are committed after
+the window.
+
+| | Result |
+|---|---|
+| Starts | two of two on both nodes: the first compiled 250 kernels and was ready after 139 s, the second after about a minute |
+| Errors and hangs | none in 218 requests, nor in 46 prompts of rising length up to 6,000 tokens. Longest wait for a first token: 19.3 s, a prompt of 100,000 tokens |
+| Lowest free memory, start included | dgx1 6.42 and 6.99 GiB, dgx2 8.41 and 8.91 GiB |
+| Answers at temperature 0 | 109 of 109 the same in both boots; four questions asked again at the end of each boot had the same answers |
+| Really locked | 342,294,528 bytes on each node in both boots, in 7 mappings: one of 335,609,856, two of 3,211,264, four small ones |
+| Memory before and after the prompts of rising length | 7.42 GiB on dgx1 and 9.37 GiB on dgx2, the same before and after |
+| Decode between the two boots | 0.1 to 0.7% apart |
+| Pinned for the network card and the drive (Linux's `VmPin`) | 1,238,892,544 bytes; 1,239,023,616 on dgx2 in the first boot. Linux does not list what CUDA registers. That the memory is registered follows only from the starts: the engine does not start if a registration of memory that kernels read fails |
+
+So the lock holds in an engine and does not get in the way of a start. Not shown: the cost, and whether the answers equal those without the change, because no boot ran without it.
+They ran on r15. SparkNet with this change is the same tree on r15, r17 and r18, `1a74aef1ff11`; vLLM and our package have changed since.
+
 ## Cluster shapes
 
 | Shape | Acts | Measured | Left to test |
 |---|---|---|---|
 | One Spark | no: it has no exchange region. Only a trace file, with tracing on | - | nothing |
-| Two | the exchange region of long prompts | the memory's speed and the tests, on one node | the pair: a prompt above 2,048 tokens against r14, answers and first token |
-| Three | the same | the same | as two |
-| Four | the same | the same | **the ring first:** boots without, with, with, without; prompts of about 3,000 and 20,000 tokens, answers and first token |
+| Two | the exchange region of long prompts | the memory's speed and the tests, on one node; two boots of the pair with prompts of up to 100,000 tokens | the same prompts without the change: answers and first token |
+| Three | the same | the memory's speed and the tests, on one node | prompts above 2,048 tokens with and without it, answers and first token |
+| Four | the same | as three | **the ring first:** boots without, with, with, without; prompts of about 3,000 and 20,000 tokens, answers and first token |
 | Six and more | the same code | nothing | as four |
 
 The expert-to-slot table of one and two Sparks is not part of this branch. It lies in `cudaHostAlloc` memory, which is safe. Locked memory for it was timed on
@@ -123,7 +162,7 @@ On dgx1 in image `spark-ds41f:exp-candidate-91-r12`, with `tests.sh`:
 | Test | Result |
 |---|---|
 | SparkNet's CPU tests, r14's tree | 125 passed |
-| SparkNet's CPU tests, with both patches | 132 of 133 passed; the C simulation of the exchange has not passed in one piece, see below |
+| SparkNet's CPU tests, with both patches | 132 of 133 passed; the C simulation of the exchange stopped at a limit of the test, see below. With that repaired all 133 pass, see "The image" |
 | That simulation in two parts, on the fast cores | every check passed, the last ones three times |
 | `test_host_memory.py` and `test_direct_mesh.py` with an unlimited lock | 7 and 11 passed |
 | 0015 alone: `test_direct_mesh.py` | 11 passed; its new test fails on r14's code, where the memory stays registered |
@@ -154,12 +193,25 @@ Cause: the limit counts CPU seconds, and a Spark has ten fast and ten slow cores
 | ten fast (5-9, 15-19) | 0.047 to 0.093 | 0 of 20 |
 | any | 0.050 to 0.120 | 3 of 20 |
 
-So the test fails now and then on every tree, depending on where Linux puts the relays. The relays do not misbehave. Patch 0017 repairs the check: it counts how often a relay looks
-for work instead of its seconds. The runs below are from before it.
+So the test failed now and then on every tree, depending on where Linux put the relays. The relays did not misbehave.
 
-Third run, on the fast cores without CPU 0: it passed everything up to the check of the thread placement, which needs CPU 0. The checks from the idle relays to the end then passed
-three times on the fast cores and CPU 0 (`last-checks.sh`). So with the patches every check has passed, but never all in one run. Run this file with
-`--cpuset-cpus 0,5-9,15-19`.
+**Repair (patch 0017, the test only):** the simulation counts how often each relay checks for work. A parked relay checks once per wait of 3 ms, a spinning one once per 64 empty passes.
+Allowed is twice the number of 3 ms waits that fit the time; no check at all is refused too, because such a relay would not see a late node's data. On dgx2, beside other work
+(`relay-checks.sh`, `runs/relay-checks.txt`):
+
+| Relays | Cores | Checks a relay in 2 s, 1 to 1,334 allowed | Result |
+|---|---|---:|---|
+| as they are | ten slow (0-4, 10-14) | 576 to 647 | 20 of 20 pass |
+| as they are | two fast (18, 19) | 629 to 654 | 20 of 20 pass |
+| as they are | these twelve | 620 to 654 | 20 of 20 pass |
+| broken on purpose: spin again after every wait | slow, fast | 147,711; 103,700 | refused |
+| broken on purpose: wait without an end | slow, fast | 0; 0 | refused |
+
+The whole simulation in one piece: passed on the ten slow cores in 6 min 52 s and on all twelve in 3 min 52 s. On cores 0, 18 and 19 alone the script's limit of 10 minutes ended it before it had
+finished. That is no pass and no failed check: three cores are too few for its threads in that time.
+
+Before the repair, on 29 December: third run, on the fast cores without CPU 0: it passed everything up to the check of the thread placement, which needs CPU 0. The checks from the idle relays to the end then passed
+three times on the fast cores and CPU 0 (`last-checks.sh`).
 
 What the tests found in the patches themselves, both repaired:
 
