@@ -809,6 +809,7 @@ def test_several_requests_go_by_their_own_uses(in_c: bool):
                 other = _pair_pool()
                 other.views[0], other.pair_ends = alone, np.array([n], np.int32)
                 other.pair_seats = np.zeros(1, np.int32)
+                other.own_shares = np.ones(1, np.float32)
                 other.update_pair_gain(0, one)
                 weights.append(other.pair_gain[0].astype(np.float64))
         pool.set_step_requests(now, np.array(rows))
@@ -876,7 +877,8 @@ def test_two_nodes_choose_the_same_victims(in_c: bool):
     several = 0
     for step in range(600):
         names = [f"r{i}" for i in range(step // 3, step // 3 + 1 + step % 4)] + ["stays"] * (step % 5 > 0)
-        rows = rng.integers(1, 6, len(names)) + 500 * (rng.random(len(names)) < 0.05)
+        # At most PAIR_PROMPT_ROWS a request: a longer one runs as a prompt, which only counts its last rows.
+        rows = rng.integers(1, 6, len(names)) + 200 * (rng.random(len(names)) < 0.05)
         ids = _routes(rng, int(rows.sum()))
         missing = sorted(rng.choice(16, 3, replace=False).tolist())
         picked = []
