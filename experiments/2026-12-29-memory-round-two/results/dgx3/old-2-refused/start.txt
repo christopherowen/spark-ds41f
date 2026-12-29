@@ -1,0 +1,15 @@
+profile: experiments/2026-12-29-memory-round-two/tp1.json on dgx3
+live:    no engine container on the head node
+plan:    1 nodes, TP1, context 1,048,576, KV 1.1 GiB, image spark-ds41f:exp-candidate-91-r12
+code:    spark_ds41 4565405fa109 mounted from /home/swank/memory-round-two/repo/cache/engine/spark_ds41, from no commit known here
+shape:   new engine
+start plan (fail-closed startup memory guards):
+  every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)
+  dgx3: pre-arm startup memguard, launch rank 0
+  API key: none, any is accepted (set.server.api_key of config/site.json)
+  wait for API/JIT readiness, then switch every node to steady memguard
+  conversations saved on NVMe: kept if this image, model and settings wrote them
+WARN: spark_ds41 4565405fa109 mounted from /home/swank/memory-round-two/repo/cache/engine/spark_ds41, from no commit known here: the run's results cannot be traced to published code
+ERROR: deployment requires a clean local repository
+ERROR: dgx3: checkout has uncommitted files
+spark report {"commit": "03b3418d993f", "exit": 1, "mode": "apply", "operation": "cluster start", "profile": {"batch_tokens": 32816, "context": 1048576, "kv_bytes": 1148313600, "nodes": 1, "sequences": 8, "shape": "tp1", "spark_ds41_tree": "b5f4d98f1170", "tp": 1, "vllm_tree": "61694c53d044"}, "stage": "preflight", "utc": "2026-12-29T07:04:25Z"}

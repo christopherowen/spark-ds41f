@@ -121,6 +121,26 @@ class PlannedCodeTest(unittest.TestCase):
         self.assertEqual(code.findings, [])
         self.assertIn("differs only in tests or text", code.lines[0])
 
+    def test_a_lock_recorded_in_a_merge_commit_is_found(self) -> None:
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("spark_ds41/cache.py", "slots = 3\n")
+        self.commit()
+        self.git("checkout", "-q", "--detach", base)
+        self.git("merge", "--no-ff", "--no-commit", "-q", "feature")
+        self.digest = spark.tree_digest(self.root / PACKAGE)
+        (self.root / LOCK).write_text(json.dumps(self.upstreams(self.digest)), encoding="utf-8")
+        self.cluster["container"]["expected_labels"]["local.spark-ds41f.spark_ds41.tree"] = self.digest
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "merge and lock")
+        merged = self.git("rev-parse", "HEAD")
+        self.write("tests/test_cache.py", "assert 2\n")
+        self.commit()
+        code = self.plan()
+        self.assertEqual(code.findings, [])
+        self.assertEqual(code.record, {"image": {"spark_ds41": self.digest, "commit": merged}})
+        self.assertIn("differs only in tests or text", code.lines[0])
+
     def test_a_released_image_starts_from_every_later_checkout(self) -> None:
         self.write("spark_ds41/cache.py", "slots = 2\n")
         self.commit()
