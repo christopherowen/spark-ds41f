@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # boot.sh with-N|without-N COMMIT OUTDIR: one boot of dgx1 and dgx2, on dgx1 in the checkout that setup.sh made. About 20 minutes.
-# COMMIT is whose spark_ds41 the arm runs: 691166b5d36 for `without`, this branch's for `with`. Both nodes' ~/spark-hold.json must name $HOLDER.
+# COMMIT is whose spark_ds41 the arm runs: 60eac444d41 (candidate-91 r19) for `without`, this branch's for `with`. Both nodes' ~/spark-hold.json must name $HOLDER.
 # Follows arm.sh of ../2026-12-29-two-spark-window and uses its client and samplers; then after.py. Stops its own engine at the end, and starts nothing else.
 set -uo pipefail
 name=$1 commit=$2 out=$(realpath -m "$3")/$1
