@@ -211,7 +211,10 @@ class CopiedText:
         """Count how many of the layer's names the step's routes ``ids`` used."""
         names, rows = self._names(layer, 0)
         if names.size:
-            used = np.isin(names, ids)
+            at = np.zeros(int(names[-1]) + 1, dtype=bool)  # names are in order
+            ids = np.asarray(ids).ravel()
+            at[ids[ids < len(at)]] = True
+            used = at[names]
             self._count(self._asked, self._right, layer, rows, used)
             away = self._away.get(layer)
             if away is not None and away.any():
@@ -219,7 +222,5 @@ class CopiedText:
 
     @staticmethod
     def _count(asked, right, layer: int, rows: np.ndarray, used: np.ndarray) -> None:
-        asked[layer] *= RIGHT_DECAY
-        right[layer] *= RIGHT_DECAY
-        np.add.at(asked[layer], rows, 1.0)
-        np.add.at(right[layer], rows, used)
+        for counts, of in ((asked, rows), (right, rows[used])):
+            counts[layer] = counts[layer] * RIGHT_DECAY + np.bincount(of, minlength=len(RIGHT))
