@@ -218,7 +218,7 @@ after the last prompt of 3,000 tokens.
 `2fe5b7949ad` also brings the pair counts by row, and `f56dd19caed` has them not. In their own four boots four copying requests ran 5.2% slower with them (`../2026-12-28-pair-counts-by-row`). The four boots
 here had them in both arms and say nothing about it. So the pair runs the same four requests, 900 tokens each, three times a boot in another order each time (`copying-1` to `-3` in `client.py`), and after the
 two long boots come two short ones with only these groups, arms the other way round: base, victims, victims, base. That is six groups an arm in two boots. `copies.py` makes the table. All in all about 70 minutes.
-If the node is free only after 05:20 UTC, the two short boots are left out, and there are three groups an arm in one boot; "real" then means all three pairs slower and more than 2% in the mean.
+If the node is free only after 05:35 UTC, the two short boots are left out, and there are three groups an arm in one boot; "real" then means all three pairs slower and more than 2% in the mean.
 
 - **Is the loss still there? Expected: yes, in some of the groups, 0 to 5% in the mean.** Nothing that made it has changed: the fit of a draft's price is the same code in both arms as in those boots, and the
   recipe's price is the same 0.38. The fit leaves out steps above 1.5 s. When it only sees steps of one size, it falls back to the recipe's price, too high for copied rows, and stays at about 9 drafts a request
