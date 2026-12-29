@@ -112,7 +112,7 @@ If the order cannot be better, more slots can. Decode on one Spark with all evic
 It is a straight line in this range. A slot takes 17.8 MB, so **1 GiB freed anywhere and given to slots is worth 0.7% with one answer, 1.5% with four and 2.1% with four copies.**
 
 **The drafter's slots.** It keeps about 260 of the 5,640, of which 192 are its guaranteed 64 a layer, and misses almost nothing: 0.03 of 23 experts a step with one request, 0.6 of 60 with several.
-With 192 slots it missed 0.2 and 1.4 (`2026-12-26-drafter-experts`). For the model's layers the last 100 slots avoid 1.2 misses a step with one answer and about 9 with four, so the drafter's last slots are
+With 192 slots it missed 0.2 and 1.4 (`2026-12-26-drafter-experts`). For the model's layers the last 100 slots avoid 1.2 misses a step with one answer and about 8 with four, so the drafter's last slots are
 worth less than the model's. But it skips an expert that is missing, and its drafts get worse: when it waited for those 0.2, a step gave 0.5% more tokens, if that was not chance. By this rough count giving 50 of its
 slots to the model brings 0.3% with one answer and 1% at most with four. Two boots cannot show that. It needs the drafter's routes first, which no recording has; not built.
 
