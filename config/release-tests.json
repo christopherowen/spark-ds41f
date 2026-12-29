@@ -322,6 +322,7 @@
     "packages/spark_ds41/tests/v1/worker/test_engine_grid_sync.py": "Engine grid TP rank synchronization and cyclic GC pause (added by 0831)",
     "packages/spark_ds41/tests/v1/worker/test_gpu_block_table_dirty.py": "BlockTables dirty-step H2D elision, circular compressor ring slot mapping, per-group DCP geometry, and shortened-row tail clearing",
     "packages/spark_ds41/tests/v1/worker/test_gpu_logprob_ranks.py": "logprob ranks in TileLang and their declarations",
+    "packages/spark_ds41/tests/v1/worker/test_gpu_prompt_scores_in_pieces.py": "prompt scores in pieces of 256 rows equal those in pieces of 1,024, and longer prompts take no new block",
     "packages/spark_ds41/tests/v1/worker/test_gpu_sampler_extensions.py": "TileLang sampling extensions: batch-sharded sampling guards, greedy verification, top-k/top-p gather, thinking budget, and trace replay",
     "packages/spark_ds41/tests/v1/worker/test_gpu_sampling_controls.py": "generation controls' TileLang kernels (penalties, bias, bad words, min tokens)",
     "packages/spark_ds41/tests/v1/worker/test_gpu_sampling_states_gather.py": "top-k and top-p parameters through the row gather",

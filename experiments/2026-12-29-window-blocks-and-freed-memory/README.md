@@ -75,6 +75,9 @@ One start is no interval: the two starts of the build before differ by up to 2.3
 
 The lowest value is below the 2.71 GiB asked for, and 0.47 GiB above the memory guard's limit. It takes both the prompts with scores (0.77 GiB that PyTorch keeps) and a full context (0.44 GiB of position tables) in one run.
 The 88 slots do not cause it: they take what the smaller KV memory gives, so 5,781 slots with the KV memory of before leave the same. Computing the scores in pieces, a separate change, gives the 0.77 GiB back.
+**With more than three prompts with scores it does not level off, it goes on falling.** Not from this boot, which sent three: 14 prompts of 100 to 787 tokens took 4.7 GiB on one Spark (`exp/2026-12-29-shared-window-blocks`), more than the 3.44 GiB
+that ordinary prompts leave here. Every prompt with scores that is longer than all before it, up to 1,024 tokens, takes a new block of its own size, 505 KiB a token, and the old one stays unused. So about ten such prompts of rising length in a row
+can end the engine through the memory guard, with 5,869 slots as with the numbers before. A prompt of 1,024 tokens or more in between gives the blocks back. In pieces of 256 rows (`exp/2026-12-29-prompt-scores-in-pieces`) every block has the same size.
 During the 560 and 800 token prompts with scores a second conversation ran, because a hold of mine in the script came too early; the 2.91 is with two requests at once.
 
 **A fault found: the lent slots came back late.** After the full prompt and after the long ones, 563 slots stayed without memory for up to 107 s ("10.17 GiB is available and they need 7.22 (0.11 more waits on the lists of other CPUs)"),
