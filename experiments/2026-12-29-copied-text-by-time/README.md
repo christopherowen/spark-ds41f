@@ -1,0 +1,92 @@
+# Copied text: read ahead only what pays, by the drive's time
+
+- **Date:** 2026-12-29
+- **Status:** replay done (simulated), unit tests and boots still to come. No measurement in the engine yet.
+- **Change:** `expert_slots/copied_text.py` (`want`, `learn`), `expert_slots/cache.py` (`read_copied_ahead`, `COPY_LEAST`, `COPY_LEAST_WAITING`)
+- **Base commit:** `8705c124767` (`exp/2026-12-29-rounds-four-to-six`), which contains the reading ahead of copied text (`exp/2026-12-29-copied-text-ahead-on-prompt-plan`)
+- **One variable:** which of the missing experts that copied text names are read ahead, and when
+
+## Question
+
+An answer that copies text from its prompt will use the experts that the text used there. They are read ahead since `57c1b0707b6`. Measured in the engine (`exp/2026-12-29-gap-to-the-candidate`, "Round six against its own base", one boot
+each on one Spark): a copying step is about 4.6 ms shorter with code and not measurably shorter with prose, and it reads 9 to 10 more experts from the drive. Over 256 steps 11,571 reads were asked for, 2,593 were needed and 4,381 were
+cancelled before the drive took them. Can the wrong reads go without losing the right ones?
+
+## Cause
+
+Two mistakes in the rule:
+
+1. **It learned from the wrong names.** It counts how often a name is right over all names. Most of them have a slot, because what is needed often keeps its slot, and those are right 90% of the time and more. The names without a slot are
+   the ones that are read, and they are right far less often: at a learned chance of 50% and more, 41 to 60 a step are used and 50 to 55 are not (`runs/namesdump-rec-base.txt`).
+2. **It did not look at the drive.** Up to 16 reads waited at any time, whatever their chance. A read into time in which the drive would stand still costs little when it is wrong. A read behind others takes 1.4 ms from the next layer's
+   reads, and one that is right saves a layer only 1.1 ms.
+
+## Change
+
+- The chance of a missing expert is learned from the names without a slot alone, for each layer and by how many copied rows name it. An expert that was read ahead for the next step counts there as one without a slot, otherwise
+  every success would vanish from the count. The names' other use, to keep their slots, still goes by all names.
+- An expert is asked for when its chance is at least 0.35 + 0.1 for each read that waits for the drive already, the guesses for the next layer included. So with an idle drive 35% is enough, behind three others it takes 65%, and
+  behind seven nothing is asked for.
+- What is not sure enough now stays on the list and is asked for when the queue is shorter, until its layer runs.
+- The order stays: this step's nearest layers first, then the next step's.
+
+## Replay
+
+**Simulated.** A recorded boot of one Spark (`rec-base`), replayed with 5,869 slots: three requests that copy a file of Python source, 260 copying steps. The experts are the recorded ones. The time is a model: a layer takes
+(47.4 + 7.6 rows) / 40 ms and 1.12 ms for each missing expert, the drive needs 1.417 ms an expert, and it has so many free ms a step as the engine showed without names: 32 with code, 25 with prose. The cost of a wrong read, 1.34 ms, is
+set so that today's rule gives the 4.6 ms that the engine measured.
+
+**No recording of copied prose exists.** The rows for prose use its free time with the names of code. The boots measure prose directly.
+
+Experts read ahead a step, used and not used (`runs/nt-32.txt`, `runs/nt-25.txt`, `runs/nt-12.txt`):
+
+| rule | asked for | used | not used | a step, 32 ms free (code) | 25 ms free (prose) | 12 ms free |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| today: all names, from 0.5, 16 wait | 102.4 | 13.2 | 7.6 | -4.6 ms | -4.1 ms | -2.4 ms |
+| missing names, from 0.5, 16 wait | 39.1 | 13.9 | 5.6 | -8.0 | -6.8 | -3.7 |
+| missing names, from 0.5, 4 wait | 31.9 | 13.9 | 5.6 | -8.1 | -7.0 | -3.8 |
+| missing names, likeliest first, from 0.65, 4 wait | 15.3 | 10.8 | 2.1 | -9.3 | -8.7 | -5.4 |
+| missing names, likeliest first, from 0.35 + 0.1 for each that waits | 24.0 | 14.6 | 5.5 | -8.9 | -8.5 | -5.5 |
+| **missing names, nearest first, from 0.35 + 0.1 for each that waits** | **23.3** | **15.1** | **5.5** | **-9.6** | **-9.0** | **-5.2** |
+
+Used and not used are those of the column with 32 ms. With 25 ms free, today's rule has 10.5 used and 5.7 not, the new one 12.4 and 3.7.
+
+- Learning from the missing names alone is worth most. The queue's length adds 1.5 to 2 ms more.
+- Almost all names belong to layers 0 to 19. The later layers run only the last rows of a prompt, so nothing is known there about the text.
+- The model has no reads that hinder each other inside the drive, and no time for the host's work. That is 0.6 to 1.1 ms a step more for the new counts, measured on an overloaded machine without a GPU.
+
+## Expected, written before any boot
+
+Against `8705c124767` with 5,869 slots, one Spark, temperature 0:
+
+- **Answers:** the same, byte for byte. Only the order of reads changes.
+- **One request that copies code:** 0.5 to 2% faster, 2 to 4 fewer experts read a step. **Prose:** 0 to 2% faster.
+- **Four copying requests at once:** level within 1%. Their steps are so wide that they run as prompts, and nothing is read ahead there.
+- **Everything else:** level within 1%. The code does nothing without a copy.
+- **It goes back** if an answer differs, or if a group with one copying request is slower in both boots with it than in both without.
+
+## Boots, shared with another change
+
+`boots.sh`: six boots, about 100 minutes, `base-1 names-1 rows-1 rows-2 names-2 base-2`. `rows` is `exp/2026-12-29-prompt-victims-last-step`, which needs the same requests.
+
+**The two changes are not in one arm.** Decided before the boots: both act on requests that copy. The other one changes which experts a prompt leaves for its answer and is expected to make a copy up to 1% slower, which is as much as this one
+may gain. So each has its own arm, and only the two boots of the base are shared. That saves two of eight boots.
+
+`client.py` is that change's client with two requests more that copy documentation.
+
+## Cluster shapes
+
+- **Acts on:** shapes with fewer slots than experts and eviction by pairs: one Spark today.
+- **Two Sparks** (10,240 of 15,360 experts): the same code would act there if `pair_eviction` were on. Fewer experts are missing, so the drive has more free time and the low limit applies more often. Not tested.
+- **Three and four Sparks:** nothing; they hold all experts.
+- **To test on another shape:** a request that copies code, one that copies prose, and four at once.
+
+## How to run
+
+The replay ran on a machine without a GPU. Python with numpy, in a folder with `replay/`, the files of `experiments/2026-12-29-prompt-victims-last-step/replay/`, `copied_text.py` and `hotlist.py` from
+`packages/spark_ds41/spark_ds41/expert_slots/`, and `runs/rec-base/` (recorded for `exp/2026-12-28-pair-counts-by-row`, not in the repository):
+
+    python3 namesdump.py runs/rec-base 5869 names-rec-base.pkl    # the names of each copying step, and what was used and missing
+    python3 names_time.py names-rec-base.pkl 32                   # free ms a step; a third number sets the cost of a wrong read
+
+Unit tests: `experiments/2026-12-29-proven-for-candidate-91/unit.sh OUTDIR COMMIT tests/kernels/moe/test_copied_text.py ...`. The boots: the head of `boots.sh`.
