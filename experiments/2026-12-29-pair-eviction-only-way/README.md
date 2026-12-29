@@ -17,8 +17,13 @@ removes the setting, and with it the order by use counts alone.
 | More than 1,024 experts a layer, more than 16 experts a row, a layer with more experts than the pool's others | an error. Before, the first turned the weights off without a word, and the other two left the layer out |
 | Steps that run a prompt | their own order, as before; they never used the weights |
 
-Profiles of earlier experiments that name the setting can be read only at their own commit. The other way round, `tp1.json` without the line needs an image with this change: an earlier one would run without
-the weights and say nothing. So the merge and the new image belong together.
+Profiles of earlier experiments that name the setting can be read only at their own commit.
+
+**An older image is refused.** One from before this change would read `tp1.json` without the line as "off", run without the weights and say nothing. The start compares the image's label
+`spark_ds41.tree` with the profile's, but that alone does not help: the profile still named the package of r14, and an image with r14's labels was taken. So `tp1.json` now names this
+branch's own package. Checked with `local_image` of `spark_ds41f/cluster.py` and docker's answer put in: r14's labels are refused, this branch's are taken. After a merge the package is another
+one again; `bin/spark build prepare --lock`, which the next image needs anyway, writes the new label. A test profile that extends `tp1.json` and mounts the package over an older image has to
+name that image's label itself.
 
 ## Rule, set before the window
 
