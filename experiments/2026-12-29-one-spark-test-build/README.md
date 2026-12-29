@@ -25,6 +25,20 @@ less time between a layer's routes and its experts (four code requests decode 1 
 answers at temperature 0 repeat within the boot, a prompt just under 4,096 tokens and one of 120,000 pass, and the second turn of a conversation is right.
 Only then is it timed, two boots.
 
+## Second build
+
+`f9426257f90` with two changes, on `exp/2026-12-29-one-spark-test-build-2`:
+
+- `5aff3c52cf7` taken out: in four boots on another node the thread that reads experts in idle times ended about 5.5 minutes after the start
+  with "io_uring_submit failed: File exists", and nothing was read in idle times after that. Answers stayed right.
+- `16c1ccecd16` merged: a slot that a move fills gets no new expert before the move is done.
+
+Same profile: 5,904 slots, 563 of them for prompts, `kv_cache_memory_bytes` 1148313600, and the two tokenizer files mounted.
+
+Unit tests of the first build on one Spark (kernel 7.0.0-1027-nvidia-64k): `test_prompt_memory.py` alone 13 passed, the other 104 files 7,140 passed. Two tests fail only
+there, and both are gaps in the tests: `test_prompt_victims.py` uses a pool without the attribute `copied`, and `test_nvme_sparse_kv_levers.py` looks for
+`ABI_VERSION 8` where C and Python both say 9.
+
 ## Cluster shapes
 
 One Spark only. The parts that act on other shapes are to be judged there from their own branches.
