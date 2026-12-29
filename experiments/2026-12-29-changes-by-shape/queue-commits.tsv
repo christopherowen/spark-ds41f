@@ -134,7 +134,6 @@ draft-price-eight-requests	3842619191f	-	For one measurement: round six with the
 draft-price-eight-requests	4d82e9333e9	-	Take the price itself back too: the fit of step times from 0.38, in the package and the profile
 draft-price-eight-requests	db04b99189e	-	Name the experts' switch as round four does
 hold-last-step	14f628b43bd	-	Hold of the step before: a layer's first run holds what this step has used
-hold-last-step	c6dd16df650	older	Keep the newer half of the slots only while steps are narrow
 hold-last-step	db852127452	-	Hold the experts of the step before, however many they are
 idle-thread-error	9e62dfee5ad	-	Log an error once when the thread that reads in idle times ends
 pair-eviction-two	8fadd7c299a	older	Evict by expert pairs wherever experts live in slots, without a setting
@@ -236,6 +235,7 @@ packed-experts-on-the-drive	a4a85cc3de6	-	Packed experts: the reader reads and u
 packed-experts-on-the-drive	e90919e8665	-	Packed experts: unpack several pieces with one launch
 eviction-rules	6c9a6a5e883	-	Keep the newer half of the slots below 30% instead of 25%, the same for two Sparks; record
 eviction-rules	7977e573cb9	-	Hold what running answers used last while a prompt runs beside them
+eviction-rules	c6dd16df650	-	Keep the newer half of the slots only while steps are narrow
 eviction-rules	cc15e2b1063	-	Average the pair weights of a step's requests by their rows
 eviction-rules	def5463e147	-	Let wide steps of answers evict by the answers' rule
 eviction-rules	f5f3920c39e	-	Prompt victims' test of the answers' latest step: name the route counts
