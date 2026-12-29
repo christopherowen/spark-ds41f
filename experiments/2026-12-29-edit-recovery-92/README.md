@@ -48,3 +48,36 @@ docker logs --timestamps spark-ds41f-edit-recovery-92 > "$a/engine.txt" 2>&1
 bin/spark --cluster-config "$p/tp1.json" cluster stop --remove
 bin/spark --cluster-config "$p/tp1.json" cluster stop --remove --apply
 ```
+
+## Result on 29 December 2026
+
+**Keep this as an experiment.** Both edit gains exceeded the repeat spread.
+The no-loss condition on unrelated answers remains open. See the [four boots
+and intervals](measurements.md), [test commands](validation.md) and
+[per-request records](results/runs.json).
+
+| Request | Control tok/s | Resumption tok/s | Rate change | Time to finish, control → resumption |
+|---|---:|---:|---:|---:|
+| Edit code | 36.57 | 39.47 | +7.94% | 29.58 → 27.76 s |
+| Edit prose | 35.74 | 40.38 | +12.98% | 27.47 → 25.03 s |
+| Copy code | 48.23 | 48.13 | −0.21% | 24.33 → 24.37 s |
+| Copy prose | 40.01 | 39.91 | −0.26% | 25.03 → 25.09 s |
+| Unrelated code after edits | 25.41 | 25.19 | −0.87% | 11.21 → 11.30 s |
+
+The two edits together saved 4.26 s per run. Both treatment starts trailed
+both controls on the final code request. The difference is small and the
+interval spans zero. Prose before the copies also lost 0.43% in rate.
+The earlier timing on the first token of the unrelated prose answer
+helped by 4.21%. This small sample cannot rule out a cost to ordinary
+answers. Separate cursor, word and disagreement handling next. Measure
+time in the no-copy path and run more code requests before and after each
+edit, including insertion, deletion and slot reuse.
+
+The 172 focused tests passed. All forty responses matched the control's
+hashes, input and output lengths and stop reasons. No engine error patterns,
+memory guard events or new drive thermal or media error counts. Available
+memory stayed at or above 3.27 GiB on launch and 3.79 GiB while serving.
+The live check advised defragmenting weights on all four boots. Files
+were left in place. A preliminary setup used the wrong scratch path and
+stopped before launch. The detached checkout and profile were aligned
+before the first start.
