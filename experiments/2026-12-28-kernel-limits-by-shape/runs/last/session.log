@@ -1,0 +1,97 @@
+19:28:56 start expert-tiers-1
+19:31:07 expert-tiers-1 stopped by hand
+19:31:08 start expert-reads-1
+19:32:48 expert-reads-1 had run the tiers a second time (expert-tiers-1b); again
+19:32:49 start expert-reads-1
+19:33:22 expert-reads-1 exit 0 0 different
+19:33:22 start tiers-1
+19:35:12 tiers-1 stopped by hand
+19:35:13 start expert-routes-1
+19:36:00 expert-routes-1 exit 1 0 different
+19:36:00 start attention-16
+19:36:09 attention-16 exit 1 0 different
+19:36:09 start mhc
+19:36:58 mhc exit 0 0 different
+19:36:58 start dense
+19:37:39 dense exit 1 0 different
+19:37:39 start plan-1m
+19:37:59 plan-1m stopped by hand
+19:38:00 start expert-routes-1b
+19:39:28 expert-routes-1b exit 0 0 different
+19:39:28 start attention-16
+19:39:36 attention-16 exit 1 0 different
+19:39:36 start dense
+19:39:46 dense exit 1 0 different
+19:39:46 start plan-1m
+19:40:50 start expert-routes-4
+19:41:37 expert-routes-4 exit 0 0 different
+19:41:37 start expert-routes-3
+19:42:38 expert-routes-3 exit 0 0 different
+19:42:38 start expert-routes-2
+19:42:44 expert-routes-3 stopped by hand: clock check
+19:43:45 correction: expert-routes-3 was complete; it was expert-routes-2 that was stopped at 19:42:44
+19:43:45 start expert-routes-2
+19:44:40 expert-routes-2 stopped by hand: the drawn weights have too many scale exceptions, under check
+19:45:32 start expert-routes-real-1
+19:45:52 expert-routes-real-1 exit 1 0 different
+19:45:52 start expert-routes-real-4
+19:46:12 expert-routes-real-4 exit 1 0 different
+19:46:12 start expert-tiers-real-1
+19:46:31 expert-tiers-real-1 exit 1 0 different
+19:46:31 done
+19:47:30 real-weight runs before this line failed: the snapshot's links were not mounted
+19:47:31 start expert-routes-real-1
+19:48:35 expert-routes-real-1 exit 0 0 different
+19:48:35 start expert-routes-real-4
+19:49:14 expert-routes-real-4 exit 0 0 different
+19:49:14 start expert-tiers-real-1
+19:51:31 expert-tiers-real-1 exit 0 0 different
+19:51:31 done
+19:51:33 at 50cfca146
+19:51:33 start attention-16
+19:52:27 attention-16 exit 0 0 different
+19:52:27 start head-tall
+19:53:08 attention-16 ended
+19:53:09 at 1fcba30b2
+19:53:09 start tile-starts-1
+19:54:44 tile-starts-1 exit 0 0 different
+19:54:44 start tile-starts-2
+19:55:03 at b45d4d137 (pulled between runs or during one that has loaded its files)
+19:56:35 tile-starts-2 exit 0 0 different
+19:56:35 start head-tall
+19:56:39 rest.sh takes over; a head-tall start before this line did not run
+19:56:39 start tile-starts-4
+19:57:47 at 3dc2492f2
+19:57:49 tile-starts-4 exit 0 0 different
+19:57:49 start head-tall-b
+19:58:14 head-tall-b exit 0 0 different
+19:58:14 start plan-1m-b
+19:58:21 at 4d7918870
+20:00:49 plan-1m-b exit 137 0 different
+20:00:49 start moe
+20:00:53 at 2f47a5699
+20:00:54 rest2.sh takes over; the test start before this line did not finish
+20:00:54 at 2f47a5699
+20:00:54 start gemm-rope
+20:01:35 gemm-rope exit 0 0 different
+20:01:35 start gemm-one
+20:03:08 gemm-one exit 0 0 different
+20:03:08 start gemm-four
+20:03:35 at c8d9b82ad, gemm-four had loaded its files
+20:03:46 gemm-four exit 1 0 different
+20:03:46 start moe
+20:09:26 moe: 155 passed, 36 warnings in 335.93s (0:05:35)
+20:09:26 start attention
+20:09:41 at d5fbdad4b: only moe.py and its test differ in packages
+20:17:13 attention: 88 passed, 1 skipped, 165 warnings in 463.98s (0:07:43)
+20:17:13 start vocab
+20:17:18 at d5fbdad4b; order.sh takes over, the vocab start before this line did not run
+20:17:18 start starts
+20:17:43 starts: 3 passed, 146 deselected, 6 warnings in 21.52s
+20:17:43 start slots
+20:21:03 slots: 76 passed, 1 skipped, 26 warnings in 196.50s (0:03:16)
+20:21:03 start pdl
+20:22:22 pdl: 15 passed, 27 warnings in 75.15s (0:01:15)
+20:22:22 start head
+20:23:33 head: 2 passed, 107 deselected, 3 warnings in 67.91s (0:01:07)
+20:23:33 all done

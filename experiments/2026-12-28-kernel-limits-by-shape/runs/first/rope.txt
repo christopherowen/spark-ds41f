@@ -1,0 +1,11 @@
+Traceback (most recent call last):
+  File "/b/gemm_rows.py", line 100, in <module>
+    main()
+    ~~~~^^
+  File "/b/gemm_rows.py", line 67, in main
+    print(function, args, sources(kernels), flush=True)
+                          ~~~~~~~^^^^^^^^^
+  File "/b/base.py", line 17, in sources
+    out = {name: hashlib.sha256(kernel.kernel_source.encode()).hexdigest()[:8] for name, kernel in kernels.items()}
+                                ^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'PrimFunc' object has no attribute 'kernel_source'

@@ -1,0 +1,24 @@
+19:04:00 commit f5132f1ac image spark-ds41f:exp-candidate-91-r7 steps timings
+19:04:00 start small
+19:07:08 small exit 0 0 different, kernel=engram_post_gate ranks=4 rows=300                   new              same  cold   254.17 >   254.27 us   -0.1% [-0.2, +0.3]  served  
+19:07:08 start context
+19:08:13 context exit 0 0 different, kernel=writer+front rows=4608                              new              same  warm   197.50 >   195.36 us   +1.2% [-0.4, +2.8]
+19:08:13 start lookahead
+19:08:46 lookahead exit 0 0 different, kernel=router_lookahead_topk top_k=8 rows=128 ties=True    new              same  cold     7.43 >     6.87 us   +8.2% [+7.9, +8.6]  served  
+19:08:46 start rope
+19:08:53 rope exit 1 0 different, AttributeError: 'PrimFunc' object has no attribute 'kernel_source'
+19:08:53 start packed
+19:11:53 packed exit 0 0 different, kernel=packed_partials outside=32 tile=64 rows=64          new              same  cold    30.06 >    27.35 us  +10.1% [+8.8, +10.4]  served 
+19:11:53 start scorer
+19:18:03 scorer exit 0 0 different, width=524288 rows=256 live=256 context=262144              rows4            same  cold  1262.61 >  1290.72 us   -2.1% [-7.5, +1.7]  warm  12
+19:18:03 start plan
+19:19:59 plan exit 0 0 different, width=524288 rows=256 live=256 context=262144 route=blocks all              same  cold  1338.11 >  2042.06 us  -34.5% [-34.9, -33.2]  warm  
+19:19:59 start head
+19:21:13 head exit 0 0 different, vocabulary=43136 rows=80 tile=128                          new              same  cold   733.52 >   665.50 us  +10.2% [+4.1, +11.3]  served 
+19:21:13 start gemm-one
+19:21:19 gemm-one exit 1 0 different, AttributeError: 'PrimFunc' object has no attribute 'kernel_source'
+19:21:19 start gemm-four
+19:21:25 gemm-four exit 1 0 different, AttributeError: 'PrimFunc' object has no attribute 'kernel_source'
+19:21:25 start attention
+19:27:53 attention exit 1 0 different, arms with the same source: {'split': '9afbad59', 'decode': '9afbad59', 'extend': '1067bbde'}
+19:27:53 done

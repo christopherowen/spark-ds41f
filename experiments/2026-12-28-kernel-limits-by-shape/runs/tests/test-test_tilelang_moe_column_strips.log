@@ -1,0 +1,13 @@
+................................                                         [100%]
+=============================== warnings summary ===============================
+tests/kernels/moe/test_tilelang_moe_column_strips.py::test_column_strip_prefill_bit_exact[plan_dtype0-out_dtype0-False-512-256-32-160]
+tests/kernels/moe/test_tilelang_moe_column_strips.py::test_column_strip_prefill_bit_exact[plan_dtype0-out_dtype0-False-512-256-32-160]
+tests/kernels/moe/test_tilelang_moe_column_strips.py::test_column_strip_prefill_bit_exact[plan_dtype0-out_dtype0-False-512-256-32-160]
+tests/kernels/moe/test_tilelang_moe_column_strips.py::test_column_strip_prefill_bit_exact[plan_dtype0-out_dtype0-False-5120-576-8-96]
+tests/kernels/moe/test_tilelang_moe_column_strips.py::test_column_strip_prefill_bit_exact[plan_dtype0-out_dtype0-False-5120-576-8-96]
+tests/kernels/moe/test_tilelang_moe_column_strips.py::test_column_strip_prefill_bit_exact[plan_dtype0-out_dtype0-False-5120-576-8-96]
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+32 passed, 6 warnings in 83.09s (0:01:23)
