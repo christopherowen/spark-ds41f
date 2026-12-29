@@ -2689,6 +2689,7 @@ class GlobalExpertSlotPool:
         self.decode_steps: int = 0
         self.host_sync_ns: int = 0
         self.host_route_evict_ns: int = 0
+        self.host_to_launch_ns: int = 0  # part of it: until a layer's first experts start
         self._last_timing_snap: dict[str, int] | None = None
         self._deferred_nowait_queue: collections.deque[tuple[int, int]] = (
             collections.deque()
@@ -3364,6 +3365,7 @@ class GlobalExpertSlotPool:
             "decode_steps": int(self.decode_steps),
             "host_sync_ns": int(self.host_sync_ns),
             "host_route_evict_ns": int(self.host_route_evict_ns),
+            "host_to_launch_ns": int(self.host_to_launch_ns),
             "w13_wait_ns": int(rstats.get("w13_wait_ns", 0)),
             "w13_wait_bg_busy_ns": int(rstats.get("w13_wait_bg_busy_ns", 0)),
             "w13_wait_bg_idle_ns": int(rstats.get("w13_wait_bg_idle_ns", 0)),
@@ -3512,7 +3514,8 @@ class GlobalExpertSlotPool:
             "(bg_busy=%.2f [%d] bg_idle=%.2f [%d]) w2_wait=%.2f ms/step "
             "hit_rate=%.1f%% misses=%.2f/step la_hits=%.2f/%.2f/step "
             "draft_misses=%.2f/%.2f/step MiB=%.1f/step bg_MiB=%.1f/step prom=%d cancel=%d/%d "
-            "guesses: %d experts, %d needed, %d expected",
+            "guesses: %d experts, %d needed, %d expected; "
+            "routes to first launch=%.2f ms/step",
             int(cur["decode_steps"]),
             ds,
             d["host_sync_ns"] / (ds * 1e6),
@@ -3537,6 +3540,7 @@ class GlobalExpertSlotPool:
             d["guess_judged"],
             d["guess_needed"],
             d["guess_expected"],
+            d["host_to_launch_ns"] / (ds * 1e6),
         )
 
     def enqueue_deferred_nowait(
@@ -6672,6 +6676,11 @@ class PooledLayerSlotView:
                             enq_cap(lookahead_hidden, max_pred_rows=la_max_rows)
                         )
             p.mark_stream()
+            if getattr(shared, "_is_deferred_shared_fn", False):
+                # It does not need the routes. Behind the mark, so the host does not wait for
+                # it: the GPU computes it while the host reads the routes. Ahead of the
+                # copies of guesses, which the stream may have to wait for.
+                shared = shared()
         else:
             stage_host[:n_elem].copy_(topk_ids.reshape(-1))
         if not p._w2_pending:
@@ -6686,6 +6695,9 @@ class PooledLayerSlotView:
 
         t_host0 = time.perf_counter_ns()
         io_wait_ns = 0
+
+        def first_launch() -> None:
+            p.host_to_launch_ns += time.perf_counter_ns() - t_host0 - io_wait_ns
 
         if p._pending_nowait_live_rows > 0:
             p.drain_captured_nowait_views(stream_synced=True, tick=tick)
@@ -6797,6 +6809,7 @@ class PooledLayerSlotView:
             p.host_route_evict_ns += max(
                 0, (time.perf_counter_ns() - t_host0) - io_wait_ns
             )
+            first_launch()
             return plan.run(
                 x,
                 topk_ids,
@@ -6825,6 +6838,7 @@ class PooledLayerSlotView:
                     live_rows_hint=max_live_row,
                     live_row_mask=int(live_row_mask),
                 )
+            first_launch()
             res = plan.run(
                 x,
                 topk_ids,
@@ -6993,6 +7007,7 @@ class PooledLayerSlotView:
             and plan.hidden == p._y_all_decode_buf.shape[1]
         )
 
+        first_launch()
         _, layout0, y0 = plan.run_routed(
             x,
             hit_ids,

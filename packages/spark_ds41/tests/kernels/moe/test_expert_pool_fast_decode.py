@@ -222,6 +222,77 @@ def test_the_first_read_leaves_before_the_slots_are_chosen(tmp_path: Path, monke
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("missing", ["none", "some", "all"])
+def test_the_routes_are_read_while_the_shared_expert_runs(
+    tmp_path: Path, monkeypatch, missing: str
+):
+    """The shared expert starts before the host has the routes, and the host does not wait
+    for it. A result that another stream computes is still fetched just before its use."""
+    hidden, intermediate, topk, total_slots = 256, 192, 2, 6
+    w = _make_random_weights(12, hidden, intermediate, seed=9101)
+    plan_args = dict(swiglu_limit=7.0, out_dtype=torch.bfloat16)
+    ref_plan = MoeExpertsV41Plan(12, topk, hidden, intermediate, **plan_args)
+    pool_plan = MoeExpertsV41Plan(
+        12,
+        topk,
+        hidden,
+        intermediate,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+        **plan_args,
+    )
+    ref_plan.declare_kernels()
+    pool_plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(pool_plan)
+    pack = pack_layer_experts(tmp_path / "l0.pack", meta, *pool_plan.prepare_weights(*w))
+    pool = GlobalExpertSlotPool(meta, total_slots=total_slots)
+    try:
+        view = pool.register_layer(meta=meta, pack_path=pack)
+        view.preload_experts_from_disk([0, 1, 2])
+        routes = {"none": [[0, 1], [2, 0]], "some": [[0, 6], [7, 1]], "all": [[8, 9], [9, 10]]}
+        ids = torch.tensor(routes[missing], dtype=torch.int32, device="cuda")
+        tw = torch.softmax(torch.randn(2, topk, device="cuda"), dim=-1)
+        x_q = linear.cast_mxfp8(torch.randn(2, hidden, dtype=torch.bfloat16, device="cuda"))
+        rows = torch.randn(2, hidden, dtype=torch.bfloat16, device="cuda") * 0.25
+        big = torch.randn(4096, 4096, device="cuda")
+        done = torch.cuda.Event()
+        order = []
+
+        def shared() -> torch.Tensor:
+            order.append("shared")
+            for _ in range(40):  # far longer than the host needs
+                torch.mm(big, big)
+            done.record()
+            return rows
+
+        split = pool._mod.decode_split_routes
+
+        def split_routes(*args):
+            order.append("routes, shared under way" if order and not done.query() else "routes")
+            return split(*args)
+
+        monkeypatch.setattr(pool._mod, "decode_split_routes", split_routes)
+        out_ref = torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan.run(x_q, ids, tw, ref_plan.prepare_weights(*w), out_ref, shared=rows)
+        torch.mm(big, big)  # compiled and loaded before it is timed
+        torch.cuda.synchronize()
+        for own_stream in (True, False):  # the second run has its experts in memory
+            shared._is_deferred_shared_fn = own_stream
+            order.clear()
+            out = torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda")
+            view.run(pool_plan, x_q, ids, tw, out, shared=shared)
+            torch.cuda.synchronize()
+            assert order == (
+                ["shared", "routes, shared under way"] if own_stream else ["routes", "shared"]
+            )
+            assert torch.equal(out_ref, out)
+        assert pool.timing_summary()["host_to_launch_ns"] > 0
+    finally:
+        pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_priority_io_defers_captured_nowait_behind_demand_misses(tmp_path: Path):
     """Verify priority_io does not dump captured nowait draft misses into io_uring
     ahead of a demand-miss target layer, and drains them cleanly once demand finishes."""
