@@ -9,7 +9,8 @@ name=$1 version=$2; out=$(realpath -m "$3")/$1
 cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-29-memory-of-middle-prompts round=experiments/2026-12-29-memory-round-two engine=memory-round-two
 profile=$round/tp1.json; [[ $name == new-* ]] && profile=$round/tp1-more.json  # 5,869 and 5,927 slots
-clients=46cc49111f1 texts=917ff6c7bd0  # the client whose answers are recorded, and the documents it reads
+clients=46cc49111f1bb572550451fb4a0324743195c0e5 texts=917ff6c7bd00e2726c737f31aed6adbd2b793660  # the client whose answers are recorded, and the documents it reads
+for c in $clients $texts; do git cat-file -e $c 2> /dev/null || git fetch -q origin $c || exit 1; done
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node"; exit 1; }
 sudo -n rm -rf cache/engine cache/kv
 [[ ${4:-} == cold && -e cache/cold ]] && sudo -n mv cache/cold "cache/cold-before-$name-$(date -u +%H%M%S)"  # this checkout's own cache; the node's is not touched
