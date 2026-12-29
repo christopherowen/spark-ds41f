@@ -34,6 +34,7 @@ The separate branches stay for review. Taken alone, 1 and 3 conflict with round 
 | 9 | `exp/2026-12-29-split-steps-in-bands` `87ea78a4dab` | `4decf17b350` | one test file: both sides added a test. **I first changed the tile heights that the new test expects, wrongly:** its plan has 64 experts, so its 64-row tiles start at 256 rows, not at 1,536 as in the engine. Three cases failed at that check in `4decf17b350`; the heights are the branch's again |
 | 10 | `exp/2026-12-29-finalize-blocks-alone` `cdee45025ef` | `e5482116f92` | nothing |
 | 11 | the directive's list of today, `1fe2b1bdb87` and `f52eda7f8a6` | `3ab9465d114`, `0da2b26b84a` | nothing |
+| 12, only on `exp/2026-12-29-kernels-with-read-ahead` | `exp/2026-12-29-read-ahead-in-attention-for-candidate-91` `aae0007ffbc` | the merge that added this line | one call in `mhc.py`: that branch takes the L2 marks off around the last finalize of a prompt, this one picks its kernel by rows. Both stay: the marks come off first, then the kernel for those rows runs. Either kernel reads every marked line once |
 
 ## What git did not see
 
