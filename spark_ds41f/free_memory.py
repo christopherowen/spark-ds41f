@@ -27,9 +27,14 @@ from concurrent.futures import ThreadPoolExecutor
 HALF = 64 << 30
 SIZES_KIB = (524288, 32768, 2048)
 RESERVE = 4 << 30  # free memory that is left alone meanwhile
+DEADLINE_SECONDS = int(os.environ.get("SPARK_FREE_MEMORY_DEADLINE_S", "50"))
 HUGE_PAGES = "/sys/kernel/mm/hugepages/hugepages-{}kB/nr_hugepages"
 MAP_HUGETLB, MAP_NORESERVE = 0x40000, 0x4000
 MADV_DONTNEED, MADV_POPULATE_WRITE = 4, 23
+
+
+class OrderTimeout(RuntimeError):
+    """Ordering free memory reached its own deadline before the SSH caller timed out."""
 
 
 def border_between_halves(iomem: str) -> int:
@@ -56,6 +61,7 @@ class HugePages:
     def __init__(self, libc, kib: int, most_bytes: int) -> None:
         self.libc, self.path, self.bytes = libc, HUGE_PAGES.format(kib), kib << 10
         self.count = self.resize(max(0, most_bytes) // self.bytes)
+        self.mapped_bytes = 0
         self.base = None
 
     def resize(self, count: int) -> int:
@@ -73,10 +79,13 @@ class HugePages:
             return []
         # Without MAP_NORESERVE a page given back stays reserved for this mapping and never leaves the pool.
         flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | MAP_HUGETLB | MAP_NORESERVE
-        self.base = self.libc.mmap(None, self.count * self.bytes, mmap.PROT_READ | mmap.PROT_WRITE,
+        mapped = self.count * self.bytes
+        self.base = self.libc.mmap(None, mapped, mmap.PROT_READ | mmap.PROT_WRITE,
                                    flags | (self.bytes.bit_length() - 1) << 26, -1, 0)
         if self.base in (None, ctypes.c_void_p(-1).value):
+            self.base = None
             raise OSError(ctypes.get_errno(), "mmap of huge pages")
+        self.mapped_bytes = mapped
         step = max(1, (512 << 20) // self.bytes)
         with ThreadPoolExecutor(max_workers=16) as workers:
             list(workers.map(lambda page: self.advise(page, min(step, self.count - page), MADV_POPULATE_WRITE),
@@ -96,6 +105,14 @@ class HugePages:
         self.count -= 1
         self.resize(self.count)
 
+    def release(self) -> None:
+        if self.base is not None and self.mapped_bytes:
+            self.libc.munmap(self.base, self.mapped_bytes)
+            self.base = None
+            self.mapped_bytes = 0
+        self.count = 0
+        self.resize(0)
+
 
 def free_bytes() -> int:
     with open("/proc/meminfo") as meminfo:
@@ -106,6 +123,8 @@ def order_free_memory() -> dict:
     libc = ctypes.CDLL(None, use_errno=True)
     libc.mmap.restype = ctypes.c_void_p
     libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+    libc.munmap.restype = ctypes.c_int
+    libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
     libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
     with open("/proc/iomem") as iomem:
         border = border_between_halves(iomem.read())
@@ -128,19 +147,34 @@ def order_free_memory() -> dict:
                 "blocks": {str(pages.bytes >> 20): sum(b[2] is pages for b in blocks) for pages in held},
                 "seconds": round(time.monotonic() - begin, 1)}
     finally:
+        for pages in reversed(held):
+            try:
+                pages.release()
+            except OSError:
+                pass
         for kib in sizes:
             with open(HUGE_PAGES.format(kib), "w") as pool:
                 pool.write("0")
 
 
+def _raise_deadline(*_) -> None:
+    raise OrderTimeout(f"ordering free memory exceeded {DEADLINE_SECONDS} s")
+
+
 def main() -> int:
     for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):  # so that the huge pages are given back
         signal.signal(number, lambda *_: sys.exit(1))
+    if hasattr(signal, "SIGALRM") and DEADLINE_SECONDS > 0:
+        signal.signal(signal.SIGALRM, _raise_deadline)
+        signal.alarm(DEADLINE_SECONDS)
     try:
         print(json.dumps(order_free_memory()))
     except (OSError, RuntimeError, StopIteration, ValueError) as error:
         print(error, file=sys.stderr)
         return 1
+    finally:
+        if hasattr(signal, "SIGALRM"):
+            signal.alarm(0)
     return 0
 
 

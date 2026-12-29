@@ -898,7 +898,7 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
         def fake_ssh(_nodes, node, *argv, stdin=None, timeout=None):
             if stdin is not None:
                 self.assertIn(node["name"], [name for name, _ in seen])  # after the sweeps
-                self.assertEqual(argv, ("sudo", "-n", "python3", "-"))
+                self.assertEqual(argv, ("sudo", "-n", "python3", "-", "--spark-order-free-memory"))
                 self.assertIn("def wanted_order(", stdin)
                 ordered.append(node["name"])
                 return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
@@ -1027,19 +1027,67 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
         self.assertEqual(kinds.count("forget"), 1)
         self.assertLess(kinds.index("forget"), kinds.index("launch"))
 
-    def test_a_node_that_cannot_order_its_memory_warns_and_the_start_goes_on(self) -> None:
+    def test_a_node_that_releases_huge_pages_after_a_timeout_warns_and_goes_on(self) -> None:
+        cleaned = []
+
         def fake_ssh(_nodes, node, *argv, stdin=None, timeout=None):
             if stdin is not None and node["name"] == "dgx1":
                 raise subprocess.TimeoutExpired(argv, timeout)
+            if len(argv) >= 5 and "RELEASED" in argv[4]:
+                cleaned.append(node["name"])
+                return subprocess.CompletedProcess(argv, 0, stdout="RELEASED\n", stderr="")
             refused = stdin is not None and node["name"] == "dgx2"
-            return subprocess.CompletedProcess(argv, int(refused), stdout="", stderr="huge pages are in use" if refused else "")
+            return subprocess.CompletedProcess(argv, int(refused), stdout="", stderr="huge pages of 2048 KiB are in use" if refused else "")
 
         err = io.StringIO()
         with mock.patch.object(spark, "run_ssh", side_effect=fake_ssh), contextlib.redirect_stderr(err):
             spark.defragment_buddy_memory(NODES3, NODES3["nodes"])
-        self.assertIn("WARN: dgx1: free memory not put in order (no answer in 60 s)", err.getvalue())
-        self.assertIn("WARN: dgx2: free memory not put in order (huge pages are in use)", err.getvalue())
+        self.assertEqual(cleaned, ["dgx1"])
+        self.assertIn("WARN: dgx1: free memory not put in order (no answer in 60 s; held huge pages released)", err.getvalue())
+        self.assertIn("WARN: dgx2: free memory not put in order (huge pages of 2048 KiB are in use)", err.getvalue())
         self.assertNotIn("dgx3", err.getvalue())
+
+    def test_start_refuses_to_launch_when_tidying_times_out_and_memory_is_still_held(self) -> None:
+        launched = []
+
+        def fake_ssh(_nodes, node, *argv, stdin=None, timeout=None):
+            if argv[:2] == ("docker", "run"):
+                launched.append(node["name"])
+            if stdin is not None and node["name"] == "dgx1":
+                raise subprocess.TimeoutExpired(argv, timeout)
+            if len(argv) >= 5 and "RELEASED" in argv[4]:
+                return subprocess.CompletedProcess(argv, 1, stdout="HugePages_Total: 210\n", stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        args = argparse.Namespace(
+            apply=True,
+            cluster_config="config/cluster.json",
+            replace=False,
+            remove=False,
+            parallel=False,
+            change_shape=False,
+            verbose=False,
+            unqualified_shape=False,
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(spark, "configuration", return_value=(CLUSTER, NODES3, {})),
+            mock.patch.object(spark, "expected_command", return_value=TP3),
+            mock.patch.object(spark, "live_engine", return_value=None),
+            mock.patch.object(spark, "start_findings", return_value=[]),
+            mock.patch.object(spark, "stop_memguard"),
+            mock.patch.object(spark, "memguard_is_active", return_value=False),
+            mock.patch.object(spark, "roll_back_start") as roll_back,
+            mock.patch.object(spark, "run_ssh", side_effect=fake_ssh),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = spark.command_cluster_start(args)
+        self.assertEqual(code, 1)
+        self.assertEqual(launched, [])
+        self.assertIn("dgx1: free memory not put in order (no answer in 60 s)", err.getvalue())
+        self.assertIn("refusing start while memory may still be held", err.getvalue())
+        roll_back.assert_called_once()
 
 
 if __name__ == "__main__":
