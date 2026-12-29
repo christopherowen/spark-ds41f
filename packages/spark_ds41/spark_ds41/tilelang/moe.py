@@ -9993,6 +9993,11 @@ class MoeExpertsV41Plan:
         The 96-row tiles store every row at its route number (``route_output``) and
         leave all other rows alone, so ``down`` writes into ``y_strips`` itself. The
         rows of other tiles lie in the layout's order, and ``scatter_fn`` moves them.
+
+        In place, a strip's ``down`` starts beside the last strip's, and the join beside
+        the last ``down``. A strip is complete before the join reads it because every
+        ``down`` waits for the launch before it. Only its blocks with rows do that: the
+        wave needs a route. (Without one it would write nothing.)
         """
         rows = topk_ids.shape[0]
         if not self._uses_column_strips(rows):
