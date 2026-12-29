@@ -105,6 +105,7 @@ draft-price	a63c35b9f47	-	Refuse the former fit's starting price on one Spark, a
 hold-last-step	c0c41aece75	-	Hold the experts of the step before, however many they are
 hold-last-step	c6dd16df650	-	Keep the newer half of the slots only while steps are narrow
 hold-last-step	d62773ca095	-	Hold of the step before: a layer's first run holds what this step has used
+idle-thread-error	9e62dfee5ad	-	Log an error once when the thread that reads in idle times ends
 pair-eviction-two	8fadd7c299a	-	Evict by expert pairs wherever experts live in slots, without a setting
 pair-counts-after-launch	0ff5431ae5a	-	Count the pairs of a step behind the layer's launch
 pair-counts-after-launch	d15a2567887	-	Expert reader: version 15, update_pair_gain has one argument more
@@ -117,7 +118,6 @@ lent-slots-back	c1ec049de0b	-	Bring the memory on other CPUs' lists back when th
 remove-sparse-pool	6c74dac48eb	-	Remove the pool of KV values shared by all conversations
 last-chunk-two	1c05533e137	-	Merge the two-Spark prompt plan: one order of victims for its last chunk, and its reading ahead where the layers fit
 last-chunk-two	42804f6b4a7	-	Give a planned prompt's slots back layer by layer in its last chunk
-idle-reads	9e62dfee5ad	-	Log an error once when the thread that reads in idle times ends
 two-pass-head	0128d535d71	older	Read the head's screening copy in two halves where one rank holds the whole head
 two-pass-head	2ef5d5e19ae	older	Hand the ratio of the halves to the decoder by address
 two-pass-head	302318ab216	older	Thread counts of the second pass that divide its byte slices
