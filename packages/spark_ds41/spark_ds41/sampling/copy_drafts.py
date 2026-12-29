@@ -69,6 +69,24 @@ class CopyDrafter:
         self.float_state = torch.zeros(
             (max_reqs, columns), dtype=torch.float32, device=device
         )
+        self.resume_int = torch.zeros(
+            (max_reqs, tilelang_copy.RESUME_INT_COLUMNS),
+            dtype=torch.int32,
+            device=device,
+        )
+        self.resume_float = torch.zeros(
+            (max_reqs, tilelang_copy.RESUME_FLOAT_COLUMNS),
+            dtype=torch.float32,
+            device=device,
+        )
+        self.word_table = torch.zeros(
+            (max_reqs, tilelang_copy.WORD_TABLE_WIDTH),
+            dtype=torch.int32,
+            device=device,
+        )
+        self.draft_tags = torch.zeros(
+            (max_reqs, self.lookahead), dtype=torch.int32, device=device
+        )
         # Strictly per-slot 8-stride 8-gram hash index for >32K contexts, and
         # each slot's (indexed_upto, generation) state. Slot reuse bumps the
         # 14-bit generation tag instead of zeroing 512 KiB; only wraparound
@@ -153,6 +171,10 @@ class CopyDrafter:
             rows = async_tensor_h2d(self._new_rows, dtype=torch.int64, device=device)
             tilelang_inputs.fill_rows(rows, self.int_state, 0)
             tilelang_inputs.fill_rows(rows, self.float_state, 0.0)
+            tilelang_inputs.fill_rows(rows, self.resume_int, 0)
+            tilelang_inputs.fill_rows(rows, self.resume_float, 0.0)
+            tilelang_inputs.fill_rows(rows, self.word_table, 0)
+            tilelang_inputs.fill_rows(rows, self.draft_tags, 0)
             wrap_rows: list[int] = []
             idx_state_rows: list[list[int]] = []
             for r in self._new_rows:
@@ -307,6 +329,11 @@ class CopyDrafter:
             self.num_draft_steps,
             self.initial,
             indexed_upto=self.indexed_upto,
+            history=self.req_states.all_token_ids.gpu,
+            resume_int=self.resume_int,
+            resume_float=self.resume_float,
+            word_table=self.word_table,
+            draft_tags=self.draft_tags,
         )
 
     def attach_async_output(
@@ -356,6 +383,10 @@ class CopyDrafter:
             drafts,
             confidences,
             planned,
+            resume_int=self.resume_int,
+            resume_float=self.resume_float,
+            word_table=self.word_table,
+            draft_tags=self.draft_tags,
         )
         from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
 
