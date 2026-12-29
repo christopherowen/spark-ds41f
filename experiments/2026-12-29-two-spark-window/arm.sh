@@ -61,6 +61,20 @@ fi
 sleep 6; kill $sampler 2>/dev/null  # samples are written every 5 s
 far "pkill -f '[t]wo-spark-window.samples'"; wait $remote 2>/dev/null
 scp -q -o BatchMode=yes "$peer:/tmp/two-spark-window.samples" "$out/peer.samples"; far "rm -f /tmp/two-spark-window.samples"
+# RISING: once, after everything that is timed and after its samples are closed, prompts of rising length, with the state of both nodes' memory. Its answers and
+# its memory are not part of the boot's result, but an engine that ends here counts as a failed boot like any other.
+if [[ -n ${RISING:-} && $code == 0 && $(tail -1 "$out/client.txt") == ok ]]; then
+    mkdir -p "$out/rising"
+    python3 $here/state.py "$out/rising/head.state" & state=$!
+    far "exec python3 $here/state.py /tmp/two-spark-window.state" & remote=$!
+    timeout 300 $here/rising.sh "$out/rising" > "$out/rising/client.txt" 2>&1 & client=$!
+    wait -n $client $near_guard $far_guard
+    kill $client 2>/dev/null && { echo "$name: an engine ended, or was still at work, in the prompts of rising length" | tee -a "$out/summary.txt"; code=1; }
+    wait $client 2>/dev/null; sleep 1; kill $state 2>/dev/null
+    far "pkill -f '[t]wo-spark-window.state'"; wait $remote 2>/dev/null
+    scp -q -o BatchMode=yes "$peer:/tmp/two-spark-window.state" "$out/rising/peer.state"; far "rm -f /tmp/two-spark-window.state"
+    echo "prompts of rising length: $(tail -1 "$out/rising/client.txt")" | tee -a "$out/summary.txt"
+fi
 docker logs --timestamps $own > "$out/head.log" 2>&1; far "docker logs --timestamps $own" > "$out/peer.log" 2>&1
 grep -hE "startup complete|memory_breakdown|global_slots|Traceback|ERROR|ValueError" "$out/head.log" "$out/peer.log" | cut -c1-420 | tail -40 >> "$out/summary.txt"
 bin/spark --cluster-config $profile cluster stop --apply --remove --parallel > "$out/stop.txt" 2>&1

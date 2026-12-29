@@ -27,7 +27,18 @@ class Answers(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global asked
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"]))); text = body["messages"][0]["content"]; tokens = int(len(text) / 3.6); g = random.Random(text)
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path != "/v1/chat/completions":  # two_nodes.py, whose prompts are token IDs
+            if self.path == "/tokenize":
+                answer = dict(tokens=list(range(int(len(body["prompt"]) / 3.6))))
+            else:
+                n = len(body["prompt"]); shim.memory("dgx1", 6.5 - n * 2e-4); shim.memory("dgx2", 1.4 if shim.CASE == "rising" and n > 2000 and n != 6000 else 6.5 - n * 2e-4)
+                time.sleep(0.05 if shim.CASE != "rising" else 1)
+                while peer and not shim.alive(peer):
+                    time.sleep(1)
+                answer = dict(choices=[dict(text="stand-in")], usage=dict(prompt_tokens=n))
+            text = json.dumps(answer).encode(); self.send_response(200); self.end_headers(); self.wfile.write(text); return
+        text = body["messages"][0]["content"]; tokens = int(len(text) / 3.6); g = random.Random(text)
         with lock:
             asked += 1
         gone = low and low[1] == start and asked > 12

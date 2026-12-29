@@ -41,7 +41,8 @@ fused expert kernel stay without `__restrict__`, as in r15.
 - `base` comes first, because the locked host memory waits only for its two boots to go into candidate-91.
 - `proven` is what goes into the candidate next. It acts on two Sparks and has run on one only. The third boot of `base` after it shows a drift of the nodes.
 - `all`, with the prompt plan and the eviction by pairs, follows. The last two arms have one boot each and no spread: a hint at what a part does, not a result.
-- If fewer than 118 minutes are left after the unit tests, only `base-1 base-2 proven-1 proven-2`.
+- If fewer than 122 minutes are left after the unit tests, only `base-1 base-2 proven-1 proven-2`.
+- `base-2` ends with the prompts of rising length (below), four minutes. If the window runs late, `no-plan-1` falls away before that test does.
 - The boots of 32K chunks (below) run only if everything before them is clear.
 
 ## What is measured
@@ -61,6 +62,12 @@ fused expert kernel stay without `__restrict__`, as in r15.
 - the host memory that each node's engine holds locked, in bytes and by mapping (`locked.py`, in `summary.txt`); a boot with none on a node counts as failed. Linux does not list what is registered with
   CUDA, but the engine does not start if that fails for memory that kernels read;
 - when every piece of an answer arrives. With the reads of both nodes this gives the time of a step by its rows and missing experts, which two Sparks have no formula for yet.
+
+**Prompts of rising length, once, at the end of `base-2`.** One Spark showed that prompts which are each a little longer than the last take more and more memory
+(`exp/2026-12-29-memory-of-many-lengths`). For two Sparks that is only read from the code. `two_nodes.py`, unchanged from that branch, sends 40 lengths from 50 to 4,095 tokens between
+prompts of 6,000 tokens, after which the engine empties PyTorch's cache, and three prompts with scores. `state.py` notes on both nodes, twice a second, the available memory, the pages on the CPUs' own lists, the page
+tables and Linux's largest free blocks (`base-2/rising/`). It starts after everything that is timed and after the boot's own samples are closed, so it changes neither the times nor the lowest free memory of the boot.
+It stops itself at 2.75 GiB. If an engine ends in it, the boot counts as failed, and the window stops.
 
 **Both ranks:** the engine has no comparison of the two ranks, and only the first one answers. If they computed different tokens, their expert sums would no longer belong together and answers would change.
 So the check is indirect: the same question has to get the same answer, twice in a boot and in all boots.
