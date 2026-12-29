@@ -152,6 +152,9 @@ Steps of 25 rows and more take the prompt path, where step 1 acts.
 `runs/unit-candidate.txt`: 160 passed, 1 skipped, 3 failed on dgx4 in the r12 image. The three were tests that still used slots in host memory, which that branch had removed; it had their repair a few commits later.
 With that tip, `runs/unit-candidate-2.txt`: both files again, 29 passed. No line outside these two tests changed between the runs. No engine has run with this merge yet.
 
+**Together with `exp/2026-12-29-prompt-victims-for-candidate-91` (2fe5b7949ad)** Git reports no conflict, but the result fails in every prompt step: that change counts the routes with
+`routes = np.bincount(valid_flat, minlength=self.num_experts)` just before `p.count_prompt_rows(...)`, and `valid_flat` is gone here. Delete that one line: `routes` already holds the same counts.
+
 ## Cluster shapes
 
 - **Acts on:** step 1 on every shape whose experts go through slots, one and two Sparks, in every prompt step. Steps 2 and 3 only while a long prompt's plan runs (`prefill_next_use`) and a rank has 16,384 rows
