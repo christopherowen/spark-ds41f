@@ -217,6 +217,8 @@ prompt-without-copy	bd785031b33	-	Prompt experts: the down kernel writes its row
 l2-reset	5911d4ddadf	-	Take the L2 cache's marks off inside the stream
 long-last-chunk	17b0233f1eb	-	Long last chunk: the test's scheduler gives two steps a pause
 long-last-chunk	19f558d5065	-	Long last chunk: pause after every layer while another request is there
+long-last-chunk	1d27041f652	-	Long last chunk: read the Engram rows of the longer chunk ahead, and no more than the first chunk has
+long-last-chunk	3db945c9957	-	Test that the Engram rows read ahead are those of the next chunk (fails: the longer last chunk is not known there)
 long-last-chunk	4988913df57	-	Long last chunk: test sizes in which nothing but a rest can join
 long-last-chunk	4a184cfdb15	-	Long last chunk: count the shared window blocks, and size the KV pool for usual chunks
 long-last-chunk	8f2c6fd5523	-	The last whole chunk of a prompt takes the rest along
@@ -249,6 +251,7 @@ compile-memory	aefc8f2fe68	-	Give the tests of the compile pool memory for nine 
 two-pass-layer	5d9cc412feb	-	Import numpy in the expert slot tests
 two-pass-layer	9efb14c779b	-	Leave a batch of padding rows to the plain path, and test two passes with padding
 shared-expert-first	5e473454b79	-	Compute the shared expert while the host reads a decode layer's routes
+shared-expert-first	8b226fd98b3	-	Start a layer's shared expert before the host has the routes
 weights-in-l2	be5109df3e4	-	Load the next layer's weights into the L2 while a layer waits for the drive
 weights-in-l2	db0eb35acf2	-	Test when the next layer's weights are loaded
 head-middle-pass	dc0a229f609	-	Middle pass over 512 coded directions; results of the grouped bound, held out and shipped
