@@ -12,7 +12,7 @@ Faults it names:
 - a row "in the candidate" whose commit is not in it;
 - a row "next" whose branch does not merge with the candidate's tip, has unsafe memory code or a commit of FAULTS without its cure, or
   that lacks a step, a person or a time, or whose time has passed. A row `handed over` more than 12 hours
-  ago gets a warning. A branch for one Spark without 16c1ccecd16 gets a warning;
+  ago gets a warning. A branch for one Spark without 16c1ccecd16 gets a warning, and one that conflicts in code with PLANNED;
 - a row "parked" without what it lacks, or "dropped" without a reason;
 - a row "parked" whose code is in one of BUILDS, our best builds of one Spark, but not in the candidate, unless it says "Stays parked:" and why;
 - a commit of a "next" row that is not on the row's branch, unless queue-commits.tsv calls it `older`: its newer form is there.
@@ -44,6 +44,7 @@ UNSAFE_CLASS, LOCKED_CLASS, LOCK = "class MappedTable", "class (HostRows|Positio
 MOVES = "Read new experts into a slot only after a move has filled it"
 BUILDS = ("bc9c20312fd", "f9426257f90")  # the recorded stack and the test build of one Spark, 29 December
 STAYS = "Stays parked:"
+PLANNED = "origin/exp/2026-12-29-round-four"  # the next round for the candidate; rows that conflict with it get one warning
 HANDED_OVER = datetime.timedelta(hours=12)  # a row handed over longer ago and not in the candidate gets a warning
 HERE = Path(__file__).resolve().parent
 STATES = ("next", "parked", "dropped", "in the candidate")
@@ -228,6 +229,15 @@ def main() -> int:
             f"dropped {count['dropped']}.** Counted against candidate-91 r{build} (`{tip}`).\n<!-- /counts -->"
         )
         page.write_text(re.sub(r"<!-- counts -->.*?<!-- /counts -->", head, text, count=1, flags=re.S))
+    if run("rev-parse", "-q", "--verify", PLANNED).returncode == 0 and run("merge-base", "--is-ancestor", PLANNED, CANDIDATE).returncode:
+        for row in rows:
+            tip = f"origin/exp/{row['branches'][0]}" if row["state"] == "next" and row["branches"] else ""
+            if not tip or run("rev-parse", "-q", "--verify", tip).returncode or run("merge-base", "--is-ancestor", tip, PLANNED).returncode == 0:
+                continue
+            merged = run("merge-tree", "--write-tree", "--name-only", "--no-messages", PLANNED, tip)
+            files = [Path(file).name for file in merged.stdout.splitlines()[1:] if file and file.startswith(("packages/", "patches/"))]
+            if merged.returncode and files:
+                warnings.append(f"warning, {row['key']}: conflicts with the next round {PLANNED[11:]}: {', '.join(files)}")
     if unmoved and MOVES not in git("log", *SINCE, "--format=%s", CANDIDATE).splitlines():
         warnings.append(f"warning, without 16c1ccecd16, do not time or serve one Spark from these branches alone: {', '.join(sorted(unmoved))}")
     for line in [*faults, *sorted(warnings)]:
