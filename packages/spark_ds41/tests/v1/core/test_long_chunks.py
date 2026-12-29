@@ -19,7 +19,7 @@ from tests.v1.core.test_prefill_layer_segments import (
 
 pytestmark = pytest.mark.cpu_test
 
-USUAL, LONG = 8192, 16384
+USUAL, LONG = 8192, 12288
 LAST = 12001  # more than a usual chunk
 WHOLE = [(0, 2), (2, 8), (8, 14), (14, 20), (20, 40)]
 
@@ -105,9 +105,10 @@ def _steps(scheduler, name: str) -> list[int]:
     [
         (USUAL, [USUAL]),
         (USUAL + 1, [USUAL + 1]),
-        (LONG, [USUAL, USUAL]),  # nothing is left over
-        (LONG + 1, [USUAL, USUAL + 1]),
-        (40000, [USUAL, USUAL, USUAL, 40000 - 3 * USUAL]),
+        (LONG, [LONG]),
+        (LONG + 1, [USUAL, LONG + 1 - USUAL]),  # too much for one chunk
+        (2 * USUAL, [USUAL, USUAL]),  # nothing is left over
+        (3 * USUAL + 1000, [USUAL, USUAL, USUAL + 1000]),
     ],
 )
 def test_only_the_last_chunk_is_longer(engine, tokens, chunks):
