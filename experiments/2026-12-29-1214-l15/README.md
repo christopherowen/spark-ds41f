@@ -9,9 +9,8 @@ intervention works with C90's deferred mHC fold and optional Weightless steering
 
 ## Hypothesis and boundary
 
-A short assistant prefix can trigger a document-start distribution even at
-temperature zero. The source traces a feature emerging around layers 15–17
-and amplified by later experts. The paired prefixes in cases.json include
+We tested whether joint L15 projection prevents leading newlines at
+temperature zero on both routes. The paired prefixes in cases.json include
 a capitalization change and a change of the preceding user turn. Free greeting
 generation is a separate check because it can avoid the vulnerable boundary.
 
@@ -79,6 +78,48 @@ also checks expected wording, model identity and structured outputs, so a
 different grammatical continuation can fail that check. Tool calls are
 parsed without executing them. The code case checks one expression.
 
-See the upstream PR description for the run ledger, results and caveats.
+## Offline evidence and scoring
+
+[results.json](results.json) summarizes [the receipts](runs/) by run and
+route. Each line retains the case ID, route, delivery path and selected native
+response fields. These are redacted extracts of synthetic tests. Full envelopes
+stay local. Model names are mapped consistently to route labels. We omit host
+details, timestamps, IDs, timing, reasoning and most logprobs. For control4 we
+retain the first emitted token and two reported alternatives when available.
+Request fixtures are in cases.json. The extra run also includes an earlier
+shorter retrieval probe (long, expected LEMON-5182) and one-token continuations
+(single- prefix).
+
+| Run | What changed | Observation |
+| --- | --- | --- |
+| stock | Initial base service | Natural Hi was fine. All five fixed targets started with a newline. |
+| iso_stock, l15 | Isolated base and L15-only routes | All 17 direct base texts matched stock. The L15 route cleared the five target newlines. |
+| extra | Same isolated service | One-token, mixed, retrieval and smoke checks. The base route retained the failure in mixed batches. |
+| restored | Both original routes, without L15 | Direct target newlines on 5/5 base and 4/5 Weightless. |
+| first, reboot | Joint L15 after optional Weightless, then fresh containers | 54/54 on each boot, including 4/4 tool probes per boot. Both routes had 0/5 target newlines on each boot. |
+
+The initial isolated launch omitted environment values and failed validation
+before model load. It produced no inference responses. The retry used the
+resolved recipe. The control4 base continuation with an eight-token limit
+started with `" help"` even though `" I"` had higher reported log probability.
+The single-token base probe produced `" I"`. The cause remains open.
+The strict continuation check counts this wording mismatch as a failure.
+The newline metric counts only direct target prefixes.
+
+The original tool check inspected only the first call. We rescored the same
+responses offline, requiring finish_reason `tool_calls` and exactly one
+function call named `lookup` with JSON arguments containing only
+`{"order":"A731"}`. All eight tool responses across the two full runs passed,
+one per route and path per boot. The earlier isolated tool probes are counted
+separately. No tools were executed. These are repeated checks of the same
+fixtures, not independent trials.
+
+Run from this directory with Python 3.9 or newer:
+
+```sh
+python3 -m unittest test_replay
+python3 summarize.py | diff -u results.json -
+```
+
 This is a correctness probe on selected examples. It cannot establish
 population incidence, unchanged general quality or a speed benefit.

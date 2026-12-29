@@ -20,18 +20,37 @@ CASES["32k"]["messages"][0]["content"] = (
 )
 
 
-def score(key, message):
+def valid_lookup(message):
+    calls = message.get("tool_calls")
+    if not isinstance(calls, list) or len(calls) != 1:
+        return False
+    call = calls[0]
+    if not isinstance(call, dict) or call.get("type") != "function":
+        return False
+    function = call.get("function")
+    if not isinstance(function, dict) or function.get("name") != "lookup":
+        return False
+    args = function.get("arguments")
+    if not isinstance(args, str):
+        return False
+    try:
+        # Preserve duplicate keys so a second order cannot hide the first.
+        return json.loads(args, object_pairs_hook=list) == [("order", "A731")]
+    except (ValueError, RecursionError):
+        return False
+
+
+def score(key, message, finish_reason=None):
+    if not isinstance(message, dict):
+        return False
+    if key == "tool":
+        return finish_reason == "tool_calls" and valid_lookup(message)
     text = message.get("content")
     if key.startswith(("target", "control")) or key == "mixed":
         return bool(
             text
             and text.startswith({"target3": " have", "target4": " you"}.get(key, " I"))
         )
-    if key == "tool":
-        call = message["tool_calls"][0]["function"]
-        return call["name"] == "lookup" and json.loads(call["arguments"]) == {
-            "order": "A731"
-        }
     if key == "json":
         return json.loads(text) == {"sum": 42}
     exact = {
@@ -61,9 +80,13 @@ def run(job):
         with urllib.request.urlopen(req, timeout=120) as response:
             result = json.load(response)
         row["response"] = result
-        message = result["choices"][0]["message"]
-        row["newline"] = (message.get("content") or "").startswith("\n")
-        row["ok"] = result["model"] == expected and score(key, message)
+        choice = result["choices"][0]
+        message = choice["message"]
+        text = message.get("content") if isinstance(message, dict) else None
+        row["newline"] = isinstance(text, str) and text.startswith("\n")
+        row["ok"] = result["model"] == expected and score(
+            key, message, choice.get("finish_reason")
+        )
     except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
         row["error"] = str(exc)
     return row
