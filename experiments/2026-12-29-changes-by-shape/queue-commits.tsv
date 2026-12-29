@@ -114,6 +114,9 @@ draft-price-eight-requests	db04b99189e	-	Name the experts' switch as round four 
 hold-last-step	14f628b43bd	-	Hold of the step before: a layer's first run holds what this step has used
 hold-last-step	db852127452	-	Hold the experts of the step before, however many they are
 pair-eviction-two	8fadd7c299a	older	Evict by expert pairs wherever experts live in slots, without a setting
+memory-savers-two-sparks	367db59a921	-	Copies of the GPU programs: in a file wherever experts are read into slots
+memory-savers-two-sparks	6ab7eff37a6	-	Position tables: memory only for the rows in use wherever experts are read into slots
+memory-savers-two-sparks	6e70bcac28d	-	Secondary graphs: a LoRA batch uses those with both kinds wherever experts are read into slots
 pair-counts-after-launch	0ff5431ae5a	-	Count the pairs of a step behind the layer's launch
 pair-counts-after-launch	9a99713388c	-	Merge exp/2026-12-29-pair-counts-after-launch (7e24ce8cc8f): count the pairs behind the launch, with round six's copied text
 pair-counts-after-launch	a1ae6fab348	older	Time from a layer's routes to its first kernel, for the boots only
@@ -243,6 +246,7 @@ read-ahead	b416f866c0b	-	Read-ahead: its tests without the second kind of slots
 read-ahead	cc6e192e166	older	While the drive is still reading ahead, a layer's kernels start before its other reads are asked for
 read-ahead	dfcbe53620f	-	Read ahead with 96 MiB in flight, like a layer's own reads
 old-ways-gone	0a701b0e62b	-	Remove the sink's second way to a greedy step's alternates
+old-ways-gone	305e8e17d9d	-	Drop the KV store's two settings with one value left
 prompt-without-copy	9e52ba41d1b	-	Prompt experts in place: a last wave of one route, and what the order rests on
 prompt-without-copy	bd785031b33	-	Prompt experts: the down kernel writes its rows in place, without a copy
 prompt-scratch-once	0d8b724cafa	-	A prompt step's scratch holds the experts' result rows once
