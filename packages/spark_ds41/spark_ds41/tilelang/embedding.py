@@ -559,7 +559,7 @@ class TileLangEmbeddingMethod(UnquantizedEmbeddingMethod):
             from spark_ds41.worker import display_carveout
 
             data = display_carveout.allocate(
-                shape, params_dtype, torch.get_default_device()
+                shape, params_dtype, torch.get_default_device(), packed=True
             )
         weight = Parameter(
             data if data is not None else torch.empty(*shape, dtype=params_dtype),
