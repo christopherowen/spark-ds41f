@@ -136,6 +136,11 @@ if "sizes" in GROUPS:
 if "marks" in GROUPS:  # for the boots with marks: a chunk alone, a few chunks, many
     for i, tokens in enumerate((12000, 30000, 110000, 110000)):
         group(f"prompt-{tokens // 1000}k", [prompt_job(tokens, 120 + i)])
+if "code4" in GROUPS:  # the same four code requests again and again, right after a long prompt and once more
+    for i in range(3):
+        group("prompt-110k", [prompt_job(110000, 140 + i)])
+        for _ in range(2):
+            group("code-c4", [chat_job(t) for t in CODE])
 if "pieces" in GROUPS:  # 2026-12-29-late-copies: each prompt with another variant
     folder = os.environ["PIECES"]
     for i, variant in enumerate((0, 1, 2, 3, 0)):
