@@ -1417,8 +1417,7 @@ def maybe_create_adaptive_verification_manager(
 
     parallel_cfg = getattr(vllm_config, "parallel_config", None)
     tp_size = int(getattr(parallel_cfg, "tensor_parallel_size", 1) or 1)
-    expert_slots = get_expert_offload_config(vllm_config).slots
-    online_row_cost = expert_slots > 0 and tp_size == 1
+    online_row_cost = get_expert_offload_config(vllm_config).enabled and tp_size == 1
     additional_config = get_additional_config(vllm_config)
     for unused in ("dead_rows_tau", "c1_dinkelbach"):
         if additional_config.get(unused) is not None:
