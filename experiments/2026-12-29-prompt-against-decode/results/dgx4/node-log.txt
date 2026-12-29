@@ -1,0 +1,18 @@
+00:00:00 dgx4, 7.0.0-1027-nvidia-64k, 6f3a7010c Run the independent tests side by side
+00:00:00 sonar-turns.patch: OK
+00:00:15 core: exit 0, 82 passed, 14 warnings in 11.55s
+00:00:27 after: exit 0, 13 passed, 28 deselected, 18 warnings in 23.20s
+00:00:27 before: exit 1, 9 failed, 4 passed, 28 deselected, 18 warnings in 23.30s
+00:00:31 replay: exit 0, 28 passed, 13 deselected, 18 warnings in 27.11s
+00:01:09 model: exit 0, 209 passed, 1 skipped, 15 warnings in 65.21s (0:01:05)
+00:01:09 DONE
+00:37:23 dgx4, 7.0.0-1027-nvidia-64k, a297fa10f Give the stand-in engine of the shared window blocks the real rule for continued turns
+00:38:28 window: exit 0, 184 passed, 32 warnings in 61.58s (0:01:01)
+00:38:28 DONE
+00:39:32 dgx4, 7.0.0-1027-nvidia-64k, bb84137ea Try a first start once more
+00:43:04 before: start 1 failed (ERROR: dgx4 rank=0: spark-ds41f-turns stopped before readiness after 196s (false exit=137 oom=false). Check the rank report and the spark-memguard journal.)
+00:55:45 before, spark_ds41 of 1a83e62e2: exit 0, http.client.RemoteDisconnected: Remote end closed connection without response
+00:55:45 before, urllib.error.URLError: <urlopen error [Errno 111] Connection refused>
+01:09:18 after, spark_ds41 of bb84137ea: exit 0, urllib.error.URLError: <urlopen error [Errno 111] Connection refused>
+01:09:18 after, urllib.error.URLError: <urlopen error [Errno 111] Connection refused>
+01:09:21 DONE
