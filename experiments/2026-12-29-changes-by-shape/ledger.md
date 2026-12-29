@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 246 in all. **As of 05:01 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 246 in all. **As of 05:03 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -12,9 +12,9 @@ Whoever pushes to a branch changes its line, or the script names it.
 |---|---:|
 | 1. In the candidate | 52 |
 | 2. Proven, on its way | 4 |
-| 3. Open | 82 |
+| 3. Open | 81 |
 | 4. Replaced | 35 |
-| 5. Did not work, or not taken | 20 |
+| 5. Did not work, or not taken | 21 |
 | 6. Combined, for tests only | 41 |
 | 7. Records or data only | 12 |
 | All | 246 |
@@ -163,7 +163,7 @@ sending every step of up to 60 rows over all positions (item 11 has the reason);
 
 ### Without a line in the overview
 
-Open changes that `README.md` in this folder does not list yet: `2026-12-28-attention-route`, `2026-12-28-one-spark-tile-starts`, `2026-12-29-attention-pair-for-candidate-91`, `2026-12-29-copied-text-ahead-for-candidate-91`, `2026-12-29-counts-of-copies`, `2026-12-29-dead-expert-rows`, `2026-12-29-draft-price-for-candidate-91`, `2026-12-29-drafter-head-two-blocks`, `2026-12-29-expert-tiles-one-spark-alone-for-candidate-91`, `2026-12-29-experts-without-the-copy`, `2026-12-29-idle-thread-error-on-proven`, `2026-12-29-idle-thread-off-the-ring`, `2026-12-29-kernel-limits-for-candidate-91`, `2026-12-29-l2-marks-in-stream`, `2026-12-29-locked-host-memory-r16`, `2026-12-29-long-last-chunk`, `2026-12-29-memory-of-many-lengths`, `2026-12-29-memory-tests-beside-others`, `2026-12-29-middle-prompts-on-proven`, `2026-12-29-names-while-a-layer-waits`, `2026-12-29-output-projection-tiles`, `2026-12-29-own-use-counts`, `2026-12-29-prepare-next-turn`, `2026-12-29-prompt-expert-tiles`, `2026-12-29-prompt-gaps-for-candidate-91`, `2026-12-29-prompt-gaps-on-victims`, `2026-12-29-prompt-plan-for-candidate-91`, `2026-12-29-prompt-scores-in-pieces`, `2026-12-29-prompt-victims-last-step`, `2026-12-29-proven-additions`, `2026-12-29-proven-next`, `2026-12-29-proven-without-sparse-pool`, `2026-12-29-read-ahead-in-attention-for-candidate-91`, `2026-12-29-reader-takes-over-all-reads-for-candidate-91`, `2026-12-29-remove-sparse-pool`, `2026-12-29-room-in-prompt-kernels`, `2026-12-29-settings-buffers`, `2026-12-29-settings-buffers-for-candidate-91`, `2026-12-29-slots-back-with-all-lists`, `2026-12-29-slots-before-scraps`, `2026-12-29-slots-before-scraps-on-freed-memory`, `2026-12-29-small-kernel-limits`, `2026-12-29-two-pass-head-for-candidate-91`.
+Open changes that `README.md` in this folder does not list yet: `2026-12-28-attention-route`, `2026-12-28-one-spark-tile-starts`, `2026-12-29-attention-pair-for-candidate-91`, `2026-12-29-copied-text-ahead-for-candidate-91`, `2026-12-29-counts-of-copies`, `2026-12-29-dead-expert-rows`, `2026-12-29-draft-price-for-candidate-91`, `2026-12-29-drafter-head-two-blocks`, `2026-12-29-expert-tiles-one-spark-alone-for-candidate-91`, `2026-12-29-experts-without-the-copy`, `2026-12-29-idle-thread-error-on-proven`, `2026-12-29-idle-thread-off-the-ring`, `2026-12-29-kernel-limits-for-candidate-91`, `2026-12-29-l2-marks-in-stream`, `2026-12-29-locked-host-memory-r16`, `2026-12-29-long-last-chunk`, `2026-12-29-memory-tests-beside-others`, `2026-12-29-middle-prompts-on-proven`, `2026-12-29-names-while-a-layer-waits`, `2026-12-29-output-projection-tiles`, `2026-12-29-own-use-counts`, `2026-12-29-prepare-next-turn`, `2026-12-29-prompt-expert-tiles`, `2026-12-29-prompt-gaps-for-candidate-91`, `2026-12-29-prompt-gaps-on-victims`, `2026-12-29-prompt-plan-for-candidate-91`, `2026-12-29-prompt-scores-in-pieces`, `2026-12-29-prompt-victims-last-step`, `2026-12-29-proven-additions`, `2026-12-29-proven-next`, `2026-12-29-proven-without-sparse-pool`, `2026-12-29-read-ahead-in-attention-for-candidate-91`, `2026-12-29-reader-takes-over-all-reads-for-candidate-91`, `2026-12-29-remove-sparse-pool`, `2026-12-29-room-in-prompt-kernels`, `2026-12-29-settings-buffers`, `2026-12-29-settings-buffers-for-candidate-91`, `2026-12-29-slots-back-with-all-lists`, `2026-12-29-slots-before-scraps`, `2026-12-29-slots-before-scraps-on-freed-memory`, `2026-12-29-small-kernel-limits`, `2026-12-29-two-pass-head-for-candidate-91`.
 
 ## 1. In the candidate
 
@@ -307,7 +307,6 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-last-chunk-two-sparks` | `1c05533e137` | open | Joins `2026-12-28-two-spark-prompt-plan` and `2026-12-28-prompt-victims` with one rule for the last chunk (`1c05533e137`). Simulated. | Unit tests, then prompts of 30,000, 60,000 and 120,000 tokens with and without | After the two-Spark window, if the plan holds there |
 | `2026-12-29-late-copies` | `1f4dded9f8c` | open | Why copies finish late in a prompt. Measured on dgx4: experts read during attention reach their slots only when attention ends. Ruled out: the main stream's wait, small copies, the memory domain, a shared stream, stream priority. Cause, by a probe without an engine: attention resets the marks of the whole L2 cache, and copies wait for that. The repair is `2026-12-29-l2-marks-in-stream`, whose record names the cause | See `2026-12-29-l2-marks-in-stream` | See there |
 | `2026-12-29-long-last-chunk` | `efe0695fc17` | open | `efe0695fc17`. The remainder of a long prompt joins its last whole chunk, on one Spark; on `2026-12-29-read-ahead-in-attention-for-candidate-91`. By calculation 16.8 instead of 20.0 s at 40,000 tokens, 2% sooner at 350,000. Written, no test and no engine has run | Its unit tests by 07:20 UTC; then two boots with it and two without | 29 December, by 11:00 UTC |
-| `2026-12-29-memory-of-many-lengths` | `4753ab7e234` | open | `d63ddff56a0`. The memory of prompt steps comes from one block, whatever their length (F2). Replay: 0.55 GiB kept instead of 9.8. **On one Spark not needed:** there the memory falls by 0.83 GiB at most and then stays, and the block costs 0.7 GiB. Two Sparks: the same memory before and after 40 rising lengths in `base-2`; whether it sank between them is still to be read | Two Sparks: read from the record of `base-2` whether the memory sank between the prompts. One Spark: parked | 29 December, by 07:30 UTC |
 | `2026-12-29-memory-of-middle-prompts` | `257ccd3ae77` | open | `d7755114d2d`. Unit tests passed. | In the form of `2026-12-29-middle-prompts-on-proven`, by the boot of `2026-12-29-memory-round-two` | 29 December, by 07:50 UTC, on dgx3 or dgx4 |
 | `2026-12-29-memory-tests-beside-others` | `a6f6a8832c8` | open | `e5db10e087c`. A test of the node's free memory is left out when another container has changed that memory, and says so. Tests only | To arrive in the candidate, with `09ae09fccde` | Handed over at 03:45 UTC on 29 December |
 | `2026-12-29-middle-prompts-on-proven` | `09e8e744291` | open | `4b09c4f4151`. The memory of middle prompts (`2026-12-29-memory-of-middle-prompts`) on the proven changes and the freed memory. Not run | The boots of `2026-12-29-memory-round-two`, with the unit tests of the joint form `d2704b101b8`; it goes in after round four, as one branch | 29 December, dgx3, about 06:15 to 07:10 UTC, by 07:50 at the latest |
@@ -413,6 +412,7 @@ With the number from its own record. A D number points to "Dropped without a kno
 | `2026-12-29-index-request-groups` | `67649d5f676` | did not work | Groups of the index scorer that begin with each request. As a route slower than all positions, and it does not repair the slower case of copied text: that is the selection, not the groups. Kept as a record |
 | `2026-12-29-index-scorer` | `d0e9ba4f919` | did not work | Four blocks an SM instead of five would act only on prompt chunks of 97 to 128 rows now, and there they are level. The three repairs (`97aca91a64e`) and their test (`2e2010fee5d`) are on `2026-12-29-kernel-limits-for-candidate-91` |
 | `2026-12-29-index-scorer-for-candidate-91` | `fa910c681db` | did not work | As `2026-12-29-index-scorer`, merged on the kernel limits. Do not merge |
+| `2026-12-29-memory-of-many-lengths` | `4753ab7e234` | did not work | `d63ddff56a0`. One block for the memory of prompt steps, whatever their length. Not needed: on one Spark the memory falls by 0.83 GiB at most and then stays, and the block costs 0.7 GiB; on two it did not sink in 40 rising lengths. Three and four are not measured |
 
 ## 6. Combined, for tests only
 
