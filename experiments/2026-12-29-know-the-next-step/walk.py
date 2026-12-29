@@ -27,7 +27,7 @@ sig = lambda x: 1 / (1 + np.exp(-x))
 
 class Prompts:
     """What a prompt does to the pool. Counts for the stack's rule how many of the recent prompt steps used each expert (IDLE_PROMPT_STEPS 8, PROMPT_HELD_SHARE 0.75, from the second step on)."""
-    def __init__(s, pool, rd, slots, common=(2., 0.), coming=0.): s.common, s.coming, s.share, s.gaps, s.since = common, coming, np.zeros((L, E)), [], 0; s.pool, s.rd, s.use, s.steps, s.prot, s.seen, s.miss = pool, rd, np.zeros((L, E)), np.zeros(L), np.zeros(slots, np.uint8), np.zeros(E, np.uint8), np.empty(6 * 512, np.int64); s.missing = s.asked = 0
+    def __init__(s, pool, rd, slots, common=(2., 0.), coming=0., hold=.75): s.hold, s.common, s.coming, s.share, s.gaps, s.since = common, coming, np.zeros((L, E)), [], 0; s.pool, s.rd, s.use, s.steps, s.prot, s.seen, s.miss = pool, rd, np.zeros((L, E)), np.zeros(L), np.zeros(slots, np.uint8), np.zeros(E, np.uint8), np.empty(6 * 512, np.int64); s.missing = s.asked = 0
     def step(s, extra=None):
         """Before a step of the answers. coming: the uses that the next prompt will bring count like past ones: 32 (an expert that every step uses) x the share of the recent prompts that used the expert x prompts a step, that one over the mean
         of the last eight gaps between prompts, or over the steps since the last prompt once they are more."""
@@ -35,7 +35,7 @@ class Prompts:
         if s.coming: s.pool[13][:] = (0 if extra is None else extra) + (32 * s.coming * s.share / max(1, np.mean(s.gaps[-8:]), s.since) if len(s.gaps) > 1 else 0)
     def count(s, l, ids):
         used = np.zeros(E); used[ids[ids >= 0]] = 1; s.asked += used.sum(); s.use[l] += (used - s.use[l]) / 8; s.steps[l] += 1
-        if s.steps[l] >= 2: share = s.use[l] / (1 - (7 / 8) ** s.steps[l]); s.share[l] = share; s.pool[16][l] = share >= .75; s.pool[26][l] = np.where(share >= s.common[0], s.common[1], 0)
+        if s.steps[l] >= 2: share = s.use[l] / (1 - (7 / 8) ** s.steps[l]); s.share[l] = share; s.pool[16][l] = share >= s.hold; s.pool[26][l] = np.where(share >= s.common[0], s.common[1], 0)
     def enter(s, i, seat, alone):
         """Prompt i takes a seat; alone: no answer runs beside it."""
         pool = s.pool; pool[14][:, seat] = -1; pool[17][seat] = 0; s.gaps.append(s.since); s.since = 0
@@ -54,11 +54,11 @@ class Policy:
     own: (g, half, share): each request's own uses, halved every so many rows, x its own pair weights x g count for the choice of victims; the pool's common score keeps this share (sim.weigh_pairs).
     known: an oracle: the true experts of the step after this one, for the rows that it will have, are offered while this one runs (next_low, next_most, next_from).
     perfect: an oracle: the victim is the expert whose next use is the latest, over all steps of the walk; 'answer': of this answer, and today's rule for the rest. rate, stay, once: own_par[3], [4] and [6] of sim.py. honest: an oracle: of the look-ahead's guesses only those that the step's rows use.
-    coming: what the next prompt will use counts (``Prompts.step``). common: (share, uses): an expert that at least this share of the recent prompts used counts with at least so many uses.
+    hold, weight: from which share of the recent prompts on an expert is held, and its least pair weight then (and ``floor`` with own uses); least: the least pair weight of any expert. coming: what the next prompt will use counts (``Prompts.step``). common: (share, uses): an expert that at least this share of the recent prompts used counts with at least so many uses.
     floor, horizon: own_par[7] and [8] of sim.py. past: what past answers used counts in the choice of victims (``Past``).
     ahead: [distance, position, row, 40, K] names from running the next layer on a partial result while this one waits (sim.step, ahead_low)."""
-    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, own=(0., 32., 1.), known=False, perfect=False, honest=False, rate=0., stay=0., once=0, floor=0., horizon=0, past=None, common=(2., 0.), coming=0., **par):
-        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead, s.own, s.known, s.perfect, s.honest, s.rate, s.stay, s.once, s.floor, s.horizon, s.past, s.common, s.coming = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead, own, known, perfect, honest, rate, stay, once, floor, horizon, past, common, coming
+    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, own=(0., 32., 1.), known=False, perfect=False, honest=False, rate=0., stay=0., once=0, floor=0., horizon=0, past=None, common=(2., 0.), coming=0., hold=.75, weight=1 / 6, least=0., **par):
+        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead, s.own, s.known, s.perfect, s.honest, s.rate, s.stay, s.once, s.floor, s.horizon, s.past, s.common, s.coming, s.hold, s.weight, s.least = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead, own, known, perfect, honest, rate, stay, once, floor, horizon, past, common, coming, hold, weight, least
         s.par = dict(window=8, near_low=.2, near_most=2, far_low=9., far_most=0, next_low=9., next_most=0, next_from=0, gpu=0., extra=0., worth=0., per_miss=1., per_layer=.3, stop_from=0, rows_run=0, ahead_low=9., ahead_most=8, ahead_gpu=.6, ahead_early=0., ahead_hold=0., ahead_keep=0) | par
 def profiles():
     """By request: the share of its answer's rows that use each expert [68, 40, 384], and the counts of its prompt's rows with their number (none for a prompt that is not kept)."""
@@ -113,9 +113,9 @@ def step_uses(steps):
     return out
 def walk(pol, off=0, each=None):
     """Per answer: tokens, steps, drafts verified, accepted, then STAT, MiB read, ms in which the drive stands still between needed reads."""
-    pool = new_pool(pol.slots, HOT); pool[18][:] = (*pol.own, pol.rate, pol.stay, pol.perfect == 'answer', pol.once, pol.floor, pol.horizon, 0); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); out = []
+    pool = new_pool(pol.slots, HOT); pool[18][:] = (*pol.own, pol.rate, pol.stay, pol.perfect == 'answer', pol.once, pol.floor, pol.horizon, 0, pol.weight, pol.least); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); out = []
     steps_ = course(pol, off); after, final = next_uses(steps_, pol.perfect == 'answer') if pol.perfect else (None, None); times = step_uses(steps_) if not pol.stops else {}; sums = pool[22]; number = 0; assert not (pol.perfect and (pol.stops or pol.par["worth"]))
-    prompts = Prompts(pool, rd, pol.slots, pol.common, pol.coming); seat0 = np.zeros(1, np.int64); ne, np_ = (np.full((1, L, pol.K), -1, np.int64), np.zeros((1, L, pol.K))) if pol.near is None else (np.full((len(pol.near[0]), L, pol.K), -1, np.int64), np.zeros((len(pol.near[0]), L, pol.K)))
+    prompts = Prompts(pool, rd, pol.slots, pol.common, pol.coming, pol.hold); seat0 = np.zeros(1, np.int64); ne, np_ = (np.full((1, L, pol.K), -1, np.int64), np.zeros((1, L, pol.K))) if pol.near is None else (np.full((len(pol.near[0]), L, pol.K), -1, np.int64), np.zeros((len(pol.near[0]), L, pol.K)))
     fe, fp, xe, xp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)), np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)); DA = 1 if pol.ahead is None else len(pol.ahead[0]); ae, ap = np.full((DA, L, pol.K), -1, np.int64), np.zeros((DA, L, pol.K))
     done = []; past = None if pol.past is None else Past(*pol.past)
     for i, first, m in ANSWERS:
@@ -167,8 +167,8 @@ JOIN = int(os.environ.get("JOIN", 1))  # several at once: 1: the next answer ent
 def walk_many(pol, off=0, many=4):
     """``many`` answers at once: a step runs the rows of all of them. The answers of one kind and fold take turns, the next one enters when one ends, and a group ends when fewer are left. Returns per group what ``walk`` returns per answer.
     Stops at fixed layers are followed; weighing rows anew (worth) is for one request."""
-    pool = new_pool(pol.slots, HOT); pool[18][:] = (*pol.own, pol.rate, pol.stay, pol.perfect == 'answer', pol.once, pol.floor, pol.horizon, 0); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); assert par[WORTH] == 0; out = []
-    prompts = Prompts(pool, rd, pol.slots, pol.common, pol.coming); DA = 1 if pol.ahead is None else len(pol.ahead[0]); ae, ap = np.full((DA, L, pol.K), -1, np.int64), np.zeros((DA, L, pol.K)); D_ = 1 if pol.near is None else len(pol.near[0]); ne, np_ = np.full((D_, L, pol.K), -1, np.int64), np.zeros((D_, L, pol.K)); fe, fp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K))
+    pool = new_pool(pol.slots, HOT); pool[18][:] = (*pol.own, pol.rate, pol.stay, pol.perfect == 'answer', pol.once, pol.floor, pol.horizon, 0, pol.weight, pol.least); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); assert par[WORTH] == 0; out = []
+    prompts = Prompts(pool, rd, pol.slots, pol.common, pol.coming, pol.hold); DA = 1 if pol.ahead is None else len(pol.ahead[0]); ae, ap = np.full((DA, L, pol.K), -1, np.int64), np.zeros((DA, L, pol.K)); D_ = 1 if pol.near is None else len(pol.near[0]); ne, np_ = np.full((D_, L, pol.K), -1, np.int64), np.zeros((D_, L, pol.K)); fe, fp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K))
     def enter(a, now=()):
         i, first, m = a; seat = min(set(range(SEATS)) - {n[2] for n in now}); prompts.enter(i, seat, not now); return [first + min(off, m - 40), first + m - 1, seat]
     for kind in (False, True):
@@ -222,6 +222,7 @@ def compare(policies, ref, off=OFF, workers=18, quiet=False):
               f"ms {s[4] / st:5.1f} tokens {s[0] / st:.2f} drafts {s[2] / st:.2f} right {s[3] / max(1, s[2]):.2f} missing {s[5] / st:4.1f} late {s[9] / st:4.1f} in time {s[7] / st:4.1f} named {s[8] / st:4.1f} rows {s[10] / st / 40:.2f} layers that wait {s[6] / st if s[6] < 40.5 * st else np.nan:.1f} GiB {s[12] / st / 1024:.2f} idle {s[13] / st:4.1f} ms{steps_}", flush=True)
         if len(s) >= 22:  # a missing expert of a prompt: 17 MiB from the drive
             whole = lambda n: np.array([(r[:, 4].sum() + 1.44 * r[:, -2].sum()) / r[:, 0].sum() for r in (res[n, o] for o in off)]); print(f"      with the prompts' reads, 1.44 ms each: {100 * (whole(ref) / whole(n) - 1).mean():+.2f}%", flush=True)
+        if len(s) >= 22: print(f"      experts read for each question: before the first token {s[-2] / len(off) / len(KIND):.0f}, in the answer {(s[5] + s[9]) / len(off) / len(KIND):.0f}", flush=True)
         if len(s) == 22: print(f"      experts that the prompts used and did not find in memory: {100 * s[20] / s[21]:.1f}%, {s[20] / len(off) / len(KIND):.0f} for each prompt", flush=True)
         elif os.environ.get("READS") and len(s) > 20:
             u = s[20:] / st; mb = S13 * N13 + S2 * N2; total = s[12] / st; print(f"      MiB a step {total:.0f}: missing {u[1] * mb:.0f}, used guesses {(u[2] + u[3]) * mb:.0f}, unused {total - u[1:4].sum() * mb:.0f} | experts a step: " + ", ".join(f"{n} {v:.1f}" for n, v in zip(sim.SUMS[1:], u[1:])), flush=True)

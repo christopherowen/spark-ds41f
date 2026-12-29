@@ -27,12 +27,13 @@ def new_pool(slots, hot):
             esc[l, e] = 0.01 + 0.08 * (1 - i / k); ss[s] = esc[l, e]; e2s[l, e] = s; ol[s] = l; oe[s] = e; s += 1
         cnt[l] = k
     return (e2s, esc, ol, oe, ss, lc, pr, cnt, np.ones((L, E), np.float32), np.zeros((L, E, E), np.uint16), np.zeros((L, E), np.int32), np.zeros((L, E), np.uint16), np.array([L, min(48, max(1, slots // (2 * L)))] + [0] * L, np.int64), np.zeros((L, E), np.float32),
-            np.full((L, SEATS, BACK, 6), -1, np.int64), np.full(L, 1 << 60), np.zeros((L, E), np.uint8), np.zeros((SEATS, L, E), np.float32), np.array([0.0, 32.0, 1.0] + [0.0] * 7), np.zeros((L, E), np.float32),
+            np.full((L, SEATS, BACK, 6), -1, np.int64), np.full(L, 1 << 60), np.zeros((L, E), np.uint8), np.zeros((SEATS, L, E), np.float32), np.array([0.0, 32.0, 1.0] + [0.0] * 9), np.zeros((L, E), np.float32),
             np.full((2, L, E), -1, np.int32), np.full((L, E), NEVER, np.int64), np.zeros(len(SUMS)), np.zeros((L, E + 1)), np.zeros((L, E), np.int32), np.zeros((2, slots), np.int64), np.zeros((L, E), np.float32))
 # own_par[3]: so many rows to come count with each expert's long-run uses a row x its pair weight, in units of past uses, also for an expert that this text has not used yet. own_par[4]: the share of the pair weights' logarithm that
 # stays from step to step (lg [40, 384], and the sum of the shares), so that they rest on the whole answer and not on the last step. own_par[5]: ``when`` knows this answer only: what it still uses goes last, today's rule chooses among the rest
 # own_par[6]: an expert that was read, used in one step and not used again for so many steps goes before all others. fresh [2, slots]: in how many steps a slot's expert was used since it was read (0: held from the start), and the last of them
 # own_par[7]: the least number of own uses that an expert counts with that most prompts use. own_par[8] > 0: ``when`` only protects what is used in so many layers or fewer from now on; own_par[9]: the number of the step, as ``when`` counts
+# own_par[10]: the least pair weight of an expert that most prompts use; own_par[11]: that of any expert
 # common [40, 384]: the least number of uses that an expert counts with when a victim is chosen, by how many of the recent prompts used it (walk.py): its value is the largest of score x pair weight, the score and this; with each request's own uses, own_par[7] x as much
 # total [40, 384]: in how many steps the whole answer uses each expert, for the counts only
 # when [2, 40, 384]: an oracle: the number of the step that uses each expert next, this step included (0) or not (1); -1 at the very first place: not in use. With it the victim is the expert whose next use is the latest.
@@ -253,7 +254,8 @@ def layer_pool(pool, rd, l, routes, until, prot, seen, miss, ends, seats):
             lg[l, E] = own_par[4] * lg[l, E] + 1 - own_par[4]
             for e in range(E): lg[l, e] = own_par[4] * lg[l, e] + (1 - own_par[4]) * np.log2(float(gain[l, e])); gain[l, e] = np.float32(2.0 ** (lg[l, e] / lg[l, E]))
         for e in range(E):
-            if often[l, e]: gain[l, e] = max(gain[l, e], FLOOR); mine_[l, e] = max(mine_[l, e], np.float32(own_par[7]))
+            if often[l, e]: gain[l, e] = max(gain[l, e], np.float32(own_par[10])); mine_[l, e] = max(mine_[l, e], np.float32(own_par[7]))
+            gain[l, e] = max(gain[l, e], np.float32(own_par[11]))
             if own_par[0] > 0 and common[l, e] > 0: mine_[l, e] = max(mine_[l, e], np.float32(own_par[7]) * common[l, e])
     elif nc: misc[2 + l] = pair_gain(gain[l], counts[l], uses[l], prev[l], misc[2 + l], cur[:nc])
     if nm:
