@@ -52,6 +52,8 @@ Boots: one engine with `ways.patch`, in which today's way, the shared expert alo
 
     python3 experiments/2026-12-29-dispatch-before-wait/ways.py http://127.0.0.1:8000 OUT.json 600 CONTAINER [SSH_TARGET:CONTAINER]
 
+On one Spark `boot.sh DIRECTORY HHMM` does the whole boot, with the recorded answers first.
+
 One run is four prompts one after another and the same four at once, 300 tokens each. Each way has six runs, twice in each place of the order.
 
 ## Cluster shapes
