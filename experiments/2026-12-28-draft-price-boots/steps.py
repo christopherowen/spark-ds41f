@@ -42,7 +42,10 @@ for kind in ("prose", "code"):
                   f"{t['lastright'] / max(1, t['last']):12.2f}{t['last']:6d}")
     first, *others = arms
     # the same answers whole, a boot: what the added drafts read more, and how many steps they save
-    whole_answers = {a: [x / len(names) for x in ((t := numbers(names, kind))["checked"], t["bytes"] / EXPERT, t["steps"], t["seconds"])] for a, names in arms.items()}
+    whole_answers = {}
+    for a, names in arms.items():
+        t = numbers(names, kind)
+        whole_answers[a] = [x / len(names) for x in (t["checked"], t["bytes"] / EXPERT, t["steps"], t["seconds"])]
     for a in others:
         rows, tokens, ms, miss = (x - y for x, y in zip(whole[a], whole[first]))
         if rows and ms:
