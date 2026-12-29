@@ -1,0 +1,31 @@
+{
+  "notes": "The candidate on the ring of four, with the spark_ds41 of one arm mounted over the image's: ring.sh unpacks it into the cache folder of every node. Saved conversations go to a small folder of their own.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp4-dev.json"
+  },
+  "set": {
+    "container": {
+      "name": "spark-ds41f-kernels-ring",
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/kernels-for-the-ring/kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/kernels-for-the-ring/arm/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    }
+  }
+}

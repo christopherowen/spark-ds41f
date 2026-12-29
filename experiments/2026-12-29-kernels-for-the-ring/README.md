@@ -82,6 +82,26 @@ If that branch is ever merged again, the two commits that took it out have to be
 ## Left to do
 
 1. One boot on one Spark, `one-spark.sh`: start, recorded answers compared byte for byte, speed with one and four requests against rounds four to six. On one Spark this branch changes the kernel limits, the attention limits, the directive and the finalize kernel.
-2. One boot on the ring: the same, and the first token of prompts of 256 to 768 tokens, where 5 and 7 act.
+2. The ring, `ring.sh`: boots of this branch and of what it was merged on, in one engine profile (`ring.json`, the candidate's `tp4-dev.json`) that mounts each arm's `spark_ds41`. A boot takes about 20 minutes:
+   the start, `ring-suite.json` (answers, the engine grid, four minutes each with one and with four requests, prefill at 32K; the same suite as for the prefetch's rate, so the base boots can serve both) and `short_prompts.py`.
+   Needs the image with rounds four to six on all four nodes and in `tp4.json`. Not run yet; its frame is that of `2026-12-29-four-spark-start/run.sh`.
    `short_prompts.py URL SOURCE_DIR OUT.json` asks for one token of prompts of exact lengths, 12 texts three times in the same drawn order, about 100 seconds; `short_prompts.py compare BASE.json NEW.json` pairs two engines request by request.
-   The base engine of the ring visit has to run it once too. It also shows what `exp/2026-12-29-prompt-tiles-in-strips` does from 258 rows on, which builds on this branch.
+   With a third arm it also shows what `exp/2026-12-29-prompt-tiles-in-strips` does from 258 rows on, which builds on this branch.
+
+## The ring boots: expected, and the rule
+
+Written before the first one. All figures are calculated from kernel times.
+
+| | Expected on four Sparks | From |
+|---|---|---|
+| a decode step | 0.4 to 1 ms shorter, more with more requests | kernel limits, attention limits, the directive |
+| the same with 26 requests and more | another 0.1 to 0.3 ms | the drafter's head |
+| first token, 409 to 511 tokens | the experts of a layer 2.2 to 3.4% faster | bands |
+| first token, 128 to 207 tokens | at most 0.15 ms sooner | the finalize kernel |
+| first token, 258 to 408 tokens | nothing here; 1.7 to 6.2 ms with the strips | the third arm |
+| prefill at 32K | level | |
+
+- The answers at temperature 0 are the same in all boots. If not, nothing goes in before the cause is known.
+- Decode with one request, decode with four, the grid's steps by rows and the first token by length are each judged for themselves. A gain or a loss is a kind in which every boot of one arm lies on one side of every boot of the other.
+- For short prompts the comparison is by request, and the range of the redrawn texts has to stay clear of zero as well.
+- A loss in any kind: the change that acts there is found with the grid (`5109a5996f5` is this branch without 6, 7 and 8) and comes out alone, or keeps to the rows where it wins.
