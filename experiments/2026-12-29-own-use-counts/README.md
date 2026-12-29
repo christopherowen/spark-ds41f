@@ -55,7 +55,7 @@ The scripts and outputs are in `2026-12-29-know-the-next-step` on its own branch
 | four that copy from a long prompt | 5,402 / 6,561 | 5,402 / 6,374 | 5,402 / 6,361 | **5,402 / 6,353** |
 | four with long prompts | 6,671 / 3,617 | 6,703 / 3,519 | 6,672 / 3,582 | **6,675 / 3,601** |
 
-Halving every 12, 24 and 48 rows were tried too. The -8.5% for copies is one kind of group in one boot, and there copied text was not read ahead.
+Halving every 12, 24 and 48 rows were tried too. The -8.5% for copies does not hold on one Spark, see "Beside the hold" below.
 
 **Checked on the other recording** (`gains.py fade`, 68 answers of about 95 tokens to prompts of about 20; 5,869 slots; `runs/replays/fade-4.txt`, `fade-2.txt`, `fade-together-4.txt`): this form was not chosen there. Decode, experts read before the first token, and the
 time of a whole question with its prompt. (This replay drafts more than the engine does with several requests, about 2.7 tokens a request where the engine has 0.6 to 1.4, so its steps have too many rows. The recorded boots above and below have the engine's own rows.)
@@ -86,7 +86,9 @@ the answers, first / second recording:
 | own uses | 56,800 / 55,694 | 13,042 / 13,269 | 13,851 / 13,954 | 42,580 / 43,303 |
 | both | 53,204 / 52,491 | 13,038 / 13,270 | 13,851 / 13,954 | 42,572 / 43,219 |
 
-The hold takes most of what own uses give to four copies: 8.5% fewer experts alone, 1.2 to 1.8% on top of it. The 0.3 to 0.8% of the other groups stays. With the slots of two Sparks the hold changes nothing in any group, and own uses read 3 to 4% fewer for four copies and between 0.5% fewer and 0.3% more in the other groups.
+**The column of four copies is wrong for one Spark.** Four copies run steps of 33 to 64 rows. One Spark gives these to the prompt's rule (`prefill_protect_rows` 32), in which neither own uses nor the hold act; the replay ran them by the answer's rule. So the 8.5% fewer experts for four copies, here and in the
+tables above, do not hold there. `other.py` has the limit since; the new count is running on `storage` (`~/know-the-next-step/wide-0.txt` without the hold, `wide-1.txt` with it). The other three columns are not affected, their steps are at most 32 rows: own uses keep 0.3 to 0.8%. With the slots of two Sparks the
+limit is 64 rows, so there nothing changes: the hold gives nothing in any group, and own uses read 3 to 4% fewer for four copies and between 0.5% fewer and 0.3% more in the other groups.
 
 ## Unit tests
 
