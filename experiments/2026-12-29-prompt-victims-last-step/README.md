@@ -110,3 +110,7 @@ recorded boots (85 MB each, not in the repository; recorded for `exp/2026-12-28-
     python3 beside4.py runs/rec-base; python3 two2.py runs/rec-base; python3 sign.py runs/rec-base
 
 Unit tests: `experiments/2026-12-29-proven-for-candidate-91/unit.sh OUTDIR COMMIT @experts`. The boots: the head of `boots.sh`.
+
+## Six-boot comparison on dgx4 with r20 image (`runs/r20-dgx4/compare.txt`)
+
+92 GPU unit tests passed before the six fresh boots (`base-1`, `names-1`, `rows-1`, `rows-2`, `names-2`, `base-2`; `37 of 37` identical greedy answers, `MemAvailable >= 4.60 GiB`). Against `base`, `rows` (`prompt-victims-last-step`) sped up the first 60 answer tokens by `+1.5%` after `3,000` tokens, `+2.1%` after `12,000`, and `+1.3%` after `30,000` (`-2.6%` to `-3.7%` fewer NVMe bytes to the 60th token), lifted full-answer decode by `+0.8%` (`12,000`) and `+0.5%` (`30,000`), and kept copying level (`-0.1%` to `+0.4%`, `after-copies -0.6%`).
