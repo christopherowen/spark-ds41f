@@ -755,6 +755,52 @@ def test_model_state_cudagraph_specialization_with_lora_and_steering():
     assert s_lite_ultra.lite_moe.capture_enabled is None
     assert s_lite_ultra.lora_runtime.capture_enabled is None
 
+    # Steps without a copied draft: one more case, only at the row counts it is captured for.
+    import numpy as np
+    from spark_ds41.tilelang.sparse_mla import SparseMlaV41Plan
+
+    def _step(*rows, req_ids=None, prefilling=False, num_tokens=None):
+        scheduled = np.array(rows, dtype=np.int32)
+        return SimpleNamespace(
+            req_ids=req_ids or [f"r{i}" for i in range(len(rows))],
+            num_scheduled_tokens=scheduled,
+            num_tokens=int(scheduled.sum()) if num_tokens is None else num_tokens,
+            is_prefilling_np=np.full(len(rows), prefilling),
+            decode_graph_eligible=not prefilling,
+        )
+
+    for has_lite, has_lora, cases in ((False, False, [0, 4]), (True, True, [0, 1, 2, 3, 4])):
+        drafted = _make_state(False, has_lora, has_lite=has_lite)
+        drafted._drafted_rows, drafted._drafted_query_len, drafted._drafted_captured = (12,), 6, {}
+        assert drafted.cudagraph_capture_cases == cases
+        assert drafted.filter_secondary_cudagraph_sizes([1, 6, 11, 12, 13, 24], 4) == [12]
+        assert drafted.filter_secondary_cudagraph_sizes([1, 6], 4) == []
+        assert drafted.cudagraph_dispatch_case(_step(6, 6)) == 0  # not captured
+        drafted.cudagraph_capture_hook(4, 8, 12)
+        assert SparseMlaV41Plan.drafted_step
+        if has_lite:
+            assert drafted.lite_moe.capture_enabled is False
+            assert drafted.lora_runtime.capture_enabled is False
+        drafted.cudagraph_capture_hook(0, 8, 12)
+        assert not SparseMlaV41Plan.drafted_step
+        drafted.cudagraph_capture_hook(4, 8, 12)
+        drafted.reset_cudagraph_capture_hook()
+        assert not SparseMlaV41Plan.drafted_step
+        assert drafted.cudagraph_dispatch_case(_step(6, 6)) == 4
+        assert drafted.cudagraph_dispatch_case(_step(4, 4, 4)) == 4
+        for step in (
+            _step(12),  # a copied draft
+            _step(1, 11),  # one of two requests copies
+            _step(6),  # another size
+            _step(6, 6, 6),
+            _step(6, 6, 6, num_tokens=12),  # the likeliest drafts only: more of the rows are live
+            _step(6, 6, prefilling=True),
+            _step(*[1] * 12),  # more requests than the graph holds
+        ):
+            assert drafted.cudagraph_dispatch_case(step) == 0
+        if has_lite:
+            assert drafted.cudagraph_dispatch_case(_step(6, 6, req_ids=["r0", "t1"])) == 1
+
     # One Spark: stock graphs and one set for every secondary batch, with both kinds.
     s_lite_ultra._one_secondary_graph = True
     assert s_lite_ultra.cudagraph_capture_cases == [0, 3]

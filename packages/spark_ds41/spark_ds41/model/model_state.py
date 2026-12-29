@@ -25,6 +25,7 @@ from spark_ds41.model.ced import (
 logger = init_logger(__name__)
 from spark_ds41.model.sparse_mla import DeepseekV41Metadata
 from spark_ds41.tilelang import ced as ced_kernels
+from spark_ds41.tilelang.sparse_mla import SparseMlaV41Plan, drafted_step_rows
 from vllm.v1.core.sched.output import NewRequestData
 from vllm.v1.kv_cache_interface import KVCacheConfig
 from vllm.v1.worker.gpu.buffer_utils import UvaBackedTensor
@@ -76,6 +77,11 @@ class DeepseekV41ModelState(DefaultModelState):
             shape, dtype = embeds.shape, embeds.dtype
             runner.inputs_embeds = embeds = None  # two of them would not fit side by side
             runner.inputs_embeds = prompt_memory.chunk_buffer(*shape, dtype=dtype, device=device)
+        # Steps without a copied draft get graphs of their own at these row counts
+        # (``DRAFTED_STEP_ROWS``): no request has more rows than the drafter's drafts give it.
+        self._drafted_rows = drafted_step_rows(vllm_config.parallel_config.tensor_parallel_size)
+        self._drafted_query_len = 1 + int(getattr(vllm_config, "num_uniform_spec_tokens", 0) or 0)
+        self._drafted_captured: dict[int, int] = {}  # rows -> requests the graph holds
         self.ced_state: CEDState | None = None
         self._ced_prompt_logprobs: set[str] = set()
         self._ced_prefix_start: dict[str, int] = {}
@@ -1304,6 +1310,7 @@ class DeepseekV41ModelState(DefaultModelState):
 
         return _prefetch
 
+    _DRAFTED_STEP_CASE = 4
     _STEERED_SECONDARY_TOKENS = frozenset(
         (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 160, 192, 256, 320, 384)
     )
@@ -1330,6 +1337,8 @@ class DeepseekV41ModelState(DefaultModelState):
         """Decode ``case_id`` into ``(steer_or_lite_on, lora_on)`` so pure stock (0),
         steered/lite-only, and LoRA/ultra-only batches each run without launching
         unrelated secondary kernels."""
+        if case_id == self._DRAFTED_STEP_CASE:
+            return False, False
         has_st = self._has_local_steering() or self._has_local_lite_moe()
         has_lora = self._has_local_lora()
         if has_st and has_lora:
@@ -1345,22 +1354,27 @@ class DeepseekV41ModelState(DefaultModelState):
         """Capture pure-stock (0) and isolated secondary CUDA graphs for local
         GLP/lite and/or TileLang LoRA combinations on this rank. On one Spark every
         secondary batch runs the graphs that hold both kinds (3): the kernels of the
-        other kind find no marked row and change nothing."""
+        other kind find no marked row and change nothing. The last case holds the stock
+        graphs of steps without a copied draft, at ``DRAFTED_STEP_ROWS`` only."""
         has_st = self._has_local_steering() or self._has_local_lite_moe()
         has_lora = self._has_local_lora()
         if has_st and has_lora:
-            if getattr(self, "_one_secondary_graph", False):
-                return [0, 3]
-            return [0, 1, 2, 3]
-        if has_st or has_lora:
-            return [0, 1]
-        return [0]
+            cases = [0, 3] if getattr(self, "_one_secondary_graph", False) else [0, 1, 2, 3]
+        elif has_st or has_lora:
+            cases = [0, 1]
+        else:
+            cases = [0]
+        if getattr(self, "_drafted_rows", ()) and self._drafted_query_len > 1:
+            cases.append(self._DRAFTED_STEP_CASE)
+        return cases
 
     def filter_secondary_cudagraph_sizes(
         self, sizes: list[int], case_id: int
     ) -> list[int]:
         """Keep all exact sizes for unsteered stock graphs (case 0) and a
         compact geometric ladder covering ``1..max(sizes)`` for secondary graphs."""
+        if case_id == self._DRAFTED_STEP_CASE:
+            return [s for s in sizes if s in self._drafted_rows]
         if case_id <= 0 or len(sizes) <= 2:
             return sizes
         allowed = self._STEERED_SECONDARY_TOKENS
@@ -1370,7 +1384,11 @@ class DeepseekV41ModelState(DefaultModelState):
     def cudagraph_capture_hook(
         self, case_id: int, num_reqs: int, num_tokens: int
     ) -> None:
-        del num_reqs, num_tokens
+        SparseMlaV41Plan.drafted_step = case_id == self._DRAFTED_STEP_CASE
+        if SparseMlaV41Plan.drafted_step:
+            self._drafted_captured[num_tokens] = max(
+                num_reqs, self._drafted_captured.get(num_tokens, 0)
+            )
         st_on, lora_on = self._decode_cudagraph_case(case_id)
         if self.steering is not None:
             self.steering.capture_enabled = st_on
@@ -1381,6 +1399,7 @@ class DeepseekV41ModelState(DefaultModelState):
             lora_rt.capture_enabled = lora_on
 
     def reset_cudagraph_capture_hook(self) -> None:
+        SparseMlaV41Plan.drafted_step = False
         if self.steering is not None:
             self.steering.capture_enabled = None
         if getattr(self, "lite_moe", None) is not None:
@@ -1392,6 +1411,25 @@ class DeepseekV41ModelState(DefaultModelState):
     def cudagraph_dispatch_case(self, batch_req_state: Any) -> int:
         if batch_req_state is None:
             return 0
+        return self._secondary_cudagraph_case(batch_req_state) or (
+            self._DRAFTED_STEP_CASE if self._is_drafted_step(batch_req_state) else 0
+        )
+
+    def _is_drafted_step(self, batch_req_state: Any) -> bool:
+        """Whether a captured graph for steps without a copied draft runs this step: a pure
+        decode step with every row that was scheduled, no request having more of them than
+        the drafter's drafts give it."""
+        captured = getattr(self, "_drafted_captured", None)
+        if not captured or len(batch_req_state.req_ids) > captured.get(batch_req_state.num_tokens, 0):
+            return False
+        return bool(
+            getattr(batch_req_state, "decode_graph_eligible", True)
+            and not batch_req_state.is_prefilling_np.any()
+            and batch_req_state.num_scheduled_tokens.max() <= self._drafted_query_len
+            and batch_req_state.num_scheduled_tokens.sum() == batch_req_state.num_tokens
+        )
+
+    def _secondary_cudagraph_case(self, batch_req_state: Any) -> int:
         has_steer = self._has_local_steering()
         has_lite = self._has_local_lite_moe()
         has_st = has_steer or has_lite

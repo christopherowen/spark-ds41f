@@ -162,6 +162,17 @@ LOG2E = 1.44269504
 SEGMENT_CHUNKS = 4
 # The plan runs decode while it needs at most this many waves of CTAs.
 DECODE_MAX_WAVES = 3
+# By heads a rank: row counts above the plan's own limit at which decode still wins, but only
+# in steps of the drafter's drafts, which are rarely all live. With a copied draft every row
+# is, and extend stays faster (experiments/2026-12-29-attention-pair).
+DRAFTED_STEP_ROWS = {64: (12,), 32: (24,), 24: (30, 36)}
+
+
+def drafted_step_rows(ranks: int) -> tuple[int, ...]:
+    """``DRAFTED_STEP_ROWS`` of the largest of ``ranks`` ranks: they share 64 heads by eights."""
+    return DRAFTED_STEP_ROWS.get(8 * tilelang.cdiv(8, ranks), ())
+
+
 # FOLD: every route adds a segment to the running softmax state as
 # ``L = fma(l, b, L * a)`` and ``o = fma(acc, b, o * a)``. The other order,
 # ``fma(L, a, l * b)``, is not fixed by its source: where the state is still the
@@ -2529,6 +2540,9 @@ class SparseMlaV41Plan:
       ``DECODE_MAX_WAVES`` waves (``decode_max_rows``);
     - ``extend`` with ``block_H``-head blocks above that.
 
+    While ``drafted_step`` is set, decode also takes the row counts in ``drafted_rows``: the
+    model state sets it for the capture of the graphs that serve steps without copied drafts.
+
     The plan holds no buffers: ``scratch_specs(rows)`` lists the segment
     workspace the decode kernels need, which a caller can borrow from a shared
     workspace. ``run`` only launches kernels and can be captured in a CUDA
@@ -2537,6 +2551,8 @@ class SparseMlaV41Plan:
     The constructor takes ``routes``' arguments; ``calls`` lists the kernels a
     plan of those arguments makes, for declaring them before it is built.
     """
+
+    drafted_step = False
 
     def __init__(self, *args, **kwargs):
         routes = self.routes(*args, **kwargs)
@@ -2547,6 +2563,7 @@ class SparseMlaV41Plan:
         self.decode_max_rows = routes.decode_max_rows
         self.split_max_rows = routes.split_max_rows
         self.extend_compact_max_rows = routes.extend_compact_max_rows
+        self.drafted_rows = routes.drafted_rows
         self.kernels = {
             name: function(*call_args, **call_kwargs)
             for name, (function, call_args, call_kwargs) in routes.kernels.items()
@@ -2602,6 +2619,11 @@ class SparseMlaV41Plan:
             and block_H == 32
             and split_block_H == 16
             and not apply_q_rope
+        )
+        drafted_rows = (
+            tuple(n for n in DRAFTED_STEP_ROWS.get(heads, ()) if n <= max_rows)
+            if idx_width and segments <= 5 and sms == 48 and decode_max_rows is None
+            else ()
         )
         extend_compact_max_rows = (
             min(sms // tilelang.cdiv(heads, split_block_H), max_rows)
@@ -2719,6 +2741,7 @@ class SparseMlaV41Plan:
             decode_max_rows=decode_max_rows,
             split_max_rows=split_max_rows,
             extend_compact_max_rows=extend_compact_max_rows,
+            drafted_rows=drafted_rows,
             emit_mxfp8=emit_mxfp8,
             apply_q_rope=apply_q_rope,
             kernels=kernels,
@@ -2741,7 +2764,9 @@ class SparseMlaV41Plan:
     def kernel_for(self, rows):
         if rows <= self.split_max_rows:
             return "split"
-        if rows <= self.decode_max_rows:
+        if rows <= self.decode_max_rows or (
+            SparseMlaV41Plan.drafted_step and rows in self.drafted_rows
+        ):
             return "decode"
         if rows <= self.extend_compact_max_rows:
             return "extend_compact"
@@ -2799,7 +2824,7 @@ class SparseMlaV41Plan:
         if kernel in ("extend", "extend_compact"):
             self.kernels[kernel](*args, *out_args)
         else:
-            assert rows <= self.decode_max_rows, (
+            assert rows <= self.decode_max_rows or rows in self.drafted_rows, (
                 f"{rows} rows exceed the decode route ({self.decode_max_rows})"
             )
             if scratch is None:
