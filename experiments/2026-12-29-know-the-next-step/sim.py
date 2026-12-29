@@ -176,7 +176,39 @@ EFF = np.array([1, .35, .6, .735, .89, .94, .975] + [1] * 18)
 FREE, BUSY13, BUSY2, CLOCK, MIB, NFLY, IDLE, UNPACK = range(8)  # the drive's state; from 8 on the ends of the named pieces with the drive; the last: SIZE
 SIZE = 72  # what an expert takes on the drive, as a share of today's bytes; UNPACK: ms from the arrival of its last piece to its use, beside the other reads
 LOST = 73  # from here on, by layer: ms that a layer ended later than with all its experts in memory; then how many of them it waited for
-def new_drive(size=1.0, unpack=0.0): d = np.zeros(8 + 64 + 1 + 2 * L); d[:3] = -1e9; d[SIZE] = size; d[UNPACK] = unpack; return d
+PACK, PIECES = LOST + 2 * L, 2048  # packed experts that the GPU unpacks: [ms of the GPU for one expert, the least number of missing experts for which a layer reads the packed form, how many guessed pieces wait], then their arrival, slot and part (0: matrices 1 and 3)
+def new_drive(size=1.0, unpack=0.0, gpu_unpack=0.0, pack_from=1):
+    d = np.zeros(PACK + 3 + 3 * PIECES); d[:3] = -1e9; d[SIZE] = size; d[UNPACK] = unpack; d[PACK] = gpu_unpack; d[PACK + 1] = pack_from; return d
+@J
+def packed_piece(d, s, first, part, at):
+    """A piece of a guessed expert that is with the drive and has to be unpacked. first: the slot's first one, so older ones of this slot are of an expert that is gone."""
+    a = PACK + 3; n = int(d[PACK + 2])
+    if first or n == PIECES:
+        m = 0
+        for i in range(n):
+            if (first and d[a + PIECES + i] == s) or (n == PIECES and i == 0): continue
+            for j in range(3): d[a + j * PIECES + m] = d[a + j * PIECES + i]
+            m += 1
+        n = m
+    d[a + n] = at; d[a + PIECES + n] = s; d[a + 2 * PIECES + n] = part; d[PACK + 2] = n + 1
+@J
+def unpacked(d, mine, asked, n13, n2, start):
+    """A layer waits: from ``start`` on (its kernels for the experts in memory are done) the GPU unpacks piece after piece as they arrive, those of the layer's own experts first (slots mine; asked: the arrival of the n13 + n2 pieces it asked for),
+    in between guessed ones. Returns when the last piece of matrices 1 and 3, and the last of all, is unpacked."""
+    a = PACK + 3; n = int(d[PACK + 2]); one = d[PACK] / (N13 + N2); own = np.empty(n + n13 + n2); part = np.empty(n + n13 + n2); k = m = 0
+    for i in range(n):
+        if mine[int(d[a + PIECES + i])]: own[k] = d[a + i]; part[k] = d[a + 2 * PIECES + i]; k += 1
+        else:
+            for j in range(3): d[a + j * PIECES + m] = d[a + j * PIECES + i]
+            m += 1
+    for i in range(n13 + n2): own[k] = asked[i]; part[k] = i >= n13; k += 1
+    g = start; done = np.array([start, start]); order = np.argsort(own[:k]); q = 0  # the others lie in the order of their arrival
+    for i in order:
+        while q < m and g < own[i] and d[a + q] < own[i]: g = max(g, d[a + q]) + one; q += 1
+        g = max(g, own[i]) + one; done[int(part[i])] = g
+    for i in range(q, m):
+        for j in range(3): d[a + j * PIECES + i - q] = d[a + j * PIECES + i]
+    d[PACK + 2] = m - q; return done[0], max(done[0], done[1])
 # a slot's read: pieces sent, when matrices 1 and 3 are there, when all is there, 1 while it waits in the queue, 2 once sent and not used yet, else 0
 def new_reads(slots): r = np.zeros((slots, 4)); r[:, 0] = N13 + N2; r[:, 1:3] = -1e9; return r
 NEAR, FAR, NEXT = 0.0, 1.0, 2.0  # who named it: the running look-ahead, the names for this step, those for the step that comes
@@ -208,6 +240,7 @@ def pump(d, rd, queue, nq, now, until, window):
             if t >= d[BUSY2]: size *= d[SIZE]; d[FREE] = max(d[FREE], t + GLAT) + size / (RATE * EFF[window]); d[MIB] += size; f = d[FREE]
             else: f = issue(d, t, size)
             fly[n] = f; d[NFLY] = n + 1; k += 1; rd[s, 0] = k
+            if d[PACK] > 0: packed_piece(d, s, k == 1, k > N13, f)
             if k == N13: rd[s, 1] = f + d[UNPACK]; cur = -1
             elif k == N13 + N2: rd[s, 2] = f + d[UNPACK]; rd[s, 3] = 2; nq -= 1; queue[cur] = queue[nq]; cur = -1
             continue
@@ -326,6 +359,16 @@ def step(pool, d, rd, queue, nq, routes, until, near_e, near_p, far_e, far_p, ne
         for r in range(routes.shape[1]): n += until[r] > l or rows_run > 0
         stat[6] += n; cpu = t + ASK; busy_slots(rd, queue, nq, t, prot)
         nm = layer_pool(pool, rd, l, routes[l], until, prot, seen, miss, ends, seats); waiting = nm; f13 = cpu; f2 = cpu; need13 = nm * N13; need2 = nm * N2; stat[1] += nm
+        gpu_unpacks = d[PACK] > 0; size_ = d[SIZE]
+        if gpu_unpacks:
+            mine = np.zeros(len(ol), np.uint8); asked = np.empty(E * (N13 + N2)); held_up = 0; late_ = nm
+            for e in range(E):
+                if seen[e] and rd[e2s[l, e], 3] > 0:
+                    s = e2s[l, e]; mine[s] = 1; there = rd[s, 2] <= t; late_ += not there
+                    if there:
+                        for i in range(int(d[PACK + 2])):
+                            if d[PACK + 3 + PIECES + i] == s: held_up += 1; break
+            if late_ < d[PACK + 1]: d[SIZE] = 1.0
         for e in range(E):  # named before
             if not seen[e]: continue
             s = e2s[l, e]
@@ -347,10 +390,20 @@ def step(pool, d, rd, queue, nq, routes, until, near_e, near_p, far_e, far_p, ne
         while i < nq:  # names for this layer that were wrong
             if ol[int(queue[i, 0])] == l and queue[i, 2] < NEXT: nq = drop(pool, rd, queue, nq, i); stat[7] += 1
             else: i += 1
-        for k in range(need13): f13 = max(f13, issue(d, cpu, S13) + d[UNPACK])
+        for k in range(need13):
+            f = issue(d, cpu, S13) + d[UNPACK]; f13 = max(f13, f)
+            if gpu_unpacks: asked[k] = f
         if need13: d[BUSY13] = d[FREE]
-        for k in range(need2): f2 = max(f2, issue(d, cpu, S2) + d[UNPACK])
+        for k in range(need2):
+            f = issue(d, cpu, S2) + d[UNPACK]; f2 = max(f2, f)
+            if gpu_unpacks: asked[need13 + k] = f
         if need2: d[BUSY2] = d[FREE]
+        if gpu_unpacks:
+            waiting += held_up
+            if waiting:
+                plain_form = d[SIZE] != size_  # the few that this layer asked for came as they are; guesses come packed
+                u13, u2 = unpacked(d, mine, asked, 0 if plain_form else need13, 0 if plain_form else need2, t + EXPERTS_PART * (RES[l] + ROW * n)); f13 = max(f13, u13); f2 = max(f2, u2)
+            d[SIZE] = size_
         busy_slots(rd, queue, nq, t, prot)
         for e in range(E):
             if seen[e]: prot[e2s[l, e]] = 1
