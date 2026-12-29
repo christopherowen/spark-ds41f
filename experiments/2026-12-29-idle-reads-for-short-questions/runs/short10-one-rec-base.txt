@@ -7,3 +7,24 @@ recorded          none pause 0.3 0.2 64 1 32         one 842/40.8 (-2.9/-0.0% ev
 recorded          none pause 0.3 0.2 64 1 64         one 818/40.8 (-5.7/-0.0% even never)  four 2340/99.5 (+13.3/+0.1% even loses)  eight 3059/235.9 (-2.0/+0.0% even 12462)  text 5380/80.5 (+0.1/+0.0% even loses)  copy 4809/318.3 (-0.6/+0.0% even 1119) | both +0.0% | 62 idle reads a pause
 recorded          none pause 0.3 0.2 64 1 128        one 773/40.8 (-10.8/+0.0% even 25394)  four 2284/99.5 (+10.6/+0.0% even loses)  eight 3003/235.9 (-3.8/-0.0% even never)  text 5372/80.4 (-0.1/-0.0% even never)  copy 4790/318.2 (-1.0/-0.0% even never) | both -0.2% | 124 idle reads a pause
 recorded          none pause 0.2 0.15 64 1           one 593/41.2 (-31.6/+1.0% even 659)  four 1741/99.5 (-15.7/+0.0% even 9891)  eight 1221/235.9 (-60.9/-0.0% even never)  text 5400/80.8 (+0.5/+0.4% even loses)  copy 4641/317.5 (-4.0/-0.2% even never) | both -2.0% | 1044 idle reads a pause
+multiprocessing.pool.RemoteTraceback: 
+"""
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/multiprocessing/pool.py", line 125, in worker
+    result = (True, func(*args, **kwds))
+                    ~~~~^^^^^^^^^^^^^^^
+  File "/home/swank/replay-prompt-victims/short10.py", line 75, in job
+    if pause and len(pause)>1: nr.append(reads(p,*pause[1:7]))
+                                         ~~~~~^^^^^^^^^^^^^^^
+TypeError: reads() takes from 4 to 6 positional arguments but 7 were given
+"""
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/home/swank/replay-prompt-victims/short10.py", line 89, in <module>
+    for (r,_),o,x in zip(J,[o for o in O for _ in R],w.imap(job,J)):
+                     ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/multiprocessing/pool.py", line 873, in next
+    raise value
+TypeError: reads() takes from 4 to 6 positional arguments but 7 were given

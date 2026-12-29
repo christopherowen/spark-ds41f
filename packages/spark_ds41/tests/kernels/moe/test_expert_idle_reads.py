@@ -207,14 +207,13 @@ def test_few_prompts_tell_nothing(chat):
     assert {e for _, e, _ in pool._plan_idle_reads()} == {0, 1, 2}
 
 
-def test_the_chance_is_of_the_prompts_alone(chat):
+def test_the_share_is_of_the_prompts_alone(chat):
     pool, views, run, prompts, answer = chat
     prompts(5)
     answer()
     want = np.zeros(12)
-    # Each is in two rows of three, and in every prompt.
-    want[:3] = (1 - np.exp(-cache.IDLE_NEXT_ROWS * 2 / 3) + 1) / 2
-    np.testing.assert_allclose(pool.question_chances(0), want, atol=1e-4)
+    want[:3] = 1  # in every prompt, whatever the answers used
+    np.testing.assert_allclose(pool.prompt_shares(0), want, atol=1e-4)
 
 
 def test_reads_under_way_land_first(chat):

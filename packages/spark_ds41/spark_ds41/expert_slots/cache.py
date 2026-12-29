@@ -72,10 +72,9 @@ FIRST_FILL_BATCH = 64  # experts, about 1 GB: a request waits for one batch at m
 IDLE_BATCH = 4  # experts, about 6 ms of the drive: a request waits for one batch at most
 IDLE_PER_LAYER = 64  # experts at most in one pause
 IDLE_PROMPT_ROWS = 4096  # a longer prompt step uses nearly every expert, which tells nothing
-IDLE_PROMPT_STEPS = 8  # a prompt step's weight in the shares and rates is one in this many
-IDLE_NEXT_ROWS = 20  # the next prompt, a short question
-IDLE_READ_CHANCE = 0.3  # read an expert that is at least this likely (``question_chances``)
-IDLE_KEEP_CHANCE = 0.2  # and never in place of one that is this likely
+IDLE_PROMPT_STEPS = 8  # a prompt step's weight in the shares is one in this many
+IDLE_READ_SHARE = 0.4  # read an expert that at least this share of the prompt steps used
+IDLE_KEEP_SHARE = 0.2  # and never in place of one that this share used
 
 # Pair counts (``update_pair_gain``): the requests whose latest rows are kept, and the
 # limits that _reader.c has under the same names.
@@ -2660,7 +2659,6 @@ class GlobalExpertSlotPool:
         self._need_per_use = NEED_PER_USE
         self._prompt_need = np.zeros_like(self._prompt_use)
         self._prompt_rate = np.full_like(self._prompt_use, 8 / meta_template.num_experts)
-        self._prompt_rates = np.zeros(self.layer_slot_count.size, dtype=np.int64)
         self._plan_request: str | None = None
         self._plan_decode_steps: int = -1
         self._next_view: int = 0
@@ -2906,23 +2904,6 @@ class GlobalExpertSlotPool:
             shares = self.prompt_shares(view_id)
             self._prompt_held[view_id] = np.flatnonzero(shares >= PROMPT_HELD_SHARE)
 
-    def count_prompt_uses(self, view_id: int, uses: np.ndarray, rows: int) -> None:
-        """Note how many of a prompt's ``rows`` rows in the layer name each expert."""
-        rate = self._prompt_rate[view_id][: uses.size]
-        rate += (uses / rows - rate) / IDLE_PROMPT_STEPS
-        self._prompt_rates[view_id] += 1
-
-    def question_chances(self, view_id: int) -> np.ndarray:
-        """How likely a short question needs each expert of the layer, by the recent prompts:
-        the mean of the chance by the expert's rate in their rows and of the share of prompt
-        steps that used it. All zero until there were some."""
-        rate, seen = self._prompt_rate[view_id], int(self._prompt_rates[view_id])
-        if seen < IDLE_PROMPT_STEPS // 2:
-            return np.zeros_like(rate)
-        left = (1.0 - 1.0 / IDLE_PROMPT_STEPS) ** seen  # of what stood there before any
-        rate = np.maximum((rate - left * 8 / rate.size) / (1.0 - left), 0.0)
-        return (1.0 - np.exp(-IDLE_NEXT_ROWS * rate) + self.prompt_shares(view_id)) / 2
-
     def prompt_shares(self, view_id: int) -> np.ndarray:
         """The share of the recent prompt steps that used each expert of the layer. All zero
         until there were two."""
@@ -2932,7 +2913,7 @@ class GlobalExpertSlotPool:
         return row / (1.0 - (1.0 - 1.0 / IDLE_PROMPT_STEPS) ** steps)
 
     def read_while_idle(self) -> None:
-        """No request is left: read the experts that a short question most likely needs, until
+        """No request is left: read the experts that the recent prompts used most often, until
         ``begin_step``.
 
         A new chat's prompt needs them first, and the last answers have pushed them out. The
@@ -2964,11 +2945,10 @@ class GlobalExpertSlotPool:
         self.poll_completed_bg()
 
     def _plan_idle_reads(self) -> list[tuple[int, int, int]]:
-        """Give slots to the experts that a short question likely needs and that have none.
+        """Give slots to the experts that many of the recent prompts used and that have none.
 
-        Returns ``(layer, expert, slot)``, the likeliest first. The slots come from the
-        experts that decode misses least, but never from one that such a question likely
-        needs. An expert whose slot is not reached until the next step gets it back
+        Returns ``(layer, expert, slot)``, the commonest first. The slots come from the
+        experts that decode misses least, but never from one that is common in prompts. An expert whose slot is not reached until the next step gets it back
         (``_end_idle_reads``).
         """
         self._finish_reads()  # both readers use the same staging
@@ -2976,14 +2956,14 @@ class GlobalExpertSlotPool:
         kept = np.zeros(self.total_slots, dtype=bool)
         for view in self.views:
             vid = view.view_id
-            if view.nowait_decode:
+            if view.nowait_decode or self._prompt_steps[vid] < IDLE_PROMPT_STEPS // 2:
                 continue
-            chance = self.question_chances(vid)[: view.num_experts]
+            share = self.prompt_shares(vid)[: view.num_experts]
             slots = view.expert_to_slot_np[: view.num_experts]
-            kept[slots[(slots >= 0) & (chance >= IDLE_KEEP_CHANCE)]] = True
-            cold = np.flatnonzero((slots < 0) & (chance >= IDLE_READ_CHANCE))
-            cold = cold[np.argsort(-chance[cold], kind="stable")][:IDLE_PER_LAYER]
-            wanted += [(-float(chance[e]), vid, int(e)) for e in cold]
+            kept[slots[(slots >= 0) & (share >= IDLE_KEEP_SHARE)]] = True
+            cold = np.flatnonzero((slots < 0) & (share >= IDLE_READ_SHARE))
+            cold = cold[np.argsort(-share[cold], kind="stable")][:IDLE_PER_LAYER]
+            wanted += [(-float(share[e]), vid, int(e)) for e in cold]
         if not wanted:
             return []
         torch.cuda.synchronize(self.device)  # the last step's kernels may still read slots
@@ -3290,9 +3270,7 @@ class GlobalExpertSlotPool:
         use = np.zeros((new_cap, self.prefill_use.shape[1]), dtype=np.float32)
         use[: self.prefill_use.shape[0]] = self.prefill_use
         self.prefill_use = use
-        for attr in (
-            "_prompt_use", "_prompt_steps", "_prompt_need", "_prompt_rate", "_prompt_rates"
-        ):
+        for attr in ("_prompt_use", "_prompt_steps", "_prompt_need", "_prompt_rate"):
             old = getattr(self, attr)
             arr = np.zeros((new_cap, *old.shape[1:]), dtype=old.dtype)
             arr[: old.shape[0]] = old
@@ -3875,7 +3853,7 @@ class GlobalExpertSlotPool:
                     # Each request alike: an answer's few rows count as much as a long prompt's.
                     share += count / ((end - start) * ends.size)
                 start = end
-        self.count_prompt_uses(view_id, uses, rows)
+        self._prompt_rate[view_id] += (uses / rows - self._prompt_rate[view_id]) / IDLE_PROMPT_STEPS
         self._prompt_need[view_id] = 1.0 - np.exp(-ANSWER_ROWS * share)
 
     def _prompt_order(self, cand: np.ndarray, layer: int) -> np.ndarray:
@@ -5874,8 +5852,6 @@ class PooledLayerSlotView:
         uniq = np.flatnonzero(routes).astype(topk_np.dtype)
         if p.counts_prompt and not self.nowait_decode:
             p.count_prompt_experts(self.view_id, uniq)
-            if not is_prefill:
-                p.count_prompt_uses(self.view_id, routes, max(1, rows))
         if is_prefill and not self.nowait_decode and p.lends_scratch(rows):
             workspace = p.borrow_scratch(prefill_scratch_bytes(plan, rows, topk))
         elif p.lent_slots > 0:
@@ -6896,13 +6872,6 @@ class PooledLayerSlotView:
             routes = stage_host.numpy()[:n_elem]
             if p.counts_prompt:
                 p.count_prompt_experts(self.view_id, routes)
-                named = routes[routes >= 0]
-                if named.size:
-                    p.count_prompt_uses(
-                        self.view_id,
-                        np.bincount(named, minlength=self.num_experts),
-                        named.size / topk,
-                    )
             p.keep_copied_text(self.view_id, routes.reshape(rows, topk))
             self.hits += int(n_hits)
             self.lookahead_hits += int(la_promoted)
