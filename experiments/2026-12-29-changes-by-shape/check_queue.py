@@ -49,8 +49,7 @@ MOVES = "Read new experts into a slot only after a move has filled it"
 BUILDS = ("bc9c20312fd", "f9426257f90")  # the recorded stack and the test build of one Spark, 29 December
 STAYS = "Stays parked:"
 PLANNED = (  # the next rounds for the candidate, in order; a row that conflicts with one gets one warning
-    "origin/exp/2026-12-29-round-four",
-    "origin/exp/2026-12-29-prompt-plan-for-candidate-91",
+    "origin/exp/2026-12-29-rounds-four-and-five",
     "origin/exp/2026-12-29-copied-text-ahead-on-prompt-plan",
     "origin/exp/2026-12-29-two-pass-head-on-round-five",
 )
