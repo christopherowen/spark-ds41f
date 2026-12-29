@@ -3,6 +3,8 @@
 - **Date:** 2026-12-28, on the proven branch since 2026-12-29
 - **Status:** open; no boot has measured it alone. The combined test builds and the stack of 28 and 29 December (`exp/2026-12-28-one-spark-safe-stack`) contain it in every arm, so they do not show what it does
 - **Branch:** `exp/2026-12-29-copied-text-ahead-for-candidate-91`, from `47ea3ae06b1` (`exp/2026-12-29-proven-next`), merged with its tip `84301477269` in `25784848fa9`. Compare it with that tip
+- **On round five:** `exp/2026-12-29-copied-text-ahead-on-prompt-plan`, `57c1b0707b6`: the same change merged with `306854ebea5` (`exp/2026-12-29-prompt-plan-for-candidate-91`). One conflict, in the pool's class attributes next to each other in
+  `cache.py`: both stay, with `prefill_use` as round five has it. The changed lines of the engine are the same as on the first branch. Its unit tests have not run yet
 - **Change:** `078a99576d2`, merged as `5a8836eb3c0`: `expert_slots/copied_text.py`, its calls in `expert_slots/cache.py`, and one note each in `model/model_state.py`
   and `sampling/copy_drafts.py`. The merge brings nothing else, the commit's parent was already in the branch. `078a99576d2` is the last form of `fb42429453e`.
 - **Fix:** `917f98738c9`, see "A fault found while merging".
