@@ -13,7 +13,7 @@ MIB = 1 << 20
 
 
 def _tiles(rng, nbytes: int) -> np.ndarray:
-    spread = np.repeat(rng.choice([1.6, 1.9, 2.3, 2.8], nbytes // 16), 32)
+    spread = np.repeat(rng.choice([3.0, 3.5, 4.0, 4.5], nbytes // 16), 32)
     size = np.minimum(np.abs(rng.normal(0, spread)), 7).astype(np.uint8)
     codes = size | rng.integers(0, 2, size.size, np.uint8) << 3
     return codes[::2] | codes[1::2] << 4

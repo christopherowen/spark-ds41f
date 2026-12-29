@@ -12,9 +12,12 @@ from .test_native_reader_failures import _load, _Pool, disk  # noqa: F401
 MIB = 1 << 20
 
 
-def _tiles(rng, nbytes: int) -> np.ndarray:
-    """Pairs of 4-bit codes like an expert's: a scale for 32 weights, so that some blocks have smaller numbers than others."""
-    spread = np.repeat(rng.choice([1.6, 1.9, 2.3, 2.8], nbytes // 16), 32)
+def _tiles(rng, nbytes: int, spreads=(3.0, 3.5, 4.0, 4.5)) -> np.ndarray:
+    """Pairs of 4-bit codes like an expert's: a scale for 32 weights, so that some blocks have smaller numbers than others.
+
+    With these spreads they get 8% smaller and the chunks of a piece differ by up to 173 bits; real ones 7.9% and 163.
+    """
+    spread = np.repeat(rng.choice(spreads, nbytes // 16), 32)
     size = np.minimum(np.abs(rng.normal(0, spread)), 7).astype(np.uint8)
     codes = size | rng.integers(0, 2, size.size, np.uint8) << 3
     return codes[::2] | codes[1::2] << 4
@@ -40,7 +43,7 @@ def test_tiles_are_the_same_after_packing(reader, nbytes, keep_sign):
     out = np.zeros(nbytes, np.uint8)
     used = reader.pack_tiles(table, not keep_sign, tiles, out)
     assert all(size % 4096 == 0 for size in used)
-    assert sum(used) < 0.97 * nbytes
+    assert sum(used) < (0.98 if keep_sign else 0.94) * nbytes
     want, at = tiles if keep_sign else packed.one_zero(tiles), 0
     for i, size in enumerate(used):
         plain = np.empty(min(MIB, nbytes - i * MIB), np.uint8)
@@ -69,12 +72,8 @@ def test_a_damaged_piece_is_read_within_its_plain_size(reader, nbytes):
     """It gives wrong bytes. Codes that are all as long as they can be would lead to half as much again."""
     from spark_ds41.expert_slots import packed
 
-    rng = np.random.default_rng(nbytes)
-    tiles = _tiles(rng, nbytes)
-    entries = packed.fit_tables(tiles)
+    entries = packed.fit_tables(_tiles(np.random.default_rng(nbytes), MIB, (1.6, 1.9, 2.3, 2.8)))  # has rare bytes
     out = np.zeros(3 * nbytes, np.uint8)
-    (used,) = reader.pack_tiles(entries.tobytes(), True, tiles, out[:nbytes])
-    assert used <= nbytes - 4096
     longest = int(np.argmax(entries[0] >> 8))
     assert entries[0, longest] >> 8 == packed.BITS
     # Every block names table 0, and every code is one of its longest.
@@ -88,7 +87,7 @@ def test_a_damaged_piece_is_read_within_its_plain_size(reader, nbytes):
     for behind in (0, 255):  # what stands behind the plain size changes nothing
         out[nbytes:] = behind
         plain = np.empty(nbytes, np.uint8)
-        reader.unpack_tiles(entries.tobytes(), out[:used], plain)
+        reader.unpack_tiles(entries.tobytes(), out[: nbytes - 4096], plain)
         results.append(plain)
     assert np.array_equal(*results)
 
@@ -105,7 +104,7 @@ class _PackedPool(_Pool):
         for role in (0, self.tiles + self.meta):
             for expert in range(experts):
                 self.pack[expert, role : role + self.tiles] = _tiles(self.rng, self.tiles)
-        self.pack[1, MIB // 2 : MIB] = self.rng.integers(0, 256, MIB // 2, np.uint8)  # one piece that gets no smaller
+        self.pack[1, :MIB] = self.rng.integers(0, 256, MIB, np.uint8)  # one piece that gets no smaller
         sizes = {f"{role}_{name}": size for role in ("w13", "w2") for name, size in (("tiles_slot_bytes", self.tiles), ("meta_aligned_bytes", self.meta))}
         text = json.dumps({"num_experts": experts, "expert_stride": self.pack.shape[1], **sizes}).encode()
         path = disk / "prepared.bin"
@@ -115,12 +114,13 @@ class _PackedPool(_Pool):
         assert self.file.info["packed_bytes"] < 0.98 * self.file.info["plain_bytes"]
         self.layer = reader.register_pool_file(self.capsule, str(self.file.path), experts)
         reader.set_packed(self.capsule, self.layer, self.file.at.tobytes(), self.file.entries.tobytes(), 0)
-        whole = int(self.file.at[self.file.info["parts"]]), int(self.file.at[self.file.info["parts"] + 1])
+        first = self.file.info["parts"]  # of expert 1
+        assert self.file.at[first + 1] - self.file.at[first] == MIB // 4096
         for role in (0, self.tiles + self.meta):
             tiles = self.pack[:, role : role + self.tiles]
             plain = tiles[1, :MIB].copy()
             tiles[:] = packed.one_zero(tiles)
-            if role == 0 and whole[1] - whole[0] == MIB // 4096:
+            if role == 0:
                 tiles[1, :MIB] = plain  # stored as it is, with the signs of its zeros
 
 
