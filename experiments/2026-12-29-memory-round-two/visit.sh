@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Less memory for prompts of 1,000 to 4,095 tokens, and 1 GiB for a compile process, on the common tip; one Spark with 64 KiB pages, about 25 minutes:
+#   visit.sh HOLDER END     HOLDER is a word in this node's hold, END (HHMM, UTC): no boot starts later than 7 minutes before it
+# Changes no setting under /proc or /sys. Works in ~/memory-round-two with a checkout and a container of its own; leaves the hold in place. Start:
+#   mkdir -p ~/memory-round-two && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-29-memory-round-two \
+#     && git show FETCH_HEAD:experiments/2026-12-29-memory-round-two/visit.sh > ~/memory-round-two/visit.sh \
+#     && setsid -f bash ~/memory-round-two/visit.sh HOLDER END > ~/memory-round-two/visit.txt 2>&1 < /dev/null
+#
+#   old   the common tip (OLD)      new   the same with both changes (NEW, the branch's own tip)
+# new-1 and old-1 are first starts, with nothing in the kernel cache: they show what the compile processes gain. old-2 and new-2 start with old-1's kernels.
+set -uo pipefail
+holder=${1:?a word in the hold of this node} end=${2:?HHMM}
+work=~/memory-round-two main=~/projects/spark-ds41f out=~/memory-round-two/runs here=experiments/2026-12-29-memory-round-two old=${OLD:-1e6f109fa1ab7ee27fa64f04f79dca4b0f2fc42a}
+mine() { [[ $(jq -r .holder ~/spark-hold.json 2>/dev/null) == *"$holder"* ]]; }
+left() { echo $(( $(date -u -d "${end:0:2}:${end:2:2}" +%s) - $(date +%s) )); }
+mine || { echo "the hold does not name $holder"; exit 1; }
+[[ -z $(docker ps -q) ]] || { echo "a container runs on this node"; exit 1; }
+(( $(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) >= 40 )) || { echo "less than 40 GiB of free disk"; exit 1; }
+for layer in 1 14; do ls $main/cache/spark-ds41f/engram-*/engram-layer$layer-tp1-rank0-*.packed > /dev/null || { echo "no packed Engram file of layer $layer"; exit 1; }; done
+docker image inspect spark-ds41f:exp-candidate-91-r12 > /dev/null 2>&1 || { echo "the image of r12 is not here"; exit 1; }
+mkdir -p $out
+[[ -d $work/repo/.git ]] || { git clone -q --shared --no-checkout $main $work/repo && git -C $work/repo remote set-url origin "$(git -C $main remote get-url origin)"; } || exit 1
+cd $work/repo && git fetch -q origin exp/2026-12-29-memory-round-two && git checkout -q --detach FETCH_HEAD && git cat-file -e $old && new=${NEW:-$(git rev-parse HEAD)} || exit 1
+printf '{\n  "schema_version": 1,\n  "ssh_user": "%s",\n  "nodes": [\n    {"name": "%s", "rank": 0, "management_ip": "127.0.0.1", "head": true}\n  ]\n}\n' "$USER" "$(hostname)" > config/nodes-tp1.local.json
+echo "$(date -u +%T) $(git log --oneline -1); old $old, new $new"
+for boot in new-1 old-1 old-2 new-2; do
+    mine || { echo "the hold names somebody else, stopped before $boot"; exit 3; }
+    [[ -e $work/stop ]] && { echo "stopped before $boot"; exit 3; }
+    (( $(left) > 420 )) || { echo "no time for $boot"; break; }
+    kind=${boot%-*} cold=; [[ $boot == *-1 ]] && cold=cold; echo "$(date -u +%T) $boot"
+    timeout --signal=TERM $(( $(left) - 60 )) $here/boot.sh $boot "${!kind}" $out $cold > $out/$boot.log 2>&1 || { echo "$boot failed: $(tail -3 $out/$boot/start.txt | cut -c1-300)"; break; }
+done
+python3 experiments/2026-12-29-memory-of-middle-prompts/table.py $out | tee $out/table.txt
+echo "$(date -u +%T) all done"
