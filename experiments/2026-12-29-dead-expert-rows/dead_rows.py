@@ -1,21 +1,28 @@
 """What do the padding rows of a decode step cost in the routed experts' two kernels?   dead_rows.py SPARKS [ROWS:LIVE...]
 
 A step launches 6 rows a request; the routes of a row that is not live are -1, and the tiles of the layout that hold no route are at its end. The plan launches blocks for all of them.
-The arms launch the same kernels for the tiles with routes only, which needs the number of tiles on the host, so this is a measurement and not yet a way to do it:
+`base` are the kernels of de15338cd45 (BASE_COMMIT, from /base). Three arms launch them for the tiles with routes only, which needs the number of tiles on the host, so they measure what can be gained:
 
     first     the first kernel (w1, w3 and the activation) without empty tiles
     second    the second kernel (w2 and the sum of a row's experts) without empty tiles
     both      both
     dispatch  a launch of the live rows alone, as if nothing were padded; with one or two rows the plan then takes the kernels it has for them
 
+The others are this branch's kernels, whose blocks take the used tiles in turn:
+
+    turns     both, with as many blocks as they are declared with
+    turns:A:B the first with A blocks and the second with B (TURNS="48:96 96:96 ...")
+
 Each launch of a train has experts of its own, as each layer has, so their weights come from memory. Same bytes from every arm; where `dispatch` runs, only the live rows are compared, because it writes no others.
 """
+import os
 import sys
 
 import torch
 
 import ab
 from ab import compare
+from base import load
 from expert_tiers import DEVICE, EXPERTS, HIDDEN, TOPK, weights_of
 from spark_ds41.tilelang import moe
 from spark_ds41.tilelang.linear import MXFP8Rows, cast_mxfp8
@@ -33,8 +40,10 @@ def main():
     slots = {"expert_to_slot": torch.arange(EXPERTS, dtype=torch.int32, device=DEVICE)} if slotted else {}
     now = {}  # the set being launched: its tiles, and those with routes
 
-    def make():
-        plan = moe.MoeExpertsV41Plan(EXPERTS, TOPK, HIDDEN, inter, swiglu_limit=10.0, idx_dtypes=(torch.int32,), num_slots=EXPERTS, narrow_codes=True, slot_map=slotted, world_size=sparks)
+    old = load("moe")
+
+    def make(module=old):
+        plan = module.MoeExpertsV41Plan(EXPERTS, TOPK, HIDDEN, inter, swiglu_limit=10.0, idx_dtypes=(torch.int32,), num_slots=EXPERTS, narrow_codes=True, slot_map=slotted, world_size=sparks)
         plan.declare_kernels()
         return plan
 
@@ -50,6 +59,12 @@ def main():
         for name, plan in plans.items():
             for kernel in {"base": (), "first": ("decode_w13_1bit",), "second": ("decode_w2_1bit",), "both": ("decode_w13_1bit", "decode_w2_1bit")}[name]:
                 setattr(plan, kernel, without_empty(getattr(plan, kernel)))
+        plans["turns"] = make(moe)
+        for blocks in os.environ.get("TURNS", "").split():
+            plan = plans["turns:" + blocks] = make(moe)
+            for kernel, count in zip(("decode_w13_1bit", "decode_w2_1bit"), blocks.split(":")):
+                function, args, kwargs = plan.kernels()[kernel]
+                setattr(plan, kernel, function(*args, **{**kwargs, "blocks": int(count)}))
         weights = plans["base"].prepare_weights(*weights_of(inter, gen))
         torch.cuda.empty_cache()
         for rows, live in cases:

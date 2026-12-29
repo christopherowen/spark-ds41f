@@ -10,7 +10,7 @@ image=${IMAGE:-spark-ds41f:exp-candidate-91-r7} here=$PWD/experiments/2026-12-28
 [[ $tool == order ]] && AB_BLOCKS=${AB_BLOCKS:-4}
 work=$HOME/kernel-limits; mkdir -p "$(dirname "$out")" "$work/tilelang" "$work/base"
 for name in ${BASE_FILES:-indexer sparse_mla vocab gemm front mhc engram expert_offload norm}; do
-    git show "3110838d417:packages/spark_ds41/spark_ds41/tilelang/$name.py" > "$work/base/$name.py" 2>/dev/null || rm -f "$work/base/$name.py"
+    git show "${BASE_COMMIT:-3110838d417}:packages/spark_ds41/spark_ds41/tilelang/$name.py" > "$work/base/$name.py" 2>/dev/null || rm -f "$work/base/$name.py"
 done
 box=(docker run --rm --name kernel-limits --gpus all --network none --ipc host --ulimit memlock=-1:-1 --security-opt seccomp=unconfined --memory 100g
     -v "$PWD:/w:ro" -v "$PWD/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" -v "$here/tools:/b:ro" -v "$PWD/experiments:/n:ro" -v "$work/base:/base:ro" -v "$(dirname "$out"):/out"

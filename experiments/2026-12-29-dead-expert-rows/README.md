@@ -21,11 +21,20 @@ shared memory, took 136.1 us at one live row, and was no faster at six. That fit
 2. If they explain it: can a block take several tiles in turn, so that a launch has as many blocks as the GPU can hold and no block for an empty tile? It is kept where it is faster than
    the control's spread at 1 and 2 of 6 rows and not slower at 6 of 6, with the same bytes. If full steps lose, their cause comes first.
 
+## The change, written before any timing
+
+Both kernels launch a fixed number of blocks, 48 and 96 to begin with. Block `b` of `n` takes the slabs `b`, `b + n`, `b + 2n` and so on of the used tiles and then ends. The first kernel ends at the first tile
+without routes. The second reads the number of used tiles, because on four Sparks its order runs over the tiles first. The barriers' phases follow from the number of the turn. The arithmetic of a tile, its
+reads and its writes are as they were. The arm `turns` of `dead_rows.py` compares them with the kernels of `de15338cd45`.
+
+Two effects can point the other way, so they are timed and not assumed: a block has a fixed share of the work, while the GPU gives a new block to the first free SM; and the kernel after it may now start its blocks
+at once, because all blocks of a launch are running.
+
 ## Commands
 
 On a node held for it, with the experts of layer 20 of the served checkpoint:
 
-    MODEL_DIR=SNAPSHOT experiments/2026-12-28-kernel-limits-by-shape/tools/run.sh OUT.jsonl 2026-12-29-dead-expert-rows/dead_rows.py SPARKS
+    BASE_COMMIT=de15338cd45 BASE_FILES=moe TURNS="48:48 48:96 48:144 96:96" MODEL_DIR=SNAPSHOT experiments/2026-12-28-kernel-limits-by-shape/tools/run.sh OUT.jsonl 2026-12-29-dead-expert-rows/dead_rows.py SPARKS
 
 ## Cluster shapes
 
