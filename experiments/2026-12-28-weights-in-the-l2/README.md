@@ -215,6 +215,11 @@ base's two files are those in `before/`.
 - The prefetch's tests run once before the series, with the new fill and with the old one, on any node: `tools/tests.sh`. If the first fails, or the second passes, the fill boots are left out.
 - What the two changes do together is not measured by this. The kernels' branch changes the projection that reads the prefetched weights (`wo.py`).
 
+- The prefetch's tests before the series, `dgx2`, 29 December 08:04 UTC, `fbcfb3ada0e` in the image of r12: with the new fill 25 passed; with the old one 5 passed and `test_a_decode_window_arrives_in_the_l2` failed, 38 to 48% of
+  the lines arrive. Both as they should be.
+- candidate-91 r19 (`60eac444d41`) has the base's package, `449a6f22c489`, so both arms stay as they are and nothing has to be merged into this branch.
+- The two fill boots are evaluated with the kernels' (`exp/2026-12-29-kernels-for-the-ring`), by the rule below.
+
 `tools/node.sh ring` remains for a visit of its own.
 
 **Rule.** Decode after the first token with one request, with four, and the grid's steps by rows are judged each for itself. A gain or a loss is a kind in which both boots of an arm are on one side of both boots of the other.
