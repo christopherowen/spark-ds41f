@@ -2,22 +2,27 @@
 
 Status: prepared, not run. **A test build, not for merging.** Both parts are merged on their own.
 
-Base: `exp/2026-12-29-proven-for-candidate-91` (`33c4fb8b685`), with two merges on top:
+Base: `exp/2026-12-29-proven-next-with-freed-memory` (`9aada036532`, on candidate-91 r17), with two merges on top:
 
 | Part | Branch | What it frees | Slots |
 | --- | --- | --- | ---: |
 | shared window blocks | `exp/2026-12-29-shared-window-blocks-on-proven` | KV memory from 2,751,463,424 to 1,148,313,600 bytes | +88 |
-| freed memory | `exp/2026-12-29-freed-memory-for-candidate-91` | buffers, tables and program copies, about 2.4 GiB | +141, to 5,781 |
+| prompt gaps | `exp/2026-12-29-prompt-gaps-on-victims` | nothing; the first token of long prompts comes sooner | 0 |
+| freed memory (in the base) | `exp/2026-12-29-freed-memory-for-candidate-91` | buffers, tables and program copies, about 2.4 GiB | +141, to 5,781 |
 
-Both change the number of expert slots on one Spark, so one boot has to show that both numbers fit together: **5,869 slots, 563 of them for prompts, KV 1,148,313,600 bytes**. All three are calculated.
+The first and the last change the number of expert slots on one Spark, so one boot has to show that both numbers fit together: **5,869 slots, 563 of them for prompts, KV 1,148,313,600 bytes**. All three are calculated.
+
+The freed memory alone was measured on dgx4 (5,781 slots, `48d4f7a4829`): 3.60 GiB available at the lowest point of the start, 3.66 with four requests, 3.68 after rising lengths to 4,095 tokens,
+3.03 after three prompts with the scores of their tokens. This boot should give the same values, because the 88 slots take what the smaller KV memory gives (1.49 GiB each).
 
 ## What the boot has to show
 
-1. At least 3.3 GiB available while starting and 2.71 GiB while serving. The prompts that leave the least: just under 4,096 tokens right after one of 30,000, about 138,000 tokens, eight rising lengths, and nearly the full context. The last one is
+1. At least 3.3 GiB available while starting and 2.71 GiB while serving. The prompts that leave the least: just under 4,096 tokens right after one of 30,000, about 138,000 tokens, eight rising lengths, three prompts with scores, and nearly the full context. The last one is
    new: the freed memory keeps only those rows of the position tables that are in use, and a full context uses all of them (448 MiB).
 2. The recorded answers at temperature 0 again, 16 alone, 16 in groups of four and the long ones.
 3. Next turns from memory, and from the drive after a restart. With the ends of conversations on the drive, the second has to equal the first.
-4. Speed with one and four requests, against the first boot of the proven changes on their own.
+4. Every prompt above 24 tokens is answered. The prompt gaps and the order of a prompt's victims change the same lines, and a merge by Git alone fails there in every prompt.
+5. Speed with one and four requests, against the first boot of the proven changes on their own.
 
 ## Commands
 
