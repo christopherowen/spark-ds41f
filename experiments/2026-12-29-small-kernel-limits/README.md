@@ -32,3 +32,12 @@ All: the kernels are the same on every shape, only the number of Sparks that the
 ```
 experiments/2026-12-29-small-kernel-limits/session.sh OUT tests/kernels/test_deepseek_v41_tilelang_mhc.py tests/kernels/test_deepseek_v41_tilelang_engram.py
 ```
+
+## Two dropped gains of the `mma_throughput` directive, closed without a run
+
+`2026-12-28-mma-throughput` found two gains that were not kept. Both lie at rows where the kernel is never launched:
+
+- The drafter's partial scores on two Sparks gained at 24 to 32 rows. Those rows need 17 or more requests, and two Sparks have 8 seats. If they ever get more, about 5% of this kernel is there: the first of the five launches of a step is cold
+  and loses 4.6%, the other four are warm and gain 7.4%.
+- The grouped 8-bit projection gained 1.5 to 3.2% from 1,024 rows on. `wo.py` launches it as `sp_full_a_kernel_small`, up to 128 rows of a split prompt, where it loses 0.1 to 1.0%.
+  The question this raised, whether its tile should serve larger prompts, is `exp/2026-12-29-output-projection-tiles`.
