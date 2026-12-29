@@ -138,14 +138,18 @@ static size_t pack_piece(
     return 0;
 }
 
-/* The plain bytes of a packed piece. src has 8 readable bytes behind it. */
+/* The plain bytes of a packed piece. src has 8 readable bytes behind it. A packed piece is at
+ * least a page smaller than its nbytes plain ones; a damaged one gives wrong bytes, but no chunk
+ * of it is looked for behind the nbytes. */
 static void unpack_piece(const uint16_t *entries, const uint8_t *src, uint8_t *dst, size_t nbytes) {
     packed_parts_t part = packed_parts(nbytes);
     const uint16_t *names = (const uint16_t *)(const void *)(src + part.names);
     const uint8_t *codes = src + part.codes;
     const uint64_t mask = (1u << PACKED_BITS) - 1u;
+    const uint64_t last = nbytes > part.codes + PACKED_PAGE ? 8u * (nbytes - part.codes - PACKED_PAGE) : 0u;
     uint64_t at = 0;
     for (size_t i = 0; i < part.chunks; i++) {
+        if (at > last) at = last;
         for (unsigned b = 0; b < PACKED_CHUNK / 16u; b++) {
             const uint16_t *table = entries + (((names[i] >> (2u * b)) & 3u) << PACKED_BITS);
             for (unsigned k = 0; k < 4u; k++) {

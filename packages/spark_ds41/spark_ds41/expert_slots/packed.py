@@ -29,7 +29,7 @@ from . import _native
 
 PAGE = 4096
 PIECE = 1 << 20
-TABLES, BITS, GROUP = 4, 12, 32  # as in _packed.h
+TABLES, BITS, GROUP, CHUNK = 4, 12, 32, 128  # as in _packed.h
 PACKED_MAGIC = b"DS41EXPZ"
 PACKED_VERSION = 1
 SUFFIX = ".packed"
@@ -53,6 +53,8 @@ extern "C" __global__ void unpack_tiles(Batch batch) {
     const unsigned short *names = (const unsigned short *)(firsts + (chunks + GROUP - 1) / GROUP);
     const unsigned char *longer = (const unsigned char *)(names + chunks);
     const unsigned *codes = (const unsigned *)longer + (chunks + 3) / 4;
+    // A packed piece is at least a page smaller than its plain bytes: a damaged one sends no thread behind those.
+    const unsigned last = 8 * (chunks * CHUNK - PAGE - (unsigned)((const char *)codes - (const char *)piece));
     for (unsigned c = first + threadIdx.x; c < chunks; c += BLOCKS * blockDim.x) {
         unsigned head = names[c], group = c / GROUP * GROUP, at = firsts[c / GROUP] + (c - group) * shortest;
         // The lengths before this one in the group, four at a time.
@@ -61,6 +63,7 @@ extern "C" __global__ void unpack_tiles(Batch batch) {
             if (c - i < 4) four &= (1u << 8 * (c - i)) - 1;
             at += (four & 255) + (four >> 8 & 255) + (four >> 16 & 255) + (four >> 24);
         }
+        if (at > last) at = last;
         unsigned word = at >> 5, low = codes[word], high = codes[word + 1];
         at &= 31;
         for (unsigned b = 0; b < 8; b++) {
@@ -256,7 +259,7 @@ def unpack_function() -> int:
     major, minor = torch.cuda.get_device_capability()
     rtc, cuda = ctypes.CDLL("libnvrtc.so.13"), ctypes.CDLL("libcuda.so.1")
     program, size = ctypes.c_void_p(), ctypes.c_size_t()
-    options = [f"-DTABLES={TABLES}".encode(), f"-DBITS={BITS}".encode(), f"-DGROUP={GROUP}".encode(),
+    options = [f"-DTABLES={TABLES}".encode(), f"-DBITS={BITS}".encode(), f"-DGROUP={GROUP}".encode(), f"-DCHUNK={CHUNK}".encode(), f"-DPAGE={PAGE}".encode(),
         f"-DBATCH={UNPACK_BATCH}".encode(), f"-DBLOCKS={UNPACK_BLOCKS}".encode(), f"--gpu-architecture=sm_{major}{minor}".encode()]
     rtc.nvrtcCreateProgram(ctypes.byref(program), KERNEL.encode(), b"unpack_tiles.cu", 0, None, None)
     if rtc.nvrtcCompileProgram(program, len(options), (ctypes.c_char_p * len(options))(*options)):

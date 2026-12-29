@@ -1,0 +1,11 @@
+ 0 missing: plain:  1.773 ms (mean  1.811); fresh:  1.719 ms (mean  1.754); packed, 7.66% smaller:  1.717 ms (mean  1.754); again, 7.66% smaller:  1.718 ms (mean  1.757)
+ 1 missing: plain:  2.337 ms (mean  2.363); fresh:  2.338 ms (mean  2.325); packed, 7.66% smaller:  2.644 ms (mean  2.622); again, 7.66% smaller:  2.618 ms (mean  2.622)
+ 2 missing: plain:  3.528 ms (mean  3.553); fresh:  3.048 ms (mean  3.097); packed, 7.66% smaller:  3.318 ms (mean  3.323); again, 7.66% smaller:  3.208 ms (mean  3.296)
+ 3 missing: plain:  4.902 ms (mean  4.926); fresh:  4.427 ms (mean  4.483); packed, 7.66% smaller:  4.149 ms (mean  4.274); again, 7.66% smaller:  4.132 ms (mean  4.291)
+ 5 missing: plain:  7.915 ms (mean  7.956); fresh:  7.236 ms (mean  7.342); packed, 7.66% smaller:  6.776 ms (mean  6.813); again, 7.66% smaller:  6.777 ms (mean  6.835)
+ 8 missing: plain: 12.464 ms (mean 12.573); fresh: 11.631 ms (mean 11.746); packed, 7.66% smaller: 10.994 ms (mean 11.015); again, 7.66% smaller: 10.917 ms (mean 10.963)
+12 missing: plain: 18.299 ms (mean 18.324); fresh: 17.106 ms (mean 17.116); packed, 7.66% smaller: 16.059 ms (mean 16.081); again, 7.66% smaller: 16.020 ms (mean 16.059)
+plain {'total_bytes_read': 27394027520, 'pieces_unpacked': 0, 'unpack_launches': 0, 'copy_wait_ns': 3858789}
+fresh {'total_bytes_read': 27394027520, 'pieces_unpacked': 0, 'unpack_launches': 0, 'copy_wait_ns': 3482883}
+packed, 7.66% smaller {'total_bytes_read': 25297313792, 'pieces_unpacked': 27630, 'unpack_launches': 7056, 'copy_wait_ns': 8460862}
+again, 7.66% smaller {'total_bytes_read': 25297313792, 'pieces_unpacked': 27630, 'unpack_launches': 7060, 'copy_wait_ns': 10081645}

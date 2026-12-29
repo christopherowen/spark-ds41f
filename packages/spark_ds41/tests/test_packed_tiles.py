@@ -64,6 +64,35 @@ def test_tiles_that_do_not_suit_the_form_stay_as_they_are(reader, kind):
     assert np.array_equal(out, tiles)
 
 
+@pytest.mark.parametrize("nbytes", [MIB, 256 << 10], ids=str)
+def test_a_damaged_piece_is_read_within_its_plain_size(reader, nbytes):
+    """It gives wrong bytes. Codes that are all as long as they can be would lead to half as much again."""
+    from spark_ds41.expert_slots import packed
+
+    rng = np.random.default_rng(nbytes)
+    tiles = _tiles(rng, nbytes)
+    entries = packed.fit_tables(tiles)
+    out = np.zeros(3 * nbytes, np.uint8)
+    (used,) = reader.pack_tiles(entries.tobytes(), True, tiles, out[:nbytes])
+    assert used <= nbytes - 4096
+    longest = int(np.argmax(entries[0] >> 8))
+    assert entries[0, longest] >> 8 == packed.BITS
+    # Every block names table 0, and every code is one of its longest.
+    chunks = nbytes // 128
+    names = 4 + chunks // 32 * 4
+    codes = names + 3 * chunks
+    out[names : names + 2 * chunks] = 0
+    word = longest | longest << 12
+    out[codes:nbytes] = np.resize(np.array([word & 255, word >> 8 & 255, word >> 16], np.uint8), nbytes - codes)
+    results = []
+    for behind in (0, 255):  # what stands behind the plain size changes nothing
+        out[nbytes:] = behind
+        plain = np.empty(nbytes, np.uint8)
+        reader.unpack_tiles(entries.tobytes(), out[:used], plain)
+        results.append(plain)
+    assert np.array_equal(*results)
+
+
 class _PackedPool(_Pool):
     """A pool of a few larger experts whose file is packed; what it should hold has one zero."""
 
