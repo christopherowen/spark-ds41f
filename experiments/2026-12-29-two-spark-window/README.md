@@ -40,8 +40,9 @@ a result.
 
 `client.py`, about ten minutes a boot, everything at temperature 0 and without saved prompts:
 
-- first, before anything is timed, one prompt of 120,000 tokens. The engine keeps a block of memory for each prompt that is longer than all before it, and two Sparks have no `prefill_memory_slots`, with
-  which one Spark gives some of it back. With the longest prompt first, all blocks are there from the start and no arm loses memory while it is measured;
+- first, before anything is timed, one prompt of 120,000 tokens, the same in every arm: the most memory that a prompt takes is then asked for before the first measurement. PyTorch keeps the blocks that a
+  prompt step frees, and a longer prompt needs new ones. Two Sparks give them back only after a prompt with a step above 4,096 rows, at the next step without a prompt; the lengths up to 4,000 tokens may
+  therefore keep some memory until the next long prompt;
 - decode with one, four and eight requests, and with two copies beside two answers;
 - first token of prompts of about 300, 1,500 and 4,000 tokens (four each), 16,000, 40,000 and 100,000 (two each), after a short chat each. 40,000 is there because the plan's record expects prompts of that
   length to lose: its last chunk finds fewer experts of layers 20 to 39 in memory;

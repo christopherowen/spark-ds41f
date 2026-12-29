@@ -1,8 +1,7 @@
 """usage: client.py URL SOURCE_DIR OUT.json [chunks]
 
 Temperature 0, every request with a cache salt of its own, so that none finds a saved prompt. About ten minutes on two Sparks.
-longest: a prompt of 120,000 tokens before all else, longer than any that is timed. The engine keeps a block of memory for each prompt that is longer
-than all before it; so all blocks are there from the start, and no arm loses memory while it is measured.
+longest: a prompt of 120,000 tokens before all else, longer than any that is timed: the most memory that a prompt takes, before anything is measured.
 one, four, eight: prose and code, 256 tokens a request (eight: 160). mix: two copies beside two answers.
 short: four short code questions at once after a pause, 64 tokens; their first token waits for the experts of all four.
 300 to 100000: prompts of about so many tokens of source text, one at a time, each with a text of its own, 32 tokens; a short chat before each, so

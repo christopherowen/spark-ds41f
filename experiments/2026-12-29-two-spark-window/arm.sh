@@ -22,7 +22,8 @@ python3 $here/sample.py "$out/head.samples" & sampler=$!
 far "exec python3 $here/sample.py /tmp/two-spark-window.samples" & remote=$!
 # Ends the engine on a node below 2 GiB, before the node goes down. The other node's engine then fails, and with it this boot and the window.
 guard="sudo -n python3 experiments/2026-12-28-pair-counts-by-row/guard.py --container $own 2 0"
-$guard > "$out/head.guard" 2>&1 & far "$guard" > "$out/peer.guard" 2>&1 & far_guard=$!
+$guard > "$out/head.guard" 2>&1 & near_guard=$!
+far "$guard" > "$out/peer.guard" 2>&1 & far_guard=$!
 bin/spark --cluster-config $profile cluster start --apply --change-shape --unqualified-shape --empty-kv-cache > "$out/start.txt" 2>&1; code=$?
 echo "start exit $code $(date -u +%T)" | tee -a "$out/summary.txt"
 if [[ $code == 0 ]]; then
@@ -45,7 +46,13 @@ print("".join(f"{k}{str(x[k]).lower()} " for k in ("pair_eviction", "prefill_nex
         [[ $t == "$wanted" ]] || { echo "$node has the settings '$t', not '$wanted'"; code=1; }
     done
 fi
-[[ $code == 0 ]] && timeout 1200 python3 $here/client.py http://127.0.0.1:8000 cache/two-spark-source "$out/client.json" ${CLIENT_GROUPS:-} 2>&1 | tee "$out/client.txt"
+if [[ $code == 0 ]]; then
+    timeout 1200 python3 $here/client.py http://127.0.0.1:8000 cache/two-spark-source "$out/client.json" ${CLIENT_GROUPS:-} > "$out/client.txt" 2>&1 & client=$!
+    # A guard ends with the engine that it watches. The other engine may then wait for ever, so the client does not.
+    wait -n $client $near_guard $far_guard
+    kill $client 2>/dev/null && echo "$name: an engine ended while the client ran" | tee -a "$out/summary.txt"
+    wait $client 2>/dev/null; cat "$out/client.txt"
+fi
 sleep 6; kill $sampler 2>/dev/null  # samples are written every 5 s
 far "pkill -f '[t]wo-spark-window.samples'"; wait $remote 2>/dev/null
 scp -q -o BatchMode=yes "$peer:/tmp/two-spark-window.samples" "$out/peer.samples"; far "rm -f /tmp/two-spark-window.samples"
