@@ -86,7 +86,10 @@ def take(rows: int, device: torch.device | str) -> int:
     """
     global _anchor, _rows, _reserved, _beside
     nbytes = int(need(rows) * SPARE)
-    if _anchor is not None or nbytes == 0 or not torch.cuda.is_available():
+    if _anchor is not None or not torch.cuda.is_available():
+        return 0
+    if nbytes == 0:
+        logger.warning("[step_memory] no block for prompt steps: the start has measured none")
         return 0
     setting = torch._C._accelerator_getAllocatorSettings()
     if "expandable_segments:True" in setting or "cudaMallocAsync" in setting:
