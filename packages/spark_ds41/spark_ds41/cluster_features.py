@@ -182,6 +182,18 @@ class ChunkSizes:
         with a row for every token has the memory of the first of them that a step fits in."""
         return (*range(self.usual_rows, self.most_rows, LONG_CHUNK_GRID), self.most_rows)
 
+    def leaves_a_rest(self, done: int, left: int) -> bool:
+        """Whether a chunk that ends where it always does leaves a part of a prompt with ``done``
+        tokens done and ``left`` to go."""
+        return self.usual - done % self.usual < left
+
+    def next_chunk(self, done: int, left: int, *, alone: bool) -> int:
+        """The tokens of the prompt's next chunk, for a worker that prepares it before the
+        scheduler has chosen. A chunk that others or the KV cache hold back is shorter."""
+        if self.long and alone and left <= self.long:
+            return left
+        return min(left, self.usual - done % self.usual)
+
 
 def get_chunk_sizes(vllm_config: Any = None) -> ChunkSizes:
     config = vllm_config if vllm_config is not None else _current_vllm_config_or_none()

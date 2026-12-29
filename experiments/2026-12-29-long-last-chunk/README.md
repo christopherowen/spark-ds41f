@@ -43,6 +43,11 @@ saves 0.5 s if 128 tokens are left, 0.2 s with 256 and nothing from 1,000 on.
    The KV pool stays as small as it is. It is sized for usual chunks (5,040 blocks on one Spark), and a longer one needs up to 224 more in the set of blocks that all window layers share. If they are not free, as near the end of a full
    context, the chunk is a usual one.
 
+6. **Its Engram rows are read ahead in full.** While a chunk runs, the worker reads the rows of the next one from the drive. It has to know how long that will be, and asks the same rule as the scheduler (`ChunkSizes.next_chunk`). Until
+   `test_engram_rows_of_long_chunks.py` this was missing: the rows of the rest were read only when the long chunk had begun, and for the first chunk of every prompt above 61,000 tokens rows were read for the whole new budget, 28,672 tokens
+   more than that chunk has. From the drive's traffic on two Sparks (0.8 GB a node for 16,384 tokens) that is about 0.1 MB a token on one Spark: 0.03 s of the drive for a rest of 4,000 tokens, 0.25 s for 28,672, and 0.1 s at the start of a long
+   prompt, where only one of the two tables is read ahead. If the scheduler takes a shorter chunk than expected, because another request arrived or the KV cache is full, the step uses the part it needs, as before.
+
 **No new setting.** Where a profile gives long prompts the memory of expert slots (`prefill_memory_slots`), the engine works out the rest: the longest chunk is 28,672 tokens more than a usual one, the step budget rises by as much
 (`make_room_for_long_chunks`, before vLLM derives anything from it), and the slots that give memory follow from the slot's size and 414,720 bytes a token, as measured with chunks of 61,440 (`2026-12-28-prompt-buffers`: 679 slots of 17.5 MB
 for 28,672 tokens). `sizing.max_num_batched_tokens` stays the budget of a usual step, and the KV cache is sized by it.
@@ -59,6 +64,9 @@ KV cache was taken off. The sum, from the source:
 | slot numbers of each cache group, for the target and the drafter | about 90 | 2.8 MiB | 5.3 MiB | step preparation, the step | always |
 | mHC's constant mixes | 32 | 1.0 MiB | 1.9 MiB | once at the start, every step | always |
 | token ids, positions, masks, rows of the last layers, sink columns, tickets and other single columns | about 110 | 3.4 MiB | 6.5 MiB | step preparation or the step | always |
+
+One host buffer comes earlier than the slots' memory: the Engram rows read ahead, 6.3 KB a token, are written while the usual chunk before the long one runs. With 28,672 tokens more they take 174 MiB more in that
+chunk, out of the memory that stays free. The boot shows the lowest value in that chunk too.
 
 What is always there grows by about 1.1 KB a token: 33 MB, or what two slots hold. Everything large is lent already. The 33 MB cannot come from the slots for one pass only: the row numbers are written before the pass, partly while the step
 before it runs, pinned memory cannot come and go in parts, the constant mixes are read in every step, and the rest is many arrays of 0.03 to 0.5 MiB, each less than a mapping call is worth. So they come out of the memory that stays free

@@ -8,6 +8,7 @@ import torch
 import torch.nn as nn
 
 from spark_ds41 import lite, prompt_memory
+from spark_ds41.cluster_features import get_chunk_sizes
 from spark_ds41.direct_io import lora_endpoint, weightless
 from spark_ds41.direct_io.position_table import PositionLock
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
@@ -317,6 +318,14 @@ class DeepseekV41ModelState(DefaultModelState):
             )
         return self._host_engram_hash
 
+    def _long_chunk_rows(self, done: int, left: int) -> int | None:
+        """The rows of a prompt's next chunk where the last one may be longer than the usual
+        ones, else None. ``done`` tokens are done, and ``left`` to go."""
+        sizes = get_chunk_sizes(getattr(self, "vllm_config", None))
+        if not sizes.long:
+            return None
+        return sizes.next_chunk(done, left, alone=len(self.__dict__.get("_live_requests", ())) == 1)
+
     def _prefetch_chunk0_engram(
         self, tokens: np.ndarray, num_computed_tokens: int
     ) -> None:
@@ -345,6 +354,8 @@ class DeepseekV41ModelState(DefaultModelState):
                 continue
             max_tokens = getattr(self, "max_num_tokens", layout.caps[0].max_tokens)
             chunk_rows = min(remaining, layout.caps[0].max_tokens, max_tokens)
+            if (long := self._long_chunk_rows(start, remaining)) is not None:
+                chunk_rows = min(chunk_rows, long)
             if chunk_rows <= 0:
                 continue
             positions = np.arange(start, start + chunk_rows, dtype=np.int64)
@@ -1267,6 +1278,8 @@ class DeepseekV41ModelState(DefaultModelState):
                     chunk_cap = max(rows, base_threshold)
             else:
                 chunk_cap = rows
+            if (long := self._long_chunk_rows(next_start, len(tokens) - next_start)) is not None:
+                chunk_cap = long
             next_rows = min(chunk_cap, len(tokens) - next_start, budget)
             next_positions = np.arange(
                 next_start, next_start + next_rows, dtype=np.int64

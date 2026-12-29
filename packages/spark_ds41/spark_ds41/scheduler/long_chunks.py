@@ -59,15 +59,11 @@ class LongChunks:
                 if (
                     request.num_in_flight_tokens > 0
                     and self.longest < left <= self.sizes.long
-                    and self._leaves_a_rest(request.num_computed_tokens, left)
+                    and self.sizes.leaves_a_rest(request.num_computed_tokens, left)
                 ):  # the blocks of the chunk before it are free once that is back
                     self._waits_at = request.num_computed_tokens
                 return self.sizes.most_rows
         return self.sizes.usual_rows
-
-    def _leaves_a_rest(self, computed: int, remaining: int) -> bool:
-        """Whether a chunk that ends where it always does leaves a part of the prompt."""
-        return self.sizes.usual - computed % self.sizes.usual < remaining
 
     def _is_paused(self, scheduler: Any, request: Request) -> bool:
         paused = scheduler._paused_prefill
@@ -130,7 +126,7 @@ class LongChunks:
         if computed == self._waits_at:
             return self.sizes.most_rows + 1
         if self.longest:
-            if remaining <= self.longest and self._leaves_a_rest(computed, remaining):
+            if remaining <= self.longest and self.sizes.leaves_a_rest(computed, remaining):
                 return remaining
             return min(remaining, self.sizes.usual - computed % self.sizes.usual)
         if self.running is None:
