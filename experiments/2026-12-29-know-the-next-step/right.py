@@ -34,18 +34,31 @@ report("the engine's confidence", c); report("confidence, fitted by place", keep
 numbers = np.concatenate([base, before[:, None], after[:, None], squash(o), squash(o_next), squash(u), (j_ == 0)[:, None] * squash(u)], 1)
 report("and the certainty of drafter and model", keep("numbers", fitted(numbers)))
 
+# the drafter's own best tokens at every draft's place: known before the step, so a layer can weigh the draft against them without the whole head
+SHORT = 64; before_, after_ = (tensor(f"mtp.2.markov_head.{k}.weight").float().to(DEV) for k in ("embed", "head")); short = torch.empty((len(y), SHORT), dtype=torch.long, device=DEV)
+for i in torch.arange(len(y), device=DEV).split(1024): short[i] = (state[tp[i], tj[i]].float() @ head.float().T + before_[at_(ids)[tp[i], tj[i]].clamp_min(0)] @ after_.T).topk(SHORT).indices
+del before_, after_
+say("the next token of the text is among the drafter's", SHORT, "best in", round((short == at_(ids[np.minimum(p_ + j_ + 1, P - 1), 0])[:, None]).any(1)[at_(learn)].float().mean().item(), 4), "of the places")
+def weigh(lp, mine):
+    """What a list of log chances says of the draft's: its own, the best, the lead on the best other, the rank, the entropy."""
+    top = lp.topk(2).values; return torch.stack([mine, top[:, 0], mine - torch.where(mine >= top[:, 0], top[:, 1], top[:, 0]), (lp > mine[:, None]).sum(1).float().log1p(), -(lp.exp() * lp).sum(1)], 1).cpu().numpy()
+
 # --- during the step: from the router input of layer l, a linear map to the model's last state, fitted on row 0 of every position
 last = target.float()  # the state that gave a position's token; row 0 of position p gives the token of p + 1
 src = np.flatnonzero(follows); inner = ask[src] % 7 == 3; usable = j_ < 6  # the row before draft j + 1 is row j; rows 0 to 5 are kept
 def during(l):
-    x = inputs(l); score = np.zeros((len(y), 5)); pens = []
+    """Three ways: the whole head on the full map, the short list on the full map, the short list on a map of rank 256 (5 MiB a layer)."""
+    x = inputs(l); full, few, low = (np.zeros((len(y), 5)) for _ in range(3)); pens = []; head_f = head.float()
     for k in range(FOLDS):
         a = src[(fold[src] != k) & ~inner]; h = src[(fold[src] != k) & inner]; f = lambda i: x[at_(i), 0].float(); g = lambda i: last[at_(i + 1)]
-        m = f(a).mean(0); err, pen, B = ridge(f(a) - m, g(a), (.003, .03, .3), (f(h) - m, g(h))); pens.append(pen); t = np.flatnonzero(usable & (f_ == k))
+        m = f(a).mean(0); err, pen, B = ridge(f(a) - m, g(a), (.003, .03, .3), (f(h) - m, g(h))); pens.append(pen); U, Sv, V = torch.svd_lowrank((f(a) - m) @ B, q=288, niter=4); V = V[:, :256]; down = B @ V; t = np.flatnonzero(usable & (f_ == k))
         for i in np.array_split(t, max(1, len(t) // 1024)):
-            ti = at_(i); lp = (((x[tp[ti], tj[ti]].float() - m) @ B) @ head.float().T).log_softmax(-1); d = at_(ids[p_[i], j_[i] + 1]); mine = lp.gather(1, d[:, None])[:, 0]; top = lp.topk(2).values
-            score[i] = torch.stack([mine, top[:, 0], mine - torch.where(mine == top[:, 0], top[:, 1], top[:, 0]), (lp > mine[:, None]).sum(1).float().log1p(), -(lp.exp() * lp).sum(1)], 1).cpu().numpy()
-    s = fitted(np.concatenate([numbers, out["numbers"][:, None], score * usable[:, None]], 1)); s = np.where(usable, s, out["numbers"]); keep(f"layer {l}", s); report(f"seen from the router input of layer {l}", s, f"penalties {pens}")
+            ti = at_(i); xx = x[tp[ti], tj[ti]].float() - m; d = at_(ids[p_[i], j_[i] + 1]); lp = ((xx @ B) @ head_f.T).log_softmax(-1); full[i] = weigh(lp, lp.gather(1, d[:, None])[:, 0])
+            list_ = torch.cat([d[:, None], torch.where(short[ti] == d[:, None], -1, short[ti])], 1)
+            for into, z_ in ((few, xx @ B), (low, (xx @ down) @ V.T)):
+                lg = torch.einsum("nd,nkd->nk", z_, head_f[list_.clamp_min(0)]); lg[list_ < 0] = -1e4; lp = lg.log_softmax(-1).clamp_min(-50); into[i] = weigh(lp, lp[:, 0])
+    for tag, v in (("", full), (", short list", few), (", short list, rank 256", low)):
+        s = fitted(np.concatenate([numbers, out["numbers"][:, None], v * usable[:, None]], 1)); s = np.where(usable, s, out["numbers"]); keep(f"layer {l}{tag}", s); report(f"seen from the router input of layer {l}{tag}", s, f"penalties {pens}")
 for l in (30, 20, 10, 0, 5, 15, 25, 35, 39): during(l); torch.cuda.empty_cache()
 
 # --- hidden states before the step: a small net on top of the fitted numbers
