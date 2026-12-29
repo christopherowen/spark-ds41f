@@ -996,13 +996,69 @@ def wait_for_memory_recovery(
         sleep(MEMORY_SETTLE_INTERVAL_SECONDS)
 
 
+DEFRAGMENT_TIMEOUT_SECONDS = 60
+ORDER_FREE_MEMORY_TAG = "--spark-order-free-memory"
+RELEASE_HELD_HUGEPAGES_SCRIPT = (
+    "pkill -TERM -f 'python3 - --spark-order-free-memory' 2>/dev/null || true; "
+    "for _w in 1 2 3 4; do "
+    "pgrep -f 'python3 - --spark-order-free-memory' >/dev/null 2>&1 || break; "
+    "sleep 0.5; "
+    "done; "
+    "pkill -KILL -f 'python3 - --spark-order-free-memory' 2>/dev/null || true; "
+    "for _k in 524288 32768 2048; do "
+    "p=/sys/kernel/mm/hugepages/hugepages-${_k}kB/nr_hugepages; "
+    "if [ -w \"$p\" ]; then echo 0 > \"$p\" 2>/dev/null || true; fi; "
+    "done; "
+    "for _w in $(seq 1 20); do "
+    "held=$(awk '/^HugePages_Total:/{print $2}' /proc/meminfo 2>/dev/null || echo 1); "
+    "if [ \"${held:-1}\" = \"0\" ]; then echo RELEASED; exit 0; fi; "
+    "for _k in 524288 32768 2048; do "
+    "p=/sys/kernel/mm/hugepages/hugepages-${_k}kB/nr_hugepages; "
+    "if [ -w \"$p\" ]; then echo 0 > \"$p\" 2>/dev/null || true; fi; "
+    "done; "
+    "sleep 0.5; "
+    "done; "
+    "awk '/^HugePages_/{print}' /proc/meminfo 2>/dev/null; "
+    "exit 1"
+)
+
+
+def release_held_defragment_memory(nodes: dict, node: dict) -> tuple[bool, str]:
+    """Stop any lingering memory-ordering worker on ``node`` and confirm huge pages are 0."""
+    try:
+        res = run_ssh(
+            nodes,
+            node,
+            "sudo",
+            "-n",
+            "sh",
+            "-c",
+            RELEASE_HELD_HUGEPAGES_SCRIPT,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "cleanup timed out after 30 s"
+    except OSError as error:
+        return False, str(error)
+    lines = [line.strip() for line in (res.stdout or "").splitlines() if line.strip()]
+    if res.returncode == 0 and "RELEASED" in lines:
+        return True, ""
+    detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
+    return False, detail
+
+
 def defragment_before_start(cluster: dict) -> bool:
     """Whether cluster start defragments buddy memory before launch
     (host.defragment_before_start, default true; a profile sets it false to skip)."""
     return cluster.get("host", {}).get("defragment_before_start", True) is not False
 
 
-def defragment_buddy_memory(nodes: dict, target_nodes: list[dict]) -> None:
+def defragment_buddy_memory(
+    nodes: dict,
+    target_nodes: list[dict],
+    *,
+    require_released: bool = True,
+) -> None:
     """Drop reclaimable VFS page/slab caches and compact buddy memory on stopped nodes.
 
     On GB10 UMA, clean VFS page-cache and dentry pages scattered across 2 MiB
@@ -1021,51 +1077,89 @@ def defragment_buddy_memory(nodes: dict, target_nodes: list[dict]) -> None:
     if not target_nodes:
         return
 
-    def compact_one(node: dict) -> str | None:
-        res = run_ssh(
-            nodes,
-            node,
-            "sudo",
-            "-n",
-            "sh",
-            "-c",
-            "sync; echo 3 > /proc/sys/vm/drop_caches; "
-            "if [ -w /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages ]; then "
-            "hp2m=$(awk '/^MemFree:/{v=int(($2-4194304)/2048); if (v>0) print v}' /proc/meminfo 2>/dev/null); "
-            "if [ -n \"$hp2m\" ] && [ \"$hp2m\" -gt 0 ] 2>/dev/null; then "
-            "echo \"$hp2m\" > /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages 2>/dev/null || true; "
-            "echo 0 > /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages 2>/dev/null || true; "
-            "fi; fi; "
-            "echo 1 > /proc/sys/vm/compact_memory; "
-            "if [ -w /sys/kernel/mm/hugepages/hugepages-524288kB/nr_hugepages ]; then "
-            "for _pass in 1 2; do "
-            "hp512=$(awk '/^MemFree:/{v=int(($2-4194304)/524288); if (v>0) print v}' /proc/meminfo 2>/dev/null); "
-            "if [ -n \"$hp512\" ] && [ \"$hp512\" -gt 0 ] 2>/dev/null; then "
-            "echo \"$hp512\" > /sys/kernel/mm/hugepages/hugepages-524288kB/nr_hugepages 2>/dev/null || true; "
-            "echo 0 > /sys/kernel/mm/hugepages/hugepages-524288kB/nr_hugepages 2>/dev/null || true; "
-            "fi; "
-            "if [ \"$_pass\" -eq 1 ]; then echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true; fi; "
-            "done; "
-            "elif [ -w /sys/kernel/mm/hugepages/hugepages-32768kB/nr_hugepages ]; then "
-            "for _pass in 1 2; do "
-            "hp32=$(awk '/^MemFree:/{v=int(($2-4194304)/32768); if (v>0) print v}' /proc/meminfo 2>/dev/null); "
-            "if [ -n \"$hp32\" ] && [ \"$hp32\" -gt 0 ] 2>/dev/null; then "
-            "echo \"$hp32\" > /sys/kernel/mm/hugepages/hugepages-32768kB/nr_hugepages 2>/dev/null || true; "
-            "echo 0 > /sys/kernel/mm/hugepages/hugepages-32768kB/nr_hugepages 2>/dev/null || true; "
-            "fi; "
-            "if [ \"$_pass\" -eq 1 ]; then echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true; fi; "
-            "done; fi",
+    def fail_or_warn(node: dict, action: str, reason: str) -> str:
+        released, cleanup_detail = release_held_defragment_memory(nodes, node)
+        if released:
+            return f"{node['name']}: {action} ({reason}; held huge pages released)"
+        message = (
+            f"{node['name']}: {action} ({reason}) and held huge pages could not be "
+            f"confirmed released ({cleanup_detail})"
         )
-        if res.returncode:
-            detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
-            return f"{node['name']}: buddy memory defragmentation skipped ({detail})"
+        if require_released:
+            raise RuntimeError(f"{message}; refusing start while memory may still be held")
+        return message
+
+    def compact_one(node: dict) -> str | None:
         try:
-            res = run_ssh(nodes, node, "sudo", "-n", "python3", "-", stdin=order_script, timeout=60)
+            res = run_ssh(
+                nodes,
+                node,
+                "sudo",
+                "-n",
+                "sh",
+                "-c",
+                "sync; echo 3 > /proc/sys/vm/drop_caches; "
+                "if [ -w /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages ]; then "
+                "hp2m=$(awk '/^MemFree:/{v=int(($2-4194304)/2048); if (v>0) print v}' /proc/meminfo 2>/dev/null); "
+                "if [ -n \"$hp2m\" ] && [ \"$hp2m\" -gt 0 ] 2>/dev/null; then "
+                "echo \"$hp2m\" > /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages 2>/dev/null || true; "
+                "echo 0 > /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages 2>/dev/null || true; "
+                "fi; fi; "
+                "echo 1 > /proc/sys/vm/compact_memory; "
+                "if [ -w /sys/kernel/mm/hugepages/hugepages-524288kB/nr_hugepages ]; then "
+                "for _pass in 1 2; do "
+                "hp512=$(awk '/^MemFree:/{v=int(($2-4194304)/524288); if (v>0) print v}' /proc/meminfo 2>/dev/null); "
+                "if [ -n \"$hp512\" ] && [ \"$hp512\" -gt 0 ] 2>/dev/null; then "
+                "echo \"$hp512\" > /sys/kernel/mm/hugepages/hugepages-524288kB/nr_hugepages 2>/dev/null || true; "
+                "echo 0 > /sys/kernel/mm/hugepages/hugepages-524288kB/nr_hugepages 2>/dev/null || true; "
+                "fi; "
+                "if [ \"$_pass\" -eq 1 ]; then echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true; fi; "
+                "done; "
+                "elif [ -w /sys/kernel/mm/hugepages/hugepages-32768kB/nr_hugepages ]; then "
+                "for _pass in 1 2; do "
+                "hp32=$(awk '/^MemFree:/{v=int(($2-4194304)/32768); if (v>0) print v}' /proc/meminfo 2>/dev/null); "
+                "if [ -n \"$hp32\" ] && [ \"$hp32\" -gt 0 ] 2>/dev/null; then "
+                "echo \"$hp32\" > /sys/kernel/mm/hugepages/hugepages-32768kB/nr_hugepages 2>/dev/null || true; "
+                "echo 0 > /sys/kernel/mm/hugepages/hugepages-32768kB/nr_hugepages 2>/dev/null || true; "
+                "fi; "
+                "if [ \"$_pass\" -eq 1 ]; then echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true; fi; "
+                "done; fi",
+                timeout=DEFRAGMENT_TIMEOUT_SECONDS,
+            )
         except subprocess.TimeoutExpired:
-            return f"{node['name']}: free memory not put in order (no answer in 60 s)"
+            return fail_or_warn(
+                node,
+                "buddy memory defragmentation did not finish",
+                f"no answer in {DEFRAGMENT_TIMEOUT_SECONDS} s",
+            )
         if res.returncode:
             detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
-            return f"{node['name']}: free memory not put in order ({detail})"
+            if "password is required" in detail or "sudo:" in detail:
+                return f"{node['name']}: buddy memory defragmentation skipped ({detail})"
+            return fail_or_warn(node, "buddy memory defragmentation skipped", detail)
+        try:
+            res = run_ssh(
+                nodes,
+                node,
+                "sudo",
+                "-n",
+                "python3",
+                "-",
+                ORDER_FREE_MEMORY_TAG,
+                stdin=order_script,
+                timeout=DEFRAGMENT_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            return fail_or_warn(
+                node,
+                "free memory not put in order",
+                f"no answer in {DEFRAGMENT_TIMEOUT_SECONDS} s",
+            )
+        if res.returncode:
+            detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
+            if "are in use" in detail:
+                return f"{node['name']}: free memory not put in order ({detail})"
+            return fail_or_warn(node, "free memory not put in order", detail)
         return None
 
     order_script = Path(__file__).with_name("free_memory.py").read_text(encoding="utf-8")
@@ -1798,7 +1892,7 @@ def stop_cluster(args: argparse.Namespace, cluster: dict, nodes: dict) -> int:
             print(f"ERROR: {error}", file=sys.stderr)
             failed = True
     if not failed and defragment_before_start(cluster):
-        defragment_buddy_memory(nodes, nodes["nodes"])
+        defragment_buddy_memory(nodes, nodes["nodes"], require_released=False)
     return int(failed)
 
 

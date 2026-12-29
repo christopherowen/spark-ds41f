@@ -1,11 +1,13 @@
 """The order in which `cluster start` hands a node's free memory out."""
 import ast
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from spark_ds41f import free_memory
-from spark_ds41f.free_memory import HALF, border_between_halves, wanted_order
+from spark_ds41f.free_memory import HALF, HugePages, OrderTimeout, border_between_halves, wanted_order
 
 IOMEM = """80000000-8007ffff : reserved
 80080000-8655ffff : System RAM
@@ -68,6 +70,52 @@ class ScriptTest(unittest.TestCase):
 
     def test_halves_are_64_gib(self) -> None:
         self.assertEqual(HALF, 64 * 1024 * MIB)
+
+    def test_release_unmaps_before_zeroing_hugepage_pool(self) -> None:
+        events = []
+
+        class FakeLibc:
+            def mmap(self, *_args):
+                events.append("mmap")
+                return 0x200000000
+
+            def madvise(self, _addr, _length, advice):
+                events.append(("madvise", advice))
+                raise OrderTimeout("ordering free memory exceeded 50 s")
+
+            def munmap(self, addr, length):
+                events.append(("munmap", addr, length))
+                return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pool_file = Path(tmp) / "nr_hugepages"
+            pool_file.write_text("0\n", encoding="utf-8")
+
+            orig_resize = HugePages.resize
+
+            def tracked_resize(page_obj, count: int) -> int:
+                events.append(("resize", count))
+                return orig_resize(page_obj, count)
+
+            with (
+                mock.patch.object(free_memory, "HUGE_PAGES", str(pool_file)),
+                mock.patch.object(HugePages, "resize", tracked_resize),
+            ):
+                pages = HugePages(FakeLibc(), 2048, 4 * MIB)
+                pool_file.write_text("2\n", encoding="utf-8")
+                pages.count = 2
+                try:
+                    with self.assertRaises(OrderTimeout):
+                        pages.addresses()
+                finally:
+                    pages.release()
+                self.assertEqual(pool_file.read_text(encoding="utf-8"), "0")
+
+        self.assertIn(("munmap", 0x200000000, 4 * MIB), events)
+        self.assertLess(
+            events.index(("munmap", 0x200000000, 4 * MIB)),
+            len(events) - 1 - events[::-1].index(("resize", 0)),
+        )
 
 
 if __name__ == "__main__":
