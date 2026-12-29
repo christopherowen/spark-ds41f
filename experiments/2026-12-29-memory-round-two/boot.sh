@@ -3,6 +3,7 @@
 # Starts the engine with that commit's spark_ds41 and the two tokenizer files of vLLM patch 0061, records the lists of the CPUs ten times a second, then, in the first start of an arm, prompts of 1,000 to 4,041 tokens between long ones, then the
 # recorded prose and code prompts with one and four requests, then prompts beside a running answer,
 # then, in the second start, rising lengths and prompts with the scores of their tokens, which leave the least memory. Stops the engine. new-* has 58 slots more than old-*.
+# START_ONLY=MINUTES: only the start and one request at a time for two minutes; then the engine serves others for MINUTES at most.
 set -uo pipefail
 name=$1 version=$2; out=$(realpath -m "$3")/$1
 cd "$(git rev-parse --show-toplevel)"
@@ -35,6 +36,8 @@ if [[ $code == 0 ]]; then
 fi
 if [[ $code == 0 && -n ${START_ONLY:-} ]]; then
     ( mkdir -p cache/client && cd cache/client && git -C ../.. show $clients:experiments/2026-12-28-memory-for-experts/client.py > client.py && timeout 120 python3 client.py http://127.0.0.1:8000 "$out/one.json" straight ) > "$out/one.txt" 2>&1
+    rm -f "$out/release"; echo "SERVING since $(date -u +%T); touch $out/release to stop it, or it stops by itself after ${START_ONLY} minutes" | tee -a "$out/summary.txt"
+    for ((i = 0; i < 12 * START_ONLY; i++)); do [[ -e $out/release ]] && break; sleep 5; done; echo "released at $(date -u +%T)" | tee -a "$out/summary.txt"
 elif [[ $code == 0 ]]; then
     python3 $here/threads.py $engine > "$out/threads-start.txt" 2>&1
     [[ $name == *-1 ]] && timeout 360 python3 $here/client.py http://127.0.0.1:8000 "$out/client.json" > "$out/client.txt" 2>&1
