@@ -2922,6 +2922,13 @@ class GlobalExpertSlotPool:
             self._idle_thread.start()
 
     def _watch_idle(self) -> None:
+        try:
+            self._read_in_idle_times()
+        except Exception:
+            # The engine goes on without: a step reads what it needs itself.
+            logger.exception("No more experts are read while nothing runs: the thread has ended")
+
+    def _read_in_idle_times(self) -> None:
         if self.device.type == "cuda":
             torch.cuda.set_device(0 if self.device.index is None else self.device.index)
         filled_after = 0.0  # the last step before the idle time that has had its reads
