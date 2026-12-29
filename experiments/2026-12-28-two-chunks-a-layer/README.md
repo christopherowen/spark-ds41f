@@ -1,7 +1,8 @@
 # Two prompt chunks read a layer's experts once
 
 - **Date:** 2026-12-28
-- **Status:** written, not run yet. This branch is the change on the newest state, see "On the read-ahead".
+- **Status:** parked on 2026-12-29 at 02:00 UTC. Written, never run: neither the unit tests in this form nor an engine. This branch is the change on the read-ahead, see "On the read-ahead".
+  `exp/2026-12-29-prompt-changes-on-r15` has it on candidate-91 r15 with the fix of moves between slots (16c1ccecd16), with a script for eight boots on one node, about 2 h 20 min.
 - **Base commit:** `cc6e192e166` (`exp/2026-12-29-prompt-gaps-with-read-ahead`: even misses, prompt gaps and the read-ahead during attention). Written first on `3110838d417` (candidate-91 r10),
   `exp/2026-12-28-two-chunks-a-layer`, commits up to `17f6ca4d443`. Shape: `tp1`.
 - **One variable:** how many tokens of a long prompt pass through a layer before the next layer starts, while no
