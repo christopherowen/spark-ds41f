@@ -22,6 +22,7 @@ typedef struct {
     char *buffers;
     int device;
     cudaStream_t stream;
+    bool locked;
     bool registered;
     failure_t copy_failure;
     bounce_slot_t slots[BOUNCE_SLOTS];
@@ -52,6 +53,7 @@ static void bounce_release(bounce_ring_t *ring) {
     cudaSetDevice(ring->device);
     if (ring->stream) { cudaStreamSynchronize(ring->stream); cudaStreamDestroy(ring->stream); }
     if (ring->registered) cudaHostUnregister(ring->buffers);
+    if (ring->locked) munlock(ring->buffers, BOUNCE_BYTES);
     free(ring->buffers);
     cudaSetDevice(previous);
     pthread_cond_destroy(&ring->ready);
@@ -142,6 +144,12 @@ static bounce_ring_t *bounce_create(int device, unsigned depth, failure_t *failu
     ring->depth = depth;
     int error = posix_memalign((void **)&ring->buffers, IO_ALIGNMENT, BOUNCE_BYTES);
     if (error) goto failed;
+    if (mlock(ring->buffers, BOUNCE_BYTES) != 0) {
+        error = errno;
+        system_error(failure, "lock checkpoint ring in host memory");
+        goto failed;
+    }
+    ring->locked = true;
     if (!cuda_ok(cudaSetDevice(device), "select ring device", failure) ||
         !cuda_ok(cudaHostRegister(ring->buffers, BOUNCE_BYTES, cudaHostRegisterDefault),
                  "pin checkpoint ring for CUDA copies", failure)) goto failed;

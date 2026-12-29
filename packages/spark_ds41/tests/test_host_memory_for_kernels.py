@@ -22,8 +22,8 @@ import spark_ds41
 
 PACKAGE = Path(spark_ds41.__file__).parent
 
-# Staging rings that only ``cudaMemcpy`` reads and writes, plus ``lock_for_kernels`` which
-# calls ``mlock`` before ``cudaHostRegister(..., cudaHostRegisterMapped)``.
+# Staging rings and ``lock_for_kernels`` all call ``mlock`` before ``cudaHostRegister``
+# and ``munlock`` after ``cudaHostUnregister``.
 ALLOWED_HOST_REGISTER = {
     "direct_io/_bounce.c",
     "kv_offload/_kv_uring.c",
@@ -64,6 +64,26 @@ def test_registered_memory_is_only_used_for_copies():
         "take host memory that kernels read from worker.mem_utils.lock_for_kernels, "
         "sparknet.oneshot.host_memory, or cudaHostAlloc"
     )
+    for relative in ALLOWED_HOST_REGISTER:
+        raw = (PACKAGE / relative).read_text()
+        text = re.sub(r"/\*.*?\*/|//[^\n]*", "", raw, flags=re.S) if relative.endswith((".c", ".h")) else raw
+        mlock_pos = re.search(r"\bmlock\s*\(", text)
+        register_pos = re.search(r"HostRegister\w*\s*\(", text)
+        munlock_pos = re.search(r"\bmunlock\s*\(", text)
+        unregister_pos = re.search(r"HostUnregister\w*\s*\(", text)
+        assert mlock_pos is not None, f"{relative} must call mlock before HostRegister"
+        assert register_pos is not None, f"{relative} has no HostRegister call"
+        assert munlock_pos is not None, f"{relative} must call munlock on release"
+        assert unregister_pos is not None, f"{relative} has no HostUnregister call"
+        if relative.endswith(".c"):
+            # In C create/release helpers, mlock precedes cudaHostRegister in create
+            # and munlock follows cudaHostUnregister in release.
+            assert mlock_pos.start() < register_pos.start(), (
+                f"{relative}: mlock must precede cudaHostRegister"
+            )
+            assert unregister_pos.start() < munlock_pos.start(), (
+                f"{relative}: cudaHostUnregister must precede munlock"
+            )
 
 
 def test_ordinary_memory_is_not_safe():
@@ -111,3 +131,56 @@ def test_the_exchange_memory_of_several_sparks_is_locked():
     memory = host_memory.LockedHostMemory(3 << 20, "a test")
     assert _safe_for_kernels(memory.address, 3 << 20)
     memory.close()
+
+
+def _vm_locked_kib() -> int:
+    for line in Path("/proc/self/status").read_text().splitlines():
+        if line.startswith("VmLck:"):
+            return int(line.split()[1])
+    return 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_bounce_rings_lock_registered_host_memory(tmp_path):
+    import gc
+
+    from spark_ds41.direct_io._native import load as load_direct_io
+    from spark_ds41.kv_offload._native import load as load_kv_uring
+
+    direct_mod = load_direct_io()
+    before_kib = _vm_locked_kib()
+    executor = direct_mod.batch_executor(0, 4)
+    during_direct_kib = _vm_locked_kib()
+    assert during_direct_kib - before_kib >= 16 * 1024
+    del executor
+    gc.collect()
+    after_direct_kib = _vm_locked_kib()
+    assert after_direct_kib == before_kib
+
+    kv_mod = load_kv_uring()
+    ring_root = Path(os.environ.get("DIRECT_IO_TEST_DIR", "/cache/direct-io-test"))
+    base_dir = ring_root if ring_root.parent.is_dir() else tmp_path
+    base_dir.mkdir(parents=True, exist_ok=True)
+    ring_file = base_dir / f"kv-lock-test-{os.getpid()}.bin"
+    try:
+        cap = kv_mod.create(
+            str(ring_file),
+            8,
+            200 * 1024,
+            224 * 1024,
+            1,
+            0,
+            4,
+            1 << 20,
+            8,
+            2,
+            1,
+        )
+        try:
+            during_kv_kib = _vm_locked_kib()
+            assert during_kv_kib - after_direct_kib >= 4 * 1024
+        finally:
+            kv_mod.close(cap)
+        assert _vm_locked_kib() == after_direct_kib
+    finally:
+        ring_file.unlink(missing_ok=True)
