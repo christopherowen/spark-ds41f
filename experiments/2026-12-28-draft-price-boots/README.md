@@ -175,6 +175,10 @@ two parts, or no discount above 32 rows, should be chosen by the share of copied
 So the open lever is the engine's estimate of a copy (`PRIOR_HITS`, `PRIOR_TRIALS` and `DECAY` in `sampling/tilelang_copy.py`), not the price. Missing: the engine starts at 95% and reaches 99.4% after many
 full copies, which the replay does not model, so its gain is smaller than this; copies that end or go wrong; and the time of steps with 25 to 40 rows.
 
+The scripts are in `replay/` (`budget/share.py` and `budget/d19c.py` for this question, `budget/tab2.py` for the table), as they ran below `/tmp/draft-price-replay`. They need three things that are not in
+the repository: the experts, drafts and token ids recorded from 28 answers of one-Spark boots (`all.npz`), the same for copies (`budget/copies.npy`, `budget/real4.npy`), and r10's
+`spec_decode/adaptive_verification.py` as `r10_adaptive.py`. The recordings hold answers, so they are not kept here.
+
 ## Cluster shapes
 
 | | One Spark | Two | Three and four |
