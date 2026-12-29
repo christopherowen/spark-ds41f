@@ -80,11 +80,11 @@ The tile of WO-A's kernel by rows. All tiles add the same four parts in the same
    96-row tile above 288, which is where each of them drops, by 7 and 9 points.
 3. **Left over:** from 193 to 288 rows the 96-row tile is 0.8 to 2.0% faster (2 to 5 us). That needs a third kernel at the start of every engine, so it is not built. Used alone for everything up to 288 rows it would be 0.4 to 1.0 points slower than the 64-row tile up to 64 rows.
 
-**What the change brings, calculated:** 3 to 6 us for each of the 40 layers, 0.1 to 0.2 ms of the first token, for prompts whose uncached part has 257 to 384 rows on two Sparks, 385 to 576 on three and 513 to 768 on four. No boot.
+**What the change brings, calculated:** 3 to 6 us for each of layers 0 to 19, about 0.1 ms of the first token (layers 20 to 39 see only a prompt's last 128 rows; an earlier version counted all 40), for prompts whose uncached part has 257 to 384 rows on two Sparks, 385 to 576 on three and 513 to 768 on four. No boot.
 
 ## Test
 
-`test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x` compares the split path with the path of decode steps, bit by bit, for 2, 3, 4 and 8 Sparks. New are shares of 192 and 193 rows, the two sides of the new limit. **Not run yet.**
+`test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x` compares the split path with the path of decode steps, bit by bit, for 2, 3, 4 and 8 Sparks. New are shares of 192 and 193 rows, the two sides of the new limit. On dgx1, 06:16 to 06:17 UTC, commit `cad4e6c7c46`: 15 passed, none failed (83 other tests of the file left out).
 
 ## What it can bring
 
