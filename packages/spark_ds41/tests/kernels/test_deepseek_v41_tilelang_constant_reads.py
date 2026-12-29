@@ -107,7 +107,7 @@ def test_a_constant_read_of_the_kernel_before_is_found(n=4 * THREADS):
     assert _found(reused) == []
 
 
-def _heads(n=1000, k=512, rank=256):
+def _heads(n=1000, k=512, rank=256, halves=False):
     from tests.kernels.quantization.test_deepseek_v41_tilelang_vocab import (
         _head,
         _packed_layer,
@@ -115,36 +115,40 @@ def _heads(n=1000, k=512, rank=256):
 
     head, markov = _packed_layer(_head(n, k, 3)), _packed_layer(_head(n, rank, 4))
     markov.tilelang_markov_head = True
-    vocab.prepare_packed_head(head, torch.bfloat16)
-    vocab.prepare_packed_head(markov, torch.bfloat16)
+    head.tilelang_head_halves = halves  # as where one rank holds the whole head
+    dtype = torch.float32 if halves else torch.bfloat16
+    vocab.prepare_packed_head(head, dtype)
+    vocab.prepare_packed_head(markov, dtype)
     assert vocab.prepare_drafter_accelerated_heads(head, markov)
-    hidden = (torch.randn(20, k, device=DEVICE) * 0.5).bfloat16()
+    hidden = (torch.randn(40, k, device=DEVICE) * 0.5).bfloat16()
     embed = (torch.randn(4, rank, device=DEVICE) * 0.5).bfloat16()
     return head, markov, hidden, embed
 
 
-def _greedy():
-    head, _, x, _ = _heads()
-    cut = torch.full((20,), -1, dtype=torch.int32, device=DEVICE)
-    for rows in (6, 20):
+def _greedy(halves=False):
+    head, _, x, _ = _heads(halves=halves)
+    cut = torch.full((40,), -1, dtype=torch.int32, device=DEVICE)
+    # Two halves: two passes for the best token of 6 and 20 rows and the best four of 6, one pass for the rest.
+    for rows in (6, 20, 40) if halves else (6, 20):
         vocab.project_head_greedy_pairs(head, x[:rows], vocab=990, vocab_start=0)
         vocab.project_head_greedy_pairs(
             head, x[:rows], vocab=990, vocab_start=0, cut_cols=cut[:rows], top_k=4
         )
 
 
-def _sampled():
-    head, _, x, _ = _heads()
-    vocab.project_head_coupled_pairs(
-        head,
-        x[:6],
-        vocab=990,
-        vocab_start=0,
-        expanded_idx_mapping=torch.arange(6, device=DEVICE) // 3,
-        temperature=torch.tensor([0.0, 0.7], device=DEVICE),
-        seeds=torch.tensor([11, 12], device=DEVICE),
-        pos=torch.arange(6, device=DEVICE) + 100,
-    )
+def _sampled(halves=False):
+    head, _, x, _ = _heads(halves=halves)
+    for rows in (6, 40) if halves else (6,):
+        vocab.project_head_coupled_pairs(
+            head,
+            x[:rows],
+            vocab=990,
+            vocab_start=0,
+            expanded_idx_mapping=torch.arange(rows, device=DEVICE) * 2 // rows,
+            temperature=torch.tensor([0.0, 0.7], device=DEVICE),
+            seeds=torch.tensor([11, 12], device=DEVICE),
+            pos=torch.arange(rows, device=DEVICE) + 100,
+        )
 
 
 def _markov():
@@ -172,11 +176,11 @@ def _markov():
         )
 
 
-def _drafter():
+def _drafter(halves=False):
     from spark_ds41.sampling.greedy_markov import markov_anchor_embed
     from spark_ds41.sampling.tilelang_sampling import select_first_argmax
 
-    head, markov, x, embed = _heads()
+    head, markov, x, embed = _heads(halves=halves)
     table = (torch.randn(1000, 256, device=DEVICE) * 0.5).bfloat16()
     base = vocab.drafter_mxfp4_project_base(markov, x[:8]).view(4, 2, -1)
     ids = torch.arange(4, dtype=torch.int64, device=DEVICE)
@@ -197,6 +201,18 @@ def _drafter():
         select_first_argmax(
             pairs, tokens, pair_width=4, embed=(table, embed, confidence)
         )
+
+
+def _greedy_in_halves():
+    _greedy(halves=True)
+
+
+def _sampled_in_halves():
+    _sampled(halves=True)
+
+
+def _drafter_in_halves():
+    _drafter(halves=True)
 
 
 def _index():
@@ -271,6 +287,29 @@ CHAINS = {
     },
     _markov: {"vocab_markov_row_thresholds", "vocab_compact_tiles"},
     _drafter: {
+        "vocab_drafter_mxfp8_markov_partials",
+        "vocab_drafter_select_top16",
+        "vocab_drafter_rescore_cand",
+        "vocab_drafter_pick_top2",
+    },
+    _greedy_in_halves: {
+        "vocab_input_norms",
+        "vocab_first_half_partials",
+        "vocab_both_halves_partials",
+        "vocab_row_thresholds",
+        "vocab_compact_tiles",
+        "vocab_second_half_columns",
+        "vocab_active_greedy_finish",
+    },
+    _sampled_in_halves: {
+        "vocab_input_norms",
+        "vocab_first_half_partials",
+        "vocab_both_halves_partials",
+        "vocab_coupled_row_thresholds",
+        "vocab_second_half_columns",
+        "vocab_active_coupled_finish",
+    },
+    _drafter_in_halves: {
         "vocab_drafter_mxfp8_markov_partials",
         "vocab_drafter_select_top16",
         "vocab_drafter_rescore_cand",
