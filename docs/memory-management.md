@@ -1,6 +1,6 @@
 # Memory management on DGX Spark
 
-What we know about the memory of a DGX Spark and how the engine uses it, as of 2026-12-28, 23:30 UTC.
+What we know about the memory of a DGX Spark and how the engine uses it, as of 2026-12-29, 01:00 UTC.
 It collects results from many experiment records, listed at the end. Sizes per shape and KV capacity
 are in [memory-profiles.md](memory-profiles.md).
 
@@ -263,11 +263,26 @@ while the lists are still full.
 engine's check counts the list of its own CPU, whose pages the slots get first. It also keeps the
 thread on one CPU while memory moves, which only matters where nothing else does, as in tests.
 
-**What is left is the start.** `exp/2026-12-29-memory-on-one-cpu` empties the lists in code at two
-points of the start: before the number of compile processes is chosen, and before the KV cache is
-allocated. It is written and has not run yet. The Linux setting `vm.percpu_pagelist_high_fraction=768`
-would cover the start too. It was tested on `dgx1` and works, but we decided on 2026-12-29 not to
-require it.
+**The start empties the lists in code** (`spark_ds41/cpu_lists.py`, `exp/2026-12-29-memory-on-one-cpu`):
+before the number of compile processes is chosen, and before the KV cache is allocated. For each
+long list the thread goes to that CPU, takes the memory from the list and frees it on the CPU whose
+list may keep the least. One Spark, 64 KiB pages, first starts with nothing compiled yet, on `dgx4`:
+
+| | Before | With the change, two starts |
+|---|---:|---:|
+| Lowest `MemAvailable` of the start | 3,328 MiB | 4,359 and 4,236 MiB |
+| On the lists at that moment | 1,297 MiB | 190 and 323 MiB |
+| Processes that compile the model's kernels | 4 | 6, then 5 |
+| From the first log line to ready | 408 s | 345 and 346 s |
+
+- Two older starts without the change, with most kernels compiled, had 3,605 and 3,668 MiB at the
+  lowest point. So the change leaves 568 to 908 MiB more, room for 36 to 58 expert slots. No
+  profile uses that room yet.
+- Emptying the lists took 2 s of a first start, in 23 to 25 calls. A start with all kernels
+  compiled does not get shorter.
+- A compile process needs 0.7 GiB most of the time and up to 0.96 GiB.
+- The Linux setting `vm.percpu_pagelist_high_fraction=768` would cover the start too. It was tested
+  on `dgx1` and works, but we decided on 2026-12-29 not to require it.
 
 ## Memory that is lent
 
@@ -296,7 +311,8 @@ long ones; the guard's line is 2 GiB:
 | 1,046,941, the slots make room | 2.92 GiB |
 
 The slot count had been chosen with long prompts, where 3.1 to 3.3 GiB were left. Size it with prompts
-of about 4,000 tokens after a long one. A change that needs less memory there is being written.
+of about 4,000 tokens after a long one. A change that lends such a step 900 MiB of the slots is written
+and has passed its unit tests, but no engine has run it (`exp/2026-12-29-memory-of-middle-prompts`).
 
 | Step | Slots | Decode |
 |---|---|---|
@@ -375,7 +391,7 @@ they can take turns with one set:
 | Need | How it is met | Can code replace it? |
 |---|---|---|
 | Kernels read correct host memory | Locked and registered in code (in work) | yes |
-| Per-CPU lists | Serving: the main thread stays on one CPU. Start: in work | yes |
+| Per-CPU lists | Serving: the main thread stays on one CPU. Start: the lists are emptied in code | yes |
 | Memory in order at the start | `cluster start` | already code |
 | No swap, unlimited locked memory | Container flags that `bin/spark` sets | already ours |
 | 64 KiB pages and the memory saver | Kernel and driver module on the host | no; without them the 4 KiB profiles run with fewer slots |
@@ -399,7 +415,8 @@ they can take turns with one set:
 
 ## Open questions
 
-1. The code change that empties the per-CPU lists while the engine starts.
+1. What emptying the per-CPU lists gives the start of two, three and four Sparks. Only one Spark has
+   been measured.
 2. Building and testing the locked memory in SparkNet, then a run on several Sparks.
 3. A trace of GPU faults on two to four Sparks, with pictures and with LoRA.
 4. The timed boots of the current set of freed memory, and the KV pair with 64 KiB pages.
@@ -419,6 +436,9 @@ Folders are under `experiments/`. "On main's line" means the record is in candid
 | Hang and wrong words | `2026-12-28-one-spark-gains` | `exp/2026-12-28-one-spark-gains-64k` |
 | Exposure of the releases, SparkNet's repair | `2026-12-28-fix-gpu-host-reads` | `exp/2026-12-28-fix-gpu-host-reads` |
 | Per-CPU lists | `2026-12-28-freed-pages-on-cpu-lists` | `exp/2026-12-28-freed-pages-on-cpu-lists` |
+| Per-CPU lists during the start | `2026-12-29-memory-on-one-cpu` | `exp/2026-12-29-memory-on-one-cpu` |
+| Size of a compile process | `2026-12-29-compile-process-memory` | `exp/2026-12-29-compile-process-memory` |
+| Prompts just under 4,096 tokens | `2026-12-29-memory-of-middle-prompts` | `exp/2026-12-29-memory-of-middle-prompts` |
 | Freed memory | `2026-12-28-memory-for-experts` | `exp/2026-12-28-one-spark-gains-64k` |
 | Lent memory | `2026-12-26-prompt-memory-slots`, `2026-12-28-prompt-buffers`, `2026-12-28-tp1-64k-slots` | on main's line |
 | KV pool, tightest point | `2026-12-28-kv-memory-for-experts`, `2026-12-28-shared-kv-blocks` | `exp/2026-12-28-kv-memory-for-experts`, `exp/2026-12-28-shared-kv-blocks-no-memory` |
