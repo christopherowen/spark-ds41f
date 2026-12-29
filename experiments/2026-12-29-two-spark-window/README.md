@@ -54,6 +54,8 @@ fused expert kernel stay without `__restrict__`, as in r15.
 - reads of both nodes, by request;
 - the first four questions once more at the end;
 - the free memory of both nodes at every request, its lowest value and what is left after it (`memory.txt` of each boot);
+- the host memory that each node's engine holds locked, in bytes and by mapping (`locked.py`, in `summary.txt`); a boot with none on a node counts as failed. Linux does not list what is registered with
+  CUDA, but the engine does not start if that fails for memory that kernels read;
 - when every piece of an answer arrives. With the reads of both nodes this gives the time of a step by its rows and missing experts, which two Sparks have no formula for yet.
 
 **Both ranks:** the engine has no comparison of the two ranks, and only the first one answers. If they computed different tokens, their expert sums would no longer belong together and answers would change.
@@ -102,6 +104,7 @@ comparisons are the real ones; `ssh`, `docker`, the start, the stop and the engi
 | --- | --- |
 | dgx2 falls to 1.4 GiB in the second boot | its guard ends the engine, the client stops at once although the other engine only hangs, both engines are stopped, no further boot |
 | the same on dgx1 in the first boot | the same |
+| dgx2's engine holds no locked memory | UNLOCKED |
 | dgx2 cannot start its guard | the boot counts as failed before the first request, no further boot |
 | a unit test fails on dgx2 | no boot |
 | dgx2 runs another package than dgx1 | the boot counts as failed before the first request, no further boot |

@@ -1,11 +1,14 @@
 """dry.sh's stand-in for the engine: server.py NODE START PEER_PID. dgx1 answers on port 8000, always the same answer to a question; if dgx2's process is gone it hangs, as the
 real one would. Each prompt lowers both nodes' free memory for as long as it runs."""
-import hashlib, json, os, random, sys, threading, time
+import ctypes, hashlib, json, mmap, os, random, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent)); import shim
 node, start, peer = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+if shim.CASE != "unlocked" or node == "dgx1":
+    libc, held = ctypes.CDLL(None), mmap.mmap(-1, 2 << 20)
+    assert libc.mlock(ctypes.c_void_p(ctypes.addressof(ctypes.c_char.from_buffer(held))), ctypes.c_size_t(2 << 20)) == 0
 if node == "dgx2":
     time.sleep(1e6)
 count = dict(drafts=0, draft_tokens=0, accepted_tokens=0); lock = threading.Lock(); asked = 0

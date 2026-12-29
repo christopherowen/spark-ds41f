@@ -69,6 +69,8 @@ def docker(a):
         if CASE == "wrong" and NODE == "dgx2":
             subprocess.run(f"echo >> {path}/tilelang/moe.py", shell=True, check=True)
         sys.exit(subprocess.run(["sh", "-c", a[4].replace(PACKAGE, path)]).returncode)
+    elif a[0] == "top":
+        print("PID", box(a[1])["pid"], sep="\n")
     elif a[0] == "logs":
         print((me / "log").read_text(), end="")
     elif a[0] == "rm":

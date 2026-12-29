@@ -2,11 +2,12 @@
 # dry.sh ROOT COMMIT CASE: window.sh and chunks.sh of COMMIT from the first to the last line on one machine without a GPU: two directories are the two nodes,
 # and shim.py stands in for ssh, docker, the engine's start and stop, and what only the nodes have. Checkouts, clients, guards, samplers and comparisons are the
 # real ones. Needs user namespaces, a free port 8000, about 3 GiB below ROOT, and GitHub for the checkouts. Starts nothing on a node.
-# CASE: whole     all eight boots, then chunks.sh with too little memory in the boots of `all` (has to refuse), then with enough (four boots)
+# CASE: whole     all nine boots, then chunks.sh with too little memory in the boots of `all` (has to refuse), then with enough (four boots)
 #       low       dgx2 falls below the guard's 2 GiB in the second boot: that boot has to fail and the window to stop
 #       lowhead   the same on dgx1, in the first boot
 #       noguard   dgx2 cannot start its guard: the first boot has to count as failed
 #       badtest   a unit test fails: no boot
+#       unlocked  dgx2's engine holds no locked host memory: the first boot has to count as failed
 #       wrong     dgx2 runs another package than dgx1: the first boot has to count as failed
 set -euo pipefail
 if [[ -z ${DRY:-} ]]; then exec env DRY=1 unshare -rm "$0" "$@"; fi

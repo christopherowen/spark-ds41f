@@ -46,6 +46,9 @@ print("".join(f"{k}{str(x[k]).lower()} " for k in ("pair_eviction", "prefill_nex
         [[ $s == "$want" ]] || { echo "$node does not run the package of $commit"; code=1; }
         [[ $r == "$chunk" ]] || { echo "$node takes steps of '$r' rows, not '$chunk'"; code=1; }
         [[ $t == "$wanted" ]] || { echo "$node has the settings '$t', not '$wanted'"; code=1; }
+        locks="sudo -n python3 $here/locked.py $own"
+        if [[ $node == head ]]; then l=$(bash -c "$locks" 2>&1); else l=$(far "$locks" 2>&1); fi || { echo "$node: no locked host memory"; code=1; }
+        echo "$node: $l" | tail -1 >> "$out/summary.txt"
     done
 fi
 if [[ $code == 0 ]]; then
