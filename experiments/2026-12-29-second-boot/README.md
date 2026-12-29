@@ -38,6 +38,8 @@ The same number of slots had been stopped on this node the night before, at 2.49
 | full kernel cache, lowest before ready | 2.99 GiB, stopped | **3.75 GiB** | |
 | 633 kernels compiled in | 90.5 s | 52.2 s | |
 
+"Empty" here means that the index of prepared kernels was missing, so all 633 were traced again. The node's cache very probably still had most of their compiled programs from earlier builds: starts with a truly empty cache took 345 s for the kernels on dgx4. How far the memory falls in such a start was not measured here.
+
 By their own log lines: the display's reserve holds 1,960.0 MiB in 3 buffers (8 pieces), and the weights take 8.93 GiB, so **0.51 GiB**. The lists gave back 1.22, 1.33, 0.24, 1.28 and 0.03 GiB at five points of the start with an empty
 cache, and 0.43 and 0.25 GiB with a full one. These are not to be added up: each is what lay there at that moment.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # boot.sh DIRECTORY END   One boot of one Spark for round four, about 21 minutes. END (HHMM, UTC): nothing runs after it.
-#   first what left the least memory in the boot before (2.47 GiB): rising lengths, six prompts with scores, nearly the full context and its next turn, then short, middle and
+#   first what left the least memory in the boot before (2.47 GiB): rising lengths, ten prompts with scores, nearly the full context and its next turn, then short, middle and
 #   long prompts; after that the recorded answers with one and four requests, and next turns from memory
 # Runs in a checkout of its own at ~/round-four/repo, and only while the holder in ~/spark-hold.json names "round-four" and no container
 # runs. It touches no container but its own and does not write the hold. Needs the r12 image, one Spark's packed Engram files and 30 GiB of free disk.
@@ -57,7 +57,7 @@ finish() {
     docker rm $name > /dev/null 2>&1; sudo -n rm -rf $work/kv; say DONE
 }
 start boot-1 || { finish; exit 1; }
-timeout 200 python3 experiments/2026-12-29-window-blocks-and-freed-memory/lengths.py $url $work/client 330,450,560,700,800,1010 > "$out/boot-1/lengths.txt" 2>&1; say "rising lengths: exit $?"; cat "$out/boot-1/lengths.txt"
+timeout 260 python3 experiments/2026-12-29-window-blocks-and-freed-memory/lengths.py $url $work/client 330,400,450,500,560,630,700,800,900,1010 > "$out/boot-1/lengths.txt" 2>&1; say "rising lengths: exit $?"; cat "$out/boot-1/lengths.txt"
 if (( $(left) > 480 )); then timeout $(( $(left) - 60 )) python3 experiments/2026-12-28-shared-kv-blocks/client.py $url "$out/boot-1/full.json" full > "$out/boot-1/full.txt" 2>&1; say "full context: exit $?, $(tail -2 "$out/boot-1/full.txt" | xargs)"; else say "no time for the full context"; fi
 client boot-1 mid,edge
 say "lowest memory available so far: $(sort -n -k2 "$out/available.txt" | head -1 | awk '{printf "%.2f GiB at %s", $2 / 1048576, $1}'), refusals of the lent slots: $(docker logs $name 2>&1 | grep -c 'stay without memory')"
