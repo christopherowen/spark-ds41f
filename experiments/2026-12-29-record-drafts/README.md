@@ -11,6 +11,8 @@
 `client.py`, temperature 0, own prompts only. One at a time: the two with a change that repeats (a file with two parameters renamed, a text with one word replaced), word for word those of the side-by-side; five whose changes differ from spot to spot (type hints, docstrings, f-strings, three small changes in
 one file, a text put into the past tense); one that answers with edit blocks; one plain copy. Then four of them two at a time, and eight four at a time. Last, two answers with nothing to copy. About 6 minutes.
 
+In the same boot, before these, `record.sh` runs the recording of `2026-12-29-hold-boots/evictions` (`5e6d9141d86`): which experts lose their slots and are read again soon after.
+
 ## Run
 
     python3 four.py texts FOUR.json                                              # of 2026-12-29-back-to-the-copy, on the machine that ran the side-by-side
