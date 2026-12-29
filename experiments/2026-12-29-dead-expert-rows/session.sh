@@ -15,4 +15,5 @@ step three timeout 120 $run "$out/three.jsonl" $tool 3 6:1 6:2 6:6 24:1
 step tests env -u MODEL_DIR timeout 280 $run "$out/tests.txt" test tests/kernels/moe/test_deepseek_v41_tilelang_moe.py -k "decode or 1bit or combine or one_bit"
 step two timeout 120 $run "$out/two.jsonl" $tool 2 6:1 6:2 6:6
 step one timeout 150 $run "$out/one.jsonl" $tool 1 6:1 6:2 6:6
+step order env -u MODEL_DIR timeout 240 $run "$out/order.txt" test -p tests.kernels.deepseek_v41_pdl_sources tests/kernels/test_deepseek_v41_tilelang_pdl.py tests/kernels/test_deepseek_v41_tilelang_constant_reads.py tests/v1/worker/test_prepare_kernels.py
 echo "$(date -u +%T) DONE" | tee -a "$out/steps.txt"
