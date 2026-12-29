@@ -5,6 +5,7 @@ import torch
 
 from vllm.sampling_params import SamplingParams
 from spark_ds41.sampling import tilelang_inputs
+from vllm.v1.worker.gpu import buffer_utils
 from vllm.v1.worker.gpu.buffer_utils import UvaBackedTensor
 from spark_ds41.sampling.gumbel import apply_temperature
 from spark_ds41.sampling.min_p import apply_min_p
@@ -38,16 +39,25 @@ class SamplingStates:
         self.vocab_size = vocab_size
         self.draft_temperature_scale = float(draft_temperature_scale)
 
-        self.temperature = UvaBackedTensor(max_num_reqs, dtype=torch.float32)
+        # Kernels read these from host memory. A step is prepared as soon as the tokens of the
+        # step two before it have left, and that one's drafter, or another rank's sampler, may
+        # still read its settings then. So one buffer more than steps are in flight: what the
+        # step three before used is done on every rank, because the tokens that left needed it.
+        def per_step(dtype: torch.dtype) -> UvaBackedTensor:
+            return UvaBackedTensor(
+                max_num_reqs, dtype, buffer_utils._DEFAULT_MAX_CONCURRENCY + 1
+            )
+
+        self.temperature = per_step(torch.float32)
         self.draft_temperature = (
             self.temperature
             if self.draft_temperature_scale == 1.0
-            else UvaBackedTensor(max_num_reqs, dtype=torch.float32)
+            else per_step(torch.float32)
         )
-        self.top_k = UvaBackedTensor(max_num_reqs, dtype=torch.int32)
-        self.top_p = UvaBackedTensor(max_num_reqs, dtype=torch.float32)
-        self.min_p = UvaBackedTensor(max_num_reqs, dtype=torch.float32)
-        self.seeds = UvaBackedTensor(max_num_reqs, dtype=torch.int64)
+        self.top_k = per_step(torch.int32)
+        self.top_p = per_step(torch.float32)
+        self.min_p = per_step(torch.float32)
+        self.seeds = per_step(torch.int64)
         # Tracks whether `seed` was set explicitly by the user, so callers
         # can fall back from RNG paths that don't honor per-request seeds.
         self.seeds_set = np.zeros(max_num_reqs, dtype=bool)
