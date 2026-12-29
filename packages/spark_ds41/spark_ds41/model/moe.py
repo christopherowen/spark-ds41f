@@ -12,6 +12,7 @@ import torch
 import torch.nn as nn
 
 import vllm.envs as envs
+from vllm.compilation.breakable_cudagraph import BreakableCUDAGraphCapture
 from vllm.config import VllmConfig
 from vllm.distributed import (
     get_ep_group,
@@ -51,6 +52,28 @@ IMAGE_SENTINEL_BASE_ID = 128800
 logger = init_logger(__name__)
 
 _SP_SHARED_GU_SWIZZLE = 12
+
+
+def step_is_prompt_only() -> bool:
+    """Whether every row of this step is a prompt's, asked of the attention's metadata once
+    a step. False while a graph is recorded: it keeps its kernels for later steps."""
+    if (
+        not is_forward_context_available()
+        or torch.cuda.is_current_stream_capturing()
+        or BreakableCUDAGraphCapture.is_active()
+    ):
+        return False
+    context = get_forward_context()
+    known = getattr(context, "_ds41_prompt_only", None)
+    if known is None:
+        metadata = context.attn_metadata
+        counts = [
+            value.num_decode_tokens
+            for value in (metadata.values() if isinstance(metadata, dict) else ())
+            if hasattr(value, "num_decode_tokens")
+        ]
+        known = context._ds41_prompt_only = bool(counts) and not any(counts)
+    return known
 
 
 class _LocalSPShared(NamedTuple):
@@ -1856,6 +1879,8 @@ class DeepseekV4MoE(nn.Module):
             and getattr(fused_experts, "separate_shared_reduce", False)
         )
         rows = int(hidden_states.reshape(-1, self.hidden_size).shape[0])
+        if fused_experts is not None:
+            fused_experts._prompt_only = step_is_prompt_only()
         direct_comm = None
         direct_handle = None
         if (

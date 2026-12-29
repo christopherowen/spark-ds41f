@@ -81,6 +81,11 @@ TALL_PREFILL_ROWS = 512
 # the 64-row ones on one Spark or on two.
 TALL_SLOT_PREFILL_ROWS = 1280
 TALL_BLOCK_M = 96
+# On four Sparks a prompt with no answering request beside it takes the 96-row tiles in
+# strips from here on, up to the rows whose sum goes straight to the network: running text
+# returns to the same experts and needs a fifth to a quarter fewer tiles
+# (experiments/2026-12-29-prompt-tiles-in-strips).
+PROMPT_TALL_ROWS = range(258, 410)
 # Hidden-column strip count for prefill/tall down-projection + combine.
 # Streaming down + combine across disjoint hidden-column strips shrinks
 # down_output by this factor with zero extra weight reads and 0-ULP identical bits.
@@ -1221,12 +1226,164 @@ def moe_combine_v41_roce(
     return moe_combine_roce
 
 
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    },
+)
+def moe_combine_strip_v41_roce(
+    hidden: int,
+    strip_hidden: int,
+    topk: int,
+    direct_roce_spec,
+    shared: bool = False,
+    weighted: bool = False,
+):
+    """``moe_combine_v41_roce`` for one column strip of the down output, one CTA a row.
+
+    The strips of one all-reduce are launched one after the other, in any order, and the
+    last one gets ``last_strip = 1``. A sliced send rings for each rank's block as its
+    columns complete, so the first strips are on the wire while the later ones are
+    computed; otherwise the last CTA of all strips rings once."""
+    from .roce_direct import (
+        TILE_COLS,
+        render_direct_source,
+        roce_read_seq,
+        roce_send_slot_offset,
+        roce_stage_epilogue,
+        roce_stage_pack_from_ptr,
+        staged_block_shift,
+        staged_ring_bytes,
+        staged_row_cols,
+    )
+
+    spec = direct_roce_spec
+    row_cols = staged_row_cols(spec, hidden)
+    assert not spec.part_tiles or hidden == spec.row_tiles * TILE_COLS
+    assert hidden % strip_hidden == 0 and strip_hidden % (32 * 8) == 0
+    # A CTA reports its columns to one block only.
+    assert not spec.sliced or spec.part_tiles * TILE_COLS % strip_hidden == 0
+    threads = strip_hidden // 8
+    rows, layout_rows = T.dynamic("rows, layout_rows")
+    shared_rows, n_counters = T.dynamic("shared_rows, n_counters")
+    roce_header = render_direct_source(spec)
+
+    @T.prim_func
+    def moe_combine_strip_roce(
+        Y: T.Tensor([layout_rows, strip_hidden], T.bfloat16),
+        RoutePos: T.Tensor([rows, topk], T.int32),
+        Weights: T.Tensor([rows, topk], T.float32),
+        Shared: T.Tensor([shared_rows, hidden if shared else strip_hidden], T.bfloat16),
+        counters: T.Tensor((n_counters,), T.int32),
+        region_base: T.int64,
+        send_off: T.int32,
+        ctrl_off: T.int32,
+        slot_bytes: T.int32,
+        stage_index: T.int32,
+        rung_index: T.int32,
+        slice_index: T.int32,
+        col_offset: T.int32,
+        last_strip: T.int32,
+    ):
+        with T.Kernel(rows, threads=threads) as row:
+            T.import_source(roce_header)
+            tx = T.get_thread_binding()
+            pos = T.alloc_local([topk], T.int32)
+            w = T.alloc_local([topk], T.float32) if weighted else None
+            acc = T.alloc_local([8], T.float32)
+            sv = T.alloc_local([8], T.bfloat16) if shared else None
+            yv = T.alloc_local([8], T.bfloat16)
+            ov = T.alloc_local([8], T.bfloat16)
+            for k in T.unroll(topk):
+                pos[k] = RoutePos[row, k]
+                if weighted:
+                    w[k] = Weights[row, k]
+            pdl.wait()
+            if last_strip == 0:
+                pdl.trigger()  # the next strip's down GEMM waits for this kernel's end
+            seq = roce_read_seq(counters)
+            send_slot_off = roce_send_slot_offset(send_off, slot_bytes, seq)
+            col = col_offset + tx * 8
+            for v in T.unroll(8):
+                acc[v] = T.float32(0)
+            if shared:
+                for v in T.vectorized(8):
+                    sv[v] = Shared[row, col + v]
+            for k in T.unroll(topk):
+                if pos[k] >= 0:
+                    for v in T.vectorized(8):
+                        yv[v] = Y[pos[k], tx * 8 + v]
+                    for v in T.unroll(8):
+                        if weighted:
+                            acc[v] = T.fma(w[k], T.cast(yv[v], T.float32), acc[v])
+                        else:
+                            acc[v] = acc[v] + T.cast(yv[v], T.float32)
+            for v in T.unroll(8):
+                if shared:
+                    ov[v] = T.cast(acc[v] + T.cast(sv[v], T.float32), T.bfloat16)
+                else:
+                    ov[v] = T.cast(acc[v], T.bfloat16)
+            roce_stage_pack_from_ptr(
+                T.address_of(ov[0]),
+                region_base,
+                send_slot_off,
+                (T.cast(row, T.int64) * row_cols + T.cast(col, T.int64)) * 2
+                + T.cast(staged_block_shift(spec, rows, col), T.int64),
+            )
+            if spec.sliced:
+                T.sync_threads()
+                if tx == 0:
+                    if (
+                        T.call_extern(
+                            "uint32",
+                            "tl_roce_slice_epilogue",
+                            T.address_of(counters[0]),
+                            stage_index,
+                            slice_index,
+                            rung_index,
+                            col_offset // TILE_COLS,
+                            T.uint32(strip_hidden // TILE_COLS),
+                            T.cast(rows, T.uint32),
+                            region_base + T.cast(ctrl_off, T.int64),
+                            rows,
+                            seq,
+                        )
+                        != T.uint32(0)
+                    ):
+                        pdl.trigger()
+            else:
+                roce_stage_epilogue(
+                    counters,
+                    region_base,
+                    ctrl_off,
+                    stage_index,
+                    rung_index,
+                    hidden // strip_hidden * rows,
+                    staged_ring_bytes(spec, rows, hidden),
+                    seq,
+                    tx,
+                )
+
+    return moe_combine_strip_roce
+
+
 @cache
 def _roce_combine_kernel(
     hidden: int, topk: int, direct_roce_spec, shared: bool, weighted: bool
 ):
     return moe_combine_v41_roce(
         hidden, topk, direct_roce_spec, shared=shared, weighted=weighted
+    )
+
+
+@cache
+def _roce_strip_kernel(
+    hidden: int, strip_hidden: int, topk: int, spec, shared: bool, weighted: bool
+):
+    return moe_combine_strip_v41_roce(
+        hidden, strip_hidden, topk, spec, shared, weighted
     )
 
 
@@ -1458,12 +1615,33 @@ class MoeDispatchV41Plan:
             direct_spec_from_handle,
             tp_direct_handle,
             two_step_spec,
+            two_step_staging_spec,
         )
 
         if self.min_routes <= DIRECT_ROCE_MAX_ROWS * self.topk:
 
             handle = tp_direct_handle()
-            if handle is not None:
+            if handle is not None and self.strip_hidden is not None:
+                specs = (
+                    direct_spec_from_handle(handle),
+                    two_step_staging_spec(handle, hidden),
+                )
+                kernels["roce_strip_kernels"] = {
+                    (spec, s, w): prepare.call(
+                        moe_combine_strip_v41_roce,
+                        hidden,
+                        self.strip_hidden,
+                        topk,
+                        spec,
+                        s,
+                        w,
+                    )
+                    for spec in specs
+                    if spec is not None
+                    for s in (False, True)
+                    for w in weights
+                }
+            elif handle is not None:
                 spec = direct_spec_from_handle(handle)
                 kernels["roce_combine_kernels"] = {
                     (s, w): prepare.call(
@@ -1587,6 +1765,7 @@ class MoeDispatchV41Plan:
         allow_unshared_fold: bool = False,
         direct_roce=None,
         col_offset: int = 0,
+        last_strip: bool = True,
     ):
         """Sum each token's expert outputs into ``out``: tokens ``start:stop`` (every
         token by default) into ``out``'s rows.
@@ -1599,7 +1778,8 @@ class MoeDispatchV41Plan:
         local shared expert output). A token's sum reads only its own routes, so
         its row has the same bits however the tokens are split. When ``direct_roce``
         is a ``SparknetDirectHandle``, writes BF16 directly into SparkNet's pinned
-        send slot and rings ``roce_doorbell_anygrid``.
+        send slot and rings ``roce_doorbell_anygrid``; a plan of column strips says
+        with ``last_strip`` which launch completes the rows.
         """
         route_pos = layout["route_pos"]
         rows = route_pos.shape[0]
@@ -1611,9 +1791,33 @@ class MoeDispatchV41Plan:
         )
         if direct_roce is not None:
             assert start == 0 and stop == rows
-            from .roce_direct import direct_spec_from_handle
+            from .roce_direct import direct_spec_from_handle, staging_spec
 
             key = (shared is not None, topk_weights is not None)
+            if self.strip_hidden is not None:
+                spec = staging_spec(direct_roce)
+                kernel = getattr(self, "roce_strip_kernels", {}).get((spec, *key))
+                if kernel is None:
+                    kernel = _roce_strip_kernel(
+                        self.hidden, self.strip_hidden, self.topk, spec, *key
+                    )
+                kernel(
+                    y,
+                    route_pos,
+                    weights,
+                    y if shared is None else shared[:rows],
+                    direct_roce.counters,
+                    int(direct_roce.region_base),
+                    int(direct_roce.send_off),
+                    int(direct_roce.ctrl_off),
+                    int(direct_roce.slot_bytes),
+                    int(direct_roce.stage_idx),
+                    int(direct_roce.rung_idx),
+                    int(direct_roce.slice_idx) if spec.sliced else 0,
+                    int(col_offset),
+                    int(last_strip),
+                )
+                return None
             roce_map = getattr(
                 self,
                 "roce_two_step_combine_kernels"
@@ -8128,6 +8332,19 @@ class MoeExpertsV41Plan:
         strip_dispatch_kw = (
             {"strip_hidden": self.strip_cols} if self.num_strips > 1 else {}
         )
+        # Rows of a prompt alone that take the 96-row tiles below their usual start.
+        self.prompt_tall_rows = (
+            PROMPT_TALL_ROWS
+            if (
+                has_tall
+                and world_size == 4
+                and not self.slot_map
+                and self.num_strips > 1
+                and PROMPT_TALL_ROWS.stop <= self.tall_min_rows
+                and PROMPT_TALL_ROWS.start * topk > _CHUNK
+            )
+            else range(0)
+        )
         dispatch_kw = {"slot_map": True} if self.slot_map else {}
         asc_kw = {"sort_descending": False} if has_l2_ticket else {}
         decode_asc_kw = asc_kw
@@ -8226,7 +8443,11 @@ class MoeExpertsV41Plan:
                     hidden,
                     dtype,
                     out_dtype,
-                    min_routes=tall_min_routes,
+                    min_routes=(
+                        self.prompt_tall_rows.start * topk
+                        if self.prompt_tall_rows
+                        else tall_min_routes
+                    ),
                     max_routes=max_routes,
                     route_output=True,
                     **dispatch_kw,
@@ -9081,7 +9302,24 @@ class MoeExpertsV41Plan:
                 extra_elems = math.ceil((need_bytes - cur_bytes) / 2)
                 bf16_rows += math.ceil(extra_elems / bf16_cols)
                 specs[-1] = ((bf16_rows, bf16_cols), torch.bfloat16)
+        if rows in self.prompt_tall_rows:
+            extra = workspace_bytes(self._prompt_tall_specs(rows, idx_dtype))
+            extra -= workspace_bytes(specs)
+            if extra > 0:
+                bf16_rows += math.ceil(extra / 2 / bf16_cols)
+                specs[-1] = ((bf16_rows, bf16_cols), torch.bfloat16)
         return tuple(specs)
+
+    def _prompt_tall_specs(self, rows, idx_dtype):
+        """The scratch of ``prompt_tall_rows``' tiles; ``workspace_specs`` holds it too."""
+        dispatch = self.tall_dispatch[idx_dtype]
+        layout_rows = dispatch.tiles(rows) * dispatch.block_M
+        return (
+            *dispatch.workspace_specs(rows),
+            ((layout_rows, self.intermediate), torch.float8_e4m3fn),
+            ((layout_rows, 4 * scale_words(self.intermediate)), torch.uint8),
+            ((rows * self.topk, self.strip_cols), torch.bfloat16),
+        )
 
     def run(
         self,
@@ -9100,6 +9338,7 @@ class MoeExpertsV41Plan:
         direct_roce=None,
         scale_codes_1bit=None,
         defer_out=None,
+        prompt_only: bool = False,
     ):
         """``out[t] = sum_k w[t, k] * down_e(swiglu(gate_up_e(x[t]))) (+ shared[t])``.
 
@@ -9116,7 +9355,9 @@ class MoeExpertsV41Plan:
         ``start:stop`` into ``rows_out`` (in the dtype ``out`` would have) with one
         launch, the same bits however the rows are split. When ``skip_shared`` is
         True, the combine skips adding ``shared`` and rounds routed outputs straight
-        to BF16 so routed and shared partials reduce symmetrically.
+        to BF16 so routed and shared partials reduce symmetrically. ``prompt_only`` says
+        that no row belongs to a request that is already answering: such a call of
+        ``self.prompt_tall_rows`` rows takes the 96-row tiles, with the same bits.
         """
         if scale_codes_1bit is not None:
             sc13, sc2 = scale_codes_1bit
@@ -9135,6 +9376,21 @@ class MoeExpertsV41Plan:
                     sc13 = (c13, c13_2, n13, b13)
                     sc2 = (c2, c2_2, n2, b2)
         rows = topk_ids.shape[0]
+        if prompt_only and rows in self.prompt_tall_rows and out is not None:
+            return self._run_stripped(
+                x,
+                topk_ids,
+                topk_weights,
+                weights,
+                out,
+                workspace=workspace,
+                shared=None if skip_shared else shared,
+                wait_w2=wait_w2,
+                shared_span=shared_span,
+                skip_shared=skip_shared,
+                direct_roce=direct_roce,
+                prompt_tall=True,
+            )
         if (
             self.has_decode_1bit
             and out is not None
@@ -9751,14 +10007,22 @@ class MoeExpertsV41Plan:
         shared_span: tuple[int, int] | None = None,
         skip_shared: bool = False,
         defer_out=None,
+        direct_roce=None,
+        prompt_tall: bool = False,
     ):
         """Run dispatch + gate_up/SwiGLU once, then stream down + combine
         across ``self.num_strips`` disjoint hidden-column strips of width
-        ``self.strip_cols``."""
+        ``self.strip_cols``. With ``direct_roce`` each strip's sum goes into the
+        network's send slot, the next rank's block first and this rank's own last."""
         rows = topk_ids.shape[0]
-        dispatch = self._dispatch_for(rows, topk_ids.dtype)
-        gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(rows)
-        specs = self.workspace_specs(rows, topk_ids.dtype)
+        tile_rows = self.tall_min_rows if prompt_tall else rows
+        dispatch = self._dispatch_for(tile_rows, topk_ids.dtype)
+        gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(tile_rows)
+        specs = (
+            self._prompt_tall_specs(rows, topk_ids.dtype)
+            if prompt_tall
+            else self.workspace_specs(rows, topk_ids.dtype)
+        )
         dev = x.values.device
         if workspace is None:
             workspace = torch.empty(
@@ -9827,7 +10091,12 @@ class MoeExpertsV41Plan:
             self._tall_down_block_N if dispatch.route_output else self.block_N
         )
         strip_n_blocks = self.strip_cols // down_block_N
-        for strip_idx in range(self.num_strips):
+        first_strip = 0
+        if direct_roce is not None:
+            assert shared_span is None and not skip_shared
+            first_strip = (int(direct_roce.rank) + 1) % self.num_strips
+        for launched in range(self.num_strips):
+            strip_idx = (first_strip + launched) % self.num_strips
             col_offset = strip_idx * self.strip_cols
             n_block_offset = strip_idx * strip_n_blocks
             down_kernel(
@@ -9839,14 +10108,24 @@ class MoeExpertsV41Plan:
                 y,
                 n_block_offset,
             )
-            if strip_idx == 0:
+            if launched == 0:
                 if callable(shared):
                     shared = shared()
                 if not skip_shared and shared is not None:
                     from spark_ds41.model.kernels import wait_shared_rows
 
                     wait_shared_rows()  # this combine is not deferred to the exchange
-            if skip_shared:
+            if direct_roce is not None:
+                dispatch.combine(
+                    y,
+                    layout,
+                    target,
+                    shared=shared,
+                    direct_roce=direct_roce,
+                    col_offset=col_offset,
+                    last_strip=launched == self.num_strips - 1,
+                )
+            elif skip_shared:
                 dispatch.combine(
                     y,
                     layout,

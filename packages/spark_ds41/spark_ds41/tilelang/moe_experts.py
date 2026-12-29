@@ -314,6 +314,8 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
     _last_shared_out: torch.Tensor | None = None
     _direct_roce_handle = None
     _direct_roce_fired: bool = False
+    # No row of this step belongs to a request that is already answering.
+    _prompt_only: bool = False
     _is_zero_shard: bool = False
     # Whether some rank holds no part of this layer's experts (one of the seven on
     # TP7). It takes part in the sequence-parallel exchange with zeros, slice by slice,
@@ -851,6 +853,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 )
             else:
                 direct_handle = getattr(self, "_direct_roce_handle", None)
+                prompt = {"prompt_only": True} if self._prompt_only else {}
                 if (
                     direct_handle is not None
                     and not self.defer_combine
@@ -865,6 +868,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                         workspace,
                         shared,
                         direct_roce=direct_handle,
+                        **prompt,
                     )
                     self._direct_roce_fired = True
                 elif (
@@ -893,6 +897,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                         workspace,
                         shared,
                         defer_out=output if self.defer_combine else None,
+                        **prompt,
                     )
         if getattr(self, "separate_shared_reduce", False) and not self.defer_combine:
             self._last_shared_out = shared() if callable(shared) else shared

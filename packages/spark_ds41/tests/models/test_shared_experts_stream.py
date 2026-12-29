@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 import torch
 import torch.nn as nn
 
@@ -144,3 +145,27 @@ def test_deepseek_v4_moe_reuses_cached_shared_experts_stream(monkeypatch) -> Non
     assert moe0.experts._shared_experts._stream is created[0]
     assert moe1.experts._shared_experts._stream is created[0]
     assert moe0.experts._shared_experts._stream.priority == -1
+
+
+@pytest.mark.parametrize(
+    "decode_tokens, recording, expected",
+    [((0, 0), False, True), ((0, 3), False, False), ((), False, False), ((0, 0), True, False)],
+)
+def test_a_step_without_answering_rows_is_a_prompt_alone(
+    monkeypatch, decode_tokens, recording, expected
+) -> None:
+    """Every layer of a step gets one answer from its attention metadata: a prompt alone
+    has no decode rows. While a graph is recorded no step counts as one."""
+    metadata = {
+        f"layers.{i}": SimpleNamespace(num_decode_tokens=n) for i, n in enumerate(decode_tokens)
+    }
+    context = SimpleNamespace(attn_metadata=metadata)
+    monkeypatch.setattr(ds41_moe, "is_forward_context_available", lambda: True)
+    monkeypatch.setattr(ds41_moe, "get_forward_context", lambda: context)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: recording)
+    assert ds41_moe.step_is_prompt_only() is expected
+    if not recording:
+        metadata.clear()  # the next layers do not ask the metadata again
+        assert ds41_moe.step_is_prompt_only() is expected
+    monkeypatch.setattr(ds41_moe, "is_forward_context_available", lambda: False)
+    assert ds41_moe.step_is_prompt_only() is False

@@ -1176,3 +1176,146 @@ def test_split_steps_give_the_same_bits_in_bands(
         )
     got = blocks.permute(1, 2, 0, 3).reshape(-1, hidden)[:rows]
     assert torch.equal(got.view(torch.int16), want.view(torch.int16))
+
+
+def _four_spark_step(rows: int):
+    """A plan of one of four Sparks with 64 experts, and one step's inputs for it: two
+    rows are routed nowhere and one keeps half of its experts."""
+    num_experts, topk, hidden, intermediate = 64, 6, 5120, 576
+    w13_packed, w13_sf = _experts(num_experts, 2 * intermediate, hidden, 101)
+    w2_packed, w2_sf = _experts(num_experts, hidden, intermediate, 102)
+    gen = torch.Generator("cuda").manual_seed(103)
+    x = (torch.randn((rows, hidden), generator=gen, device="cuda") * 0.5).bfloat16()
+    shared = torch.randn((rows, hidden), generator=gen, device="cuda").bfloat16()
+    ids, route_weights = _routes(rows, num_experts, topk, 104, torch.int64)
+    ids[7] = ids[rows - 1] = -1
+    ids[9, 3:] = -1
+    route_weights[ids < 0] = 0
+    plan = _bound_plan(
+        num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT,
+        out_dtype=torch.bfloat16, idx_dtypes=(torch.int64,), world_size=4,
+    )
+    weights = plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
+    return plan, (cast_mxfp8(x), ids, route_weights, weights), shared
+
+
+def _count_strips(plan, monkeypatch) -> list[int]:
+    calls = []
+    stripped = plan._run_stripped
+
+    def run(*args, **kwargs):
+        calls.append(kwargs.get("prompt_tall", False))
+        return stripped(*args, **kwargs)
+
+    monkeypatch.setattr(plan, "_run_stripped", run)
+    return calls
+
+
+@pytest.mark.parametrize("with_shared", [True, False])
+@pytest.mark.parametrize("rows, tall", [(257, False), (258, True), (384, True), (409, True), (410, False)])
+def test_prompt_alone_gives_the_same_bits_in_strips(rows, tall, with_shared, monkeypatch):
+    """Four Sparks: a prompt alone takes 96-row tiles in strips at 258 to 409 rows, a step
+    with an answering request keeps the kernels it had, and both give the same bits."""
+    _require_sm120()
+    plan, step, shared = _four_spark_step(rows)
+    shared = shared if with_shared else None
+    strips = _count_strips(plan, monkeypatch)
+    scratch = torch.empty(
+        workspace_bytes(plan.workspace_specs(rows)) + 4096, dtype=torch.uint8, device="cuda"
+    )
+    got = {}
+    for prompt_only in (False, True):
+        scratch.fill_(0xA5)
+        out = torch.empty((rows, plan.hidden), dtype=torch.bfloat16, device="cuda")
+        plan.run(*step, out, scratch[:-4096], shared, prompt_only=prompt_only)
+        assert (scratch[-4096:] == 0xA5).all()
+        got[prompt_only] = out.view(torch.int16)
+        assert strips == ([True] if prompt_only and tall else [])
+    assert got[False].any()
+    assert torch.equal(got[True], got[False])
+
+
+def test_only_four_sparks_take_strips_for_a_prompt_alone():
+    def rows(**kwargs):
+        plan = MoeExpertsV41Plan(384, 6, 5120, swiglu_limit=LIMIT, late_rows=16, **kwargs)
+        return plan, plan.prompt_tall_rows
+
+    plan, taken = rows(intermediate=576, world_size=4)
+    assert (taken.start, taken.stop) == (258, 410)
+    assert not rows(intermediate=768, world_size=3)[1]
+    assert not rows(intermediate=1152, world_size=2)[1]
+    sizes = [workspace_bytes(plan.workspace_specs(n)) for n in (257, 258, 384, 409, 512, 768, 2048)]
+    assert sizes == sorted(sizes)
+    for n in (258, 409):
+        assert workspace_bytes(plan._prompt_tall_specs(n, torch.int64)) <= workspace_bytes(
+            plan.workspace_specs(n)
+        )
+
+
+@pytest.mark.parametrize(
+    "rows, rank, two_steps, with_shared",
+    [(258, 0, True, True), (409, 0, True, True), (409, 3, True, True), (300, 3, True, False), (258, 1, False, True)],
+)
+def test_prompt_strips_fill_the_send_slot(rows, rank, two_steps, with_shared, monkeypatch):
+    """The strips write what the served kernels write into the network's send slot and
+    leave the same counters and control words, over two operations. A send in two steps
+    rings for each rank's block as its strip ends, this rank's own last; one in a single
+    step rings after the last strip."""
+    _require_sm120()
+    pytest.importorskip("sparknet.oneshot._device")
+    from types import SimpleNamespace
+
+    from spark_ds41.tilelang.roce_direct import two_step_handle
+
+    plan, step, shared = _four_spark_step(rows)
+    shared = shared if with_shared else None
+    strips = _count_strips(plan, monkeypatch)
+    world, slots, slot_bytes = 4, 2, 4 << 20
+    ctrl_off = slots * slot_bytes
+    region = torch.empty(ctrl_off + 4096, dtype=torch.uint8, device="cuda")
+    control = region[ctrl_off:].view(torch.int32)
+    counters = torch.empty(32, dtype=torch.int32, device="cuda")
+    handle = SimpleNamespace(
+        counters=counters, region_base=region.data_ptr(), send_off=0, recv_off=0, flag_off=0,
+        ctrl_off=ctrl_off, slot_bytes=slot_bytes, stage_idx=1, tail_idx=2, rung_idx=3,
+        arrival_idx=4, poller_idx=5, slice_idx=10, rank=rank, world=world, ring4=True,
+        lanes=2, neighbor_lanes=2, slots=slots, flag_stride=128, single_lane_max_bytes=0,
+        peers_per_port=1,
+    )
+    if two_steps:
+        handle = two_step_handle(handle, plan.hidden)
+        assert handle.sliced
+
+    rung = []
+    combine = plan.tall_dispatch[torch.int64].combine
+
+    def watched(*args, **kwargs):
+        combine(*args, **kwargs)
+        words = control.tolist()
+        rung.append((words[0], [p for p in range(world) if words[16 + p] == words[0] != 0]))
+
+    monkeypatch.setattr(plan.tall_dispatch[torch.int64], "combine", watched)
+    out = torch.empty((rows, plan.hidden), dtype=torch.bfloat16, device="cuda")
+    got = {}
+    for prompt_only in (False, True):
+        region.fill_(0)
+        counters.fill_(0)
+        states = []
+        for done in (0, 1):
+            counters[0] = done
+            plan.run(*step, out, None, shared, direct_roce=handle, prompt_only=prompt_only)
+            states.append((region.clone(), counters.clone()))
+        got[prompt_only] = states
+    assert strips == [True, True]
+    for (want_region, want_counters), (got_region, got_counters) in zip(got[False], got[True]):
+        assert want_region[:ctrl_off].any()
+        assert torch.equal(got_region, want_region)
+        assert torch.equal(got_counters, want_counters)
+
+    assert len(rung) == 2 * plan.num_strips
+    if two_steps:
+        peers = [(rank + 1 + i) % world for i in range(world - 1)]
+        first = [sorted(blocks) for _, blocks in rung[:4]]
+        assert first == [sorted(peers[: i + 1]) for i in range(3)] + [sorted(peers)]
+    else:
+        assert [word != 0 for word, _ in rung[:4]] == [False, False, False, True]
