@@ -194,6 +194,7 @@ middle-prompts	8bc728a4808	-	The joined test takes the fixture under its new nam
 middle-prompts	b1944063d79	-	Use the new name of the list reading in the pool's test
 middle-prompts	d2704b101b8	-	Merge exp/2026-12-29-slots-back-with-all-lists: other CPUs' lists come back when that gives more slots their memory
 middle-prompts	f23d2c129ac	-	Give back as many expert slots as fit, and look again soon
+slots-leave-room	2039206d7da	-	Slots leave room: count for the growth of both processes after the start until it has happened
 slots-leave-room	3e539f9470c	-	Slots leave room: the pool itself knows when the start is over
 slots-leave-room	6eddce88119	-	Slots leave room: the start's own steps leave the last slots without memory
 slots-leave-room	d5cdd5943d1	-	The slots leave what others may take without asking: the guard's limit, short prompts, a long count and a margin
@@ -223,15 +224,16 @@ index-six-rows	cab67c5332f	-	Correct the record of the six-row index route: rows
 index-six-rows	cc29f6b46e5	older	Score all positions for whole requests up to 60 rows, and record the index timings
 index-six-rows	f09d2057f56	older	Score all positions only for one request's six rows
 own-use-counts	02a717006c6	older	Own use counts: the test of the victims puts its slots back every turn
+own-use-counts	02b8390d709	older	Expert slots: the tests name a step's shares and keep to the rows a decode step has
 own-use-counts	45858f182ce	older	Own use counts: halve them every 24 rows, and the unit tests' command
 own-use-counts	5df872b39cb	older	Expert slots: each request's own uses beside the use count, more as it runs
 own-use-counts	9a2e8cb8c25	older	Several requests: each one's own use counts choose the experts that leave memory
 own-use-counts	c5fbd4bce08	older	Own use counts: its test says how often two requests choose otherwise than one
 own-use-counts	e562123c84a	older	Own use counts: what nearly every prompt uses counts as used
-own-use-counts	fad26c006c3	-	Expert slots: the tests name a step's shares and keep to the rows a decode step has
 packed-experts-on-the-drive	10e729556d0	-	Tests of packed tiles: weights as alike as an expert's
 packed-experts-on-the-drive	4700ae2da0c	-	Packed experts: lengths instead of positions, 7.85% instead of 7.1% smaller
 packed-experts-on-the-drive	629828346e7	-	Test: the experts' kernels give the same bits without the sign of zeros
+packed-experts-on-the-drive	6cc506c0ce1	-	Packed experts: stay within a damaged piece's size, tests in the release list, results so far
 packed-experts-on-the-drive	a4a85cc3de6	-	Packed experts: the reader reads and unpacks packed tiles into the slots
 packed-experts-on-the-drive	e90919e8665	-	Packed experts: unpack several pieces with one launch
 eviction-rules	6c9a6a5e883	-	Keep the newer half of the slots below 30% instead of 25%, the same for two Sparks; record

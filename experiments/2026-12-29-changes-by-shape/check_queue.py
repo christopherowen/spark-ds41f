@@ -54,10 +54,10 @@ WATCH = "Cache back when low: also look while the engine is idle"
 NO_THREAD = "Reads in idle times: start when the last request has gone"  # 37c778fd186
 JOINT = ("Reads in a pause together with the return of PyTorch's cache",)  # b38ffc5f96a
 WATCH_CALL, WATCH_TEST = r"self\._watch_(cache|memory)\(\)", "def test_the_available_memory_is_watched_while_idle"
-# 5,927 slots without 6eddce88119: beside a connected screen the memory guard stops the start (dgx1, 29 December, 07:47:52 UTC). Refused on the
+# 5,927 slots without 3e539f9470c: beside a connected screen the memory guard stops the start (dgx1, 29 December, 07:47:52 UTC). Refused on the
 # candidate and on the planned branches; a next row gets a warning, because it may be measured on a node without a screen.
 MORE_SLOTS = "One Spark with 64 KiB pages: 5,927 expert slots instead of 5,869"  # ee1b3ea98e3
-START_ROOM = "Slots leave room: the start's own steps leave the last slots without memory"
+START_ROOM = "Slots leave room: the pool itself knows when the start is over"  # 6eddce88119 before it changed nothing
 # Late moves overwrite experts just read (one Spark). r15 and r16 have the fault, 16c1ccecd16 cures it.
 MOVES = "Read new experts into a slot only after a move has filled it"
 BUILDS = ("bc9c20312fd", "f9426257f90")  # the recorded stack and the test build of one Spark, 29 December
@@ -166,7 +166,7 @@ def lost_watch(tip: str) -> str | None:
 def no_start(tip: str) -> str | None:
     held = git("log", "--since-as-filter=2026-12-27T00:00:00Z", "--format=%s", tip).splitlines()
     if any(title.startswith(MORE_SLOTS) for title in held) and START_ROOM not in held:
-        return "5,927 slots without 6eddce88119, which does not start on a Spark with a screen"
+        return "5,927 slots without 3e539f9470c, which does not start on a Spark with a screen"
     return None
 
 
