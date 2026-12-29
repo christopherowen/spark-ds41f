@@ -3598,6 +3598,9 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     return PyLong_FromLong(steps);
 }
 
+/* WINDOW_STEP_SHARE in cache.py. */
+#define WINDOW_STEP_SHARE 0.25
+
 static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -3606,7 +3609,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     Py_buffer prot_buf = {0};
     int is_prefill = 0;
     int n_target = 40;
-    long long tick = 0;
+    long long held_since = 0;
     double lru_window_frac = 0.5;
     unsigned long long owner_layer_ptr = 0;
     unsigned long long slot_score_ptr = 0;
@@ -3630,7 +3633,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             &prot_buf,
             &is_prefill,
             &n_target,
-            &tick,
+            &held_since,
             &lru_window_frac,
             &owner_layer_ptr,
             &slot_score_ptr,
@@ -3698,10 +3701,12 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
 
     int n_cand = 0;
     int n_pool = 0;
+    int n_used = n_prot;
     int64_t *lc_scratch = r->evict_lc_scratch;
 
     for (int s = 0; s < S; s++) {
         if (slot_ready[s] == 0u || prot_mask[s] != 0u) continue;
+        if (prob[s] == 0u && last_call[s] > 0 && last_call[s] > (int64_t)held_since) n_used++;
         int32_t ow = owners[s];
         if (exclude_view_id >= 0 && ow == exclude_view_id) continue;
         n_cand++;
@@ -3728,7 +3733,8 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     bool use_mru_cut = false;
     int64_t lc_cut = 0;
     int min_cand_for_lru = (take * 2 > 16) ? (take * 2) : 16;
-    if (collect_pool && n_cand > min_cand_for_lru && n_pool > take) {
+    const bool narrow = (double)n_used < WINDOW_STEP_SHARE * (double)S;
+    if (collect_pool && narrow && n_cand > min_cand_for_lru && n_pool > take) {
         int win_sz = (int)((double)n_pool * lru_window_frac);
         if (win_sz < take) win_sz = take;
         if (win_sz < n_pool) {
@@ -3758,13 +3764,14 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             prio = -1e6 + (double)lc * 1e-9;
         } else {
             bool mru_hit = (use_mru_cut && lc > lc_cut);
+            /* What has run since this layer last did goes after everything else: the step
+             * before used it, and its layers come before this one's next turn. A step of
+             * many rows uses more than the window keeps, and would evict what it needs. */
             int pf_hit = 0;
-            if (is_prefill) {
-                if (lc > 0 && ((int64_t)tick - lc) < (int64_t)n_target) {
-                    pf_hit = 2;
-                } else if (scores[s] >= 1.0f) {
-                    pf_hit = 1;
-                }
+            if (lc > 0 && lc > (int64_t)held_since) {
+                pf_hit = 2;
+            } else if (is_prefill && scores[s] >= 1.0f) {
+                pf_hit = 1;
             }
             bool flr_hit = (ow >= 0 && ow < lim_l)
                 ? (layer_at_floor[ow] != 0u)
@@ -3803,7 +3810,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             }
             /* Phase-aware expected next-use distance (d/L + 1/p, equivalent to
              * circular-layer distance d + L/p); invert to bounded keep priority
-             * in (0, 100) so MRU (+1e3), prefill (+2e3), and floor (+1e4) bands
+             * in (0, 100) so MRU (+1e3), last-step (+2e3), and floor (+1e4) bands
              * stay strictly separated. */
             prio = 100.0 / (d_norm + (1.0 / p)) + (double)lc * 1e-12;
             if (mru_hit) {
