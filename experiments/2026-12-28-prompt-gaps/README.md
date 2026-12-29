@@ -74,7 +74,7 @@ First token, seconds, every boot of each:
 | 108,287 | 38.83, 38.82, 38.88 | 37.10, 37.05 | 36.83, 36.76 | -0.8% | -5.3% |
 | 349,550 | 106.10, 105.71, 106.30 | 97.27, 97.43 | 96.72, 96.35 | -0.8% | -9.0% |
 
-- **Decode with four code requests is lower in both boots with the change, and only partly explained.** 32.5 and 32.1 tok/s, against 32.8, 32.7 and 32.8 (base) and 33.2 and 32.8 (even): -1.3% against base,
+- **Decode with four code requests was lower in both boots with the change. That was chance, see the repeats below.** 32.5 and 32.1 tok/s, against 32.8, 32.7 and 32.8 (base) and 33.2 and 32.8 (even): -1.3% against base,
   -2.0% against even.
 
   | | base-1 | base-2 | base-3 | even-1 | even-2 | gaps-1 | gaps-2 |
@@ -125,6 +125,32 @@ GPU time of a chunk of 32,768 tokens, seconds, one boot with marks each, two pro
   are 14 experts a layer, in a prompt of one chunk none. `2026-12-29-late-copies` looks for the reason.
 - **Bound for a whole prompt:** 100,360 tokens read 304 GB, 24 s of the drive, and take 35.3 s. The three full chunks have about 10 s of attention with the drive nearly idle. So the largest thing left is reading
   during attention.
+
+## Decode with four code requests, repeated: no difference
+
+The two boots above had one sample each of the four code requests, at the end of 13 minutes of other work. On 2026-12-29 (dgx4, 01:38 to 02:15 UTC) each version answered them six to eight times in one boot, two boots each, in the order
+even, gaps, gaps, even (`runs/even-code-1`, `gaps-code-1`, `gaps-code-2`, `even-code-2`). The answers are the same in all 30 runs. The first run after a start is left out: it fills the slots, 29.4 to 30.0 tok/s
+in all four. Means of the next five, which all boots have:
+
+| | even-code-1 | even-code-2 | gaps-code-1 | gaps-code-2 |
+|---|---:|---:|---:|---:|
+| tok/s | 37.77 | 37.42 | 37.70 | 37.52 |
+| lowest and highest run | 36.66 to 39.03 | 36.09 to 38.92 | 36.28 to 38.60 | 36.15 to 38.48 |
+| steps | 115.2 | 114.2 | 114.0 | 116.2 |
+| rows a step | 8.02 | 8.09 | 8.15 | 8.00 |
+| accepted drafts | 616 | 608 | 619 | 612 |
+| GB a step | 2.51 | 2.56 | 2.55 | 2.51 |
+
+37.59 tok/s with even misses, 37.61 with prompt gaps. The 1 to 2% were less than what one run differs from the next in the same boot: the engine decides by its own timing how many drafts to check, so the same answers take 102 to 126 steps.
+
+**The change also cannot reach it.** A step of up to 24 rows (`prefill_protect_rows`) takes `_run_resident_first_decode_fast`, which returns before any changed line, and four code requests have 8 rows a step.
+Steps of 25 rows and more take the prompt path, where step 1 acts.
+
+## On the proven branch
+
+`exp/2026-12-29-prompt-gaps-for-candidate-91`, d2bb55b3bb9: merged on candidate-91 r16 with the proven changes (33c4fb8b685). One conflict, in the head of a test.
+`runs/unit-candidate.txt`: 160 passed, 1 skipped, 3 failed on dgx4 in the r12 image. The three were tests that still used slots in host memory, which that branch had removed; it had their repair a few commits later.
+With that tip, `runs/unit-candidate-2.txt`: both files again, 29 passed. No line outside these two tests changed between the runs. No engine has run with this merge yet.
 
 ## Cluster shapes
 
