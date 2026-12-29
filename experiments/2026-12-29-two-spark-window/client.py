@@ -6,7 +6,7 @@ short: four short code questions at once after a pause, 64 tokens; their first t
 300 to 100000: prompts of about so many tokens of source text, one at a time, each with a text of its own, 32 tokens; a short chat before each, so
 that the slots hold what a chat leaves.
 again: the first questions of `one` once more at the end: the same answers, or the two nodes do not compute the same.
-chunks: only the first questions of `one` and `four`, then prompts of 8,000, 30,000 and 120,000 tokens with 128 tokens after each: about three minutes.
+chunks: only the first questions of `one` and `four`, then prompts of 8,000, 20,000, 30,000 and 120,000 tokens with 128 tokens after each: about four minutes.
 Times are the clock's, so that the samples of both nodes (sample.py) can be laid beside them; `times` has the arrival of every piece of an answer, one a step."""
 import hashlib, json, os, random, re, sys, threading, time, urllib.request, uuid
 
@@ -38,8 +38,8 @@ WARM = ["Summarise the plot of Hamlet.", "Write a Python script that renames pho
         "Explain how a heat pump works.", "Write a C++ matrix class with operator overloading."]
 SIZES = [300, 1500, 4000, 16000] * 2 + [300, 1500, 4000, 40000, 100000] * 2  # in this order, so that every length sees early and late slots
 CHUNKS = sys.argv[4:] == ["chunks"]
-if CHUNKS:  # one, two and eight chunks of 16,384 tokens; one, one and four of 32,768
-    SIZES = [8000, 30000, 120000, 8000, 30000, 120000, 8000, 30000]
+if CHUNKS:  # one, two, two and eight chunks of 16,384 tokens; one, one, one and four of 32,768
+    SIZES = [8000, 30000, 120000, 20000, 8000, 30000, 120000, 20000, 8000, 30000]
 CHARS_PER_TOKEN = 3.6
 get = lambda p: urllib.request.urlopen(URL + p, timeout=30).read().decode()
 MODEL = json.loads(get("/v1/models"))["data"][0]["id"]

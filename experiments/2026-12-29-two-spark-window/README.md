@@ -98,7 +98,7 @@ puts the experts' scratch of a prompt step into the last slots, which come back 
 
 - `chunk16k`: the profile `all`. `chunk32k`: the same with `max_num_batched_tokens` 32,816, `prefill_scratch_in_slots`, and 704 instead of 320 MiB for the network buffer, so that
   32,816 rows still go through it in one piece (167.6 MiB of 176 for the gathered inputs, 320.5 of 352 for the exchanged outputs). All 10,240 slots stay.
-- The client asks four single questions and two groups of four, then prompts of about 8,000, 30,000 and 120,000 tokens with 128 tokens after each.
+- The client asks four single questions and two groups of four, then prompts of about 8,000, 20,000, 30,000 and 120,000 tokens with 128 tokens after each.
 
 ### Slots and memory, calculated before the boots
 
@@ -133,11 +133,13 @@ With the plan (`prefill_next_use`) both sizes read each expert of a prompt about
 | First token | Chunks, 16K and 32K | Expected |
 | --- | --- | ---: |
 | 8,000 tokens | 1 and 1 | 0 |
-| 30,000 | 2 and 1 | -15 to -25% |
+| 20,000 and 30,000 | 2 and 1 | -15 to -25% |
 | 120,000 | 8 and 4 | -5 to -10% |
 
+Most of the gain should lie between 16,384 and 32,768 tokens: there one chunk replaces two. 20,000 and 30,000 are the two lengths measured in that range.
+
 1. No node goes below 2.5 GiB available.
-2. The first token at 30,000 and 120,000 tokens is earlier in both boots against both, and not later at 8,000.
+2. The first token at 20,000, 30,000 and 120,000 tokens is earlier in both boots against both, and not later at 8,000.
 3. The 128 tokens after a prompt and the short requests are not slower than the slower `chunk16k` boot. The lent slots come back empty: at most 561 experts, 0.5 s of reads, spread over the first steps.
 4. Answers: the chunk's size changes the shapes that the attention kernels see, so a prompt above 16,384 tokens may give another answer. Those below, and all short requests, have to be the same.
 
