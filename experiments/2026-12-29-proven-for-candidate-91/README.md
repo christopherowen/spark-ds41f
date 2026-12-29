@@ -101,7 +101,7 @@ each, so that proven work does not wait for the rest. Every change also keeps it
 **State:** on candidate-91 r18 (`274d3c7a116`), which holds everything down to the display's reserve, the order of victims and the freed memory (`5476c4f6747`). One Spark has run everything above together, with 5,869 slots: `1e6f109fa1a`, one boot and its restart (`2026-12-29-window-blocks-and-freed-memory`). Every recorded answer came back, 36 of 36 in the first start and 19 of 19 in the second. What has started on two Sparks, and what has not, is in the note above.
 Against the start before it (`cf5b716ca9b`) it is 1.7 and 2.9% faster with one request and 4.2 and 6.7% with four; against the recorded stack of all kernel and decode changes 0.5 and 1.1%, and 5.3 and 7.6%. The kernel changes of that stack are not in it.
 Lowest memory available 4.14 GiB in the start and 3.44 GiB while serving; 2.47 GiB with short prompts after a full context, of which about 0.6 GiB went when the client counted the tokens of the long text with `/tokenize` (point 9). The lent slots then came back up to 107 s late: `exp/2026-12-29-slots-back-with-all-lists` repairs that.
-Hand a tip over only after the experts' list has run on it. The last one is `ccfd78ff9b5`, round four with the locked host memory and the prompt plan. Later commits change records only.
+Hand a tip over only after the experts' list has run on it. The last one is `ccfd78ff9b5`, round four with the locked host memory and the prompt plan. Round six (`8705c124767`) has run the test files of its own changes, below. Commits after it change records and the list of tests only.
 
 | Check on `ccfd78ff9b5`, 29 December | Result |
 | --- | --- |
@@ -138,7 +138,8 @@ In earlier pairs of starts the scatter was up to 0.6%, while copying 0.3%. So on
 | Each merge of round six against its branch | adds exactly the branch's change |
 | The release's list of tests, `release_tests.py check` on vLLM with all 61 patches (the lock's tree `367cb56e4213`) | our two new test files are named since `e7e50411a50`. One file is left, from r18: `tests/tokenizers_/test_hf.py`, changed by vLLM patch 0061. Its line waits on `fix/2026-12-29-tokenizer-test-in-the-release-list` (`8974238f6ab`) until the test has passed once in the image |
 | Starts on one Spark | above |
-| Tests of the head and of copied text, the start on four Sparks | to come |
+| Copied text's 14 test files, dgx4, image r12, 06:47 to 06:51 UTC | 223 passed |
+| Tests of the head, the start on four Sparks | to come |
 
 **Next in line** (proof under way on 29 December): the eviction rules.
 
