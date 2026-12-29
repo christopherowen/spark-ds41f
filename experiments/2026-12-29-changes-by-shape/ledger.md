@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 206 in all. **As of 02:25 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 207 in all. **As of 02:26 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -15,9 +15,9 @@ Whoever pushes to a branch changes its line, or the script names it.
 | 3. Open | 76 |
 | 4. Replaced | 26 |
 | 5. Did not work, or not taken | 17 |
-| 6. Combined, for tests only | 28 |
+| 6. Combined, for tests only | 29 |
 | 7. Records or data only | 12 |
-| All | 206 |
+| All | 207 |
 
 ## Do not merge: unsafe memory code
 
@@ -409,6 +409,7 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-one-spark-test-build` | `f9426257f90` | combined | Everything of both days for one Spark. For speed tests only: the finished repairs of continued turns and start tokens are on the proven branch, not here |
 | `2026-12-29-one-spark-test-build-2` | `445c3f4be4d` | combined | The one-Spark test build without `5aff3c52cf7` and with `16c1ccecd16`. For speed tests only |
 | `2026-12-29-prompt-changes-on-r15` | `fe2deb02e8a` | combined | Even misses, read-ahead, prompt gaps and two chunks on r15 with `16c1ccecd16`. Not tested |
+| `2026-12-29-proven-next-with-freed-memory` | `6baeafc0d94` | combined | The next form of the proven branch with the freed memory. No result yet |
 | `2026-12-29-second-boot` | `cf5b716ca9b` | combined | The second tip of the proven branch, the display's reserve and the prompt victims, for the second boot on dgx1. No result yet |
 | `2026-12-29-second-tip-with-display-reserve` | `f81a60cdd0b` | combined | The second tip of the proven branch with the display's reserve in pieces |
 | `2026-12-29-slots-before-scraps-boot` | `d73c1ac646a` | combined | One boot of the slots before the small free pieces against the freed memory alone. No result yet |
