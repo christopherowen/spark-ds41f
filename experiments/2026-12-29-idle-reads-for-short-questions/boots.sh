@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BASE=... IDLE=... boots.sh   Four boots of one Spark, about 65 minutes: a commit without and with the reads in idle times for short questions, in the order base idle idle base.
 # BOOTS="..." takes others. LAST=0955: no boot starts after 09:55 UTC.
-# Only while the hold names prompt-victims and no container runs. Stops when an answer differs. Refreshes the heartbeat, leaves the hold as it is.
+# Only while the hold names prompt-victims, no container runs and nobody asks for the node on dgx1. Stops when an answer differs. Refreshes the heartbeat, leaves the hold as it is.
 # Results in ~/prompt-victims/idle. In a clean checkout of this branch at ~/projects/prompt-victims, from a copy of this file outside it:
 #   BASE=... IDLE=... setsid -f bash ~/prompt-victims/idle.sh > ~/prompt-victims/idle.txt 2>&1 < /dev/null
 set -uo pipefail
@@ -11,6 +11,10 @@ here=experiments/2026-12-29-idle-reads-for-short-questions tools=experiments/202
 say() { echo "$(date -u +%T) $*"; }
 stop() { say "STOP: $*"; exit 1; }
 mine() { [[ $(jq -r .holder ~/spark-hold.json 2> /dev/null) == *prompt-victims* ]]; }
+asked() {  # whether somebody asks for this node, for all, or names none
+    local request; request=$(timeout 15 ssh -o BatchMode=yes dgx1 'cat ~/spark-request.json 2> /dev/null; true') || stop "dgx1 does not answer"
+    [[ -n $request && ( $request == *$(hostname)* || $request == *'"all'* || $request != *dgx[1-4]* ) ]]
+}
 available() { awk '/MemAvailable/{print int($2 / 1048576)}' /proc/meminfo; }
 drive() { sudo -n nvme smart-log /dev/nvme0 2> /dev/null | grep -iE "^temperature|Thermal Management" | tr -s ' \t' ' ' | tr '\n' ';'; echo; }  # it slows down when hot
 mine || stop "the hold does not name prompt-victims"
@@ -72,6 +76,7 @@ say "at $(git log --oneline -1), base ${version[base]}, idle ${version[idle]}"; 
 for one in ${BOOTS:-base-1 idle-1 idle-2 base-2}; do
     if [[ $(tail -1 "$out/$one/client.txt" 2> /dev/null) != ok ]]; then
         mine || stop "the hold names somebody else, before $one"
+        asked && stop "a request in ~/spark-request.json on dgx1, before $one"
         [[ -z $(docker ps -q) ]] || stop "a container runs on this node, before $one"
         [[ -z ${LAST:-} ]] || (( 10#$(date -u +%H%M) < 10#$LAST )) || stop "after $LAST UTC, before $one"
         say "$one ${version[${one%-*}]}"; boot "$one" "${version[${one%-*}]}" < /dev/null || stop "$one"
