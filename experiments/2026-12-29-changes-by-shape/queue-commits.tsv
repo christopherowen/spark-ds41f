@@ -76,6 +76,7 @@ reader-takes-all	82992b43ad4	-	Reader: a layer takes over any number of queued r
 kernel-limits	0dccee8ac67	-	mhc_finalize reads its row before the first store
 kernel-limits	1a474afcd07	-	Free the weights' registers in the prefill finalize kernel; leave the engram gate as it was
 kernel-limits	1fcba30b209	-	Experts with a slot map: 32-row tiles from 256 rows and 64-row ones from 1,024; driver to time the starts
+kernel-limits	2e2010fee5d	-	Test the scorer with block maxima on decode steps against the reference
 kernel-limits	2f47a569938	-	Index scorer as timed and tested: without the longer chunks for many rows
 kernel-limits	34435844725	-	The norm with its cast and the route copy read before they store
 kernel-limits	3474b662da9	older	Merge exp/2026-12-28-kernel-limits-by-shape into the one-Spark gains: its expert tiles below 2,048 rows, the 96-row ones above
