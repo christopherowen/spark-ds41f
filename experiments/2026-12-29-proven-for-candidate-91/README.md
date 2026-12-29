@@ -24,7 +24,7 @@
 >
 >    | Sparks | Engine |
 >    | --- | --- |
->    | one, 64 KiB pages | everything up to `84301477269`, three starts. Round four (`d6743208faf`): boot to come. The plan of round five changes nothing here, by reading: the setting was on |
+>    | one, 64 KiB pages | everything up to `84301477269`, three starts. Round four (`d6743208faf`): boot to come. The plan of round five changes nothing here, by reading: the setting was on. Rounds four and five (`ccfd78ff9b5`) and rounds four to six (`8705c124767`): one start each on dgx3, no error, 28 of 28 answers as recorded; without a long prompt |
 >    | one, 4 KiB pages | **nothing since r18** |
 >    | two, direct link | everything in one boot (`263b46c2805`, in an image with the locked SparkNet), but for the error line of the idle thread; 109 of 109 answers the same |
 >    | two over a switch | **nothing since r18** |
@@ -49,6 +49,8 @@
 >      It never chooses a word. It only rules out words that provably cannot win, for any directions at right angles; poor ones would only leave more rows to read in full.
 >    - With it, a step asks for the best token of a row instead of the best four. **This part acts on every shape** (point 6). By reading, the answers stay the same.
 >    - **Copied text is read ahead** acts on one Spark only: it needs `pair_eviction`, which only `tp1` and `tp1-4k` set. To take it out alone: `91c9e38f4c8`.
+> 8. **A known loss:** eight requests at once with code. Rounds four and five decode 31.09 tokens a second there, 1.8% more than r18's package (30.55), but 1.8% less than line 3 with either change of round six (31.65 and 31.66). Round six does not change it (31.05).
+>    A step checks 18.2 rows there instead of 17.0, so the fixed draft price of round four is suspected, not proven. One start each. A test follows.
 
 This branch is the way from the experiments into the candidate. It starts at the candidate's tip and takes a change as soon as it is proven, one merge
 each, so that proven work does not wait for the rest. Every change also keeps its own branch and record (`exp/2026-12-29-changes-by-shape`).
@@ -90,8 +92,8 @@ each, so that proven work does not wait for the rest. Every change also keeps it
 | **Two Sparks: one boot. One Spark: boot to come.** Decode steps of up to 96 rows score the sparse index over all positions, instead of block maxima first | `3611e51ad76` | all shapes | the four index layers of a step, one request 0.09 to 0.10 ms less, eight 0.4 to 1.8 ms less; slower only for two requests of 24 rows each over 256,000 tokens (1.67 ms against 1.44). The same positions chosen in every case. 128 unit tests (dgx2). Kernel timings on one GB10, no step of an engine was timed (`2026-12-29-index-all-positions`) | one Spark; three and more |
 | **No engine yet in this form.** One Spark: the 32-, 64- and 96-row expert tiles start at 96, 192 and 1,280 rows | `45bd6f129d8` | one Spark | one expert layer 3 to 19% faster at 96 to 192 rows, 27.2 > 25.2 ms at 384 rows, 43.8 > 29.7 at 1,023. An engine with two other kernel changes in it was level from 130 to 4,000 tokens, where most of the time goes to reading experts, all answers the same. 227 unit tests (dgx2) (`2026-12-29-expert-tiles-one-spark`) | one boot |
 | An error line in the log when the thread that reads experts in idle times ends. Before, it ended without a word and nothing was read ahead any more | `9e62dfee5ad` | one and two Sparks | a test with a broken read; the experts' list with it on the joined tip, 441 tests (dgx3) (`exp/2026-12-29-idle-thread-error-on-proven`) | |
-| **Boots on this code to come.** The head in two halves: one Spark reads the upper 4 bits of every vocabulary row first, then the lower 4 bits of the rows that can still win, instead of 8 bits of all. With it, a step asks for the best token of a row and no longer for the best four | `d8be36a2ec8`, `664da6df478` | halves: one Spark. One candidate a row: all shapes, about 0.01 ms a step on two to four | the head's kernels 4.3 > 2.9 ms in a copying step. Decode +2.0 to +3.6%, against r18's package with 5,781 slots, one start each on `84301477269`, not on this code; that comparison also holds the 88 slots of the window blocks, so the own share is partly calculated. 28 of 28 answers the same (`2026-12-29-two-pass-head-for-candidate-91`, `2026-12-29-gap-to-the-candidate`) | a second start; two and more Sparks |
-| **Boots on this code to come.** Copied text: when a draft copies from the request's own text, the experts used there are read ahead and kept | `57c1b0707b6` | one Spark | a copying step 4.1 ms shorter with prose and 6.1 with code. Decode +1.2 to +4.3%, against r18's package with 5,781 slots, one start each on `84301477269`, not on this code; that comparison also holds the 88 slots of the window blocks, so the own share is partly calculated. 28 of 28 answers the same (`2026-12-28-copied-text-ahead`, `2026-12-29-gap-to-the-candidate`) | a second start; two Sparks would need `pair_eviction` first |
+| **One start on this code, together with the copied text.** The head in two halves: one Spark reads the upper 4 bits of every vocabulary row first, then the lower 4 bits of the rows that can still win, instead of 8 bits of all. With it, a step asks for the best token of a row and no longer for the best four | `d8be36a2ec8`, `664da6df478` | halves: one Spark. One candidate a row: all shapes, about 0.01 ms a step on two to four | the head's kernels 4.3 > 2.9 ms in a copying step. Decode +2.0 to +3.6%, against r18's package with 5,781 slots, one start each on `84301477269`, not on this code; that comparison also holds the 88 slots of the window blocks, so the own share is partly calculated. 28 of 28 answers the same (`2026-12-29-two-pass-head-for-candidate-91`, `2026-12-29-gap-to-the-candidate`) | a start of its own; two and more Sparks |
+| **One start on this code, together with the head.** Copied text: when a draft copies from the request's own text, the experts used there are read ahead and kept | `57c1b0707b6` | one Spark | a copying step 4.1 ms shorter with prose and 6.1 with code. Decode +1.2 to +4.3%, against r18's package with 5,781 slots, one start each on `84301477269`, not on this code; that comparison also holds the 88 slots of the window blocks, so the own share is partly calculated. 28 of 28 answers the same (`2026-12-28-copied-text-ahead`, `2026-12-29-gap-to-the-candidate`) | a start of its own; two Sparks would need `pair_eviction` first |
 | Documents and one test: `docs/memory-management.md`, the ends of two records, and a test that no kernel reads the second half of a missing expert before its wait | `a5f6c038630` | nothing served changes | the test passes on both sizes | |
 
 **State:** on candidate-91 r18 (`274d3c7a116`), which holds everything down to the display's reserve, the order of victims and the freed memory (`5476c4f6747`). One Spark has run everything above together, with 5,869 slots: `1e6f109fa1a`, one boot and its restart (`2026-12-29-window-blocks-and-freed-memory`). Every recorded answer came back, 36 of 36 in the first start and 19 of 19 in the second. What has started on two Sparks, and what has not, is in the note above.
@@ -111,6 +113,20 @@ Hand a tip over only after the experts' list has run on it. The last one is `ccf
 | `packages/`, `patches/`, `scripts/`, `config/`, `spark_ds41f/` against the plan's boot on two Sparks (`263b46c2805`) | the idle thread's two files and the new test `test_host_memory_for_kernels.py` |
 | The same against round four (`d6743208faf`) | the plan's files and the same test |
 
+**Rounds four to six against rounds four and five on one Spark,** dgx3, 29 December, one counted start each, the same short list and history of requests (reported; `2026-12-29-gap-to-the-candidate`). Both with r12's image and the package mounted, 5,869 slots.
+
+| Decode, tokens a second | r18's package (`5476c4f6747`) | Rounds four and five (`ccfd78ff9b5`) | Rounds four to six (`8705c124767`) | Round six alone |
+| --- | ---: | ---: | ---: | ---: |
+| one request, prose | 19.79 | 20.32 | 20.48 | +0.8% |
+| one request, code | 24.18 | 25.13 | 25.38 | +1.0% |
+| eight, prose | 30.55 | 31.58 | 31.64 | +0.2% |
+| eight, code | 30.55 | 31.09 | 31.05 | -0.1% |
+| copying prose | 36.02 | 37.22 | 37.31 | +0.2% |
+| copying code | 44.80 | 45.91 | 46.79 | +1.9% |
+
+Ready after 122 s and 82 s; lowest available memory 4.66 and 4.78 GiB in the start, 4.32 and 4.52 GiB while serving. No failed request, no error in the log. Limits: one start each on one node, no long prompt, so the memory says nothing about one.
+In earlier pairs of starts the scatter was up to 0.6%, while copying 0.3%. So one request with either text and copying code stand out from it, the other three do not.
+
 | Check on `8705c124767`, rounds four to six, 29 December | Result |
 | --- | --- |
 | `doctor`, all 12 shapes of `config/cluster.json` | OK |
@@ -119,7 +135,8 @@ Hand a tip over only after the experts' list has run on it. The last one is `ccf
 | Repository tests, 1,392 | OK, two skipped; the test that failed on `ccfd78ff9b5` is repaired here |
 | Each merge of round six against its branch | adds exactly the branch's change |
 | The release's list of tests, `release_tests.py check` on vLLM with all 61 patches (the lock's tree `367cb56e4213`) | our two new test files are named since `e7e50411a50`. One file is left, from r18: `tests/tokenizers_/test_hf.py`, changed by vLLM patch 0061. Its line waits on `fix/2026-12-29-tokenizer-test-in-the-release-list` (`8974238f6ab`) until the test has passed once in the image |
-| Tests of the head and of copied text, starts on one and four Sparks | to come |
+| Starts on one Spark | above |
+| Tests of the head and of copied text, the start on four Sparks | to come |
 
 **Next in line** (proof under way on 29 December): the eviction rules.
 
