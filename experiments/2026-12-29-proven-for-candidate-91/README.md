@@ -2,8 +2,12 @@
 
 > **For the integrator, on candidate-91 r18:**
 >
-> 1. **Build a new image and run `bin/spark build prepare --lock`.** The package changes against r18 (shared window blocks, sampling settings, the expert reader, prompt steps), and the start
->    check refuses an image whose package is not the checkout's. vLLM and its patches stay as in r18.
+> 1. **Build a new image, and lock once for everything together, in the commit of the build:**
+>    `bin/spark --cluster-config experiments/2026-12-27-candidate-91/tp4.json build prepare --lock`. It needs no command of its own for SparkNet, and `tp4.json` stands for all shapes: the command
+>    writes the labels of the package and of SparkNet into the lock and all 12 profiles. One image serves all shapes.
+>    Two parts of the image change against r18: the package (shared window blocks, sampling settings, the expert reader, prompt steps) and SparkNet (locked host memory: 17 patches instead of 14,
+>    tree `1a74aef1ff11`). vLLM and its patches stay as in r18. The lock and the manifest already hold SparkNet's series, tree and number of patches; the command does not write all of them.
+>    By hand is left only `container.image` in the profiles. Until the command has run, the profiles still name r18's SparkNet, and `doctor` with one of them says so.
 > 2. **One Spark's profile `tp1.json` changes with it: 5,869 slots instead of 5,781 and `kv_cache_memory_bytes` 1,148,313,600 instead of 2,751,463,424.** The window blocks give one Spark nothing
 >    without these two numbers. The first start then compiles all kernels again, because the slot count is part of them: ready in 113 s on dgx1.
 >    A site that keeps its own copy of this profile has to change both numbers there too.
@@ -40,16 +44,17 @@ each, so that proven work does not wait for the rest. Every change also keeps it
 | Memory that one Spark had wasted goes to 141 more expert slots: 5,781 instead of 5,640, 563 of them for prompts | `48d4f7a4829`, joined with the display's reserve as `f507af7bfe9` | one Spark; the shared row readers and the packed vocabulary act on other shapes too, the record (`2026-12-28-one-spark-gains`) names them commit by commit | on r16: one boot on dgx4, 11 answers equal, lowest free memory 3.60 GiB in the start and 3.81 while serving; 303 unit tests. Joined with everything above (`5476c4f6747`): one boot on dgx4, up at the first try in 112 s, 41 of 41 answers equal, lowest 4.69 GiB in the start and 3.76 while serving. In both, all kernels were traced again but their binaries were in the cache. Speed measured on the combined branch with 5,816 slots, not on this base: two boots each, +1.2 to +4.3%, 46 answers equal | two, three and four Sparks |
 | A step's sampling settings stay in place until its last kernel has read them: one buffer more than steps are in flight, no waiting. A gap without a known wrong answer | `674a5fe3018` | all shapes | a unit test with a late drafter fails without it and passes with it; it uses no engine and one rank; one Spark, the common boot: every recorded answer | two and more Sparks |
 | The expert reader has room for every queued read that a layer takes over. Before, from the 65th read in one call on, a read was lost without an error and its slot kept the expert from before | `6bebe3eac1d` | one and two Sparks; nothing served today takes over more than 64 | 4 of the 31 tests of the reader fail without it, all pass with it (dgx1); at 100 and 300 reads the slots held wrong bytes; one Spark, the common boot: every recorded answer | two and more Sparks |
+| The host memory that kernels read is locked, not only registered with CUDA: SparkNet's exchange region for prompts. Without the lock, kernels can read wrong words after Linux has aged the pages. Our containers allow no swap, which by Linux's source prevents this ageing; whoever starts the image with other memory flags is exposed. SparkNet's region is also released when its setup fails | `cedd9e64de1` (`exp/2026-12-29-locked-host-memory-r16`) | two and more Sparks, prompts above 2,048 tokens; one Spark has no such region | the fault and the lock with a test program on one node: 73 of 8,639 rounds wrong under memory pressure without the lock, 0 of 6,194 with it; 133 of SparkNet's CPU tests. Two Sparks, two boots on r15 with the same SparkNet tree: started both times, no error in 218 requests, 109 of 109 answers the same in both boots, 342,294,528 bytes locked on each node | three and four Sparks; r18's code; answers and speed against an engine without the lock |
 | Documents and one test: `docs/memory-management.md`, the ends of two records, and a test that no kernel reads the second half of a missing expert before its wait | `a5f6c038630` | nothing served changes | the test passes on both sizes | |
 
-**State:** on candidate-91 r18 (`274d3c7a116`), which holds everything down to the display's reserve, the order of victims and the freed memory (`5476c4f6747`). One Spark has run everything above together, with 5,869 slots: `1e6f109fa1a`, one boot and its restart (`2026-12-29-window-blocks-and-freed-memory`). Every recorded answer came back, 36 of 36 in the first start and 19 of 19 in the second. Nothing has started yet on two or more.
+**State:** on candidate-91 r18 (`274d3c7a116`), which holds everything down to the display's reserve, the order of victims and the freed memory (`5476c4f6747`). One Spark has run everything above together, with 5,869 slots: `1e6f109fa1a`, one boot and its restart (`2026-12-29-window-blocks-and-freed-memory`). Every recorded answer came back, 36 of 36 in the first start and 19 of 19 in the second. This branch has not started yet on two or more; of its changes only the locked host memory has, on r15.
 Against the start before it (`cf5b716ca9b`) it is 1.7 and 2.9% faster with one request and 4.2 and 6.7% with four; against the recorded stack of all kernel and decode changes 0.5 and 1.1%, and 5.3 and 7.6%. The kernel changes of that stack are not in it.
 Lowest memory available 4.14 GiB in the start and 3.44 GiB while serving; 2.47 GiB after prompts with the scores of their tokens and a full context in one run. The lent slots then come back up to 107 s late: `exp/2026-12-29-slots-back-with-all-lists` repairs that.
 Hand a tip over only after the experts' list has run on it. The last one it ran on is `1e6f109fa1a` (experts 440 passed, runner 2,765 passed
-and 6 skipped, 29 December, 03:07 UTC, dgx1). After it came one Spark's profile, r18 and records; `packages/`, `patches/` and `spark_ds41f/` are the same.
+and 6 skipped, 29 December, 03:07 UTC, dgx1). After it came one Spark's profile, r18, the locked host memory and records; in `packages/`, `patches/` and `spark_ds41f/` only one test file is new, and SparkNet has three more patches.
 
-**Next in line** (proof under way on 29 December): the draft price, the eviction rules, locked host memory for two and more Sparks.
+**Next in line** (proof under way on 29 December): the draft price, the eviction rules.
 
 ## Cluster shapes
 
-See the table. Three and four Sparks keep all experts in memory, so nothing about slots, moves or reads acts there.
+See the table. Three and four Sparks keep all experts in memory, so nothing about slots, moves or reads acts there. The locked host memory acts on every shape but one Spark.
