@@ -48,7 +48,7 @@ import torch
 import torch.nn.functional as F
 
 from spark_ds41 import prompt_memory
-from spark_ds41.cpu_lists import cpu_list_bytes, on_one_cpu
+from spark_ds41.cpu_lists import cpu_list_bytes, empty_cpu_lists, on_one_cpu
 
 from . import _native
 
@@ -4075,21 +4075,32 @@ class GlobalExpertSlotPool:
 
     def _slots_that_fit(self, cpu: int) -> int:
         """How many slots can have memory while ``MEMORY_BACK_MIN_AVAILABLE`` stays available."""
+        arrays = self._mapped_arrays
 
         def need(slots: int) -> int:
             return sum(a.missing_bytes(a.nbytes // self.total_slots * slots) for a in arrays)
 
-        arrays = self._mapped_arrays
-        # What was just freed waits for this CPU, and the slots take it first. The other CPUs'
-        # lists would not help at once, and the memory guard does not count them.
-        room = (
-            _mem_available_bytes()
-            + cpu_list_bytes(cpu)
-            + prompt_memory.mapped_tail_bytes()
-            - MEMORY_BACK_MIN_AVAILABLE
-        )
-        more = range(self.mapped_slots + 1, self.total_slots + 1)
-        return self.mapped_slots + bisect.bisect_right(more, room, key=need)
+        def fit(more: int = 0) -> int:
+            # What was just freed waits for this CPU, and the slots take it first.
+            room = (
+                _mem_available_bytes()
+                + cpu_list_bytes(cpu)
+                + prompt_memory.mapped_tail_bytes()
+                - MEMORY_BACK_MIN_AVAILABLE
+            )
+            slots = range(self.mapped_slots + 1, self.total_slots + 1)
+            return self.mapped_slots + bisect.bisect_right(slots, room + more, key=need)
+
+        slots = fit()
+        if slots < self.total_slots:
+            # What waits on the other CPUs' lists has to come back to the shared free memory
+            # before it helps, or before the memory guard counts it: some 50 ms, so only if
+            # it decides.
+            enough = min(self.total_slots, self.mapped_slots + MEMORY_BACK_MIN_SLOTS)
+            if fit(cpu_list_bytes() - cpu_list_bytes(cpu)) >= max(slots + 1, enough):
+                empty_cpu_lists()
+                slots = fit()
+        return slots
 
     def _take_memory_back(self) -> bool:
         """Give the last slots their memory back, or as many of them as fit. True if all have it."""

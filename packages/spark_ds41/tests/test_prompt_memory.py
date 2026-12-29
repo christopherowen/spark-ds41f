@@ -396,6 +396,62 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
     del buffer, memory
 
 
+def test_the_slots_bring_other_cpus_lists_back_if_that_decides(monkeypatch):
+    """One Spark after a prompt of nearly the full context, 2026-12-29: 10.17 GiB available,
+    7.22 needed, 0.11 on the lists of other CPUs, and 563 slots stayed without memory."""
+    pool = _pool_with_a_tail(1 << 30)
+    pool._release_memory()
+    room = cache.MEMORY_BACK_MIN_AVAILABLE + (1 << 30)
+    memory = {"shared": room - (50 << 20), "own": 0, "others": 40 << 20}
+    emptied = []
+
+    def lists(cpu=None):
+        return memory["own"] + (memory["others"] if cpu is None else 0)
+
+    def empty():
+        emptied.append(memory["others"])
+        memory["shared"] += memory["others"]
+        memory["others"] = 0
+        return emptied[-1]
+
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: memory["shared"])
+    monkeypatch.setattr(cache, "cpu_list_bytes", lists)
+    monkeypatch.setattr(cache, "empty_cpu_lists", empty)
+    assert not pool._take_memory_back() and not emptied  # it would not be enough
+    memory["others"] = 60 << 20
+    assert pool._take_memory_back() and emptied == [60 << 20]
+    assert pool._mapped_arrays[0].tail_mapped and pool.mapped_slots == pool.total_slots
+    pool._release_memory()
+    memory.update(shared=room, others=60 << 20)
+    assert pool._take_memory_back() and len(emptied) == 1  # there was enough without them
+
+
+def test_other_cpus_lists_come_back_for_some_of_the_slots_too(monkeypatch):
+    slot, slots, lent = 15 << 20, 100, 40
+    pool = _pool_of_slots(slot, slots, lent)
+    memory = {"shared": cache.MEMORY_BACK_MIN_AVAILABLE + 20 * slot + (4 << 20), "others": 5 * slot}
+    emptied = []
+
+    def empty():
+        emptied.append(memory["others"])
+        memory["shared"] += memory["others"]
+        memory["others"] = 0
+
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: memory["shared"])
+    monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: memory["others"] if cpu is None else 0)
+    monkeypatch.setattr(cache, "empty_cpu_lists", empty)
+    _small_steps(pool, cache.MEMORY_BACK_STEPS)
+    back = pool.mapped_slots
+    assert emptied == [5 * slot] and slots - lent + 24 <= back <= slots - lent + 25
+    # Later: a look brings them back only if enough slots then fit.
+    memory.update(shared=cache.MEMORY_BACK_MIN_AVAILABLE, others=(cache.MEMORY_BACK_MIN_SLOTS - 1) * slot)
+    _small_steps(pool, 2 * cache.MEMORY_BACK_RETRY_STEPS)
+    assert pool.mapped_slots == back and len(emptied) == 1
+    memory["others"] = lent * slot
+    _small_steps(pool, cache.MEMORY_BACK_RETRY_STEPS)
+    assert pool.mapped_slots == slots and len(emptied) == 2
+
+
 @compares_free_memory
 def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for(monkeypatch):
     from vllm.v1.worker import workspace
