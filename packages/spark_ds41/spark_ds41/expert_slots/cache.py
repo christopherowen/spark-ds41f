@@ -47,6 +47,7 @@ import torch
 import torch.nn.functional as F
 
 from spark_ds41 import prompt_memory
+from spark_ds41.cluster_features import LONG_CHUNK_EARLY_BYTES, LONG_CHUNK_TOKEN_BYTES
 from spark_ds41.cpu_lists import cpu_list_bytes, on_one_cpu
 
 from . import _native
@@ -2562,6 +2563,11 @@ class GlobalExpertSlotPool:
         self._memory_slots_by_mark = [
             self.memory_slots + -(-more * i // longer) for i in range(longer + 1)
         ] if longer > 0 else [self.memory_slots]
+        # What a usual chunk leaves to the slots if a long one follows, whose Engram rows are
+        # read meanwhile.
+        self._memory_slots_before_long = self.memory_slots + -(
+            -more * LONG_CHUNK_EARLY_BYTES // LONG_CHUNK_TOKEN_BYTES
+        )
         if not 0 <= self.memory_slots <= self.total_slots // 2:
             raise ValueError(
                 f"prefill_memory_slots ({prefill_memory_slots}) can be at most half of the "
@@ -3052,7 +3058,10 @@ class GlobalExpertSlotPool:
                 nbytes = math.prod(shape) * dtype.itemsize
                 array = _MappedDeviceArray(
                     nbytes,
-                    [nbytes // S * (S - away) for away in self._memory_slots_by_mark],
+                    [
+                        nbytes // S * (S - away)
+                        for away in (*self._memory_slots_by_mark, self._memory_slots_before_long)
+                    ],
                     self.device.index or 0,
                 )
                 self._mapped_arrays.append(array)
@@ -4000,11 +4009,17 @@ class GlobalExpertSlotPool:
         self._free_slots[:0] = range(end - 1, first - 1, -1)
 
     def prepare_memory(
-        self, rows: int, *, prompt_under_way: bool, paused_rows: int = 0
+        self,
+        rows: int,
+        *,
+        prompt_under_way: bool,
+        paused_rows: int = 0,
+        long_chunk_next: bool = False,
     ) -> None:
         """Before a step of ``rows`` tokens: move the memory of the last slots to where the
         step needs it. ``paused_rows`` tokens of another step wait between two layers; a long
         chunk that waits holds a fraction of its memory, and leaves enough for a usual one.
+        With ``long_chunk_next`` the Engram rows of a long chunk are read during this one.
 
         A large prompt step needs it for the buffers of ``prompt_memory`` and for its hidden
         states, which PyTorch allocates once the slots have freed it. A usual chunk takes part
@@ -4016,7 +4031,10 @@ class GlobalExpertSlotPool:
         if rows >= prompt_memory.BODY_ROWS:
             self._small_steps = 0
             rows = max(rows, paused_rows)
-            mapped = self.total_slots - self._memory_slots_for(rows)
+            away = self._memory_slots_for(rows)
+            if long_chunk_next:
+                away = max(away, self._memory_slots_before_long)
+            mapped = self.total_slots - away
             if self.mapped_slots > mapped:
                 self._release_memory(mapped, rows)
             elif self.mapped_slots < mapped:

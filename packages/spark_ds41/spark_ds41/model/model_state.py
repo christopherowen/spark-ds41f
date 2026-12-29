@@ -326,6 +326,14 @@ class DeepseekV41ModelState(DefaultModelState):
             return None
         return sizes.next_chunk(done, left, alone=len(self.__dict__.get("_live_requests", ())) == 1)
 
+    def _long_chunk_follows(self, done: int, left: int) -> bool:
+        """Whether the Engram rows of a chunk that is longer than the usual ones are read ahead
+        now. ``done`` tokens of its prompt are done after this step, and ``left`` to go."""
+        if left <= 0 or not self.disk_engram_models:
+            return False
+        rows = self._long_chunk_rows(done, left)
+        return rows is not None and rows > get_chunk_sizes(getattr(self, "vllm_config", None)).usual
+
     def _prefetch_chunk0_engram(
         self, tokens: np.ndarray, num_computed_tokens: int
     ) -> None:
@@ -656,6 +664,8 @@ class DeepseekV41ModelState(DefaultModelState):
             prompt_under_way=bool((ends < np.asarray(batch.prefill_len_np[:n])).any())
             or paused_rows > 0,
             paused_rows=paused_rows,
+            long_chunk_next=n == 1
+            and self._long_chunk_follows(int(ends[0]), int(batch.prefill_len_np[0]) - int(ends[0])),
         )
 
     def _plan_expert_slots(self, batch, encoder_only: bool) -> None:

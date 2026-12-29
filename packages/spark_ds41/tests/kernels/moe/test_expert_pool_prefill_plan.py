@@ -246,6 +246,12 @@ def test_a_long_chunk_takes_more_memory_than_a_usual_one():
     for _ in range(4):
         pool.prepare_memory(1, prompt_under_way=False)
     assert moves[4:] == [(32, 0)]
+    # The chunk before a long one gives a little more, for the rows that are read ahead.
+    pool.prepare_memory(32816, prompt_under_way=True)
+    pool.prepare_memory(32816, prompt_under_way=True, long_chunk_next=True)
+    pool.prepare_memory(61440, prompt_under_way=True)
+    pool.prepare_memory(61440, prompt_under_way=True, long_chunk_next=True)
+    assert moves[5:] == [(28, 32816), (27, 32816), (22, 61440)]
 
 
 def test_the_last_layers_of_a_long_chunk_have_more_slots(monkeypatch):

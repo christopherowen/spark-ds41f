@@ -105,9 +105,11 @@ def test_the_rows_of_the_next_chunk_are_read_ahead(tokens, budget, alone, cached
         )
         prefetch = state._make_engram_prefetch(model, batch)
         done += rows
+        follows = state._long_chunk_follows(done, tokens - done)
         if done == tokens:
-            assert prefetch is None
+            assert prefetch is None and not follows
         else:
             prefetch()
             assert read == [scheduled(done)] * 2  # both layers with a table
             assert state._prefetched_engram_ids[0][1] == scheduled(done)
+            assert follows == (scheduled(done) > USUAL)  # the slots make room for its rows

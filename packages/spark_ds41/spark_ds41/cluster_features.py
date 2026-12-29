@@ -161,6 +161,9 @@ LONG_CHUNK_MORE = 7 * LONG_CHUNK_GRID
 # What each of them needs while the chunk runs, for hidden states, buffers and scratch. Measured
 # on one Spark: 679 slots of 17.5 MB for 28,672 tokens (experiments/2026-12-28-prompt-buffers).
 LONG_CHUNK_TOKEN_BYTES = 414_720
+# Of these the rows of the Engram tables, which are read while the chunk before it runs: 24 rows of
+# 264 bytes a token.
+LONG_CHUNK_EARLY_BYTES = 24 * 264
 
 
 @dataclass(frozen=True, slots=True)
