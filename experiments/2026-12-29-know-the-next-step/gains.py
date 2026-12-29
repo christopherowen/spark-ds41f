@@ -65,6 +65,10 @@ if __name__ == "__main__":
         pol = {"engine": Policy(c, .3, near=NEAR1), "fitted, two ahead": Policy(c, .3, **kw)} | {f"after, from {lo}, {m} wait, {g_} ms": Policy(c, .3, ahead=aft, ahead_low=lo, ahead_most=m, ahead_gpu=g_, **kw) for lo in (.1, .2, .4) for m in (2, 8) for g_ in (.1, .3)}
         pol |= {"fitted, two ahead, counts 10": Policy(c, .3, soon=counts, g_soon=10., **kw), "after, counts 10": Policy(c, .3, ahead=aft, ahead_low=.2, ahead_most=8, ahead_gpu=.1, soon=counts, g_soon=10., **kw)}
         t = compare(pol, "engine"); verdict(t, best(t, "after, from"), "engine", "after"); verdict(t, best(t, "after, from"), "fitted, two ahead", "after")
+    if what == "counts":  # c) expected uses in the choice of victims, by where the chance comes from
+        load = lambda t: np.load(f"{names_dir}/{t}.npy", mmap_mode="r"); tags = sys.argv[4].split(",") if len(sys.argv) > 4 else sorted(f[:-4] for f in os.listdir(names_dir) if f.startswith("free-")); pol = {"engine": Policy(c, .3, near=NEAR1)}
+        for tag in ["soon-counts", "soon"] + tags: soon = load(tag); pol |= {f"{tag} x {g_}": Policy(c, .3, near=NEAR1, soon=soon, g_soon=g_) for g_ in (10., 30.)}
+        t = compare(pol, "engine", off=(0, 5))
     if what == "sum":  # the names from the sum that is known (partial.py), on the stack's rule: in every layer, before the next attention
         get = lambda *t: tuple(np.stack(v) for v in zip(*(files(names_dir, k) for k in t))); two = get("near1+fit", "near2+fit"); one = get("near1+fit"); s1, s2, aft = get("near1+sum"), get("near1+sum", "near2+sum"), get("near1+after"); kw = dict(near=two, near_low=.1, near_most=1)
         pol = {"engine": Policy(c, .3, near=NEAR1), "fitted, two ahead": Policy(c, .3, **kw)}

@@ -90,6 +90,7 @@ def walk(pol, off=0, each=None):
             p += 1 + good
         out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle], part.ravel()]))
     return np.array(out)
+JOIN = int(os.environ.get("JOIN", 1))  # several at once: 1: the next answer enters when one ends; 0: they start together, and the group ends with the first of them (the table by step number says something only then)
 def walk_many(pol, off=0, many=4):
     """``many`` answers at once: a step runs the rows of all of them. The answers of one kind and fold take turns, the next one enters when one ends, and a group ends when fewer are left. Returns per group what ``walk`` returns per answer.
     Stops at fixed layers are followed; weighing rows anew (worth) is for one request."""
@@ -99,10 +100,11 @@ def walk_many(pol, off=0, many=4):
         i, first, m = a; seat = min(set(range(SEATS)) - {n[2] for n in now}); prompts.enter(i, seat, not now); return [first + min(off, m - 40), first + m - 1, seat]
     for kind in (False, True):
         for f in range(FOLDS):
-            todo = [a for a in ANSWERS if is_code[a[0]] == kind and fold_of[a[0]] == f]; d[FREE] = max(d[FREE], d[CLOCK]); stat = np.zeros(8); t = np.zeros(4); mib, idle = d[MIB], d[IDLE]
+            todo = [a for a in ANSWERS if is_code[a[0]] == kind and fold_of[a[0]] == f]; part = np.zeros((3, 2)); steps = 0; d[FREE] = max(d[FREE], d[CLOCK]); stat = np.zeros(8); t = np.zeros(4); mib, idle = d[MIB], d[IDLE]
             while nq: nq = drop(pool, rd, queue, nq, 0)
             now = []; [now.append(enter(todo.pop(0), now)) for _ in range(many)]
             while len(now) == many:
+                was = stat[0]
                 rows, until, ends, take = [], [], [], []
                 for p, end, _ in now:
                     most = min(pol.most, end - p, int(n_rows[p]) - 1); s = survival(pol.chance, p, most); k = int((s >= pol.cut).sum()); u = np.full(k + 1, L); keep = k
@@ -118,9 +120,11 @@ def walk_many(pol, off=0, many=4):
                 for q in range(DA if pol.ahead is not None else 0): join(cat(pol.ahead[0][q]), cat(pol.ahead[1][q]), u, ones, pool[0], ae[q], ap[q])
                 nq = sim.step(pool, d, rd, queue, nq, np.ascontiguousarray(np.concatenate([R[p][:, :k + 1] for p, k in rows], 1)), u, ne, np_, fe, fp, fe, fp, par, stat, LOOK, ae, ap, np.cumsum([k + 1 for _, k in rows]), np.array([a[2] for a in now]))
                 for a, (k, good) in zip(now, take): a[0] += 1 + good; t += (1 + good, 0, k, good)
-                t[1] += 1; now = [a for a in now if a[0] < a[1]]
-                while len(now) < many and todo: now.append(enter(todo.pop(0), now))
-            out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle]]))
+                t[1] += 1; steps += 1; b = 0 if steps <= 12 else 1 if steps <= 32 else 2; part[b] += (sum(1 + g for _, g in take), stat[0] - was); now = [a for a in now if a[0] < a[1]]
+                if JOIN:
+                    while len(now) < many and todo: now.append(enter(todo.pop(0), now))
+                elif len(now) < many and len(todo) >= many: now = []; steps = 0; [now.append(enter(todo.pop(0), now)) for _ in range(many)]
+            out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle], part.ravel()]))
     return np.array(out)
 KIND, FOLD = np.array([is_code[i] for i, *_ in ANSWERS]), np.array([fold_of[i] for i, *_ in ANSWERS])
 def tps(o, pick): s = o[pick].sum(0); return 1e3 * s[0] / s[4]
