@@ -48,7 +48,7 @@
 #include "_guess.h"
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 14
+#define ABI_VERSION 15
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
