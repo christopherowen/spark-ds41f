@@ -95,7 +95,7 @@ If that branch is ever merged again, the two commits that took it out have to be
 2. The ring, `ring.sh`: boots of this branch and of what it was merged on, in one engine profile (`ring.json`, the candidate's `tp4-dev.json`) that mounts each arm's `spark_ds41`. A boot takes about 20 minutes:
    the start, `ring-suite.json` (answers, the engine grid, four minutes each with one and with four requests, prefill at 32K; the same suite as for the prefetch's rate, `exp/2026-12-29-prefetch-rate-on-the-ring`) and `short_prompts.py`.
    Needs the image with rounds four to six on all four nodes and in `tp4.json`. Not run yet; its frame is that of `2026-12-29-four-spark-start/run.sh`, which has started and served.
-   **One visit for two changes:** fill, base, kernels, kernels, base, fill, about 2 hours. `fill` is the prefetch's rate and is judged in its own record; the base boots serve both. In this order every arm has the same mean place, so a slow
+   **One visit for two changes:** fill, base, kernels, kernels, base, fill, about 2 hours, and at the end one start without timing, `base-log` (see "Where the memory lands"). `fill` is the prefetch's rate and is judged in its own record; the base boots serve both. In this order every arm has the same mean place, so a slow
    drift counts for none, and this branch's comparison is complete after five boots. `ring_compare.py OUT base kernels` prints it.
    Ready with candidate-91 r19 (`60eac444d41`, merged here), whose image has rounds four to six and whose package is the base's:
 
@@ -108,6 +108,20 @@ If that branch is ever merged again, the two commits that took it out have to be
    If the candidate's package changes before the visit, for example by the read-ahead, all three arms need the new tip, or the comparison mixes two changes.
    `short_prompts.py URL SOURCE_DIR OUT.json` asks for one token of prompts of exact lengths, 12 texts three times in the same drawn order, about 100 seconds; `short_prompts.py compare BASE.json NEW.json` pairs two engines request by request.
    It will also show what `exp/2026-12-29-prompt-tiles-in-strips` does from 258 rows on, which builds on this branch and comes to the ring with a later visit.
+
+## Where the memory lands (for `large-memory-before-compaction`, row 79 of the queue)
+
+On three and four Sparks all experts lie in memory, so small pieces may cost more there than the 0.2 to 0.4% of one Spark (`exp/2026-12-29-contiguous-memory`). The visit answers two questions besides its own, without a change of code:
+1. From which size of block do weights and experts come, on each node? Every boot has one reading of `/proc/buddyinfo` before its start and one when it serves; `start_memory.py OUT` prints both for all boots. `uptime -s` stands beside them, because the nodes
+   probably restart on 29 December before the visit, and with each engine fewer whole blocks of 512 MiB are left.
+2. Does one of the compactions that Linux runs every 32 seconds fall between the start's tidying and the large allocation? `base-log`, a start without timing at the end of the visit, runs with `free_blocks_logger.py` on every node; `start_memory.py OUT/base-log` prints it.
+
+The logger does not run beside the timed boots: it locks the kernel's free lists for a moment, four times a second, just while the engine takes its memory.
+
+**A used node, 29 December 07:28 UTC,** dgx3, from the log that ran there every 30 seconds: 117 GiB free before the start of four Sparks, none in blocks of 512 MiB. Between 07:28:52 and 07:29:22 the start took 78 GiB: 55.5 from blocks of 32 to 256 MiB, 21.3 from 2 to 16 MiB, 1.3 (1.7%) from
+pieces below 2 MiB. Whether a compaction ran before it, this log cannot show. The same log of dgx1, dgx2 and dgx4 is still to be fetched from `~/contiguous-memory` there.
+
+`start_memory.py` was tested on the two logged starts of that branch: it finds the compaction of 4,500 ms and 4,803 MiB on dgx4 and the 85.8 GiB of slots after it.
 
 ## The ring boots: expected, and the rule
 
