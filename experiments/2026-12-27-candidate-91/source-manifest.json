@@ -3,8 +3,8 @@
   "captured_at": "2026-12-28",
   "vllm": {
     "base_revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
-    "patch_series": "experiments/2026-12-27-candidate-91/vllm-shared-vocabulary/series",
-    "verification": "bin/spark build prepare applies the 61 seam patches to canonical vllm-project/vllm v0.36.0 (770a0d5eab90) and checks patch head and tree; image label local.spark-ds41f.vllm.tree matches",
+    "patch_series": "experiments/2026-12-27-candidate-91/vllm-api-memory/series",
+    "verification": "bin/spark build prepare applies the 62 seam patches to canonical vllm-project/vllm v0.36.0 (770a0d5eab90) and checks patch head and tree; image label local.spark-ds41f.vllm.tree matches",
     "capabilities": [
       "packed-bf16-lm-head",
       "streamed-vocabulary-weights",
@@ -180,10 +180,10 @@
       "dsml-strict-container-streaming",
       "vllm-0.36-release-test-mock-contracts"
     ],
-    "patchset_sha256": "3c3551fc131db9efe733060bcb9dbbedadb145098cadf341ef52849294e03d9c",
-    "patch_count": 61,
-    "patch_head": "dfbc4a0b0722c3b92bc416d35ae45e54fb0565db",
-    "expected_tree": "367cb56e421327cbc19b116280b10f612356e6c4"
+    "patchset_sha256": "6fc9e4b659226703c95e9118964ce36d57df24bba58f8043c93e7f5e937967a0",
+    "patch_count": 62,
+    "patch_head": "f0019785fe6b5b5c233e9a9825cb17c91f7a43ac",
+    "expected_tree": "ed2e8bab340f6cd5c3ae4ddd8251fdca47cbcdc9"
   },
   "runtime_foundation": {
     "vllm_base_image_digest": "sha256:5a78b7a25a6b79238877e83388933ddf983e58f84135f0c953665b63b157e17e",
