@@ -27,7 +27,7 @@ run pdl 0-19 tests/kernels/test_deepseek_v41_tilelang_pdl.py
 model=models--deepseek-ai--DeepSeek-V4.1-Flash-1214 hub=~/.cache/huggingface/hub
 for way in as-it-is small; do
     (( until - $(date +%s) >= 80 )) || { say "tokenizer, $way: no time"; continue; }
-    timeout --kill-after=10 90 docker run --rm --init --name round-four-tokenizer --pull=never --network=none --memory=12g -e MALLOC_ARENA_MAX=2 -e MALLOC_MMAP_THRESHOLD_=1048576 -e HF_HUB_OFFLINE=1 \
+    timeout --kill-after=10 90 docker run --rm --init --name round-four-tokenizer --pull=never --network=none --memory=12g -e MALLOC_ARENA_MAX=2 -e MALLOC_MMAP_THRESHOLD_=1048576 -e HF_HUB_OFFLINE=1 -e PYTHONPATH=/opt/spark-ds41f/candidate/vllm \
         -v "$hub/$model:/hub/$model:ro" -v "$PWD:/r:ro" --entrypoint python3 -w /opt/spark-ds41f/candidate/vllm spark-ds41f:exp-candidate-91-r12 /r/experiments/2026-12-29-round-four/tokenizer_memory.py \
         "/hub/$model/snapshots/$(basename "$(ls -d $hub/$model/snapshots/* | head -1)")" /r/docs $way > "$out/tokenizer-$way.txt" 2>&1
     [[ -z $(docker ps -aq -f name=^round-four-tokenizer$) ]] || docker rm -f round-four-tokenizer > /dev/null
