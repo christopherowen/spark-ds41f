@@ -91,10 +91,13 @@ PAIR_TOPK_MAX = 16
 PROMPT_HELD_SHARE = 0.75
 PROMPT_HELD_WEIGHT = 1 / 6
 # What a prompt step evicts (``_prompt_order``). The answers' first rows, this many, are taken to
-# use the experts as often as the prompt's rows did. Each use that decode counted for an expert
-# makes it likelier to be needed (exp(-uses * this) that it is not): a little when the answers
-# that used it have ended, much while answers run beside the prompt or between its parts.
+# use the experts as often as the prompt's rows did. If the slots hold less than half of all
+# experts, fewer rows are better: what the prompt rarely used then makes room for what this step
+# still reads and for what answers use. Each use that decode counted for an expert makes it
+# likelier to be needed (exp(-uses * this) that it is not): a little when the answers that used it
+# have ended, much while answers run beside the prompt or between its parts.
 ANSWER_ROWS = 60
+ANSWER_ROWS_FEW_SLOTS = 8
 NEED_PER_USE = 0.002
 NEED_PER_USE_ANSWERING = 0.8
 
@@ -3802,7 +3805,9 @@ class GlobalExpertSlotPool:
                     share += count / ((end - start) * ends.size)
                 start = end
         self._prompt_rate[view_id] += (uses / rows - self._prompt_rate[view_id]) / IDLE_PROMPT_STEPS
-        self._prompt_need[view_id] = 1.0 - np.exp(-ANSWER_ROWS * share)
+        few = 2 * self.total_slots < self._n_target_views * width
+        ahead = ANSWER_ROWS_FEW_SLOTS if few else ANSWER_ROWS
+        self._prompt_need[view_id] = 1.0 - np.exp(-ahead * share)
 
     def _prompt_order(self, cand: np.ndarray, layer: int) -> np.ndarray:
         """The order in which slots ``cand`` lose their experts while ``layer`` of a prompt step
