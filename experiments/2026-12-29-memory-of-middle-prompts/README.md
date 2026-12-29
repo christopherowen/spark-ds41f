@@ -1,6 +1,6 @@
 # Memory of prompts just under 4,096 tokens on one Spark
 
-Status: point 2 is written with its tests, nothing has run yet. Point 1 waits for a recording of one prompt of 4,040 tokens.
+Status: both parts are written with their tests. No engine has run with them yet.
 
 Base: `8090b70965a` (candidate-91 r14 with its fixes). Branch: `exp/2026-12-29-memory-of-middle-prompts`. One Spark (`tp1`), 64 KiB
 pages, 5,640 slots of 15.4 MiB, of which the last 526 lend their memory to prompt steps of 4,096 rows and more.
@@ -24,8 +24,30 @@ In the same boot, after a prompt of 4,105 tokens: "526 expert slots stay without
 
 ## 1. Less memory at the peak of a step of 1,024 to 4,095 rows
 
-Open. First the split between what PyTorch really uses and what lies on the CPUs' lists: the boots of
-`2026-12-29-memory-on-one-cpu` end with two such prompts, each right after one of 30,000 tokens, and record both.
+**What takes the memory.** Recorded on dgx4 in boot `old-1` of `2026-12-29-memory-on-one-cpu`: `8090b70965a`, 5,640 slots, each prompt
+new to the engine. PyTorch's numbers were read in the engine before and after each step.
+
+| rows of the step | before it | taken from the driver | in use at the peak | available before | after | on this CPU's list |
+|---:|---|---:|---:|---:|---:|---|
+| 2,000 | with the cache of a step of 4,040 | 516 MiB | 358 MiB | 3,256 MiB | 3,521 | 21, then 16 MiB |
+| 2,499 | after a long prompt | 506 MiB | 343 MiB | 3,903 MiB | 3,569 | 26, then 3 MiB |
+| 4,040 | after a long prompt | 820 MiB | 554 MiB | 4,078 MiB | 3,256 | 18, then 21 MiB |
+| 4,070 | with the cache of a step of 2,499 | 826 MiB | 557 MiB | 3,569 MiB | 3,239 | 3, then 23 MiB |
+
+So the drop is PyTorch's own memory, not memory on lists. The largest pieces at the peak of 4,041 rows are the product of the first
+Engram layer (197 MiB), its prepared rows (158), the hidden state of four streams (158) and a matrix product (40). Another 270 MiB
+are gaps between blocks. PyTorch keeps all of it until the next step of such a size.
+
+**The change** (`expert_slots/cache.py`): before such a step the last slots lend 900 MiB (59 of 5,640 slots), if all or some of the
+526 have their memory. PyTorch's cache is emptied first, as before. After four small steps they get it back, together with what PyTorch
+has cached. The last slots are mapped as a part of their own, so nothing else moves. The most valuable of their experts move to other
+slots, as before a long prompt. Steps below 1,024 rows change nothing: they take up to 0.4 GiB beside the slots.
+
+What it costs is one more stop of the GPU before the step and one after it, about 30 ms together (calculated from the 535 ms that a
+long prompt's 8 GiB need), and 1% of the slots for one step. A prompt of 4,040 tokens takes 10 seconds until its first token.
+
+**Test.** `test_a_step_below_the_body_after_a_long_prompt_uses_slots_memory` (real GPU memory, 1,024 and 4,000 rows, two prompts in a
+row, then a long one). `test_a_planned_prompt_reads_less_and_computes_the_same` computes such a step with real experts.
 
 ## 2. As many slots as fit come back, and the others soon
 
@@ -48,6 +70,32 @@ With enough memory for all slots nothing changes: the same calls in the same ord
 **Tests.** `test_as_many_slots_as_fit_get_their_memory_back` (real GPU memory; too little for all, no stop of the GPU while nothing
 fits, then all) and a part of `test_a_planned_prompt_reads_less_and_computes_the_same` (real experts: outputs equal the reference
 while half of the lent slots have memory). `test_memory_goes_and_comes_back` follows the new interval.
+
+## A wrong count after a failed move
+
+Found by the first run of these tests: if the prompt buffers cannot get the memory, `mapped_slots` still counted the slots that had
+just lost it. That is older than this branch: it is in candidate-91 since `ce02c24c12e` (2026-12-26). What a user sees is the failed
+move itself: it raises an error in the middle of a step, vLLM ends the engine, and all open requests fail. The wrong count adds
+nothing to that, because no step follows, and the slots were emptied and marked as unusable before. The correction has a branch of
+its own, `exp/2026-12-29-slot-count-of-a-failed-move` (`b76f61c2829`), and is part of this one as well.
+
+## Cluster shapes
+
+- **Acts on:** one Spark (`tp1`), the only shape with `prefill_memory_slots`. Two Sparks have expert slots but lend none; three and
+  four have no slots. Without that option `prepare_memory` returns at its first line.
+- **Measured on:** see the results.
+- **To test on others:** nothing, until another shape lends slots. Then: this `visit.sh` with that shape's profile, and
+  `STEP_MEMORY` from the `memory_marks` lines, because the hidden states of a step do not get smaller with more Sparks.
+
+## Commands
+
+```
+experiments/2026-12-29-memory-of-middle-prompts/visit.sh HOLDER     # all of it, about 20 minutes; the start command is in its first lines
+experiments/2026-12-29-memory-of-middle-prompts/table.py ~/middle-prompts/runs
+```
+
+`visit.sh` runs the unit tests, then boots `new-1 old-1 old-2 new-2`. `client.py` sends 19 prompts at temperature 0: three times 30,000,
+4,040, 4,041, short, 2,000 and 1,000 tokens. `marks.py` writes PyTorch's numbers into the log of both arms.
 
 ## Results
 
