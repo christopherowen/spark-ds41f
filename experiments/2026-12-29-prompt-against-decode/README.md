@@ -1,6 +1,6 @@
 # Does a word's row depend on whether it was decoded or part of the prompt?
 
-**Status: cause found in the source, repair, tests and scripts written, nothing run yet.** `exp/2026-12-29-fix-continued-turns` has the
+**Status: cause found in the source and repaired, unit tests passed; the two boots that decide are next.** `exp/2026-12-29-fix-continued-turns` has the
 same repair and tests on candidate-91's fixes (`8090b70965a`).
 
 Base: `1a83e62e2bf` (one Spark's build). The code concerned is the same for every shape.
@@ -84,6 +84,17 @@ further back than the cached rows go. The workers no longer guess from two token
 3. **More than 128 new tokens?** Then the turn starts at or before its own replay start, gets no cached decoder rows and no start. Its last 128
    rows are computed from nothing, each with the window back to the replay start: DeepSeek's bounded replay, as in a cold prompt.
    The stand-in engine asserts for every request that it has a start exactly when it begins after its own replay start.
+
+**Results** (dgx4, 2026-12-29 00:00:00 to 00:01:09 UTC, `node.sh tests`, `results/dgx4/tests/`):
+
+| Group | Code | Result |
+| --- | --- | --- |
+| `before` | without the repair | the new test fails in all 9 cases, the 4 others pass |
+| `after` | with it | 13 passed |
+| `replay` | with it | 28 passed |
+| `core` | with it | 82 passed |
+| `model` | with it | 209 passed, 1 skipped |
+| Sonar's `test_probes` with `sonar-turns.patch` | | 8 passed |
 
 The drafter's window does not change. Its own rows start after the prompt, 128 tokens past the bound, and the prompt's rows
 only write its cache.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The repair of the window of continued turns, on one node without another engine.
 #   node.sh tests                       the unit tests, with the GPU: the new tests on BASE's code, where they must fail, then all of them on this commit. About 3 minutes
+#   node.sh files NAME FILES...         any test files of packages/spark_ds41 with this commit's code
 #   node.sh boots SLOTS PROMPT_SLOTS    one Spark's engine with BASE's code, then with this commit's; turns.py asks both, nearer.py compares. About 35 minutes
 # Needs the r12 image, and for the boots the packed Engram files for one Spark and 58 GiB of free disk. Runs only while the holder in ~/spark-hold.json names
 # "prompt-against-decode"; with sonar-turns.patch applied to a copy of Sonar in ~/prompt-against-decode/sonar it runs that too. It writes neither the hold nor its heartbeat and touches no container but its own (spark-ds41f-turns). Results: ~/prompt-against-decode/out.
@@ -66,6 +67,8 @@ tests)
     tests model HEAD tests/v1/attention/test_deepseek_v41_ced_metadata.py tests/models/test_deepseek_v4_1_ced_model.py tests/models/test_deepseek_v4_1_glp.py \
         tests/models/test_deepseek_v4_1_lora.py tests/models/test_engram_vision_timeout.py &
     wait ;;
+files)
+    tests "${2:?NAME}" HEAD "${@:3}" ;;
 boots)
     ip=$(jq -r --arg n "$(hostname)" '.nodes[] | select(.name == $n) | .management_ip' $main/config/nodes.json)
     printf '{"schema_version": 1, "ssh_user": "%s", "nodes": [{"name": "%s", "rank": 0, "management_ip": "%s", "head": true}]}\n' \
@@ -76,6 +79,6 @@ boots)
     boot after HEAD
     python3 $here/nearer.py "$out/before/turns.json" "$out/after/turns.json" > "$out/nearer.txt" 2>&1
     docker rm $name > /dev/null; sudo -n rm -rf $work/kv ;;
-*) sed -n 2,6p "$0"; exit 2 ;;
+*) sed -n 2,7p "$0"; exit 2 ;;
 esac
 say "DONE"
