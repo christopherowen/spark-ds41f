@@ -4,7 +4,7 @@ import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 src, out = sys.argv[1:3]
 z = np.load(f"{out}/steps.npz"); at, shape = z["input"], tuple(z["inputs_shape"]); rec = int(np.prod(shape)) * 2
-L, rows, W = shape; files = [np.lib.format.open_memmap(f"{out}/x{l:02d}.npy", "w+", np.int16, (len(at), 6, W)) for l in range(L)]
+L, rows, W = shape = tuple(int(v) for v in shape); files = [np.lib.format.open_memmap(f"{out}/x{l:02d}.npy", "w+", np.int16, (len(at), 6, W)) for l in range(L)]
 def part(a):
     with open(src, "rb", buffering=0) as f:
         for p in range(a, min(a + 128, len(at))):
