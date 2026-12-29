@@ -2,7 +2,7 @@
 
 **Status: kernels timed and tested on one node on 28 December 2026; no engine yet.**
 
-**One variable:** from how many rows a step on two Sparks uses the 32-, 64- and 96-row expert tiles: 205, 768 and 1,280 instead of 512, 1,024 and 2,048.
+**One variable:** from how many rows a step on two Sparks uses the 32-, 64- and 96-row expert tiles: 205, 568 and 1,280 instead of 512, 1,024 and 2,048.
 Base: `exp/2026-12-29-expert-tiles-one-spark` (`bad3672fa96`), whose limits by rows this change also uses.
 
 ## Why
@@ -25,7 +25,7 @@ served tiles, and what 40 layers save:
 | 448 | +10.9, +10.2 | +13.0, +12.8 | | 37 of 381 ms |
 | 511 | +14.6, +10.8 | +13.4, +13.0 | | 46 of 405 ms |
 | 512 | served | +1.1, +2.3 | | |
-| 640 | served | +0.1, +1.3 | | |
+| 640 | served | +0.1, +1.3 | | 3 of 411 ms |
 | 768 | served | +3.3, +5.8 | | 19 of 434 ms |
 | 1,023 | served | +4.3, +5.8 | | 23 of 483 ms |
 | 1,280 | -3.6, -6.2 | served | 0.0, +0.5 | 1 of 482 ms |
@@ -37,10 +37,26 @@ served tiles, and what 40 layers save:
 
 ## 64-row tiles earlier?
 
-Below 512 rows 32-row and 64-row tiles are close, but each was timed against the 16-row ones. A direct comparison, with these limits as the base, is the next run.
+Below 512 rows 32-row and 64-row tiles are close, but each was timed against the 16-row ones. So they were compared directly, with 205, 768 and 1,280 as the base (`53f0ebdcbd9`).
 Rule, written before it: the 64-row tiles start at the lowest timed row count from which on they are faster than the 32-row ones on both texts in both runs.
 
-DIRECT
+64-row against 32-row tiles, per cent, both texts in run 1, then in run 2 (`runs/two-1.txt`, `runs/two-2.txt`). The control is the 32-row arm against itself:
+
+| Rows | 64-row tiles | Control |
+|---:|---|---|
+| 205 | -0.9, +1.6, -0.4, -0.2 | +1.5, +1.1, +2.5, +0.4 |
+| 256 | -1.2, +1.3, +1.8, -0.4 | -0.3, +1.4, -1.0, -1.0 |
+| 320 | -1.4, -1.0, 0.0, +1.1 | +1.2, -0.2, -0.8, -0.8 |
+| 384 | +0.6, +2.3, +0.5, +0.8 | +1.0, -1.1, -0.7, 0.0 |
+| 448 | -0.1, +1.9, +1.8, +1.3 | +0.1, +0.6, -1.3, -0.1 |
+| 511 | +0.3, +1.9, -0.5, +1.5 | -0.1, -0.1, -0.3, -0.7 |
+| 568 | **+2.3, +1.0, +3.8, +1.8** | +1.7, -0.7, +0.5, +1.2 |
+| 640 | **+1.9, +2.2, +1.4, +2.8** | -0.9, -0.4, +2.1, -0.2 |
+| 704 | **+4.7, +3.9, +1.7, +2.2** | +0.8, +0.4, +0.7, +0.3 |
+| 767 | **+6.5, +2.9, +2.2, +2.8** | +0.8, +1.2, +0.2, -0.8 |
+
+By the rule they start at 568 rows. The same runs confirm the other two limits: with 16-row tiles the kernels are 3 to 13% slower from 205 to 511 rows, and at 1,280 rows
+64-row tiles are 0.7 to 2.7% slower than 96-row ones.
 
 ## Commands
 
