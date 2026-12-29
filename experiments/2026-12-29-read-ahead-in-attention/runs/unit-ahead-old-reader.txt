@@ -1,0 +1,317 @@
+FFFFFF                                                                   [100%]
+=================================== FAILURES ===================================
+____ test_a_layer_takes_over_any_number_of_queued_reads[100-ample-staging] _____
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe6905a78cd60>
+disk = PosixPath('/cache/reader-failures-4icr_ar0'), taken = 100
+staging = (600, 300)
+
+    @pytest.mark.parametrize("staging", [(600, 300), (3, 2), (0, 64)], ids=["ample-staging", "short-staging", "into-slots"])
+    @pytest.mark.parametrize("taken", [100, 300])
+    def test_a_layer_takes_over_any_number_of_queued_reads(monkeypatch, disk, taken, staging):
+        """Reads that nobody waited for become a layer's own while nearly all are still queued. Each
+        slot holds its expert when the layer has waited, and can be given to another one after."""
+        from spark_ds41.expert_slots import _native
+    
+        reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+        pool = _Pool(reader, disk, 800, 350, *staging, stream=KERNEL_STREAM if staging[0] else 0)
+        capsule, stream = pool.capsule, pool.stream
+        reader.set_queue_limits(capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+        for _ in range(2):
+            experts, slots = pool.rng.permutation(800)[:350], pool.rng.permutation(350)
+            later = slice(taken, taken + 20)  # queued as well, and not taken over
+            own = slice(taken + 20, None)
+            pool.guess(experts[: taken + 20], slots[: taken + 20], 0.9)
+            assert reader.guesses_waiting(capsule) > taken
+            pool.read(experts[own], slots[own], taken_over=slots[:taken])
+            reader.wait_role(capsule, reader.ROLE_W13, stream)
+>           pool.check(experts[:taken], slots[:taken], ["w13"])
+
+tests/test_native_reader_failures.py:390: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <tests.test_native_reader_failures._Pool object at 0xe690598d30e0>
+experts = array([348,  55,  57, 275, 196, 108, 589, 261, 724, 604, 285, 464,  20,
+       610, 252, 553, 497, 573, 164,  70, 792,...   63, 680, 622, 327, 204, 760, 655, 614, 251, 335,  48, 115, 161,
+       233, 544, 484, 477, 734, 740, 729,  23, 336])
+slots = array([194, 234, 244, 170, 250, 172, 229,  70, 226, 165, 220,  33, 148,
+       215,  78, 232, 212,  81, 189,   7, 324,...  325, 261,  19, 281, 120, 323,  63,  25, 105, 280, 272, 239,  11,
+        75, 102,  56, 108,  17, 143, 117,  49,  32])
+roles = ['w13']
+
+    def check(self, experts, slots, roles=("w13", "w2")):
+        for role in roles:
+            want = self.pack[experts, 0 if role == "w13" else self.tiles + self.meta :]
+            for name, start, size in (("_tiles", 0, self.tiles), ("_codes", self.tiles, self.codes),
+                                      ("_base", self.tiles + self.codes, self.base)):
+>               assert np.array_equal(self.held[role + name][slots], want[:, start : start + size])
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               AssertionError
+
+tests/test_native_reader_failures.py:221: AssertionError
+____ test_a_layer_takes_over_any_number_of_queued_reads[100-short-staging] _____
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe6904be53360>
+disk = PosixPath('/cache/reader-failures-g44p1vzv'), taken = 100
+staging = (3, 2)
+
+    @pytest.mark.parametrize("staging", [(600, 300), (3, 2), (0, 64)], ids=["ample-staging", "short-staging", "into-slots"])
+    @pytest.mark.parametrize("taken", [100, 300])
+    def test_a_layer_takes_over_any_number_of_queued_reads(monkeypatch, disk, taken, staging):
+        """Reads that nobody waited for become a layer's own while nearly all are still queued. Each
+        slot holds its expert when the layer has waited, and can be given to another one after."""
+        from spark_ds41.expert_slots import _native
+    
+        reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+        pool = _Pool(reader, disk, 800, 350, *staging, stream=KERNEL_STREAM if staging[0] else 0)
+        capsule, stream = pool.capsule, pool.stream
+        reader.set_queue_limits(capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+        for _ in range(2):
+            experts, slots = pool.rng.permutation(800)[:350], pool.rng.permutation(350)
+            later = slice(taken, taken + 20)  # queued as well, and not taken over
+            own = slice(taken + 20, None)
+            pool.guess(experts[: taken + 20], slots[: taken + 20], 0.9)
+            assert reader.guesses_waiting(capsule) > taken
+            pool.read(experts[own], slots[own], taken_over=slots[:taken])
+            reader.wait_role(capsule, reader.ROLE_W13, stream)
+>           pool.check(experts[:taken], slots[:taken], ["w13"])
+
+tests/test_native_reader_failures.py:390: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <tests.test_native_reader_failures._Pool object at 0xe6904bd95590>
+experts = array([348,  55,  57, 275, 196, 108, 589, 261, 724, 604, 285, 464,  20,
+       610, 252, 553, 497, 573, 164,  70, 792,...   63, 680, 622, 327, 204, 760, 655, 614, 251, 335,  48, 115, 161,
+       233, 544, 484, 477, 734, 740, 729,  23, 336])
+slots = array([194, 234, 244, 170, 250, 172, 229,  70, 226, 165, 220,  33, 148,
+       215,  78, 232, 212,  81, 189,   7, 324,...  325, 261,  19, 281, 120, 323,  63,  25, 105, 280, 272, 239,  11,
+        75, 102,  56, 108,  17, 143, 117,  49,  32])
+roles = ['w13']
+
+    def check(self, experts, slots, roles=("w13", "w2")):
+        for role in roles:
+            want = self.pack[experts, 0 if role == "w13" else self.tiles + self.meta :]
+            for name, start, size in (("_tiles", 0, self.tiles), ("_codes", self.tiles, self.codes),
+                                      ("_base", self.tiles + self.codes, self.base)):
+>               assert np.array_equal(self.held[role + name][slots], want[:, start : start + size])
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               AssertionError
+
+tests/test_native_reader_failures.py:221: AssertionError
+______ test_a_layer_takes_over_any_number_of_queued_reads[100-into-slots] ______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe6904bd560f0>
+disk = PosixPath('/cache/reader-failures-18d9pnm_'), taken = 100
+staging = (0, 64)
+
+    @pytest.mark.parametrize("staging", [(600, 300), (3, 2), (0, 64)], ids=["ample-staging", "short-staging", "into-slots"])
+    @pytest.mark.parametrize("taken", [100, 300])
+    def test_a_layer_takes_over_any_number_of_queued_reads(monkeypatch, disk, taken, staging):
+        """Reads that nobody waited for become a layer's own while nearly all are still queued. Each
+        slot holds its expert when the layer has waited, and can be given to another one after."""
+        from spark_ds41.expert_slots import _native
+    
+        reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+        pool = _Pool(reader, disk, 800, 350, *staging, stream=KERNEL_STREAM if staging[0] else 0)
+        capsule, stream = pool.capsule, pool.stream
+        reader.set_queue_limits(capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+        for _ in range(2):
+            experts, slots = pool.rng.permutation(800)[:350], pool.rng.permutation(350)
+            later = slice(taken, taken + 20)  # queued as well, and not taken over
+            own = slice(taken + 20, None)
+            pool.guess(experts[: taken + 20], slots[: taken + 20], 0.9)
+            assert reader.guesses_waiting(capsule) > taken
+            pool.read(experts[own], slots[own], taken_over=slots[:taken])
+            reader.wait_role(capsule, reader.ROLE_W13, stream)
+>           pool.check(experts[:taken], slots[:taken], ["w13"])
+
+tests/test_native_reader_failures.py:390: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <tests.test_native_reader_failures._Pool object at 0xe6904bd95a90>
+experts = array([348,  55,  57, 275, 196, 108, 589, 261, 724, 604, 285, 464,  20,
+       610, 252, 553, 497, 573, 164,  70, 792,...   63, 680, 622, 327, 204, 760, 655, 614, 251, 335,  48, 115, 161,
+       233, 544, 484, 477, 734, 740, 729,  23, 336])
+slots = array([194, 234, 244, 170, 250, 172, 229,  70, 226, 165, 220,  33, 148,
+       215,  78, 232, 212,  81, 189,   7, 324,...  325, 261,  19, 281, 120, 323,  63,  25, 105, 280, 272, 239,  11,
+        75, 102,  56, 108,  17, 143, 117,  49,  32])
+roles = ['w13']
+
+    def check(self, experts, slots, roles=("w13", "w2")):
+        for role in roles:
+            want = self.pack[experts, 0 if role == "w13" else self.tiles + self.meta :]
+            for name, start, size in (("_tiles", 0, self.tiles), ("_codes", self.tiles, self.codes),
+                                      ("_base", self.tiles + self.codes, self.base)):
+>               assert np.array_equal(self.held[role + name][slots], want[:, start : start + size])
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               AssertionError
+
+tests/test_native_reader_failures.py:221: AssertionError
+____ test_a_layer_takes_over_any_number_of_queued_reads[300-ample-staging] _____
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe6904bc9c160>
+disk = PosixPath('/cache/reader-failures-wk0rkat3'), taken = 300
+staging = (600, 300)
+
+    @pytest.mark.parametrize("staging", [(600, 300), (3, 2), (0, 64)], ids=["ample-staging", "short-staging", "into-slots"])
+    @pytest.mark.parametrize("taken", [100, 300])
+    def test_a_layer_takes_over_any_number_of_queued_reads(monkeypatch, disk, taken, staging):
+        """Reads that nobody waited for become a layer's own while nearly all are still queued. Each
+        slot holds its expert when the layer has waited, and can be given to another one after."""
+        from spark_ds41.expert_slots import _native
+    
+        reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+        pool = _Pool(reader, disk, 800, 350, *staging, stream=KERNEL_STREAM if staging[0] else 0)
+        capsule, stream = pool.capsule, pool.stream
+        reader.set_queue_limits(capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+        for _ in range(2):
+            experts, slots = pool.rng.permutation(800)[:350], pool.rng.permutation(350)
+            later = slice(taken, taken + 20)  # queued as well, and not taken over
+            own = slice(taken + 20, None)
+            pool.guess(experts[: taken + 20], slots[: taken + 20], 0.9)
+            assert reader.guesses_waiting(capsule) > taken
+            pool.read(experts[own], slots[own], taken_over=slots[:taken])
+            reader.wait_role(capsule, reader.ROLE_W13, stream)
+>           pool.check(experts[:taken], slots[:taken], ["w13"])
+
+tests/test_native_reader_failures.py:390: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <tests.test_native_reader_failures._Pool object at 0xe69024ab43e0>
+experts = array([348,  55,  57, 275, 196, 108, 589, 261, 724, 604, 285, 464,  20,
+       610, 252, 553, 497, 573, 164,  70, 792,...733, 163,  68, 770, 269, 774, 626,
+        91,  58, 715, 672,  21, 702, 795, 226, 318,  38, 214, 329, 198,
+       177])
+slots = array([194, 234, 244, 170, 250, 172, 229,  70, 226, 165, 220,  33, 148,
+       215,  78, 232, 212,  81, 189,   7, 324,...176, 314, 242, 151, 267, 329, 111,
+        55, 217,  54, 333, 138, 236, 259, 291, 297, 339,  84, 328, 149,
+        12])
+roles = ['w13']
+
+    def check(self, experts, slots, roles=("w13", "w2")):
+        for role in roles:
+            want = self.pack[experts, 0 if role == "w13" else self.tiles + self.meta :]
+            for name, start, size in (("_tiles", 0, self.tiles), ("_codes", self.tiles, self.codes),
+                                      ("_base", self.tiles + self.codes, self.base)):
+>               assert np.array_equal(self.held[role + name][slots], want[:, start : start + size])
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               AssertionError
+
+tests/test_native_reader_failures.py:221: AssertionError
+____ test_a_layer_takes_over_any_number_of_queued_reads[300-short-staging] _____
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe6904bc9c8d0>
+disk = PosixPath('/cache/reader-failures-li1ehp4u'), taken = 300
+staging = (3, 2)
+
+    @pytest.mark.parametrize("staging", [(600, 300), (3, 2), (0, 64)], ids=["ample-staging", "short-staging", "into-slots"])
+    @pytest.mark.parametrize("taken", [100, 300])
+    def test_a_layer_takes_over_any_number_of_queued_reads(monkeypatch, disk, taken, staging):
+        """Reads that nobody waited for become a layer's own while nearly all are still queued. Each
+        slot holds its expert when the layer has waited, and can be given to another one after."""
+        from spark_ds41.expert_slots import _native
+    
+        reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+        pool = _Pool(reader, disk, 800, 350, *staging, stream=KERNEL_STREAM if staging[0] else 0)
+        capsule, stream = pool.capsule, pool.stream
+        reader.set_queue_limits(capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+        for _ in range(2):
+            experts, slots = pool.rng.permutation(800)[:350], pool.rng.permutation(350)
+            later = slice(taken, taken + 20)  # queued as well, and not taken over
+            own = slice(taken + 20, None)
+            pool.guess(experts[: taken + 20], slots[: taken + 20], 0.9)
+            assert reader.guesses_waiting(capsule) > taken
+            pool.read(experts[own], slots[own], taken_over=slots[:taken])
+            reader.wait_role(capsule, reader.ROLE_W13, stream)
+>           pool.check(experts[:taken], slots[:taken], ["w13"])
+
+tests/test_native_reader_failures.py:390: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <tests.test_native_reader_failures._Pool object at 0xe69024ab4b00>
+experts = array([348,  55,  57, 275, 196, 108, 589, 261, 724, 604, 285, 464,  20,
+       610, 252, 553, 497, 573, 164,  70, 792,...733, 163,  68, 770, 269, 774, 626,
+        91,  58, 715, 672,  21, 702, 795, 226, 318,  38, 214, 329, 198,
+       177])
+slots = array([194, 234, 244, 170, 250, 172, 229,  70, 226, 165, 220,  33, 148,
+       215,  78, 232, 212,  81, 189,   7, 324,...176, 314, 242, 151, 267, 329, 111,
+        55, 217,  54, 333, 138, 236, 259, 291, 297, 339,  84, 328, 149,
+        12])
+roles = ['w13']
+
+    def check(self, experts, slots, roles=("w13", "w2")):
+        for role in roles:
+            want = self.pack[experts, 0 if role == "w13" else self.tiles + self.meta :]
+            for name, start, size in (("_tiles", 0, self.tiles), ("_codes", self.tiles, self.codes),
+                                      ("_base", self.tiles + self.codes, self.base)):
+>               assert np.array_equal(self.held[role + name][slots], want[:, start : start + size])
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               AssertionError
+
+tests/test_native_reader_failures.py:221: AssertionError
+______ test_a_layer_takes_over_any_number_of_queued_reads[300-into-slots] ______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe6904bbf2c50>
+disk = PosixPath('/cache/reader-failures-74qmfi8u'), taken = 300
+staging = (0, 64)
+
+    @pytest.mark.parametrize("staging", [(600, 300), (3, 2), (0, 64)], ids=["ample-staging", "short-staging", "into-slots"])
+    @pytest.mark.parametrize("taken", [100, 300])
+    def test_a_layer_takes_over_any_number_of_queued_reads(monkeypatch, disk, taken, staging):
+        """Reads that nobody waited for become a layer's own while nearly all are still queued. Each
+        slot holds its expert when the layer has waited, and can be given to another one after."""
+        from spark_ds41.expert_slots import _native
+    
+        reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+        pool = _Pool(reader, disk, 800, 350, *staging, stream=KERNEL_STREAM if staging[0] else 0)
+        capsule, stream = pool.capsule, pool.stream
+        reader.set_queue_limits(capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+        for _ in range(2):
+            experts, slots = pool.rng.permutation(800)[:350], pool.rng.permutation(350)
+            later = slice(taken, taken + 20)  # queued as well, and not taken over
+            own = slice(taken + 20, None)
+            pool.guess(experts[: taken + 20], slots[: taken + 20], 0.9)
+            assert reader.guesses_waiting(capsule) > taken
+            pool.read(experts[own], slots[own], taken_over=slots[:taken])
+            reader.wait_role(capsule, reader.ROLE_W13, stream)
+>           pool.check(experts[:taken], slots[:taken], ["w13"])
+
+tests/test_native_reader_failures.py:390: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <tests.test_native_reader_failures._Pool object at 0xe6904bd56b10>
+experts = array([348,  55,  57, 275, 196, 108, 589, 261, 724, 604, 285, 464,  20,
+       610, 252, 553, 497, 573, 164,  70, 792,...733, 163,  68, 770, 269, 774, 626,
+        91,  58, 715, 672,  21, 702, 795, 226, 318,  38, 214, 329, 198,
+       177])
+slots = array([194, 234, 244, 170, 250, 172, 229,  70, 226, 165, 220,  33, 148,
+       215,  78, 232, 212,  81, 189,   7, 324,...176, 314, 242, 151, 267, 329, 111,
+        55, 217,  54, 333, 138, 236, 259, 291, 297, 339,  84, 328, 149,
+        12])
+roles = ['w13']
+
+    def check(self, experts, slots, roles=("w13", "w2")):
+        for role in roles:
+            want = self.pack[experts, 0 if role == "w13" else self.tiles + self.meta :]
+            for name, start, size in (("_tiles", 0, self.tiles), ("_codes", self.tiles, self.codes),
+                                      ("_base", self.tiles + self.codes, self.base)):
+>               assert np.array_equal(self.held[role + name][slots], want[:, start : start + size])
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               AssertionError
+
+tests/test_native_reader_failures.py:221: AssertionError
+=============================== warnings summary ===============================
+tests/test_native_reader_failures.py: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_native_reader_failures.py::test_a_layer_takes_over_any_number_of_queued_reads[100-ample-staging]
+FAILED tests/test_native_reader_failures.py::test_a_layer_takes_over_any_number_of_queued_reads[100-short-staging]
+FAILED tests/test_native_reader_failures.py::test_a_layer_takes_over_any_number_of_queued_reads[100-into-slots]
+FAILED tests/test_native_reader_failures.py::test_a_layer_takes_over_any_number_of_queued_reads[300-ample-staging]
+FAILED tests/test_native_reader_failures.py::test_a_layer_takes_over_any_number_of_queued_reads[300-short-staging]
+FAILED tests/test_native_reader_failures.py::test_a_layer_takes_over_any_number_of_queued_reads[300-into-slots]
+6 failed, 37 deselected, 14 warnings in 5.61s
+exit 1
