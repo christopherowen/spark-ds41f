@@ -139,7 +139,10 @@ In earlier pairs of starts the scatter was up to 0.6%, while copying 0.3%. So on
 | The release's list of tests | complete. Our two new test files and `tests/tokenizers_/test_hf.py`, which r18's vLLM patch 0061 changes, are named now; the last one passed in the image first (11 passed, 1 skipped, dgx2). `release_tests.py check` on vLLM with all 61 patches (the lock's tree `367cb56e4213`): 0 problems in 349 test files (`5c39ca465ea`, on `storage`) |
 | Starts on one Spark | above |
 | Copied text's 14 test files, dgx4, image r12, 06:47 to 06:51 UTC | 223 passed |
-| Tests of the head, the start on four Sparks | to come |
+| Tests of the head, dgx2, image r12: its kernels, the words it chooses, no early reads | 160 passed, 1 failed (13 min 18 s). **The failure is a test's own control, not a kernel of ours:** `test_deepseek_v41_tilelang_pdl.py::test_reader_waits_for_its_producer[True-eager]` starts a kernel that reads too early on purpose and wants to catch it at least once. It did not, while three other containers used the machine. Alone on dgx1 the file passed: 15 passed (1 min 23 s). That the load was the cause is likely, not proven. The file is r18's. **In the release's run it needs the GPU for itself** |
+| No kernel reads a buffer too early, dgx2 (`test_deepseek_v41_tilelang_constant_reads.py`) | 10 passed; 464 kernels launched in the run above, 0 violations |
+| Sampling around the head, dgx2: sink, grammar, sampler, dead rows, reserve of the display, greedy, lite | 245 passed, 3 skipped, 36 subtests passed (6 min 45 s) |
+| The start on four Sparks (`fd3167d8050`, this package) | to come |
 
 **Next in line** (proof under way on 29 December): the eviction rules.
 
