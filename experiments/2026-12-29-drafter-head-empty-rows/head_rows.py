@@ -1,9 +1,11 @@
-"""The drafter's 4-bit head without work on rows that do not exist.   head_rows.py wide|narrow [ROWS,ROWS...]
+"""The drafter's 4-bit head without work on rows that do not exist.   head_rows.py wide|once|narrow [ROWS,ROWS...]
 
 `wide`    the 256-row tile (129 rows and more) as served, against `skip` (no product for a quarter of the tile without rows), `beside` (the row blocks of one weight tile are
           launched next to each other, so that the second finds the weights in the L2 cache) and `both`.
+`once`    the package's kernel, in which a block decides once, before its loop, whether all its quarters have rows, against the kernel of BASE_COMMIT. `products` leaves out only the
+          products of the others, `once` their loads too, `beside` nothing.
 `narrow`  the tiles up to 128 rows: the served 16, 32, 64 or 128 rows against heights nearer to the rows of a step (5 drafts a request).
-The variants are made from this checkout's vocab.py by replacing text, so nothing in the package has to change for the timing.
+The variants of `wide` are made from this checkout's vocab.py by replacing text, so nothing in the package has to change for the timing.
 """
 import importlib.util
 import inspect
@@ -12,7 +14,7 @@ import sys
 import torch
 
 from ab import compare, copies
-from base import fit, sources
+from base import fit, load as base, sources
 from spark_ds41.tilelang import vocab
 from vllm.config import VllmConfig, set_current_vllm_config
 
@@ -52,9 +54,12 @@ def main():
     gen = torch.Generator(device=DEVICE).manual_seed(28)
     bytes_ = lambda *shape, low=0, high=256: torch.randint(low, high, shape, generator=gen, device=DEVICE, dtype=torch.uint8)
     with set_current_vllm_config(VllmConfig()):
-        if mode == "wide":
+        if mode in ("wide", "once"):
             cases = [(32320, r) for r in (130, 160, 190, 195, 225, 256, 260, 290, 320)] + [(16160, r) for r in (160, 320)]
-            make = {"served": vocab.drafter_mxfp4_lm_head_pp256_kernel, "skip": variant("skip", True, False), "beside": variant("beside", False, True), "both": variant("both", True, True)}
+            head = base("vocab").drafter_mxfp4_lm_head_pp256_kernel if mode == "once" else vocab.drafter_mxfp4_lm_head_pp256_kernel  # run.sh: BASE_COMMIT
+            new = lambda **o: lambda *a, **k: vocab.drafter_mxfp4_lm_head_pp256_kernel(*a, **k, **o)
+            make = ({"served": head, "beside": new(split=False), "products": new(skip_loads=False), "once": new()} if mode == "once" else
+                    {"served": head, "skip": variant("skip", True, False), "beside": variant("beside", False, True), "both": variant("both", True, True)})
         else:
             # vocabulary on a node, rows, served height, heights to try
             cases = [(n, r) for n in (32320, 43094, 64640, 129280) for r in (5, 10, 20, 40, 80)]
@@ -66,7 +71,7 @@ def main():
             if chosen and rows not in chosen:
                 continue
             pad = -(-n // 64) * 64
-            if mode == "wide":
+            if mode in ("wide", "once"):
                 kernels = {name: f(pad, K, block_N=64, block_K=128, threads=256) for name, f in make.items()}
             else:
                 if not heights(rows):
