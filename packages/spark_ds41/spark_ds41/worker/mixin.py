@@ -324,17 +324,14 @@ class _RoceCheckedAsyncOutput(AsyncModelRunnerOutput):
 
 
 def move_program_copies(vllm_config: Any) -> None:
-    """On one Spark, where every GiB holds 60 more experts, keep the host's copies of the
-    loaded GPU programs in a file. For the start, while no other thread uses CUDA."""
+    """Where experts are read from the drive, and every GiB holds 60 more of them on one Spark
+    and 120 halves on two, keep the host's copies of the loaded GPU programs in a file. For the
+    start, while no other thread uses CUDA. Each rank moves its own copies."""
     from spark_ds41.cluster_features import get_expert_offload_config
     from spark_ds41.worker.program_copies import move_programs_to_file
 
     config = get_expert_offload_config(vllm_config)
-    if (
-        not config.enabled
-        or not config.cache_dir
-        or vllm_config.parallel_config.tensor_parallel_size != 1
-    ):
+    if not config.reads_into_slots:
         return
     started = time.perf_counter()
     try:
