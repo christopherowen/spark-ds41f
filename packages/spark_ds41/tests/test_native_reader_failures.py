@@ -365,6 +365,34 @@ def test_guesses_are_sent_while_the_cpu_waits_for_the_gpu(monkeypatch, disk, sta
     reader.close_reader(pool.capsule)
 
 
+def test_a_marked_wait_leaves_out_what_the_stream_got_later(monkeypatch, disk):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT + LATE_COPIES)
+    pool = _Pool(reader, disk, 60, 12, 64, 64, stream=KERNEL_STREAM)
+    busy = ctypes.c_uint.in_dll(ctypes.CDLL(reader.__file__), "late_busy")
+    with pytest.raises(ValueError, match="no mark"):
+        reader.wait_stream(pool.capsule, KERNEL_STREAM, True)
+    # What the stream holds at the mark is waited for, although the caller waits later.
+    guessed = np.arange(12)
+    reader.set_queue_limits(pool.capsule, 4096, 8192, 8192)
+    pool.guess(guessed, guessed, 0.9)
+    busy.value = 1_000_000
+    reader.mark_stream(pool.capsule, KERNEL_STREAM)
+    busy.value = 0
+    reader.wait_stream(pool.capsule, KERNEL_STREAM, True)
+    assert reader.guesses_waiting(pool.capsule) == 0  # there was time to send them
+    reader.drain_ready_cqes(pool.capsule, pool.stream, False)
+    pool.check(guessed, guessed)
+    # What it gets after the mark is not.
+    reader.mark_stream(pool.capsule, KERNEL_STREAM)
+    busy.value = 1_000_000
+    pool.guess(guessed[:6] + 20, guessed[:6], 0.9)
+    reader.wait_stream(pool.capsule, KERNEL_STREAM, True)
+    assert reader.guesses_waiting(pool.capsule) >= 5  # the GPU was done at once: no time to send
+    reader.close_reader(pool.capsule)
+
+
 def test_unlikely_guesses_do_not_start_shortly_before_the_routes(monkeypatch, disk):
     from spark_ds41.expert_slots import _native
 
@@ -382,6 +410,55 @@ def test_unlikely_guesses_do_not_start_shortly_before_the_routes(monkeypatch, di
     reader.drain_ready_cqes(pool.capsule, pool.stream, False)
     assert pool.ready[6:12].all() and not pool.ready[1:6].any()
     assert reader.guesses_waiting(pool.capsule) in (5, 6)  # one had begun when it was queued
+    reader.close_reader(pool.capsule)
+
+
+@pytest.mark.parametrize("copies", ["", LATE_COPIES], ids=["host-slots", "late-copies"])
+def test_a_read_starts_before_its_slot_is_chosen(monkeypatch, disk, copies):
+    """The first half of an expert is on its way, or even there, when the caller names its slot."""
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT + copies)
+    monkeypatch.setattr(_Pool, "tiles", (2 << 20) + 8192)  # three pieces
+    stream = KERNEL_STREAM if copies else 0
+    pool, submits = _Pool(reader, disk, 12, 8, 7, 2, stream), _Submits.of(reader)
+    capsule = pool.capsule
+    for turn in range(24):
+        experts, slots = pool.rng.permutation(12)[:3], pool.rng.permutation(8)[:3]
+        before = {name: held.copy() for name, held in pool.held.items()}
+        submits.count = 0
+        assert reader.start_first_half(capsule, pool.layer, int(experts[turn % 3]))
+        assert list(submits.kind[: submits.count]) == [1, 1, 1]
+        assert not reader.start_first_half(capsule, pool.layer, int(experts[0]))  # one at a time
+        if turn % 2:
+            while reader.stats(capsule)["inflight_bytes"]:
+                reader.drain_ready_cqes(capsule, stream)
+        assert all(np.array_equal(pool.held[name], before[name]) for name in before)
+        pool.read(experts, slots, first=1)
+        reader.wait_role(capsule, reader.ROLE_W13, stream)
+        pool.check(experts, slots, ["w13"])
+        reader.wait_role(capsule, reader.ROLE_W2, stream)
+        pool.check(experts, slots)
+        assert submits.count == 3 * 2 * (3 + 1)  # nothing twice
+    reader.sync_copies(capsule)
+    # Closing waits for a first half that no slot was named for.
+    assert reader.start_first_half(capsule, pool.layer, 0)
+    with pytest.raises(ValueError, match="no expert 12"):
+        reader.start_first_half(capsule, pool.layer, 12)
+    reader.close_reader(capsule)
+
+
+@pytest.mark.parametrize("pieces", [0, 2], ids=["into-slots", "short-staging"])
+def test_a_read_without_room_waits_for_its_slot(monkeypatch, disk, pieces):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk)
+    monkeypatch.setattr(_Pool, "tiles", (2 << 20) + 8192)
+    pool = _Pool(reader, disk, 4, 2, pieces, 2, stream=0)
+    assert not reader.start_first_half(pool.capsule, pool.layer, 3)
+    pool.read([3, 1], [0, 1], first=1)
+    reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
+    pool.check([3, 1], [0, 1])
     reader.close_reader(pool.capsule)
 
 

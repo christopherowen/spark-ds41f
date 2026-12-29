@@ -1,0 +1,60 @@
+warm {'at': 0.0, 'ttft': 1.089, 'tps': 15.26, 'gb': 135.2, 'low_gib': 4.36} [0]
+warm {'at': 17.8, 'ttft': 1.622, 'tps': 20.33, 'gb': 143.29, 'low_gib': 4.42} [0]
+warm {'at': 32.0, 'ttft': 1.316, 'tps': 16.42, 'gb': 144.14, 'low_gib': 4.44} [0]
+warm {'at': 48.8, 'ttft': 1.407, 'tps': 23.19, 'gb': 126.87, 'low_gib': 4.44} [0]
+c1-prose {'at': 61.2, 'ttft': 2.18, 'tps': 17.71, 'gb': 130.72, 'low_gib': 4.43} [0]
+c1-code {'at': 77.8, 'ttft': 1.714, 'tps': 20.85, 'gb': 140.39, 'low_gib': 4.42} [0]
+c1-prose {'at': 91.8, 'ttft': 1.908, 'tps': 16.66, 'gb': 139.04, 'low_gib': 4.43} [0]
+c1-code {'at': 109.0, 'ttft': 1.66, 'tps': 20.97, 'gb': 126.69, 'low_gib': 4.44} [0]
+c1-prose {'at': 122.8, 'ttft': 1.427, 'tps': 19.51, 'gb': 121.92, 'low_gib': 4.43} [0]
+c1-code {'at': 137.3, 'ttft': 1.547, 'tps': 22.67, 'gb': 124.32, 'low_gib': 4.45} [0]
+c1-prose {'at': 150.1, 'ttft': 1.673, 'tps': 15.69, 'gb': 132.55, 'low_gib': 4.44} [0]
+c1-code {'at': 168.0, 'ttft': 1.516, 'tps': 21.63, 'gb': 122.77, 'low_gib': 4.46} [0]
+c1-prose {'at': 181.3, 'ttft': 1.924, 'tps': 18.05, 'gb': 129.98, 'low_gib': 4.44} [0]
+c1-code {'at': 197.4, 'ttft': 1.443, 'tps': 19.86, 'gb': 140.61, 'low_gib': 4.43} [0]
+long {'at': 211.7, 'ttft': 22.149, 'tps': 14.25, 'gb': 247.57, 'low_gib': 3.96} [0]
+after-long {'at': 238.2, 'ttft': 1.351, 'tps': 17.01, 'gb': 40.36, 'low_gib': 3.98} [0]
+long {'at': 243.3, 'ttft': 20.806, 'tps': 15.26, 'gb': 229.72, 'low_gib': 3.99} [0]
+after-long {'at': 268.2, 'ttft': 1.388, 'tps': 18.16, 'gb': 46.53, 'low_gib': 3.99} [0]
+two {'at': 273.1, 'ttft': 168.985, 'tps': 2.18, 'gb': 1802.51, 'low_gib': 3.59} [0, 0, 0]
+Exception in thread Thread-23 (one):
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/threading.py", line 1073, in _bootstrap_inner
+    self.run()
+  File "/usr/lib/python3.12/threading.py", line 1010, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/admin/projects/spark-ds41f/experiments/2026-12-28-kv-memory-for-experts/client.py", line 87, in one
+    got[i] = ask(chats[i], tokens, salts[i])
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/admin/projects/spark-ds41f/experiments/2026-12-28-kv-memory-for-experts/client.py", line 53, in ask
+    with urllib.request.urlopen(req, timeout=1800) as r:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/urllib/request.py", line 215, in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/urllib/request.py", line 521, in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/urllib/request.py", line 630, in http_response
+    response = self.parent.error(
+               ^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/urllib/request.py", line 559, in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/urllib/request.py", line 492, in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+  File "/usr/lib/python3.12/urllib/request.py", line 639, in http_error_default
+    raise HTTPError(req.full_url, code, msg, hdrs, fp)
+urllib.error.HTTPError: HTTP Error 400: Bad Request
+Traceback (most recent call last):
+  File "/home/admin/projects/spark-ds41f/experiments/2026-12-28-kv-memory-for-experts/client.py", line 147, in <module>
+    answer, = group("full", [text], 64, [salt])
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/admin/projects/spark-ds41f/experiments/2026-12-28-kv-memory-for-experts/client.py", line 91, in group
+    t0, first, last = min(g["t0"] for g in got), max(g["first"] for g in got), max(g["last"] for g in got)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/admin/projects/spark-ds41f/experiments/2026-12-28-kv-memory-for-experts/client.py", line 91, in <genexpr>
+    t0, first, last = min(g["t0"] for g in got), max(g["first"] for g in got), max(g["last"] for g in got)
+                          ~^^^^^^
+TypeError: 'NoneType' object is not subscriptable
