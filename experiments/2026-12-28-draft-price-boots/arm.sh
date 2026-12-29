@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # One boot on this node: arm.sh NAME-NUMBER COMMIT OUTDIR   (NAME: with, without or held, the profile of that name in this folder)
+# CLIENT is another client to run; a name without a profile takes that of held.
 # Starts the engine with that commit's spark_ds41, runs client.py, keeps the log and stops the engine.
 set -uo pipefail
 name=$1 commit=$2; out=$(realpath -m "$3")/$1
 cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-28-draft-price-boots tools=experiments/2026-12-28-pair-counts-by-row own=spark-ds41f-draft-price
-profile=$here/${name%-*}.json; [[ -e $profile ]] || { echo "no profile $profile"; exit 1; }
+client=${CLIENT:-$here/client.py} profile=$here/${name%-*}.json; [[ -e $profile ]] || profile=$here/held.json; [[ -e $profile ]] || { echo "no profile $profile"; exit 1; }
 stop() { echo "$name: $*: nothing started"; exit 1; }
 wait_free() { for i in {1..300}; do (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )) && return; sleep 2; done; return 1; }
 engine_start() { bin/spark --cluster-config "$profile" cluster start --apply --change-shape --unqualified-shape; }
@@ -31,7 +32,7 @@ if [[ $code == 0 ]]; then
     echo "$got" >> "$out/summary.txt"
     [[ $got == *":$want" ]] || { echo "the engine was not started with the price $want but with: $got"; code=1; }
 fi
-[[ $code == 0 ]] && python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" straight,four,copy 2>&1 | tee "$out/client.txt"
+[[ $code == 0 ]] && python3 "$client" http://127.0.0.1:8000 "$out/client.json" straight,four,copy 2>&1 | tee "$out/client.txt"
 docker logs --timestamps $own > "$out/engine.log" 2>&1
 grep -E "init engine|startup complete|memory_breakdown|global_slots|Traceback|ERROR|ValueError" "$out/engine.log" | cut -c1-420 | tail -30 >> "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster stop --apply > "$out/stop.txt" 2>&1
