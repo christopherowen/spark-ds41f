@@ -1413,6 +1413,8 @@ def roll_back_start(
 # the live engine's own profile and the command that stops it.
 PROFILE_LABEL = "spark.cluster-config"
 LAUNCH_LABEL = "spark.launch-id"
+# The code the start put into it: ``planned_code``'s record, as JSON.
+CODE_LABEL = "spark.code"
 # What "the engine's shape" means: a start that changes any of these is a different
 # deployment, not a restart.
 SHAPE_FLAGS = (("nodes", "--nnodes"), ("tp", "--tensor-parallel-size"),
@@ -1505,11 +1507,12 @@ def start_refusal(live: dict | None, planned: dict[str, str | None], change_shap
 
 
 def launch_command(cluster: dict, node: dict, config_relative: str, launch_id: str = "LAUNCH_ID",
-                   with_api_key: bool = False) -> list[str]:
+                   with_api_key: bool = False, code: dict | None = None) -> list[str]:
     """All ranks in one coordinated start share a launch ID, including the head."""
     command = rendered_docker_command(cluster, node, with_api_key)
+    recorded = ["--label", f"{CODE_LABEL}={json.dumps(code, separators=(',', ':'))}"] if code else []
     return [*command[:5], "--label", f"{PROFILE_LABEL}={config_relative}",
-            "--label", f"{LAUNCH_LABEL}={launch_id}", *command[5:]]
+            "--label", f"{LAUNCH_LABEL}={launch_id}", *recorded, *command[5:]]
 
 
 def command_cluster_start(args: argparse.Namespace) -> int:
@@ -1565,6 +1568,9 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
     print(f"profile: {config_relative} on {', '.join(node['name'] for node in nodes['nodes'])}")
     print(f"live:    {unreachable or describe_live(live)}")
     print(f"plan:    {engine_text(planned)}, image {cluster['container']['image']}")
+    code = planned_code(cluster, nodes, upstreams, config_relative, reach_nodes=unreachable is None)
+    for line in code.lines:
+        print(f"code:    {line}")
     print("shape:   " + (f"CHANGES {', '.join(changes)}" if changes else "new engine" if live is None else "unchanged"))
     print("start plan (fail-closed startup memory guards):")
     if defragment_before_start(cluster):
@@ -1574,7 +1580,7 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
     for node in order:
         print(f"  {node['name']}: pre-arm startup memguard, launch rank {node['rank']}")
         if getattr(args, "verbose", False):
-            print(f"    {shlex.join(launch_command(cluster, node, config_relative, with_api_key=bool(api_key)))}")
+            print(f"    {shlex.join(launch_command(cluster, node, config_relative, with_api_key=bool(api_key), code=code.record))}")
     print("  API key: " + (f"clients must send the one in {cluster_recipe.SITE_FILE}" if api_key else
                            f"none, any is accepted (set.server.api_key of {cluster_recipe.SITE_FILE})"))
     print("  wait for API/JIT readiness, then switch every node to steady memguard")
@@ -1589,7 +1595,7 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
         if unreachable is None:
             cluster, glp_warnings = without_missing_glp(cluster, nodes)
             cluster, lora_warnings = without_missing_lora(cluster, nodes)
-            findings = [*glp_warnings, *lora_warnings,
+            findings = [*glp_warnings, *lora_warnings, *code.findings,
                         *start_findings(cluster, nodes, upstreams, allow_existing=args.replace,
                                         cluster_config=config_relative)]
             print("preflight: " + ("--apply would refuse:" if split_findings(findings)[0] else "clean"))
@@ -1604,7 +1610,7 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
     # block when a node lacks that optional artifact.
     cluster, glp_warnings = without_missing_glp(cluster, nodes)
     cluster, lora_warnings = without_missing_lora(cluster, nodes)
-    findings = [*glp_warnings, *lora_warnings,
+    findings = [*glp_warnings, *lora_warnings, *code.findings,
                 *start_findings(cluster, nodes, upstreams, allow_existing=args.replace,
                                 cluster_config=config_relative)]
     if not report_start_findings(findings, config_relative, sys.stderr):
@@ -1666,7 +1672,7 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
                         "refusing launch"
                     )
                 attempted.append(node)
-                command = launch_command(cluster, node, config_relative, launch_id, bool(api_key))
+                command = launch_command(cluster, node, config_relative, launch_id, bool(api_key), code.record)
                 if api_key and node["head"]:
                     result = run_ssh(nodes, node, *API_KEY_FROM_STDIN, *command, stdin=api_key + "\n")
                 else:

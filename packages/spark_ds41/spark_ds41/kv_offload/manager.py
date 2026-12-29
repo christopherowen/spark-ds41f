@@ -3,8 +3,7 @@
 
 Backed by ``FlatSlotLRUTable`` (contiguous columnar slot descriptors with intrusive
 O(1) doubly-linked global and causal-leaf exact-LRU lists) and ``FlatSessionTable``
-(256-slot session table with O(1) generation-counter invalidation), plus prefill-tail
-selective session recall planning for short multi-turn extensions (``L_ext <= 512``).
+(256-slot session table with O(1) generation-counter invalidation).
 """
 
 from __future__ import annotations
@@ -40,12 +39,7 @@ from spark_ds41.kv_offload.slot_table import (
     FlatSessionTable,
     FlatSlotLRUTable,
 )
-from spark_ds41.kv_offload.spec import (
-    DEFAULT_SELECTIVE_RECALL_MAX_EXT_TOKENS,
-    DEFAULT_SELECTIVE_RECALL_MIN_BLOCKS,
-    DEFAULT_SELECTIVE_RECALL_TAIL_BLOCKS,
-    NVMeLoadStoreSpec,
-)
+from spark_ds41.kv_offload.spec import NVMeLoadStoreSpec
 
 
 def offload_key_hash64(key: OffloadKey) -> int:
@@ -69,8 +63,7 @@ class SparkNVMeOffloadingManager(OffloadingManager):
 
     Correctness and performance invariants enforced here:
       1. **Strict pin safety**: A slab is pinned (`pin_count > 0`) while being
-         stored, committed for a scheduled load plan, actively loading, or
-         streaming cold slabs in the background during selective session recall.
+         stored, committed for a scheduled load plan, or actively loading.
          Pinned slabs are NEVER evicted. If every slab is pinned, ``prepare_store``
          defers the remaining keys via ``keys_to_retry`` (respecting vLLM's
          per-group cut invariant).
@@ -87,16 +80,9 @@ class SparkNVMeOffloadingManager(OffloadingManager):
          in ``FlatSlotLRUTable`` contiguous C arrays, while per-request causal tails
          live in ``FlatSessionTable`` and invalidate in O(1) via a monotonic
          per-session generation counter on request completion.
-      5. **Prefill-tail selective session recall**: When resuming an evicted
-         long-context multi-turn session for a short follow-up turn
-         (``0 < L_ext <= selective_recall_max_ext_tokens``), ``prepare_load`` emits
-         an index-first selective recall plan so the worker loads ``170 B/tok``
-         index slabs + SWA/anchor slabs first, recalls only the indexer-selected
-         256-token sparse-KV slabs before step 1, and streams cold slabs
-         asynchronously while keeping cold NVMe ring slots pinned.
-      6. **Fail-closed reset**: ``reset_cache()`` invalidates all entries and
+      5. **Fail-closed reset**: ``reset_cache()`` invalidates all entries and
          bumps the monotonic generation counter so stale slabs can never match.
-      7. **Restarts**: with ``saved``, every ready slab is also listed in a file and
+      6. **Restarts**: with ``saved``, every ready slab is also listed in a file and
          a new boot of the same build, model and settings starts from that list. The
          list is a hint: the workers still check each slab's label and checksum, so
          a stale entry costs a recompute.
@@ -112,12 +98,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         capacity_bytes: int | None = None,
         *,
         max_sessions: int = DEFAULT_SESSION_SLOTS,
-        tokens_per_block: int = 256,
-        selective_recall: bool = False,
-        selective_recall_max_ext_tokens: int = DEFAULT_SELECTIVE_RECALL_MAX_EXT_TOKENS,
-        selective_recall_min_blocks: int = DEFAULT_SELECTIVE_RECALL_MIN_BLOCKS,
-        selective_recall_tail_blocks: int = DEFAULT_SELECTIVE_RECALL_TAIL_BLOCKS,
-        selective_recall_pin_ttl_steps: int = 64,
         saved: SavedSlots | None = None,
     ) -> None:
         if num_slots <= 0:
@@ -133,36 +113,19 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             if capacity_bytes is not None
             else self._num_slots * self._slab_bytes
         )
-        self._tokens_per_block = max(1, int(tokens_per_block))
-        self._selective_recall_enabled = bool(selective_recall)
-        self._selective_recall_max_ext_tokens = max(
-            0, int(selective_recall_max_ext_tokens)
-        )
-        self._selective_recall_min_blocks = max(1, int(selective_recall_min_blocks))
-        self._selective_recall_tail_blocks = max(0, int(selective_recall_tail_blocks))
-        self._selective_recall_pin_ttl_steps = max(
-            1, int(selective_recall_pin_ttl_steps)
-        )
 
         self._table = FlatSlotLRUTable(self._num_slots)
         self._sessions = FlatSessionTable(max_sessions)
 
         # req_id -> (slots_array, slot_gens_array) pinned by commit_hits().
         self._committed_pins: dict[str, tuple[array.array, array.array]] = {}
-        # req_id -> (slots_array, slot_gens_array, created_step) pinned while
-        # selective-recall cold slabs stream asynchronously in the background.
-        self._selective_stream_pins: dict[
-            str, tuple[array.array, array.array, int]
-        ] = {}
         # (slot_id, slot_gen) invalidated while pinned by an in-flight transfer;
         # hidden from lookups immediately and unlinked once pin_count hits 0.
         self._poisoned_slots: set[tuple[int, int]] = set()
         # Faulted request IDs whose remaining store offers must be ignored until
         # on_request_finished() finalizes their session state.
         self._aborted_store_reqs: set[str] = set()
-        self._step_counter: int = 0
         self._pending_events: list[OffloadingEvent] = []
-        self.selective_recall_plans: int = 0
 
         self._saved = saved
         if saved is not None:
@@ -265,7 +228,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         if req_id is not None:
             self._aborted_store_reqs.add(req_id)
             self._release_committed_pins(req_id)
-            self.release_selective_recall_pins(req_id)
 
         table = self._table
         cleared_slots: list[int] = []
@@ -322,43 +284,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         pinned = self._committed_pins.pop(req_id, None)
         if pinned is not None:
             self._unpin_slot_batch(pinned[0], pinned[1])
-
-    def release_selective_recall_pins(self, req_id: str) -> bool:
-        """Release background cold-slab pins held for an active selective recall."""
-        pinned = self._selective_stream_pins.pop(req_id, None)
-        if pinned is None:
-            return False
-        self._unpin_slot_batch(pinned[0], pinned[1])
-        return True
-
-    def _should_use_selective_recall(
-        self, num_g0_blocks: int, req_context: ReqContext | None
-    ) -> bool:
-        if (
-            not self._selective_recall_enabled
-            or req_context is None
-            or num_g0_blocks < self._selective_recall_min_blocks
-        ):
-            return False
-        total_tokens = req_context.num_tokens
-        if total_tokens is None:
-            total_tokens = req_context.num_prompt_tokens
-        if total_tokens is None:
-            return False
-        req_obj = getattr(req_context, "_request", None) or getattr(
-            req_context, "request", None
-        )
-        gpu_hit_tokens = int(
-            getattr(req_obj, "num_computed_tokens", 0)
-            if req_obj is not None
-            else (getattr(req_context, "num_gpu_computed_tokens", 0) or 0)
-        )
-        recalled_tokens = gpu_hit_tokens + num_g0_blocks * self._tokens_per_block
-        ext_tokens = int(total_tokens) - recalled_tokens
-        # Allow ext_tokens == 0 only when exact boundary token is regenerated
-        # (e.g. preempted decode resume where 1 trailing token is recomputed),
-        # and short follow-up turns 0 <= ext_tokens <= selective_recall_max_ext_tokens.
-        return 0 <= ext_tokens <= self._selective_recall_max_ext_tokens
 
     def on_new_request(self, req_context: ReqContext) -> RequestOffloadingContext:
         if req_context is not None and getattr(req_context, "req_id", None) is not None:
@@ -433,17 +358,13 @@ class SparkNVMeOffloadingManager(OffloadingManager):
     ) -> LoadStoreSpec:
         table = self._table
         req_id = req_context.req_id
-        # Replace any older background selective-recall pin set for this req_id.
-        self.release_selective_recall_pins(req_id)
 
         slot_ids: list[int] = []
         generations: list[int] = []
         key_hashes: list[int] = []
-        group_ids: list[int] = []
-        g0_positions: list[int] = []
 
         floor_tick = table.touch_tick + 1
-        for idx, key in enumerate(keys):
+        for key in keys:
             slot = table.find_slot(key)
             if slot < 0 or not table.is_ready(slot) or self._is_poisoned(slot):
                 raise KeyError(
@@ -459,57 +380,14 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             slot_ids.append(slot)
             generations.append(sgen)
             key_hashes.append(table.slot_key_hash64[slot])
-            group_ids.append(gid)
-            if gid == 0:
-                g0_positions.append(idx)
 
         self._release_committed_pins(req_id)
-
-        use_selective = self._should_use_selective_recall(
-            len(g0_positions), req_context
-        )
-        hot_anchor_mask: list[int] | None = None
-        if use_selective:
-            # Mark all non-Group-0 (SWA) blocks + Group-0 block 0 (attention sink)
-            # + trailing selective_recall_tail_blocks Group-0 blocks as immediate
-            # full-slab hot anchors; remaining Group-0 blocks load 44 KiB index slabs
-            # first and recall sparse main KV on demand / background stream.
-            hot_anchor_mask = [1 if gid != 0 else 0 for gid in group_ids]
-            if g0_positions:
-                hot_anchor_mask[g0_positions[0]] = 1
-                tail_n = self._selective_recall_tail_blocks
-                if tail_n > 0:
-                    for pos in g0_positions[-tail_n:]:
-                        hot_anchor_mask[pos] = 1
-
-            cold_pin_slots = array.array("i")
-            cold_pin_gens = array.array("Q")
-            for pos in g0_positions:
-                if hot_anchor_mask[pos] == 0:
-                    c_slot = slot_ids[pos]
-                    table.inc_pin(c_slot)
-                    cold_pin_slots.append(c_slot)
-                    cold_pin_gens.append(generations[pos])
-            if cold_pin_slots:
-                self._selective_stream_pins[req_id] = (
-                    cold_pin_slots,
-                    cold_pin_gens,
-                    self._step_counter,
-                )
-                self.selective_recall_plans += 1
-            else:
-                use_selective = False
-                hot_anchor_mask = None
 
         return NVMeLoadStoreSpec(
             slot_ids=slot_ids,
             generations=generations,
             key_hashes=key_hashes,
             boot_epoch=self._boot_epoch,
-            group_ids=group_ids,
-            selective_recall=use_selective,
-            req_id=req_id if use_selective else None,
-            hot_anchor_mask=hot_anchor_mask,
         )
 
     def prepare_store(
@@ -553,7 +431,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         slot_ids: list[int] = []
         generations: list[int] = []
         key_hashes: list[int] = []
-        group_ids: list[int] = []
         evicted_keys: list[OffloadKey] = []
         keys_to_retry: list[OffloadKey] = []
 
@@ -655,7 +532,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             slot_ids.append(slot_id)
             generations.append(gen)
             key_hashes.append(khash)
-            group_ids.append(gid)
 
         if evicted_keys:
             self._pending_events.append(
@@ -673,26 +549,15 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                 generations=generations,
                 key_hashes=key_hashes,
                 boot_epoch=self._boot_epoch,
-                group_ids=group_ids,
             ),
             evicted_keys=evicted_keys,
             keys_to_retry=keys_to_retry,
         )
 
     def on_step_end(self, context: StepEndContext) -> StepResult:
-        self._step_counter += 1
         events = self._pending_events
         self._pending_events = []
         table = self._table
-
-        if self._selective_stream_pins:
-            expired = [
-                rid
-                for rid, (_, _, created) in self._selective_stream_pins.items()
-                if (self._step_counter - created) >= self._selective_recall_pin_ttl_steps
-            ]
-            for rid in expired:
-                self.release_selective_recall_pins(rid)
 
         for transfer in context.transfers:
             if transfer.trigger is not None:
@@ -735,8 +600,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                         )
                     )
             else:
-                if not transfer.success and transfer.req_context is not None:
-                    self.release_selective_recall_pins(transfer.req_context.req_id)
                 for key in transfer.keys:
                     slot = table.find_slot(key)
                     if slot < 0:
@@ -772,24 +635,12 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             ]
             for req_id in stale_reqs:
                 self._release_committed_pins(req_id)
-        if self._selective_stream_pins:
-            aborted_reqs = [
-                req_id
-                for req_id, (_, _, created) in self._selective_stream_pins.items()
-                if created == self._step_counter and req_id not in live
-            ]
-            for req_id in aborted_reqs:
-                self.release_selective_recall_pins(req_id)
-            if context.preempted_req_ids:
-                for req_id in context.preempted_req_ids:
-                    self.release_selective_recall_pins(req_id)
         return False
 
     def on_request_finished(self, req_context: ReqContext) -> None:
         req_id = req_context.req_id
         self._aborted_store_reqs.discard(req_id)
         self._release_committed_pins(req_id)
-        self.release_selective_recall_pins(req_id)
         self._sessions.invalidate_request(req_id)
 
     def reset_cache(self) -> None:
@@ -805,7 +656,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                 )
             )
         self._committed_pins.clear()
-        self._selective_stream_pins.clear()
         self._poisoned_slots.clear()
         self._aborted_store_reqs.clear()
         self._sessions.reset()
@@ -815,7 +665,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             self._saved.close()
         self._table.reset()
         self._committed_pins.clear()
-        self._selective_stream_pins.clear()
         self._poisoned_slots.clear()
         self._aborted_store_reqs.clear()
         self._sessions.reset()
