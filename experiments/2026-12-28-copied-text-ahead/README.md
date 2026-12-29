@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-28, on the proven branch since 2026-12-29
 - **Status:** open; no boot has measured it alone. The combined test builds and the stack of 28 and 29 December (`exp/2026-12-28-one-spark-safe-stack`) contain it in every arm, so they do not show what it does
-- **Branch:** `exp/2026-12-29-copied-text-ahead-for-candidate-91`, from `47ea3ae06b1` (`exp/2026-12-29-proven-next`). Compare it with that commit
+- **Branch:** `exp/2026-12-29-copied-text-ahead-for-candidate-91`, from `47ea3ae06b1` (`exp/2026-12-29-proven-next`), merged with its tip `84301477269` in `25784848fa9`. Compare it with that tip
 - **Change:** `078a99576d2`, merged as `5a8836eb3c0`: `expert_slots/copied_text.py`, its calls in `expert_slots/cache.py`, and one note each in `model/model_state.py`
   and `sampling/copy_drafts.py`. The merge brings nothing else, the commit's parent was already in the branch. `078a99576d2` is the last form of `fb42429453e`.
 - **Fix:** `917f98738c9`, see "A fault found while merging".
@@ -68,8 +68,10 @@ group may still go the other way by chance.
 
 ## What counts as a gain
 
-Boots with it against boots of `47ea3ae06b1` on the same node: two texts copied by one request, 1,400 tokens each, then the groups of `client.py ... copies` in `2026-12-28-prompt-victims`. About 13 minutes a boot. It stays if in every pair of
-boots one copying request is faster and reads no more a token, no other group is slower beyond the spread between equal boots, and the answers at temperature 0 are the same. Two boots of each are needed: base, with, with, base, in the first free one-Spark slot after 08:00 UTC on 29 December.
+Two boots with it (`8e6d528421b`) against two of `84301477269` on the same node, 5,869 slots, after 08:00 UTC on 29 December: `boots.sh` in `2026-12-29-prompt-victims-last-step`
+(`exp/2026-12-29-prompt-victims-last-step`), which measures that change against the same base in the same row of six boots. One request copies two files of up to 1,500 tokens and one of 3,000, 1,400 tokens each, then
+four copy at once. It stays if one copying request is faster in both boots with it than in both without and reads no more a token, no other group is slower beyond the spread between equal boots, and
+the answers at temperature 0 are the same. The two boots with it run last; if the drive's own rate, tested before each boot, has changed by more than the difference found, the comparison does not count.
 
 **The record then also says how close the drive was to its limit:** GB/s in the mean while one request copies, in each boot, beside the drive's own rate from the test before that boot (`drive.py`), and GB a token. If the drive is at its limit in both arms, only fewer
 reads help from there: better choice of what stays, or fewer wrong names. If it is not, more or earlier names are the next step.
