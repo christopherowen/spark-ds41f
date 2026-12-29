@@ -1,11 +1,22 @@
 # Four kernel changes joined with rounds four and five, for the ring boot
 
-Status: joined on 29 December 2026. Unit tests: see below. No boot yet.
-They go into the candidate through the merges on this branch: `34b27180090` (kernel limits), `46afb47ddeb` (attention limits), `0004ef51fe7` (expert tiles on two Sparks) and `d727d577ed5` (the drafter's head).
-The change for dead expert rows (`1118e750bde`, `ef1922e6fc2`) is **out again** (`4870ebc3d8e`, `15cfe9117b6`): it is slower, see below. `moe.py` is the file of `0004ef51fe7` again, byte for byte.
-The separate branches stay for review. Taken alone they conflict with round four in `moe.py`, and the two missing names under "What git did not see" would come back.
-Base: `0ea7fdebbe2` (`exp/2026-12-29-rounds-four-and-five`), merged in at `b7f5a6753e2`. The four branches were joined on `776f662e905` (round four before its boot). What came after it changes no kernel file:
-the idle thread's error line and the prompt plan in `cache.py`, and the locked host memory. The experts' tests passed on its code (`ccfd78ff9b5`): 441, none failed.
+Status: joined on 29 December 2026 with rounds four to six. Unit tests: see below. No boot yet. **It acts on one and two Sparks too:** one boot on one Spark and one on the ring, whichever is free first.
+
+They go into the candidate through the merges on this branch:
+
+| | Change | Merge | Acts on |
+|---|---|---|---|
+| 1 | kernel limits | `34b27180090` | all |
+| 2 | attention limits | `46afb47ddeb` | all |
+| 3 | expert tiles on two Sparks | `0004ef51fe7` | two |
+| 4 | the drafter's head | `d727d577ed5` | three and four |
+| 5 | the output projection's 64-row tile up to 192 rows of a Spark's share | `5109a5996f5` | split prompts: two and more |
+| 6 | the directive for matrix kernels | `70efc9dfbcc` | all |
+| 7 | split steps up to 768 rows go in bands | `4decf17b350` | three and four |
+
+Base: `8705c124767` (`exp/2026-12-29-rounds-four-to-six`), merged in at `e5d5b9b216a`. **`5109a5996f5` is everything but 6 and 7,** to compare against. Any one of them comes out with `git revert -m 1` of its merge.
+The change for dead expert rows (`1118e750bde`, `ef1922e6fc2`) is **out again** (`4870ebc3d8e`, `15cfe9117b6`): it is slower, see below.
+The separate branches stay for review. Taken alone, 1 and 3 conflict with round four in `moe.py`, and the two missing names under "What git did not see" would come back.
 
 ## Order
 
@@ -16,6 +27,10 @@ the idle thread's error line and the prompt plan in `cache.py`, and the locked h
 | 3 | `exp/2026-12-29-expert-tiles-two-sparks-for-candidate-91` `9ba34a8b6a1` | `0004ef51fe7` | the same starts. `moe.py` and the two test files are that branch's, whole: round four has nothing else in them |
 | 4, taken out | `exp/2026-12-29-dead-expert-rows` `301e6e9a462` | `1118e750bde` | nothing. It goes in only if its timing holds. Its cure `e27e5c17e78` came in at `ef1922e6fc2` |
 | 5 | `exp/2026-12-29-drafter-head-empty-rows` `cba270e4931`, which holds `exp/2026-12-29-drafter-head-two-blocks` `418f9c3a353` | `d727d577ed5` | nothing. Needs 1. `vocab.py` is that branch's, unchanged |
+| 6 | rounds four to six `8705c124767` | `e5d5b9b216a` | nothing |
+| 7 | `exp/2026-12-29-output-projection-tiles` `cad4e6c7c46` | `5109a5996f5` | nothing |
+| 8 | `exp/2026-12-29-mma-throughput-for-candidate-91` `defe0a6e41c`, which is `exp/2026-12-28-mma-throughput` on line 3 | `70efc9dfbcc` | nothing. Which kernels of today have it, and which were timed again: its own record |
+| 9 | `exp/2026-12-29-split-steps-in-bands` `87ea78a4dab` | `4decf17b350` | one test file: both sides added a test. **The branch's test expected 64-row tiles at 409 and 511 rows; today's plan takes 32-row tiles there.** Its timing was made with the older tiles too, so it is repeated |
 
 ## What git did not see
 
@@ -34,6 +49,11 @@ second one. Every plan would have failed when it was made. Taking the three file
 | `faaa58937b3` | expert tiles | 147 passed, **2 failed**: wrong sums with a slot map (one and two Sparks), from step 4 |
 | `faaa58937b3` | column strips 37, attention 135 (1 skipped), expert slots 16, pool 10 + 2 + 27 + 16, vocabulary 109, padding 58 | all passed |
 | `faaa58937b3` | launch order, constant reads, prepared kernels | 31 passed, but the check of the sources ends with **4 findings**, all in `moe_w2_fused_combine_1bit_kernel`, from step 4 |
+| `ccfd78ff9b5` | expert tiles and slots (the list `@experts`) | 441 passed |
+| `7a060a38fe3` | the same on dgx1; launch order, constant reads, prepared kernels | 441 passed; 31 passed, 112 kernels launched, no finding |
+| **`70efc9dfbcc`**, dgx2, 06:19 to 06:33 UTC | `@experts` and the indexed layers' replay | 498 passed |
+| the same | attention, candidate blocks, the layer's own tests, output projection | 539 passed, 1 skipped |
+| the same | streams, start-up, embeddings, sinks, prepared kernels, the package's own | 1,128 passed |
 | `ef1922e6fc2` | expert tiles, those with a slot map or for decode, with the cure of step 4 | 42 passed, among them the two that had failed |
 
 **Step 4 is out.** Both faults came from it: a block that took tiles in turn ended at the first one without an expert, which with a slot map can lie in the middle, and its wait stood inside the loop over the tiles, where the check does not accept
@@ -42,6 +62,6 @@ If that branch is ever merged again, the two commits that took it out have to be
 
 ## Left to do
 
-1. All unit tests of the table again on the tip, without step 4, with the head and the code of rounds four and five.
-   `node.sh` also runs the tests and timings of the branches that are not in here yet (the rest of `dgx1`, and `dgx2`). It starts nothing on a node with a container or a program on the GPU.
-2. The ring boot, with answers compared.
+1. The tests of step 9 and the vocabulary's tests on the tip.
+2. One boot on one Spark: start, recorded answers compared byte for byte, speed with one and four requests against rounds four to six.
+3. One boot on the ring: the same, and the first token of prompts of 256 to 768 tokens, where steps 5, 7 and 9 act.
