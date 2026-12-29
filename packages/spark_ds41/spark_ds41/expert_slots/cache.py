@@ -46,7 +46,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from spark_ds41 import prompt_memory
+from spark_ds41 import names_ahead, prompt_memory
 from spark_ds41.cpu_lists import cpu_list_bytes, on_one_cpu
 
 from . import _native
@@ -6722,6 +6722,14 @@ class PooledLayerSlotView:
                 hit_bytes,
             ) = split_res
             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
+        if names_ahead.MODE:
+            missing = np.frombuffer(miss_bytes, dtype=np.int32)
+            names_ahead.layer(
+                self,
+                stage_host.numpy()[:n_elem].reshape(rows, topk),
+                missing,
+                sum((self.view_id, int(e)) in p.bg_inflight_map for e in missing),
+            )
         if n_misses > 0:
             self._start_first_read(miss_bytes)
         if p.pair_gain is not None:
@@ -6890,11 +6898,13 @@ class PooledLayerSlotView:
             if p._w2_pending:
                 tw0 = time.perf_counter_ns()
                 p.wait_role(p._mod.ROLE_W13)
+                names_ahead.there(0)
                 io_wait_ns += time.perf_counter_ns() - tw0
 
                 def _wait_w2_only() -> None:
                     if p._w2_pending:
                         p.wait_role(p._mod.ROLE_W2)
+                        names_ahead.there(1)
                         p._w2_pending = False
 
                 wait_w2_0 = _wait_w2_only
@@ -7012,11 +7022,13 @@ class PooledLayerSlotView:
         if p._w2_pending:
             tw0 = time.perf_counter_ns()
             p.wait_role(p._mod.ROLE_W13)
+            names_ahead.there(0)
             io_wait_ns += time.perf_counter_ns() - tw0
 
             def _wait_w2() -> None:
                 if p._w2_pending:
                     p.wait_role(p._mod.ROLE_W2)
+                    names_ahead.there(1)
                     p._w2_pending = False
 
             wait_w2 = _wait_w2

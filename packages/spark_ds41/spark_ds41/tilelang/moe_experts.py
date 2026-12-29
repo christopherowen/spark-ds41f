@@ -39,6 +39,7 @@ from vllm.model_executor.layers.quantization.utils.quant_utils import (
     kMxfp4Static,
     kMxfp8Dynamic,
 )
+from spark_ds41 import names_ahead
 from spark_ds41.direct_io.weight_transfer import rebind_parameter as replace_parameter
 from vllm.compilation.breakable_cudagraph import (
     BreakableCUDAGraphCapture,
@@ -84,6 +85,7 @@ def _run_breakable_slot_cache(
     from spark_ds41.tilelang.linear import MXFP8Rows, provide_mxfp8
 
     x_mxfp8 = MXFP8Rows(x_tuple[0], x_tuple[1], x_tuple[2])
+    names_ahead.captured(slot_cache, next_lookahead)
     shared_arg = shared
     if deferred_se is not None:
         deferred_se._deferred_input = lookahead_hidden
@@ -100,6 +102,10 @@ def _run_breakable_slot_cache(
 
             direct_comm, _ = roce_direct.prepare_direct_roce(num_rows, hidden)
         with provide_mxfp8(x_mxfp8):
+            if names_ahead.dry(
+                slot_cache, plan, x_mxfp8, topk_ids, topk_weights, output, workspace, shared_arg
+            ):
+                return
             slot_cache.run(
                 plan,
                 x_mxfp8,
