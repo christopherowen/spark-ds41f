@@ -3,8 +3,8 @@
 - **Date:** 2026-12-28
 - **Status:** four boots done with `f929ebe81e6`. Faster in nine of eleven groups; slower in the first token of code requests and with four
   requests that copy. The first has a fix here (`51e9076626d`, replays and unit tests only, no boot yet), the second is an older fault in the
-  price of a draft, which is being fixed on its own. What the boots left open is explained below, with a change for each cause: changes 4 to 7,
-  which have run in **no engine yet, and their unit tests have not run either**.
+  price of a draft, which is being fixed on its own. What the boots left open is explained below, with a change for each cause: changes 4 to 6 and
+  the prompt's order of victims. They have run in **no engine yet, and no result of their unit tests is recorded here**.
 - **Base commit:** `46ee1b2cb28` (`exp/2026-12-28-one-spark-decode`: candidate-91 r12, better guesses, the earlier first read, the experts of
   rejected drafts kept, the fix of the 96-row kernels)
 - **Change:** `f929ebe81e6`, in `expert_slots` and one place in `model/model_state.py`. The reader's ABI goes from 13 to 14.
@@ -14,7 +14,10 @@
   4. `5aff3c52cf7`: an idle engine reads its experts also after an answer that still had reads under way.
   5. `602feeb9b19`: the counts are halved after 8,192 rows instead of 4,096.
   6. `840ec68f5be`: the weight of 3 is 1/6.
-  7. `148876b9107`: a prompt no longer evicts the experts of the layers it still has to run.
+
+  Each of the later ones has a branch that ends with it: `exp/2026-12-28-idle-reads-after-an-answer` (4), `exp/2026-12-28-pair-counts-8192-rows` (5),
+  `exp/2026-12-28-prompt-experts-weight` (6). They build on each other in this order. This branch also holds `148876b9107`, a prompt's order of victims, which
+  has its own branch and record: `experiments/2026-12-28-prompt-victims` on `exp/2026-12-28-prompt-victims`.
 
 ## Question
 
@@ -143,11 +146,11 @@ miss 4% fewer experts with the change while requests copy (one and four together
 The first token of these four requests came 0.5 to 0.7 s later. That is the reads: before it the drive read 161.7 and 163.8 GB with the change and 155.6 GB
 without, 340 to 460 experts, which take 0.45 to 0.6 s. The drafts have no part in it, all four first tokens come at the same moment. The first replays
 missed it because they modelled the reads of a long prompt too simply. With the engine's own order (waves, what a layer may keep, the last 64 rows) they
-show 8,365 to 8,671 experts, and 8,429 to 8,644 in the second recording. The cause is the next but one section.
+show 8,365 to 8,671 experts, and 8,429 to 8,644 in the second recording. The cause is a prompt's order of victims, see `experiments/2026-12-28-prompt-victims`.
 
 ## Why four prose requests read more after copying
 
-(Replays, like all that follows. `runs/replays-prompt-victims.txt`.) The counts are halved every 4,096 rows. By row, one copied file is thousands of rows, so
+(Replays, like all that follows. `runs/replays-prompt-victims.txt`, its first table.) The counts are halved every 4,096 rows. By row, one copied file is thousands of rows, so
 after it the pairs of the texts before have faded to almost nothing. The weight of the experts that most prompts use makes no difference here (1/32, 1/12,
 1/8). With 8,192 rows (or 4,096 uses of one expert, which keeps the numbers in range), the recorded boot run twice in a row, missing experts of a later step in the first and the second run:
 
@@ -163,38 +166,6 @@ after it the pairs of the texts before have faded to almost nothing. The weight 
 One copy gets 2% worse in the first run and stays level in the second. The first tokens have 0.6 and 1.4% more misses, all together there are 1.0 and 1.1%
 fewer. With 1/6 instead of 1/12 the first token of code requests after copying is back as well (910 and 886 experts, from 1,011 and 989). Halving later than
 after 8,192 rows gains nothing more in sum.
-
-## A prompt evicted the experts of the layers it still had to run
-
-A prompt without a chunk plan takes its victims by a rule that keeps what this pass has used and gives what it has not used yet. In a pass over all layers that
-is the wrong way round: the layers to come lose the experts that they are about to use, and the layers behind keep theirs. How much it costs depends
-on the scores left by the work before, which is why four copying requests read more with the change.
-
-`148876b9107` gives each expert the chance that losing it costs a read. For a layer to come: that this step's rows use it, from the routes of the recent prompts. For
-a layer that has run: that the next 60 rows of the answers do, from how often this step's requests did. Uses in decode add to both, 0.012 each when nobody is
-being answered and 0.8 while others are. Missing experts of the first step, and of each later step, both recordings, with changes 5 and 6 in both columns:
-
-| | without | with | first step | later steps |
-| --- | ---: | ---: | ---: | ---: |
-| prompts of 1,530 to 1,877 rows | 6,134 / 51.3; 6,130 / 50.0 | 4,682 / 52.3; 4,700 / 51.1 | -23.7%, -23.3% | **+1.9%, +2.2%** |
-| one copies a file, 1,397 to 2,111 rows | 5,580 / 206.8; 5,591 / 206.5 | 4,245 / 204.9; 4,249 / 204.4 | -23.9%, -24.0% | -0.9%, -1.0% |
-| four copy a file, 3,622 rows | 8,659 / 648.7; 8,646 / 703.0 | 6,644 / 648.7; 6,643 / 702.9 | -23.3%, -23.2% | 0.0%, 0.0% |
-| eight short prompts, 177 rows | 4,081 / 234.2; 4,072 / 255.6 | 3,112 / 234.3; 3,099 / 255.8 | -23.7%, -23.9% | 0.0%, +0.1% |
-| four, prose | 2,568 / 78.0; 2,567 / 71.8 | 2,062 / 77.9; 2,065 / 71.8 | -19.7%, -19.6% | -0.1%, 0.0% |
-| four, prose, after copying | 2,634 / 79.7; 2,649 / 91.0 | 2,546 / 79.8; 2,522 / 91.2 | -3.3%, -4.8% | +0.1%, +0.2% |
-| all groups, all missing | 424,921; 425,291 | 410,898; 411,271 | | -3.3%, -3.3% together |
-
-- **What went wrong on the way:** protecting the layers to come and choosing among the others by their score alone cost four prose requests after copying 7%
-  more misses in the later steps, all of it in the first 20. The scores were those of the copied text, so the prompt evicted what it had just read itself.
-  Counting this prompt's own uses removes it.
-- **Beside running answers** (no recording has that; put together from recorded steps): a prompt of 1,397 to 2,111 rows misses 19 to 23% fewer, each of the next ten
-  steps 6 to 13% fewer. Taking all rows of the step alike instead of each request alike would have made those ten steps 4 to 13% worse than without the change, and
-  0.012 per use instead of 0.8 costs most of the gain.
-- **A chunk of 6,600 rows in parts, an answer step after each** (put together as well): the prompt misses 4 to 7% fewer, the next 40 steps 4 to 24% fewer, all together 4 to
-  9% fewer. The steps between the parts miss from 3% fewer to **10% more**. Holding what the last answer step used brings them to between 5% fewer and 6% more.
-  That belongs to the change on `exp/2026-12-28-hold-last-step`, which keeps the time of each layer's last run.
-- **Not changed:** chunks with a plan (`prefill_next_use`: at least 4,096 more tokens follow and nobody decodes), and steps of more than 32 rows without a prompt. The
-  rule for answers in place of the prompt's would make four copies miss 19% more, unless it also holds the step before.
 
 ## What is left in decode of one request
 
@@ -224,6 +195,33 @@ being answered and 0.8 while others are. Missing experts of the first step, and 
   At 1.12 ms for each missing expert, 16 a step would be 4 ms of a prose step and 5 ms of a code step, **before its own cost**, which a replay does not show: only 6% of these
   reads are used in the next step and 26% within eight, and they take memory bandwidth from the kernels. It needs a boot.
 
+## Cluster shapes
+
+| Change | Needs | Acts on | Measured on | To test on the others |
+| --- | --- | --- | --- | --- |
+| 1 to 3, 5, 6: the pair counts | expert slots and `pair_eviction` | one Spark | one: four boots of 1 and 2; replays of 3, 5, 6 | two Sparks, with `pair_eviction` on (off in their profiles today) |
+| 4: an idle engine's reads | expert slots | one and two | nothing; found in the boots of one | two: that a pause after an answer is followed by reads (`idle_reads` of the pool grows) |
+
+Three and four Sparks hold all experts in memory and have no slots: nothing here acts there.
+
+**Two Sparks, a simulation:** the routes recorded on one Spark, with 10,240 slots. Missing experts of the first step / each later step, recording 1, with
+the choice of victims in prompts as it is today:
+
+| | without `pair_eviction` | with it, changes 1 to 6 |
+| --- | ---: | ---: |
+| one request, prose, before copying | 226 / 9.8 | 234 / 9.2 |
+| one request, code, before copying | 208 / 14.3 | 217 / 13.3 |
+| four, prose, after copying | 1,181 / 37.7 | 1,195 / 19.0 |
+| four, code, before copying | 571 / 38.7 | **941** / 23.9 |
+| one copies a file | 1,943 / 29.5 | 1,890 / 26.6 |
+| four copy a file | 4,833 / 79.4 | 4,741 / 77.0 |
+| all groups, all missing | 106,402 | 94,493 (-11%) |
+
+So it is worth a boot there: later steps miss 16% fewer in all. What to watch is the first token of four short prompts at once, which misses more (prose 448 to 587).
+
+What two Sparks need for a test: `pair_eviction: true` in `expert_offload` of the profile. Then without, with, with, without, on one pair of nodes, with the requests used here. The counts
+come from the routes, which are the same on both ranks; the slots can differ between them already.
+
 ## Unit tests
 
 In the r12 image, with the packages of `f929ebe81e6`: 217 passed, 1 skipped. With `51e9076626d` the two groups beside the change: 158 passed, 1 skipped. The whole of
@@ -231,7 +229,7 @@ In the r12 image, with the packages of `f929ebe81e6`: 217 passed, 1 skipped. Wit
 
 ## What is still open
 
-- Unit tests, then boots with changes 4 to 7, up to `148876b9107`. The first token of prompts is what should change most, and prompts beside running answers are what to watch.
+- Unit tests, then boots, of changes 4 to 6.
 - A boot with `51e9076626d`: the first token of code requests should be back at 1.52 s or below.
 - The same with the fix of the draft price: four copying requests should then be faster than without the change.
 
