@@ -1138,6 +1138,62 @@ def test_a_step_between_a_prefetch_and_its_step_leaves_both_right():
         others.close()
 
 
+def test_the_memory_of_large_steps_is_given_back_after_them(monkeypatch):
+    """On one Spark the rows lie in ordinary memory. Small steps after a prompt give back what
+    only its chunks used; rows prefetched for the next prompt stay."""
+    from spark_ds41 import prompt_memory
+
+    monkeypatch.setattr(prompt_memory, "enabled", lambda: True)
+    monkeypatch.setattr(prompt_memory, "BODY_ROWS", 64)
+    monkeypatch.setattr(prompt_memory, "MIN_TAIL_BYTES", 1 << 20)
+    monkeypatch.setattr(prompt_memory, "_buffers", [])
+    monkeypatch.setattr(prompt_memory, "_trimmers", [])
+    codes, scales, paths = _write_table(_table_dir(), seed=54)
+    rows = _rows(paths, tokens=2048, cache_rows=256)
+    gen = torch.Generator().manual_seed(55)
+
+    def anonymous() -> int:
+        with open("/proc/self/smaps_rollup") as f:
+            return next(int(line.split()[1]) << 10 for line in f if line.startswith("Anonymous"))
+
+    def ids_of(count):
+        return torch.randint(0, TABLE_ROWS, (count, HEADS), generator=gen)
+
+    def check(ids, early):
+        out, _ = _step(rows, ids.cuda(), len(ids), early=ids.numpy() if early else None)
+        expected = _reference(codes, scales, ids, len(ids), 0, TABLE_ROWS)
+        torch.testing.assert_close(out.cpu(), expected, rtol=0, atol=0, equal_nan=True)
+
+    try:
+        assert isinstance(rows.weights, prompt_memory.HostRows)
+        for known in (False, True, True):
+            prompt_memory.map_tails()
+            check(ids_of(2048), known)
+            before = anonymous()
+            prompt_memory.trim()
+            check(ids_of(4), known)  # the worker has trimmed before it reads these
+            torch.cuda.synchronize()
+            tails = prompt_memory.mapped_tail_bytes()
+            assert tails > 8 << 20
+            prompt_memory.unmap_tails()
+            # The tails, and the 12 MiB a large step's rows for the cache waited in.
+            assert before - anonymous() > tails + (8 << 20)
+            check(ids_of(4), known)
+
+        waiting = ids_of(2048)
+        rows.prefetch(waiting.numpy())
+        prompt_memory.trim()
+        for _ in range(4):
+            check(ids_of(4), True)
+        used = rows.stats()["early_prefetched_steps"]
+        prompt_memory.map_tails()
+        check(waiting, True)
+        assert rows.stats()["early_prefetched_steps"] == used + 1
+    finally:
+        rows.close()
+    assert rows.weights.pointer == 0
+
+
 @pytest.mark.parametrize(
     "columns,out_cols",
     [
