@@ -120,8 +120,14 @@ def package_digest_at(commit: str, path: str) -> str | None:
 def commit_with_package(digest: str, path: str) -> str | None:
     """The commit with the package that an image's label names. A lock recorded the label
     together with the package or right after it, so its commit has it."""
-    recorded = git_lines("log", "--all", "--reverse", "--format=%H", f"-S{digest}", "--", "*upstreams.lock.json")
-    return next((commit for commit in recorded[:5] if package_digest_at(commit, path) == digest), None)
+    recorded = git_lines("log", "-m", "--all", "--reverse", "--format=%H", f"-S{digest}", "--", "*upstreams.lock.json")
+    seen: list[str] = []
+    for commit in recorded:
+        if commit not in seen:
+            seen.append(commit)
+            if len(seen) == 5:
+                break
+    return next((commit for commit in seen if package_digest_at(commit, path) == digest), None)
 
 
 def files_not_run(commit: str, path: str, mounts: list[CodeMount]) -> list[str]:

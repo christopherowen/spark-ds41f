@@ -1,0 +1,37 @@
+meminfo GiB: {'MemTotal': 123.79, 'MemFree': 0.9, 'MemAvailable': 2.96, 'Buffers': 0.16, 'Cached': 3.2, 'SwapCached': 0.27, 'Active': 5.27, 'Inactive': 1.84, 'Active(anon)': 4.11, 'Inactive(anon)': 0.09, 'Active(file)': 1.16, 'Inactive(file)': 1.75, 'Unevictable': 0.59, 'Mlocked': 0.59, 'SwapTotal': 16.0, 'SwapFree': 15.59, 'AnonPages': 4.34, 'Mapped': 1.44, 'Shmem': 0.45, 'KReclaimable': 0.16, 'Slab': 0.96, 'SReclaimable': 0.16, 'SUnreclaim': 0.8, 'KernelStack': 0.04, 'ShadowCallStack': 0.04, 'PageTables': 0.03, 'SecPageTables': 0.05, 'VmallocUsed': 0.64, 'Percpu': 0.02, 'Hugepagesize': 0.5}
+processes: Pss 5.77, anon 4.34, file 0.99, shmem 0.45 GiB
+  3.84 anon 2.77 file 0.62 shmem 0.45  /proc/3051345 VLLM::EngineCore                                                                          
+  1.37 anon 1.14 file 0.23 shmem 0.00  /proc/3051075 /usr/bin/python3 /usr/local/bin/vllm serve /hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1
+  0.21 anon 0.18 file 0.03 shmem 0.00  /proc/2243 /usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock 
+  0.07 anon 0.05 file 0.02 shmem 0.00  /proc/2231 /usr/bin/containerd 
+  0.06 anon 0.05 file 0.00 shmem 0.00  /proc/3056201 /usr/bin/python3 /home/swank/memory-round-two/repo/experiments/2026-12-29-round-four-boot/
+  0.04 anon 0.02 file 0.02 shmem 0.00  /proc/1710 /usr/sbin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/t
+  0.03 anon 0.00 file 0.03 shmem 0.00  /proc/588 /usr/lib/systemd/systemd-journald 
+  0.03 anon 0.02 file 0.00 shmem 0.00  /proc/628 /sbin/multipathd -d -s 
+  0.01 anon 0.01 file 0.01 shmem 0.00  /proc/3051043 /usr/bin/containerd-shim-runc-v2 -namespace moby -id ecb7423a3586ba893593ba0ddf8a3cdae6967
+/proc/3051345 VLLM::EngineCore                        
+    [anon] 1541 MiB (329), [heap] 1117 MiB (369), other files zero (deleted) 456 MiB (86), libraries executable.so 188 MiB (2001), libraries libcublasLt.so.13 64 MiB (5), libraries _cutlass_ir.cu13.cpython-314-aarch64-linux-gnu.so 54 MiB (3), other files nvidiactl 50 MiB (82), libraries libtvm_compiler.so 46 MiB (3), libraries libtorch_cuda.so 42 MiB (9), libraries libtorch_cpu.so 36 MiB (9), libraries libtriton.so 34 MiB (5), libraries libnvidia-gpucomp.so.620.70.06 26 MiB (3), libraries libnvrtc.so.13 21 MiB (4), libraries libnvJitLink.so.13 17 MiB (3), libraries libtilelang.so 14 MiB (3), other files #38799779 (deleted) 14 MiB (397)
+    anonymous areas above 24 MiB: [224, 224, 103, 75, 70, 66, 35, 32, 32, 32, 29, 27, 25]
+/proc/3051075 /usr/bin/python3 /usr/local/bin/vllm ser
+    [anon] 746 MiB (171), [heap] 342 MiB (1), libraries libcublasLt.so.13 45 MiB (5), libraries libtriton.so 33 MiB (5), libraries libtorch_cpu.so 30 MiB (9), libraries libnvrtc.so.13 21 MiB (4), libraries libnvJitLink.so.13 17 MiB (3), libraries libtorch_cuda.so 12 MiB (9), libraries libtorch_python.so 8 MiB (9), libraries _rust.abi3.so 7 MiB (8), libraries cv2.abi3.so 4 MiB (6), libraries libcusparseLt.so.0 4 MiB (4), libraries libarm_compute.so 3 MiB (6), libraries libcuda.so.620.70.06 3 MiB (4), libraries tokenizers.abi3.so 3 MiB (3), libraries cygrpc.cpython-314-aarch64-linux-gnu.so 3 MiB (4)
+    anonymous areas above 24 MiB: [103, 64, 48, 30, 25]
+/proc/2243 /usr/bin/dockerd -H fd:// --containerd=/
+    [anon: Go: heap] 160 MiB (1), other files dockerd 35 MiB (3), [anon: Go: immortal metadata] 11 MiB (25), other files history_c8d.db 4 MiB (1), [anon] 2 MiB (125), [anon: Go: profiler hash buckets] 1 MiB (1), [anon: Go: GC span queue] 1 MiB (13), [anon: Go: gc bits] 1 MiB (10), other files identity-cache.db 0 MiB (1), [anon: Go: page alloc] 0 MiB (5), other files local-kv.db 0 MiB (1), other files metadata.db 0 MiB (1), [anon: Go: getrandom states] 0 MiB (1), [anon: Go: heap index] 0 MiB (1), [anon: Go: scavenge index] 0 MiB (3), [anon: Go: page alloc index] 0 MiB (1)
+    anonymous areas above 24 MiB: []
+slab: kmalloc-rnd-03-8k 0.04, ext4_inode_cache 0.04, radix_tree_node 0.03, kmalloc-rnd-09-128k 0.03, kmalloc-8k 0.03, uvm_va_range_external_t 0.02, dentry 0.02, kmalloc-4k 0.02, kmalloc-rnd-09-32k 0.02, ovl_inode 0.02
+3051345, 114636 MiB
+        Total                                          : N/A
+        Reserved                                       : N/A
+        Used                                           : N/A
+        Free                                           : N/A
+        Total                                          : N/A
+        Used                                           : N/A
+        Free                                           : N/A
+        Total                                          : 0 MiB
+nvidia              14876672  110 nvidia_uvm,nvidia_modeset
+mlx5_core            3080192  2 mlx5_fwctl,mlx5_ib
+btrfs                2293760  0
+nvidia_modeset       2031616  2 nvidia_drm
+Node 0, zone      DMA     29     11      5      3      6      4      6      6      3      1      1      2      0      0 
+Node 0, zone   Normal   1367    372    114    265     20      6      6      0      1      2      0      0      0      0 
+
