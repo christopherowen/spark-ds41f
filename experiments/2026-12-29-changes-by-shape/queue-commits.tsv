@@ -334,3 +334,6 @@ memory-moves	8acaf0f7e5a	-	Keep the thread on one CPU while memory moves between
 memory-moves	b45bd65e9fc	-	Move the memory between slots and prompts on one CPU and count what waits there
 lock-bounce-rings	29250b97169	-	Lock direct_io and kv_uring host bounce rings with mlock before cudaHostRegister
 pdl-eager-spin	8eb11f44ac4	-	Lengthen PDL test producer spin so eager overlap survives launch recording
+back-to-copying-after-a-change	e7e47f91a68	-	Let DSpark override unlikely copy tokens near a changed spot
+back-to-copying-after-a-change	9dc872e4dce	-	Keep replaced words in a request's copy drafts
+back-to-copying-after-a-change	d9200ae0061	-	Resume copying from the cursor after three equal tokens
