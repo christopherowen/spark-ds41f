@@ -7,6 +7,7 @@ One boot asks all of it: the build looks for two files in PACKAGE, the mounted s
   OLD_START_ROWS   the row of a start token that the model wrote itself is computed again without some experts
 The reference is read back with prompt_logprobs, which computes every row through every layer. Distance: half the summed difference of the
 20 likeliest words' probabilities, at the first word of the next answer.
+  known   three next turns of TURNS.json, which an earlier build with the window's repair answered: are 48 words the same to the bit?
   ends    the conversation of TURNS.json whose first answer holds a start token, ended before and after it: the same letter, the same to the bit
   short   16 conversations that begin with at most 128 tokens, answers of 48 words. Of a fresh prompt layers 20 to 39 run only the last 128 rows, so
           of these first turns they run all, and a continued turn is the reference itself, but for rounding
@@ -32,6 +33,7 @@ def distance(a, b):
 
 def compare(path):
     data = json.load(open(path))
+    print("48 words of an earlier build again:", ", ".join("the same to the bit" if k["to_the_bit"] else "the same words" if k["same_words"] else "OTHER WORDS" for k in data["known"]))
     for rule in ("new", "OLD_START_ROWS"):
         ends = [e for e in data["ends"] if e["rule"] == rule]
         print(f"ends, {rule}:", ", ".join(f"{e['words']} words (cached {e['cached']}): {e['letter']}" for e in ends))
@@ -92,7 +94,7 @@ def ask(tokens, salt, words=1):
     got = post("/v1/completions", dict(model=MODEL, prompt=tokens, max_tokens=words, temperature=0, cache_salt=salt, logprobs=TOP,
                                        ignore_eos=True, return_token_ids=True, return_tokens_as_token_ids=True))
     choice = got["choices"][0]
-    return dict(ids=choice["token_ids"], cached=(got["usage"].get("prompt_tokens_details") or {}).get("cached_tokens"),
+    return dict(ids=choice["token_ids"], logprobs=choice["logprobs"]["token_logprobs"], cached=(got["usage"].get("prompt_tokens_details") or {}).get("cached_tokens"),
                 top={k.split(":")[1]: v for k, v in choice["logprobs"]["top_logprobs"][0].items()})
 
 
@@ -103,7 +105,7 @@ def read_back(tokens, word, after=()):
     return {k: v["logprob"] for k, v in got["choices"][0]["prompt_logprobs"][len(tokens)].items()}
 
 
-found = dict(at=time.strftime("%FT%TZ", time.gmtime()), ends=[], rows=[])
+found = dict(at=time.strftime("%FT%TZ", time.gmtime()), known=[], ends=[], rows=[])
 
 
 def save():
@@ -122,7 +124,16 @@ def next_turn(rule, text, words, question, wrote=None):
 follow("new")
 read_back(ids(SOURCE[:6000], start=True)[:440], 1)
 
-row = next(r for r in json.load(open(TURNS))["rows"] if r["text"] == 1 and not r["second"])
+turns = {r["text"]: r for r in json.load(open(TURNS))["rows"] if not r["second"]}
+for which in (0, 2, 3):
+    row, salt = turns[which], uuid.uuid4().hex
+    text, before = row["prompt"][:row["first_turn"]], row["got"]["0"]
+    first = ask(text, salt, 64)
+    got = ask(row["prompt"], salt, len(before["ids"]))
+    found["known"].append(dict(text=which, same_first_turn=first["ids"] == row["prompt"][len(text):][:64], cached=(got["cached"], before["cached"]),
+                               same_words=got["ids"] == before["ids"], to_the_bit=got["logprobs"] == before["logprobs"]))
+    print(found["known"][-1], flush=True)
+row = turns[1]
 text, question = row["prompt"][:row["first_turn"]], row["prompt"][-row["added"]:]
 wrote, letters = ask(text, uuid.uuid4().hex, 100)["ids"], []
 for rule in ("new", "OLD_START_ROWS"):
