@@ -110,6 +110,29 @@ def refuse_other_paths(vllm_config: Any = None) -> None:
             )
 
 
+# Up to candidate-91 r14 one Spark fitted a drafted row's price to step times and the recipe's
+# price, 0.38, was where that fit began. Now the recipe's price is the price, and twice too
+# high a one drops drafts that pay, so a profile from before is refused.
+MOST_DRIVE_ROW_COST = 0.3
+
+
+def refuse_fitted_row_cost(vllm_config: Any = None) -> None:
+    """Refuse a row price that was meant as the start of the former fit (one Spark, experts in slots)."""
+    parallel = getattr(vllm_config, "parallel_config", None)
+    if int(getattr(parallel, "tensor_parallel_size", 1) or 1) != 1:
+        return
+    if not get_expert_offload_config(vllm_config).enabled:
+        return
+    speculative = getattr(vllm_config, "speculative_config", None)
+    price = getattr(speculative, "adaptive_verification_row_cost", None)
+    if price is not None and price > MOST_DRIVE_ROW_COST:
+        raise ValueError(
+            f"speculative adaptive_verification_row_cost is {price!r}: with experts in slots on "
+            "one Spark it is the price of a drafted row now, no longer the start of a fit. Set "
+            "0.2, or run the image that profile was written for"
+        )
+
+
 def get_display_carveout_weights(vllm_config: Any = None) -> bool | None:
     """Return explicit ``display_carveout_weights`` from ``additional_config``, or ``None``."""
     add_cfg = get_additional_config(vllm_config)
@@ -328,6 +351,7 @@ def configure_cluster_features(vllm_config: Any) -> None:
     add_cfg = dict(raw) if isinstance(raw, Mapping) else {}
     _ACTIVE_ADDITIONAL_CONFIG = add_cfg
     refuse_other_paths(vllm_config)
+    refuse_fitted_row_cost(vllm_config)
 
     # 1. Scheduler (prefill layer segments, and the name vLLM's engine core and model
     # runner read the late-admission layer from)
