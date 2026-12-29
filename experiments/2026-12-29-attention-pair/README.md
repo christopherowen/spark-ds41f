@@ -1,6 +1,6 @@
 # Attention: the live rows decide how the keys are scanned
 
-**Status: timed once on 29 December 2026, the pair is not taken over: it loses 1 to 9% wherever most rows are live, and from 36 rows on four Sparks also with few index keys. The splitting kernel alone does better in
+**Status: timed once on 29 December 2026, the pair is not taken over: it loses 2 to 9% wherever most rows are live, and from 36 rows on four Sparks also with few index keys. The splitting kernel alone does better in
 nearly every load; whether it may serve more rows is the second question below, and that is open.** Unit tests of the same kernels on the branch without this ending, at `f44c0998005` on dgx2, 01:16:50 UTC: 112 passed, 1 skipped.
 
 **Base:** `15c77185c31` (`exp/2026-12-29-attention-limits-for-candidate-91`). **One variable:** above the rows that `decode` serves, two kernels are launched instead of one, and the GPU picks who
@@ -80,7 +80,7 @@ The splitting kernel alone (`decode`), for every number of live rows:
 | Four | 48 | 100 | +1 (+0.2) | +1 (+0.3) | +0 (+0.1) | -2 (-0.6) | -2 (-0.7) | -6 (-1.9) |
 
 1. **By the rule the pair is out at every size:** some number of live rows loses at each. The first kernel costs 0.9 to 1.6 us alone when it ends at once, but the launch is 2.3 to 3.1 us slower with it.
-2. **It also gives away part of the gain.** With one or two live rows of six it is 2 to 5 us slower than the splitting kernel alone.
+2. **It also gives away part of the gain.** With one or two live rows of six it is 2 to 6 us slower than the splitting kernel alone.
 3. **With 100 index keys it has next to nothing to win** and on four Sparks it always loses.
 
 Weighed by the recorded live rows (`weigh.py`; positive is faster):
