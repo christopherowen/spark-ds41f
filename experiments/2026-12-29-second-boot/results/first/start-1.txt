@@ -1,0 +1,21 @@
+profile: experiments/2026-12-29-proven-for-candidate-91/boot.json on dgx1
+live:    no engine container on the head node
+plan:    1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r12
+code:    spark_ds41 bdab6a2be94a mounted from ~/proven-first-boot/arm/spark_ds41, as in commit 33c4fb8b6850
+shape:   new engine
+start plan (fail-closed startup memory guards):
+  every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)
+  dgx1: pre-arm startup memguard, launch rank 0
+  API key: none, any is accepted (set.server.api_key of config/site.json)
+  wait for API/JIT readiness, then switch every node to steady memguard
+  conversations saved on NVMe: kept if this image, model and settings wrote them
+dgx1: startup memguard active for spark-ds41f-proven (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
+dgx1: launched d523fb6e571d2bd5bc2a8432d7fbd5b0f5bc4808f821723c73836541a507bb70 (+3.7s)
+waiting up to 3600s for dgx1 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+still starting after 1m00s; dgx1 (MemAvailable 11.8 GiB): 2026-12-29 02:10:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `ws_gate_up_96`
+still starting after 2m00s; dgx1 (MemAvailable 14.1 GiB): (EngineCore pid=83) INFO 12-29 02:11:24 [prepare.py:675] TileLang process compile: 111 of 247 kernels left, 4 worker(s)
+ERROR: dgx1 rank=0: spark-ds41f-proven stopped before readiness after 136s (false exit=137 oom=false). Check the rank report and the spark-memguard journal.
+spark report {"exit": "137", "finished": "2026-12-29T02:11:46.199325723Z", "image_id": "sha256:dc420b38f3edf5bb448507660166c7d1f986542ede014048fdba48698798807e", "inspect_exit": 0, "logs_exit": 0, "oom": "false", "rank": 0, "signals": [], "state": "exited"}
+Private logs in results/private/failed-starts/20261229T021146Z-vxndb87s. Share only the spark report lines and a redacted description.
+rolling back containers started by this command (Ctrl-C does not stop this)
+spark report {"commit": "33c4fb8b6850", "exit": 1, "mode": "apply", "operation": "cluster start", "profile": {"batch_tokens": 32816, "context": 1048576, "kv_bytes": 2751463424, "nodes": 1, "sequences": 8, "shape": "tp1", "spark_ds41_tree": "b5f4d98f1170", "tp": 1, "vllm_tree": "61694c53d044"}, "signal": "stopped before readiness", "stage": "readiness", "utc": "2026-12-29T02:11:49Z"}
