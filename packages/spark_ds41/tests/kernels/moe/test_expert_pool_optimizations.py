@@ -567,10 +567,11 @@ def test_a_wide_step_keeps_the_experts_of_the_step_before(in_c: bool, is_prefill
 
 
 @pytest.mark.parametrize("in_c", [False, True])
-@pytest.mark.parametrize("used, victims", [(4, [0, 1, 2, 3]), (8, [16, 17, 18, 19])])
+@pytest.mark.parametrize("used, victims", [(8, [0, 1, 2, 3]), (12, [16, 17, 18, 19])])
 def test_the_newer_half_stays_only_after_a_narrow_step(in_c: bool, used: int, victims: list[int]):
     """Slots 0..15 are older and used often, 16..31 newer and used little. The last ``used``
-    of them are the step before's: 8 are a quarter of the 32 slots, and the use counts choose."""
+    of them are the step before's: with 12, more than WINDOW_STEP_SHARE of the 32, the use
+    counts choose."""
     pool = _pair_pool(_load_native() if in_c else None, S=32, E=40)
     if in_c:
         _open_reader(pool)

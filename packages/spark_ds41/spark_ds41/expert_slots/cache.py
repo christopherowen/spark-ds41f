@@ -77,7 +77,7 @@ FIRST_FILL_BATCH = 64  # experts, about 1 GB: a request waits for one batch at m
 # A decode step evicts from the older ``lru_window_frac`` of the slots only while a step uses
 # less than this share of them. After a wider step the newer slots hold little more than that
 # step's experts, which are evicted last anyway, and the use counts choose better among the rest.
-WINDOW_STEP_SHARE = 0.25
+WINDOW_STEP_SHARE = 0.3
 # Experts read while nothing runs (``GlobalExpertSlotPool.read_while_idle``).
 IDLE_SECONDS = 1.0  # without a step before the reads start
 IDLE_BATCH = 16  # experts, about 0.3 GB: a request waits for one batch at most

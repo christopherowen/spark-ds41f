@@ -3701,7 +3701,7 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
 }
 
 /* WINDOW_STEP_SHARE in cache.py. */
-#define WINDOW_STEP_SHARE 0.25
+#define WINDOW_STEP_SHARE 0.3
 
 static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     (void)self;
