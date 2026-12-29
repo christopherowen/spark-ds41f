@@ -52,3 +52,13 @@ So r20 is expected **not** to pass on the 32,000- and 120,000-token first-token 
 ## After it
 
 Once `read-ahead` and the remaining Step 2 changes land in the candidate, `closing.sh` runs once more; that final comparison must pass across every group.
+
+## Result of the r20 closing comparison on dgx3 (29 December, `results/r20-closing.txt`)
+
+838 GPU unit tests passed (`closing-tests.sh b7dc675ec39 a4c9f246de4`), followed by two counted starts of each side (`best-1`, `candidate-1`, `candidate-2`, `best-2`). All four starts produced `79 of 79` identical answers, `0` start tokens inside answers, `0` failed requests, `0` log errors, and `MemAvailable >= 3.70 GiB` while serving (`3.70 / 3.79 GiB` on `best`, `3.80 / 3.79 GiB` on `candidate`).
+
+Every group matched the expected ranges above:
+- Pure decode without a long prompt before it: level within scatter (`one prose -0.0%`, `one code +0.1%`, `four prose -0.0%`, `four code +0.3%`, `eight prose +0.3%`, `eight code -1.0%` vs `2.1%` scatter, `copying prose +0.1%`, `copying code +0.0%`, `editing code -0.2%`, `editing prose -0.9%` vs `1.5%` scatter).
+- Decode after `32,000` and `120,000` tokens: `-0.0%` and `+0.8%`.
+- First token up to `8,000` tokens: `+0.1%` (`2,000`) and `-0.6%` (`8,000`, within `1.0%` scatter).
+- Only groups slower beyond scatter (`results/r20-closing-accepted.txt`): `32,000` first token `-16.8%` (`13.76 s` vs `11.44 s`, `2,325` vs `2,795 tok/s`) and `120,000` first token `-6.6%` (`37.00 s` vs `34.55 s`, `3,243` vs `3,473 tok/s`), confirming `exp/2026-12-29-read-ahead-in-attention-for-candidate-91` (`25ec6b584fc`) accounts for the entire difference between `r20` and `closing-best`.

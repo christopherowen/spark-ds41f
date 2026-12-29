@@ -1,0 +1,23 @@
+37 groups; starts {'best': 2, 'candidate': 2}; prompts ['db943119']; answers as in best-1: {'best-1': '79 of 79', 'best-2': '79 of 79', 'candidate-1': '79 of 79', 'candidate-2': '79 of 79'}; failed requests 0; errors in the logs 0
+Slower at all:
+  Decode: eight at once, code -1.0% (scatter 2.1%, not clear)
+  Decode: chat turns -0.3% (scatter 0.5%, not clear)
+  Decode: editing code -0.2% (scatter 0.5%, clear)
+  Decode: editing prose -0.9% (scatter 1.5%, clear)
+  Each stream's own speed: eight-code -1.2% (scatter 2.4%, not clear)
+  First token: eight at once, mean -3.1% (scatter 6.0%, clear)
+  First token: 8,000 -0.6% (scatter 1.0%, not clear)
+  First token: 32,000 -16.8% (scatter 1.1%, clear)
+  First token: 120,000 -6.6% (scatter 1.1%, clear)
+  First token: next turn, short chat -1.1% (scatter 3.1%, not clear)
+  First token: next turn, after 8,000 tokens -0.2% (scatter 1.0%, not clear)
+  First token: next turn that adds 1,700 tokens -0.1% (scatter 1.0%, not clear)
+  Prompt speed: long-8k -0.6% (scatter 1.0%, not clear)
+  Prompt speed: long-32k -16.8% (scatter 1.1%, clear)
+  Prompt speed: long-120k -6.6% (scatter 1.1%, clear)
+Slower beyond the scatter:
+  First token: 32,000 -16.8% (scatter 1.1%, clear)
+  First token: 120,000 -6.6% (scatter 1.1%, clear)
+  Prompt speed: long-32k -16.8% (scatter 1.1%, clear)
+  Prompt speed: long-120k -6.6% (scatter 1.1%, clear)
+NOT ACCEPTED

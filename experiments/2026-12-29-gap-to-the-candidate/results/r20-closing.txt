@@ -1,0 +1,77 @@
+  best-1 b7dc675ec Merge candidate-91 r20 into closing-best for the r20 closing comparison | the profile's own slots the profile's own KV size
+  best-2 b7dc675ec Merge candidate-91 r20 into closing-best for the r20 closing comparison | the profile's own slots the profile's own KV size
+  candidate-1 a4c9f246d Record candidate-91 r20 and new-3 one-spark-memory qualification evidence | the profile's own slots the profile's own KV size
+  candidate-2 a4c9f246d Record candidate-91 r20 and new-3 one-spark-memory qualification evidence | the profile's own slots the profile's own KV size
+  line2-1 5476c4f67 Merge the proven branch 537981faad1: its table | the profile's own slots the profile's own KV size
+  line2-2 5476c4f67 Merge the proven branch 537981faad1: its table | the profile's own slots the profile's own KV size
+  morning-best-1 445c3f4be One Spark test build 2: without the idle landing, with reads after moves | {'global_slots': 5904, 'prefill_memory_slots': 563} {'kv_cache_memory_bytes': 1148313600}
+  morning-best-2 445c3f4be One Spark test build 2: without the idle landing, with reads after moves | {'global_slots': 5904, 'prefill_memory_slots': 563} {'kv_cache_memory_bytes': 1148313600}
+{'best': [('2026-12-29T11:56:41Z', 'deepseek-v4.1-flash', 'db943119'), ('2026-12-29T13:03:10Z', 'deepseek-v4.1-flash', 'db943119')], 'candidate': [('2026-12-29T12:18:41Z', 'deepseek-v4.1-flash', 'db943119'), ('2026-12-29T12:40:58Z', 'deepseek-v4.1-flash', 'db943119')]}
+
+| | best, each start | candidate, each start | best | candidate | candidate ahead by | spread of the starts, best / candidate | |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **Decode, tokens a second** |
+| one request, prose | 20.28 / 20.25 | 20.24 / 20.28 | 20.27 | 20.26 | -0.0% | 0.1% / 0.2% | not clear |
+| one request, code | 25.94 / 25.94 | 25.94 / 25.97 | 25.94 | 25.95 | +0.1% | 0.0% / 0.1% | clear |
+| one request, all 16 | 22.76 / 22.75 | 22.74 / 22.78 | 22.76 | 22.76 | +0.0% | 0.1% / 0.2% | not clear |
+| four at once, prose | 30.80 / 30.79 | 30.83 / 30.74 | 30.80 | 30.78 | -0.0% | 0.1% / 0.3% | not clear |
+| four at once, code | 34.55 / 34.52 | 34.59 / 34.67 | 34.53 | 34.63 | +0.3% | 0.1% / 0.2% | clear |
+| eight at once, prose | 32.29 / 32.48 | 32.51 / 32.45 | 32.38 | 32.48 | +0.3% | 0.6% / 0.2% | not clear |
+| eight at once, code | 32.51 / 32.54 | 31.85 / 32.53 | 32.53 | 32.19 | -1.0% | 0.1% / 2.1% | not clear |
+| after prompts of 2,000 | 20.70 / 20.71 | 20.81 / 20.74 | 20.71 | 20.77 | +0.3% | 0.0% / 0.4% | clear |
+| after 8,000 | 20.20 / 20.04 | 20.15 / 20.21 | 20.12 | 20.18 | +0.3% | 0.8% / 0.3% | not clear |
+| after 32,000 | 20.14 / 20.20 | 20.11 / 20.22 | 20.17 | 20.17 | -0.0% | 0.3% / 0.5% | not clear |
+| after 120,000 | 18.39 / 18.89 | 18.91 / 18.67 | 18.64 | 18.79 | +0.8% | 2.7% / 1.3% | not clear |
+| chat turns | 21.98 / 21.94 | 21.83 / 21.94 | 21.96 | 21.89 | -0.3% | 0.2% / 0.5% | not clear |
+| copying prose | 39.06 / 39.01 | 39.15 / 38.97 | 39.03 | 39.06 | +0.1% | 0.1% / 0.5% | not clear |
+| copying code | 48.19 / 48.37 | 48.28 / 48.30 | 48.28 | 48.29 | +0.0% | 0.4% / 0.0% | not clear |
+| editing code | 37.26 / 37.29 | 37.21 / 37.19 | 37.27 | 37.20 | -0.2% | 0.1% / 0.1% | clear |
+| editing prose | 35.48 / 35.49 | 34.91 / 35.45 | 35.48 | 35.18 | -0.9% | 0.0% / 1.5% | clear |
+| first six after the start | 21.62 / 21.63 | 21.61 / 21.63 | 21.63 | 21.62 | -0.0% | 0.0% / 0.1% | not clear |
+| **Each stream's own speed** |
+| four-prose | 8.23 / 8.22 | 8.24 / 8.21 | 8.23 | 8.22 | -0.0% | 0.0% / 0.3% | not clear |
+| four-code | 9.63 / 9.62 | 9.64 / 9.67 | 9.63 | 9.65 | +0.3% | 0.1% / 0.3% | clear |
+| eight-prose | 4.20 / 4.22 | 4.23 / 4.22 | 4.21 | 4.22 | +0.3% | 0.5% / 0.2% | not clear |
+| eight-code | 4.45 / 4.45 | 4.34 / 4.45 | 4.45 | 4.40 | -1.2% | 0.1% / 2.4% | not clear |
+| **First token, seconds** |
+| one request, prose | 1.28 / 1.28 | 1.28 / 1.27 | 1.28 | 1.27 | +0.1% | 0.1% / 0.1% | clear |
+| one request, code | 1.15 / 1.15 | 1.15 / 1.15 | 1.15 | 1.15 | +0.3% | 0.1% / 0.2% | clear |
+| four at once, mean | 2.93 / 2.92 | 2.92 / 2.92 | 2.92 | 2.92 | +0.0% | 0.3% / 0.0% | not clear |
+| eight at once, mean | 4.07 / 4.07 | 4.33 / 4.08 | 4.07 | 4.20 | -3.1% | 0.1% / 6.0% | clear |
+| prompt of 2,000 | 7.79 / 7.80 | 7.78 / 7.80 | 7.80 | 7.79 | +0.1% | 0.1% / 0.2% | not clear |
+| 8,000 | 9.69 / 9.73 | 9.81 / 9.73 | 9.71 | 9.77 | -0.6% | 0.5% / 0.8% | not clear |
+| 32,000 | 11.43 / 11.45 | 13.83 / 13.68 | 11.44 | 13.76 | -16.8% | 0.1% / 1.1% | clear |
+| 120,000 | 34.64 / 34.45 | 37.20 / 36.80 | 34.55 | 37.00 | -6.6% | 0.5% / 1.1% | clear |
+| next turn, short chat | 0.67 / 0.68 | 0.69 / 0.67 | 0.68 | 0.68 | -1.1% | 0.1% / 3.1% | not clear |
+| next turn, after 8,000 tokens | 0.64 / 0.65 | 0.65 / 0.64 | 0.64 | 0.65 | -0.2% | 0.2% / 0.9% | not clear |
+| next turn that adds 1,700 tokens | 7.02 / 7.03 | 7.05 / 7.02 | 7.02 | 7.04 | -0.1% | 0.1% / 0.5% | not clear |
+| the turn after it | 1.15 / 1.14 | 0.87 / 1.17 | 1.15 | 1.02 | +12.4% | 0.7% / 29.9% | not clear |
+| **Prompt speed, tokens a second (prompt / first token)** |
+| long-2k | 254 / 254 | 255 / 254 | 254 | 255 | +0.1% | 0.1% / 0.2% | not clear |
+| long-8k | 824 / 820 | 814 / 820 | 822 | 817 | -0.6% | 0.5% / 0.8% | not clear |
+| long-32k | 2797 / 2793 | 2312 / 2338 | 2795 | 2325 | -16.8% | 0.1% / 1.1% | clear |
+| long-120k | 3463 / 3482 | 3226 / 3260 | 3473 | 3243 | -6.6% | 0.5% / 1.1% | clear |
+
+Drive, GB: before the first token + while decoding; lowest free memory, GiB
+best {'warm': '11+103', 'one-prose': '15+91', 'one-code': '13+94', 'four-prose': '34+325', 'four-code': '32+333', 'eight-prose': '49+717', 'eight-code': '45+738', 'long-2k': '91+55', 'long-8k': '104+52', 'long-32k': '120+49', 'long-120k': '304+57', 'chatA': '9+42', 'chatB': '41+97', 'chatC': '61+64', 'copy-prose': '65+237', 'copy-code': '67+227', 'edit-code': '57+255', 'edit-prose': '65+233'} free 3.7
+best {'warm': '11+103', 'one-prose': '15+91', 'one-code': '13+94', 'four-prose': '34+325', 'four-code': '33+332', 'eight-prose': '50+711', 'eight-code': '45+738', 'long-2k': '91+54', 'long-8k': '105+52', 'long-32k': '120+49', 'long-120k': '301+56', 'chatA': '9+42', 'chatB': '41+97', 'chatC': '60+64', 'copy-prose': '65+237', 'copy-code': '66+226', 'edit-code': '57+255', 'edit-prose': '64+232'} free 3.79
+candidate {'warm': '11+103', 'one-prose': '15+91', 'one-code': '13+94', 'four-prose': '34+325', 'four-code': '32+332', 'eight-prose': '50+711', 'eight-code': '52+749', 'long-2k': '91+55', 'long-8k': '106+52', 'long-32k': '122+49', 'long-120k': '300+56', 'chatA': '9+43', 'chatB': '42+99', 'chatC': '60+65', 'copy-prose': '64+236', 'copy-code': '65+228', 'edit-code': '57+256', 'edit-prose': '73+237'} free 3.8
+candidate {'warm': '11+103', 'one-prose': '15+91', 'one-code': '13+94', 'four-prose': '34+326', 'four-code': '32+332', 'eight-prose': '49+713', 'eight-code': '45+739', 'long-2k': '91+55', 'long-8k': '104+52', 'long-32k': '119+50', 'long-120k': '295+56', 'chatA': '9+42', 'chatB': '41+97', 'chatC': '60+64', 'copy-prose': '65+237', 'copy-code': '66+227', 'edit-code': '56+255', 'edit-prose': '64+234'} free 3.79
+
+Drafts (the engine's counters): accepted / verified, tokens a step
+best {'one-prose': '0.66 of 1646, 2.12', 'one-code': '0.82 of 1859, 3.80', 'four-prose': '0.83 of 929, 5.74', 'four-code': '0.96 of 1388, 9.75', 'eight-prose': '0.92 of 731, 10.89', 'eight-code': '0.98 of 1276, 16.52'}
+best {'one-prose': '0.66 of 1646, 2.12', 'one-code': '0.82 of 1859, 3.80', 'four-prose': '0.83 of 929, 5.74', 'four-code': '0.96 of 1388, 9.75', 'eight-prose': '0.92 of 731, 10.89', 'eight-code': '0.98 of 1276, 16.52'}
+candidate {'one-prose': '0.66 of 1646, 2.12', 'one-code': '0.82 of 1859, 3.80', 'four-prose': '0.83 of 929, 5.74', 'four-code': '0.96 of 1388, 9.75', 'eight-prose': '0.92 of 731, 10.89', 'eight-code': '0.97 of 1260, 15.88'}
+candidate {'one-prose': '0.66 of 1646, 2.12', 'one-code': '0.82 of 1859, 3.80', 'four-prose': '0.83 of 929, 5.74', 'four-code': '0.96 of 1388, 9.75', 'eight-prose': '0.92 of 731, 10.89', 'eight-code': '0.98 of 1276, 16.52'}
+
+Start and end tokens inside the answers that go on past their end (each start token costs one step more)
+best 1: start tokens 0; by group start tokens, answers with an end inside, answers: {'warm': [0, 0, 6], 'one-prose': [0, 0, 8], 'one-code': [0, 0, 8], 'four-prose': [0, 0, 8], 'four-code': [0, 0, 8], 'eight-prose': [0, 0, 8], 'eight-code': [0, 0, 8], 'long-2k': [0, 0, 4], 'long-8k': [0, 0, 3], 'long-32k': [0, 0, 3], 'long-120k': [0, 0, 2]}
+best 2: start tokens 0; by group start tokens, answers with an end inside, answers: {'warm': [0, 0, 6], 'one-prose': [0, 0, 8], 'one-code': [0, 0, 8], 'four-prose': [0, 0, 8], 'four-code': [0, 0, 8], 'eight-prose': [0, 0, 8], 'eight-code': [0, 0, 8], 'long-2k': [0, 0, 4], 'long-8k': [0, 0, 3], 'long-32k': [0, 0, 3], 'long-120k': [0, 0, 2]}
+candidate 1: start tokens 0; by group start tokens, answers with an end inside, answers: {'warm': [0, 0, 6], 'one-prose': [0, 0, 8], 'one-code': [0, 0, 8], 'four-prose': [0, 0, 8], 'four-code': [0, 0, 8], 'eight-prose': [0, 0, 8], 'eight-code': [0, 0, 8], 'long-2k': [0, 0, 4], 'long-8k': [0, 0, 3], 'long-32k': [0, 0, 3], 'long-120k': [0, 0, 2]}
+candidate 2: start tokens 0; by group start tokens, answers with an end inside, answers: {'warm': [0, 0, 6], 'one-prose': [0, 0, 8], 'one-code': [0, 0, 8], 'four-prose': [0, 0, 8], 'four-code': [0, 0, 8], 'eight-prose': [0, 0, 8], 'eight-code': [0, 0, 8], 'long-2k': [0, 0, 4], 'long-8k': [0, 0, 3], 'long-32k': [0, 0, 3], 'long-120k': [0, 0, 2]}
+
+Answers
+best 1: 79 answers, 79 the same as in start 1, errors [], very repetitive [('copy-code', 0.22), ('edit-code', 0.21)], odd letters [], code word found 12 of 12, longest pause 1.28 s, tokens [177, 111, 152, 210, 320, 252, 203, 219, 141, 761, 906, 904, 761], prompt tokens 411950, taken from the cache [0, 198, 326, 0, 7978, 8312, 0, 3934, 5744]
+best 2: 79 answers, 79 the same as in start 1, errors [], very repetitive [('copy-code', 0.22), ('edit-code', 0.21)], odd letters [], code word found 12 of 12, longest pause 1.30 s, tokens [177, 111, 152, 210, 320, 252, 203, 219, 141, 761, 906, 904, 761], prompt tokens 411950, taken from the cache [0, 198, 326, 0, 7978, 8312, 0, 3934, 5744]
+candidate 1: 79 answers, 79 the same as in start 1, errors [], very repetitive [('copy-code', 0.22), ('edit-code', 0.21)], odd letters [], code word found 12 of 12, longest pause 1.23 s, tokens [177, 111, 152, 210, 320, 252, 203, 219, 141, 761, 906, 904, 761], prompt tokens 411950, taken from the cache [0, 198, 326, 0, 7978, 8312, 0, 3934, 5744]
+candidate 2: 79 answers, 79 the same as in start 1, errors [], very repetitive [('copy-code', 0.22), ('edit-code', 0.21)], odd letters [], code word found 12 of 12, longest pause 1.28 s, tokens [177, 111, 152, 210, 320, 252, 203, 219, 141, 761, 906, 904, 761], prompt tokens 411950, taken from the cache [0, 198, 326, 0, 7978, 8312, 0, 3934, 5744]
