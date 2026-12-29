@@ -1,7 +1,7 @@
 # One Spark: know the next step's experts and tokens beforehand
 
 - **Date:** 2026-12-29
-- **Status:** open; first recording replayed, the second one and the builds are to come
+- **Status:** paused on 2026-12-29, 02:00 UTC, until the finished work of other branches is in the candidate. Nothing here is built or booted. To go on: "Picking this up again" below, in its order
 - **Base commit:** `46bd4894738` (`exp/2026-12-28-better-draft-choice`, for its replays); the recording runs candidate-91 r10 (`3110838d417`), shape `tp1`, 64 KiB pages, one request at a time
 - **Builds on:** `2026-12-28-better-draft-choice` (what a better choice of drafts would give, and what serving alone cannot learn), `2026-12-28-read-two-layers-ahead` (reads ahead within a step),
   `2026-12-28-send-guesses-well` (the read-ahead that is built), `2026-12-28-experts-of-unverified-drafts` (the question for the next step's reads)
@@ -112,8 +112,12 @@ layer before at layer 14 (0.663 -> 0.683). GPU faults of another container fell 
 with the known part of the layer's sum and a fit of its own 0.749, and with the whole sum, none missing, 0.749 as well. So the next router on the partial sum is closed. After the next layer's attention on the partial result it is 0.991, and 0.968 for rows with a
 missing expert. This last pair is **estimated**: the missing expert's direct share is taken from the true input, and how attention reacts to its absence is left out.
 
+Over all 39 layers (`partial.py names all after`, estimated in the same way): today 0.781, after attention 0.992; rows with a missing expert 0.766 and 0.971. Of the missing experts, from a chance of 0.3, 96% are named and 92% of the names are right; today's
+look-ahead names 46%, and 64% of its names are right.
+
 **Running ahead while a layer waits** (stack's rule): the GPU runs the next layer on what is in memory, only for its names. A what-if with made-up errors: with 100, 98, 95 and 90% of the names right +3.7, +3.1, +2.6 and +1.9% for one layer and +4.2, +3.5, +2.7 and +1.7%
-for two; more than two add at most 0.1. The fitted look-ahead alone is at +1.3% there.
+for two; more than two add at most 0.1. The fitted look-ahead alone is at +1.3% there. With 95% right and 0.1, 0.3 and 0.6 ms on top of each layer that is run ahead: +2.7, +2.5 and +2.3%. The run is only started if it ends before the reads do, so no case is
+replayed in which it holds up the layer that waits. The replay with the estimated names themselves (`gains.py after`) was stopped before its first figure.
 
 ### c) What leaves memory
 
@@ -127,7 +131,28 @@ Expected uses in the next 32 tokens, added to an expert's score when victims are
 | the rows named before the step | +0.3% | | | |
 | counts and the fitted look-ahead, two ahead | | **+3.25%** | +5.6, +2.6, +1.5 | +12.4% |
 
-The figures for four requests are from answers that take turns, each about 125 tokens long. A first run of `soon.py` used the routes of the row that was still to come; it was repeated without them, and the figures hardly changed.
+The figures for four requests are from answers that take turns, each about 125 tokens long. When four start together they are +7.6% for the counts and +12.4% with the hidden states, and not only at the start: +7.0, +8.3, +6.5% and +9.8, +15.1, +9.2% by step number.
+A first run of `soon.py` used the routes of the row that was still to come; it was repeated without them, and the figures hardly changed.
+
+**The counts for one request need fitted numbers.** Without a fit (`free.py`) they lose 3.0 to 5.1% with one request, also when they start from the prompt's own last rows (-3.3 against -3.0% from nothing). A logistic with four to seven weights (`small.py`) loses 0.8 to 2.4%.
+Only the small net with a table of how common each expert is in other answers gains.
+
+**Several requests: each needs its own use counts. Nothing fitted.** The pool has one use score for all texts and multiplies it with the mean of the requests' pair weights, which mixes one text's uses with another text's pairs. With each request's own uses times its
+own pair weights, added up, in place of the shared score (`sim.weigh_pairs`, `gains.py own` and `several`; stack's rule, uses halved every 48 rows, factor 0.5):
+
+| requests | gain | steps 1-12, 13-32, later | with the fitted look-ahead too |
+| --- | --- | --- | --- |
+| one | -0.3% | -1.9, +0.0, +1.1 | |
+| two, together | +3.6% | +1.3, +3.9, +6.8 | +4.4% |
+| three, together | +5.9% | +3.9, +7.4, +7.5 | +6.6% |
+| four, together | +6.9% (halved every 16 rows: **+7.3%**) | +5.6, +8.2, +6.5 | +7.7% (every 16) |
+| four, taking turns | +4.3% (every 16: +4.7%) | +4.7, +3.5, +4.7 | +4.8% |
+
+It is not delicate: factors of 0.2 to 3 and half-lives of 4 to 128 rows give +5.8 to +7.3% with four. But the shared score has to go: with a tenth of it left the gain is +3.4%, with three tenths +1.9%.
+
+With guesses from the hidden states, fitted offline, two, three and four requests are at +8.2, +11.4 and +12.4%, and four that take turns at +16.9%. That form is a matrix of 20,480 x 15,360, 600 MiB. Cut to rank 64 (4.4 MiB) with a logistic it gives +8.5% for four; ranks between are not tried.
+
+What these replays do not show: the time of the **next prompt** (only decode is priced), requests that join one that already runs alone, and long prompts beside several answers (one prompt of the 68 is long).
 
 ## Commands
 
@@ -142,11 +167,77 @@ python3 nearer_try.py names; python3 partial.py names 2,10,14; python3 partial.p
 python3 limits.py names                                                                  # with DRIVE=2 or MANY=4 for the other columns
 python3 gains.py base|chance|stop|weigh|names|nearer|evict probe.npz names               # STACK=0: r10's rule
 python3 gains.py stack|ahead|after probe.npz names                                       # STACK=1: the stack's rule
+python3 free.py names; python3 small.py names                                            # c) without a fit, and its smallest form
+python3 gains.py counts probe.npz names [small-live-32,...]
+MANY=4 JOIN=0 python3 gains.py own|several probe.npz names                               # every request's own uses; MANY requests, JOIN=1: they take turns
 ```
+
+Each replay's output is in `runs/replays/`, the unfavourable ones too. The unpacked data and the fits are on the node of the recording, in `~/know-the-next-step-out/data`, the recording in `~/know-the-next-step-out/all-1`.
+
+## Picking this up again
+
+In this order.
+
+### 1. Every request's own use counts (replayed: +7.3% with four requests; nothing fitted)
+
+Build on the tip of the proven branch, on a branch of its own. The change is in `expert_slots/cache.py` (`update_pair_gain`, `set_step_requests`, the Python form of the choice) and `_reader.c` (`update_pair_gain`, `pool_select_victims`).
+
+For request s, layer l, expert e, when layer l has its routes in a decode step:
+
+```
+own[s,l,e]  = own[s,l,e] * 2^(-rows_s / 16) + (rows of s in this step that use e)
+mine[l,e]   = 0.5 * sum over the step's requests of own[s,l,e] * w[s,l,e]
+chance[l,e] = (0.05 * gain[l,e] + mine[l,e]) / 32.05, at most 1       with two or more requests in the step
+            = (shared score + 0.05) * gain[l,e] / 32.05, at most 1    with one, as today
+```
+
+- `w[s,l,e]` is the pair weight of one request. `update_pair_gain` calculates it today (`weight` in `_reader.c`) and keeps only the mean, `gain`. The rest of the rule stays: distance to the layer, what the latest step used, the window, the least count of a layer.
+- `mine[l]` holds until layer l runs again, like `gain[l]`. All rows count, those of rejected drafts too, as in the pair counts.
+- **The shared score stays** for one request, for everything that a prompt step evicts, and for the checks of reads ahead. It is kept up to date all the time, so the step after the other requests end has it.
+- **Always count, use from two on:** `own` is counted while a request runs alone as well, so a second one that joins finds the first one's counts.
+- **Memory:** 40 x 384 x 4 bytes = 60 KiB for each request, and 60 KiB for `mine`. With all 64 seats at once 3.8 MiB, on the CPU.
+- **Join and leave:** the seats of the pair counts serve here too. `set_step_requests` clears `pair_past[seat]` when a seat goes to a new request; clear `own[seat]` in the same place. A request that has ended is in no step, so its counts stop to matter at once, and its seat is
+  cleared when it is given out again. Nothing has to be freed.
+- A short prompt that runs like a decode step counts its rows. A long prompt does not yet; its last 256 rows go into the pair counts, and whether they should go into `own` is not known (for one request, starting from the prompt's rows did not help).
+- **Open, and to be looked at first:** the floor for what most prompts use (`PROMPT_HELD_WEIGHT`) acts on `gain`, which hardly counts any more with several requests. So the next prompt may find fewer of its experts. The replay prices no prompts. Measure the prompt time
+  after several answers, and if it is worse, put a floor under `mine` for the same experts.
+- **Tests:** one request gives exactly today's victims; two requests with different experts keep both; the C and the Python form agree; a seat that is given out again starts at zero; 2 -> 1 -> 2 requests.
+- **Boots:** without, with, with, without on one node; one, two and four requests; prompt time after them; answers at temperature 0 the same.
+- **Replay:** `MANY=4 JOIN=0 STACK=1 python3 gains.py own probe.npz names`.
+
+### 2. Names from the next layer's attention while a layer waits (what-if replay: +2.6 to +3.7%; the names are estimated)
+
+First the recording that measures how many names are right, then the build if rows with a missing expert are at 95% or more. The recorder is written: `route_log.patch` lets one draft row that is never kept go without the experts that are not in memory, from one
+layer on. **It has not run in an engine yet.** Its functions passed `test_route_log.py` on the GPU at `af25278e6fc`; the switch that lets the row run whole (a file `cache/route-log/whole`, set by `judged.py` for the first three answers) came after that and is untested,
+so run the test first. If the engine does not start with it, the plain recorder of the first recording is the patch at `4910bf93bbc`; it gives everything but this measurement.
+
+```bash
+# on the node, in a clean checkout of this branch; the hold must name know-the-next-step, no container may run, and 110 GiB must be free. Nothing else on the node meanwhile. About 20 minutes.
+experiments/2026-12-29-know-the-next-step/record.sh judged-1 ~/know-the-next-step-out 14 judged.py
+# afterwards, in the image: "asked twice" must show the same token and the same state in every position
+python3 unpack.py all.pkl all.inputs client.json $MODEL $DATA
+```
+
+`judged.py` also brings what the first recording lacks: five languages, talks of three turns, contexts of about 30,000 and 100,000 tokens, and four requests at once. They are for judging only. Still to be written: the comparison of the row's routes (`drop` in `steps.npz`) with those of
+the same text position in the next step, by the number of layers since the first missing expert.
+
+To be settled in the design:
+
+- It must leave no trace. Which state the next layer's attention writes (KV, window rows, compressor) has not been looked at yet: either it writes to scratch, or the true run overwrites all of it, shown by a test that compares all state.
+- It may only use time that is lost anyway: start it only if the expected wait is longer than its own time and a margin. How the gain falls when it holds up the waiting layer by 0.1, 0.3 and 0.6 ms is still to be replayed.
+- Its names go behind the reads that the running layer needs and before the guesses two layers ahead. One or two layers are enough.
+- Whether it needs graphs of its own, and their memory and start time.
+
+### 3. The fitted guesses (offline fits; have to be fitted again for another checkpoint)
+
+- The look-ahead's correction, one and two layers ahead: +1.3% with one request, +0.55% with four, 26 MiB for each distance (rank 64). Its time on the GPU is not measured; break-even is about 1.8 ms a step with one request.
+- Expected uses from the hidden states, for several requests: a rank between 64 and full, on top of 1.
+- Rows stopped after layers 8 and 16: +0.55% (r10's rule). What the KV cache and the drafter take from rows past the cut has to be read first.
+- All parts together, with one and four requests, each part also alone, is not replayed on the stack's rule except for the pairs in the tables above.
 
 ## Cluster shapes
 
 - **Acts on:** shapes whose experts do not all fit in memory: `tp1`, and to a smaller degree `tp2`.
-- **Measured on:** `tp1` only, in replays of a recording on one node.
-- **To test on the others:** `tp2`: the ranks must agree on which rows stop and on what leaves memory, so the names and the chance have to come from the same numbers on both. On three and four Sparks all experts are in memory; there a stopped
+- **Measured on:** `tp1` only, in replays of a recording on one node. No boot.
+- **To test on the others:** the own use counts on `tp2`, where every rank has to choose the same victims, so the counts must come from the same routes on both. For the fits on `tp2`: the ranks must agree on which rows stop and on what leaves memory, so the names and the chance have to come from the same numbers on both. On three and four Sparks all experts are in memory; there a stopped
   row could save its row time only.
