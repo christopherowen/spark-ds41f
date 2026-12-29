@@ -408,15 +408,50 @@ def test_the_last_slots_get_no_memory_during_the_start(monkeypatch):
     slot, slots, lent = 15 << 20, 100, 40
     pool = _pool_of_slots(slot, slots, lent)
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: 1 << 40)
-    before = free()
+    before, pool.starting = free(), True
     for rows in (1, 30000, 1, 2000, *[1] * 3 * cache.MEMORY_BACK_RETRY_STEPS):
-        pool.prepare_memory(rows, prompt_under_way=False, served=False)
+        pool.prepare_memory(rows, prompt_under_way=False)
         assert pool.mapped_slots == slots - lent and not pool.opened
     assert free() > before - (64 << 20)
+    pool.starting = False
     _small_steps(pool, cache.MEMORY_BACK_STEPS - 1)  # the first request
     assert pool.mapped_slots == slots - lent
     _small_steps(pool, 1)
     assert pool.mapped_slots == slots and pool.opened == [(slots - lent, slots)]
+
+
+def test_the_slots_count_for_growth_until_it_has_happened(monkeypatch):
+    """dgx1, 2026-12-29: the slots took all but the memory to leave right after the start. The API
+    server and the engine then grew by 0.4 GiB with their first requests."""
+    slot, slots, lent = 15 << 20, 100, 40
+    assert cache._processes_memory() > 100 << 20  # this process has loaded PyTorch
+    pool = _pool_of_slots(slot, slots, lent)
+    pool.starting, pool._first_fill_rest, pool._free_slots = True, [], []
+    began = 3 << 30
+    now = {"size": began, "there": pool.memory_to_leave + lent * slot}
+    first = sum(array.missing_bytes(array.size) for array in pool._mapped_arrays)
+
+    def available() -> int:
+        missing = sum(array.missing_bytes(array.size) for array in pool._mapped_arrays)
+        return now["there"] - first + missing - (now["size"] - began)
+
+    monkeypatch.setattr(cache, "_processes_memory", lambda: now["size"])
+    monkeypatch.setattr(cache, "_mem_available_bytes", available)
+    monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
+    monkeypatch.setattr(prompt_memory, "mapped_tail_bytes", lambda: 0)
+    pool.resume_first_fill()
+    _small_steps(pool, cache.MEMORY_BACK_STEPS)
+    back = pool.mapped_slots
+    assert abs(slots - back - cache.PROCESSES_GROW / slot) <= 2
+    now["size"] += cache.PROCESSES_GROW  # takes what the slots have left for it
+    _small_steps(pool, 2 * cache.MEMORY_BACK_RETRY_STEPS)
+    assert pool.mapped_slots == back and available() >= pool.memory_to_leave
+    now["size"] += 100 << 20  # more growth is the margin's
+    _small_steps(pool, 2 * cache.MEMORY_BACK_RETRY_STEPS)
+    assert pool.mapped_slots == back
+    now["there"] += 1 << 30
+    _small_steps(pool, cache.MEMORY_BACK_RETRY_STEPS)
+    assert pool.mapped_slots == slots
 
 
 @pytest.mark.parametrize("part", ["guard", "SHORT_PROMPTS_KEEP", "COUNT_TAKES", "MEMORY_MARGIN"])
