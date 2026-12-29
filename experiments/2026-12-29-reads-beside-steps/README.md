@@ -66,7 +66,7 @@ The chance that a name is needed in the next step follows its worth `w` closely,
 ## How to run
 
 `node.sh` of this branch, with the arm `beside`: the unit tests, then the boot, compared with `with-1` and `with-2` of `exp/2026-12-28-prompt-victims`, which are the same code
-without this change:
+without this change. All of these boots have 5,600 slots, see "The boots on dgx1" in that record:
 
 ```
 bash node.sh beside-1
