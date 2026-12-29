@@ -1,5 +1,7 @@
 # Proven changes, ready for candidate-91
 
+**Replaced, do not merge.** This branch, `exp/2026-12-29-window-blocks-on-proven`, brought the whole one-Spark test build along with the shared window blocks. Use `exp/2026-12-29-shared-window-blocks-on-proven`.
+
 This branch is the way from the experiments into the candidate. It starts at the candidate's tip and takes a change as soon as it is proven, one merge
 each, so that proven work does not wait for the rest. Every change also keeps its own branch and record (`exp/2026-12-29-changes-by-shape`).
 
