@@ -40,7 +40,7 @@ One layer's kernels on dgx1, image `spark-ds41f:exp-candidate-91-r12`, all exper
 | 640 | +0.7, +2.1 | **+0.9, +3.9** | +0.1, +0.8 | **+2.7, +5.1** |
 | 768 | +1.1, +3.2 | **+1.8, +3.8** | +4.8, +2.7 | **+1.7, +3.0** |
 
-- For 40 layers that is 4 to 16 ms of 160 to 260 ms on three Sparks below 512 rows, and 2 to 9 ms of 180 to 220 ms on four.
+- For layers 0 to 19 that is 2 to 8 ms of 80 to 130 ms on three Sparks below 512 rows, and 1 to 4.5 ms of 90 to 110 ms on four. Layers 20 to 39 do not count: they see only a prompt's last 128 rows (`replay_window`). Until 29 December this line counted 40 layers.
 - At 512 rows three Sparks are level: one text -1.4 [-4.3, +0.3], the other +0.1 [-3.2, +1.1].
 - Every row with experts has the same bytes in every case. Rows without any expert are left as they were by the combined kernel, where the served path writes the shared
   expert's part. In a split step only the filling at the end of a prompt has such rows.
