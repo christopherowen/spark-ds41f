@@ -1,7 +1,8 @@
 # Boots of all eviction rules together, on one Spark
 
 **State: parked on 29 December, not run.** Finished work goes into the candidate first. The arm `whole` below has been taken out of the turn on dgx4, which now boots only `without`, `with` and `held`, for the record
-`2026-12-28-draft-price-boots`. To take it up again: `eight.sh` and `start-eight.sh` of `52f35d0f782` boot all four arms. What follows describes those. This branch (`exp/2026-12-29-eviction-boots`) is for tests only; each change has a branch and a record of its own.
+`2026-12-28-draft-price-boots`. To take it up again: `eight.sh` and `start-eight.sh` of `52f35d0f782` boot all four arms. What follows describes those. Its arm `whole` (`fe768cd23e8`) carries `5aff3c52cf7`, whose idle
+thread ends some minutes after the start; `338894b2e36` takes that back and has to be merged into it first. This branch has it. This branch (`exp/2026-12-29-eviction-boots`) is for tests only; each change has a branch and a record of its own.
 
 - Base of the comparison: `4de50690145`, the arm `held` of `2026-12-28-draft-price-boots`: r14 with the fixed price of a drafted row and the hold of the step before's experts.
 - With all rules: `de4215bc6aa`, the same with
