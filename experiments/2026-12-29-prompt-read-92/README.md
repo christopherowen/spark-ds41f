@@ -15,6 +15,13 @@ The current cap is 128. Keep the 8,192-row policy and the probability
 filter fixed. In a separate experiment they can be varied independently.
 No changes to weights, sampling, cache capacity, scheduling or arithmetic.
 
+The control is `21bf9ef61843f7eef85e73ea2172e3b457588412`. The first trial raises the
+cap to 192 only while an encoder plan is active and the local layer
+has at least 32,768 rows. Keep 128 on the last, short or unplanned
+chunk. The probability filter still applies to every later chunk.
+Check the 32,767/32,768 boundary, protected slots, output bits through
+several waves and the first decode after the pool returns.
+
 Use two independent starts of each arm on the same host. Count both 120K
 prompts in order and compare the per-boot means. A win must beat both
 control boots and both repeat margins. Check both texts separately.
