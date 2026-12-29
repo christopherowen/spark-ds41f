@@ -1,0 +1,82 @@
+Replays (simulations), put together from recorded steps, one Spark, 5,640 slots. rec-base = recording 1, rec-a2 = recording 2.
+
+== The last chunk of a prompt that ran with a plan, nobody else running; then the answer: each of the next 10 and 40 steps ==
+runs/rec-base
+2 chunks, last by today's rule     chunk before  4183 | last chunk, layers 0-11  122 each, 12-19  151, 20-39  115, all  4971 | later 208 243
+2 chunks, last by the new rule     chunk before  4183 | last chunk, layers 0-11  115 each, 12-19  132, 20-39  115, all  4737 | later 186 236
+3 chunks, last by today's rule     chunk before  2255 | last chunk, layers 0-11  111 each, 12-19  143, 20-39  116, all  4786 | later 211 245
+3 chunks, last by the new rule     chunk before  2255 | last chunk, layers 0-11  107 each, 12-19  127, 20-39  116, all  4617 | later 191 238
+runs/rec-a2
+2 chunks, last by today's rule     chunk before  4203 | last chunk, layers 0-11  117 each, 12-19  147, 20-39  116, all  4913 | later 204 242
+2 chunks, last by the new rule     chunk before  4203 | last chunk, layers 0-11  113 each, 12-19  132, 20-39  116, all  4739 | later 183 234
+3 chunks, last by today's rule     chunk before  2265 | last chunk, layers 0-11  110 each, 12-19  146, 20-39  115, all  4788 | later 208 244
+3 chunks, last by the new rule     chunk before  2265 | last chunk, layers 0-11  106 each, 12-19  130, 20-39  115, all  4616 | later 188 237
+
+== A prompt in two and three chunks beside running answers, in parts with an answer step after each ==
+today; mine: this change; hold: and what the last answer step used goes last; goes on: a layer that has run is needed again by the next chunk; 20 layers: and the slots are
+divided by the 20 layers that a chunk runs; .3, .05: the weight per use instead of 0.8
+runs/rec-base 2 chunks of 13,500 rows together: prompt / each answer step between its parts / next 10 / next 40 / all
+                                      one prose answer                         one code answer                              four prose                               four code
+today                  10429/   38/   63/   38/ 12481         10186/   55/   56/   63/ 13303         10764/   99/  145/   98/ 16057          9990/  111/  171/  121/ 16399
+mine                    9742/   41/   45/   29/ 11476          9487/   55/   44/   55/ 12307         10152/  111/  106/   84/ 15083          9456/  112/  147/  114/ 15593
+mine, hold              9742/   39/   44/   29/ 11428          9487/   55/   44/   56/ 12318         10118/  100/  106/   84/ 14889          9450/  107/  145/  114/ 15501
+goes on                 9647/   42/   45/   29/ 11399          9433/   56/   44/   56/ 12272         10091/  114/  106/   84/ 15060          9382/  117/  146/  114/ 15581
+goes on, hold           9662/   38/   44/   29/ 11346          9445/   55/   44/   56/ 12280         10049/  102/  106/   84/ 14844          9389/  110/  146/  114/ 15501
+g o,.3, hold            9322/   46/   50/   31/ 11225          9130/   62/   46/   57/ 12125          9789/  119/  114/   87/ 14947          9157/  127/  149/  115/ 15522
+runs/rec-base 3 chunks of 13,500 rows together: prompt / each answer step between its parts / next 10 / next 40 / all
+                                      one prose answer                         one code answer                              four prose                               four code
+today                  14062/   42/   46/   39/ 16485         13883/   52/   58/   70/ 17088         14612/  105/  140/   97/ 20671         13692/  130/  141/  126/ 21458
+mine                   13010/   47/   32/   30/ 15219         12896/   52/   42/   61/ 15813         13677/  115/  101/   83/ 19404         12925/  131/  113/  117/ 20364
+mine, hold             13043/   42/   31/   30/ 15136         12899/   51/   41/   61/ 15797         13596/  104/  100/   83/ 19086         12903/  125/  112/  117/ 20210
+goes on                12936/   47/   32/   30/ 15146         12823/   52/   42/   61/ 15737         13621/  116/  102/   83/ 19395         12890/  135/  113/  117/ 20398
+goes on, hold          12958/   42/   31/   30/ 15052         12846/   51/   42/   61/ 15736         13606/  105/  101/   83/ 19140         12895/  129/  113/  117/ 20274
+g o,.3, hold           12220/   50/   34/   33/ 14575         12149/   57/   43/   62/ 15206         12940/  121/  110/   86/ 18940         12325/  145/  115/  118/ 20078
+runs/rec-a2 2 chunks of 13,500 rows together: prompt / each answer step between its parts / next 10 / next 40 / all
+                                      one prose answer                         one code answer                              four prose                               four code
+today                  10421/   50/   53/   38/ 12631         10151/   43/   61/   71/ 13010         10733/  116/  166/  111/ 16808         10102/  199/  199/  190/ 20491
+mine                    9722/   52/   40/   30/ 11644          9467/   42/   47/   62/ 12055         10109/  124/  124/   98/ 15754          9641/  193/  171/  182/ 19628
+mine, hold              9722/   49/   36/   29/ 11558          9491/   42/   47/   63/ 12078         10099/  116/  122/   98/ 15637          9641/  191/  171/  182/ 19590
+goes on                 9597/   52/   41/   30/ 11514          9384/   44/   46/   63/ 12003         10028/  127/  123/   98/ 15716          9573/  196/  171/  182/ 19598
+goes on, hold           9602/   49/   37/   29/ 11438          9379/   43/   46/   63/ 11987         10029/  118/  122/   98/ 15584          9587/  194/  171/  182/ 19576
+g o,.3, hold            9276/   58/   40/   32/ 11355          9100/   48/   49/   64/ 11818          9685/  133/  132/  101/ 15580          9353/  210/  176/  183/ 19623
+runs/rec-a2 3 chunks of 13,500 rows together: prompt / each answer step between its parts / next 10 / next 40 / all
+                                      one prose answer                         one code answer                              four prose                               four code
+today                  14038/   48/   46/   41/ 16694         13824/   46/   68/   80/ 16801         14722/  126/  136/  105/ 21582         13891/  189/  210/  188/ 25390
+mine                   13005/   53/   34/   33/ 15441         12849/   46/   48/   69/ 15536         13757/  137/   99/   92/ 20316         13227/  185/  174/  178/ 24249
+mine, hold             13024/   48/   33/   33/ 15356         12860/   46/   48/   69/ 15534         13704/  127/   98/   92/ 20046         13215/  183/  176/  179/ 24211
+goes on                12892/   54/   34/   33/ 15343         12768/   46/   49/   69/ 15463         13714/  139/  100/   92/ 20312         13176/  187/  174/  178/ 24231
+goes on, hold          12918/   49/   33/   33/ 15266         12759/   46/   49/   69/ 15439         13694/  127/   99/   92/ 20051         13184/  183/  176/  179/ 24193
+g o,.3, hold           12176/   58/   36/   36/ 14812         12067/   51/   52/   70/ 14895         13020/  144/  105/   95/ 19842         12622/  198/  181/  180/ 24000
+
+runs/rec-base 2 chunks of 13,500 rows together: prompt / each answer step between its parts / next 10 / next 40 / all
+                                      one prose answer                         one code answer                              four prose                               four code
+today                  10429/   38/   63/   38/ 12481         10186/   55/   56/   63/ 13303         10764/   99/  145/   98/ 16057          9990/  111/  171/  121/ 16399
+mine, hold              9742/   39/   44/   29/ 11428          9487/   55/   44/   56/ 12318         10118/  100/  106/   84/ 14889          9450/  107/  145/  114/ 15501
+20 layers               9650/   42/   46/   30/ 11438          9465/   60/   42/   56/ 12370         10152/  117/  105/   84/ 15151          9411/  123/  146/  114/ 15704
+20, hold                9661/   39/   45/   29/ 11385          9469/   58/   42/   56/ 12361         10115/  105/  104/   84/ 14928          9418/  114/  146/  114/ 15569
+20,.3,hold              9280/   49/   51/   32/ 11259          9152/   68/   45/   58/ 12231          9815/  123/  114/   87/ 15031          9152/  133/  148/  115/ 15605
+20,.05,hold             9016/   66/   69/   40/ 11520          8748/   92/   57/   62/ 12323          9528/  172/  145/   97/ 15807          8780/  199/  162/  119/ 16319
+runs/rec-base 3 chunks of 13,500 rows together: prompt / each answer step between its parts / next 10 / next 40 / all
+                                      one prose answer                         one code answer                              four prose                               four code
+today                  14062/   42/   46/   39/ 16485         13883/   52/   58/   70/ 17088         14612/  105/  140/   97/ 20671         13692/  130/  141/  126/ 21458
+mine, hold             13043/   42/   31/   30/ 15136         12899/   51/   41/   61/ 15797         13596/  104/  100/   83/ 19086         12903/  125/  112/  117/ 20210
+20 layers              12791/   49/   33/   31/ 15067         12809/   54/   44/   62/ 15806         13765/  118/  101/   83/ 19570         12996/  137/  113/  117/ 20554
+20, hold               12814/   44/   32/   31/ 14966         12837/   53/   42/   62/ 15793         13733/  107/  100/   83/ 19288         12990/  131/  114/  117/ 20414
+20,.3,hold             12055/   53/   36/   33/ 14505         12105/   61/   44/   63/ 15264         13115/  125/  110/   86/ 19194         12403/  149/  115/  118/ 20250
+20,.05,hold            11191/   71/   50/   41/ 14320         10882/   88/   56/   66/ 14729         12292/  180/  139/   95/ 19871         11437/  231/  132/  123/ 21221
+runs/rec-a2 2 chunks of 13,500 rows together: prompt / each answer step between its parts / next 10 / next 40 / all
+                                      one prose answer                         one code answer                              four prose                               four code
+today                  10421/   50/   53/   38/ 12631         10151/   43/   61/   71/ 13010         10733/  116/  166/  111/ 16808         10102/  199/  199/  190/ 20491
+mine, hold              9722/   49/   36/   29/ 11558          9491/   42/   47/   63/ 12078         10099/  116/  122/   98/ 15637          9641/  191/  171/  182/ 19590
+20 layers               9623/   54/   42/   30/ 11587          9446/   45/   45/   62/ 12073         10072/  130/  122/   97/ 15788          9637/  203/  171/  182/ 19758
+20, hold                9631/   49/   37/   29/ 11497          9444/   44/   45/   62/ 12052         10056/  121/  120/   97/ 15633          9635/  198/  171/  182/ 19683
+20,.3,hold              9245/   62/   41/   32/ 11399          9120/   52/   48/   64/ 11908          9700/  139/  130/  100/ 15662          9374/  216/  176/  183/ 19742
+20,.05,hold             8993/   76/   56/   39/ 11632          8747/   71/   60/   69/ 11959          9393/  189/  165/  110/ 16442          9081/  300/  190/  187/ 20774
+runs/rec-a2 3 chunks of 13,500 rows together: prompt / each answer step between its parts / next 10 / next 40 / all
+                                      one prose answer                         one code answer                              four prose                               four code
+today                  14038/   48/   46/   41/ 16694         13824/   46/   68/   80/ 16801         14722/  126/  136/  105/ 21582         13891/  189/  210/  188/ 25390
+mine, hold             13024/   48/   33/   33/ 15356         12860/   46/   48/   69/ 15534         13704/  127/   98/   92/ 20046         13215/  183/  176/  179/ 24211
+20 layers              12867/   55/   35/   33/ 15368         12731/   47/   50/   70/ 15463         13867/  141/  100/   92/ 20500         13310/  191/  174/  178/ 24447
+20, hold               12893/   50/   34/   34/ 15291         12738/   46/   50/   70/ 15452         13861/  129/   98/   92/ 20250         13300/  186/  177/  179/ 24384
+20,.3,hold             12078/   62/   36/   36/ 14821         11994/   54/   52/   71/ 14906         13172/  150/  105/   95/ 20100         12733/  203/  181/  180/ 24204
+20,.05,hold            11222/   81/   51/   43/ 14648         10873/   78/   70/   78/ 14467         12268/  210/  134/  104/ 20836         11822/  307/  198/  185/ 25654
