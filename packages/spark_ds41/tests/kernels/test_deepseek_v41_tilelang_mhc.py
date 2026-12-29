@@ -175,6 +175,32 @@ def test_pre_matches_reference(mhc, tokens):
     assert actual[0] is residual
 
 
+@pytest.mark.parametrize(
+    "tokens,blocks",
+    [(128, [6]), (200, [6]), (207, [6]), (208, [0]), (300, [0]), (640, [0, 6]), (612, [0, 0])],
+)
+def test_short_pieces_of_a_prompt_bound_their_blocks(mhc, monkeypatch, tokens, blocks):
+    """Pieces of 128 to 207 rows run a second build of the finalize kernel that leaves room
+    for more blocks on an SM. It writes the bytes of the first one, and no other piece takes it."""
+    residual, fn, scale, base, weight, incoming = _inputs(tokens, seed=2600 + tokens)
+    launched, finalize = [], mhc_module._finalize_prefill
+    monkeypatch.setattr(
+        mhc_module, "_finalize_prefill", lambda *a: launched.append(a[-1]) or finalize(*a)
+    )
+
+    def outputs():
+        *written, cast = mhc.pre(residual.clone(), fn, scale, base, weight, incoming)
+        return [t.clone() for t in (*written, cast.values, cast.scales)]
+
+    bounded = outputs()
+    assert launched == blocks
+    monkeypatch.setattr(mhc_module, "_FINALIZE_FEW_ROWS", range(0))
+    plain = outputs()
+    assert launched == blocks + [0] * len(blocks)
+    for got, want in zip(bounded, plain):
+        _assert_bytes_equal(got[:tokens], want[:tokens])
+
+
 @pytest.mark.parametrize("tokens", [1, 9, 64])
 def test_post_pre_matches_reference(mhc, tokens):
     residual, fn, scale, base, weight, incoming = _inputs(tokens, seed=100 + tokens)
