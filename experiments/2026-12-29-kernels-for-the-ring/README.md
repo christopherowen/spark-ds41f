@@ -28,5 +28,5 @@ second one. Every plan would have failed when it was made. Taking the three file
 ## Left to do
 
 1. The unit tests of expert kernels, slots, column strips, attention, norm, head and prepared kernels on this commit: `node.sh dgx1 HH:MM` on a node without an engine, about 15 minutes.
-   `node.sh` also runs the timings of the branches that are not in here yet (`dgx3`, `dgx2`, `later`). It starts nothing on a node with a container or a program on the GPU.
+   `node.sh` also runs the tests and timings of the branches that are not in here yet (the rest of `dgx1`, and `dgx2`). It starts nothing on a node with a container or a program on the GPU.
 2. The ring boot, with answers compared.
