@@ -917,14 +917,18 @@ def test_gather_rows(num_reqs, width, idx_dtype):
 
 
 def _adaptive_offsets_ref(capacities, non_draft, cu, starts, bonus, tokens, drafted):
-    """reallocate_drafts' torch chain before the port."""
+    """reallocate_drafts' torch chain with non_draft >= 0 and bonus <= non_draft."""
     num_reqs = capacities.shape[0]
+    nd = non_draft.clamp_min(0)
+    nb = nd.clamp_max(max(0, bonus))
     if not drafted:
         capacities.zero_()
+    else:
+        capacities.masked_fill_(nd <= 0, 0)
     cu[:1].zero_()
-    torch.cumsum(capacities + bonus, dim=0, out=cu[1 : num_reqs + 1])
+    torch.cumsum(capacities + nb, dim=0, out=cu[1 : num_reqs + 1])
     starts[:1].zero_()
-    torch.cumsum(capacities + non_draft, dim=0, out=starts[1 : num_reqs + 1])
+    torch.cumsum(capacities + nd, dim=0, out=starts[1 : num_reqs + 1])
     starts[num_reqs + 1 :].fill_(tokens)
 
 
@@ -952,15 +956,17 @@ def test_adaptive_offsets(num_reqs, drafted):
         args = (buffers[0][:num_reqs], non_draft[:num_reqs], buffers[1], buffers[2])
         if kind == "ref":
             _adaptive_offsets_ref(*args, bonus, tokens, drafted)
-            expanded = _garbage((num_logits,), torch.int64, _gen(5))
-            local = _garbage((num_logits,), torch.int32, _gen(6))
-            ib._expand_idx_mapping_kernel[(num_reqs,)](
-                idx,
-                expanded,
-                local,
-                buffers[1],
-                BLOCK_SIZE=triton.next_power_of_2(width),
-            )
+            live_logits = int(buffers[1][num_reqs].item())
+            expanded = torch.zeros((num_logits,), dtype=torch.int64, device=DEVICE)
+            local = torch.zeros((num_logits,), dtype=torch.int32, device=DEVICE)
+            if live_logits > 0:
+                ib._expand_idx_mapping_kernel[(num_reqs,)](
+                    idx,
+                    expanded[:live_logits],
+                    local[:live_logits],
+                    buffers[1],
+                    BLOCK_SIZE=triton.next_power_of_2(width),
+                )
         else:
             expanded, local = tli.adaptive_offsets(
                 *args, idx, num_logits, width, bonus, tokens, drafted
@@ -969,6 +975,43 @@ def test_adaptive_offsets(num_reqs, drafted):
     torch.accelerator.synchronize()
     for r, o in zip(*results):
         assert torch.equal(r, o)
+    cu_out, starts_out = results[1][1], results[1][2]
+    assert bool(
+        (
+            (cu_out[1 : num_reqs + 1] - cu_out[:num_reqs])
+            <= (starts_out[1 : num_reqs + 1] - starts_out[:num_reqs])
+        ).all()
+    )
+
+
+def test_adaptive_offsets_never_exceeds_query_range_when_non_draft_is_zero():
+    """A request with ``non_draft == 0`` (smaller than ``bonus == 1``) must never
+    receive more logits rows than query tokens (``cu_range <= qsl_range``), and
+    unused trailing slots in ``expanded_idx_mapping`` / ``expanded_local_pos``
+    must be deterministically zeroed."""
+    capacities = torch.tensor([3, 4, 0, 2], dtype=torch.int32, device=DEVICE)
+    non_draft = torch.tensor([1, 0, 0, 2], dtype=torch.int32, device=DEVICE)
+    cu = torch.full((5,), -99, dtype=torch.int32, device=DEVICE)
+    starts = torch.full((6,), -99, dtype=torch.int32, device=DEVICE)
+    idx = torch.tensor([10, 20, 30, 40], dtype=torch.int64, device=DEVICE)
+    num_logits = 4 * 1 + int(capacities.sum().item())
+    expanded, local = tli.adaptive_offsets(
+        capacities, non_draft, cu, starts, idx, num_logits, 8, 1, 8, True
+    )
+    torch.accelerator.synchronize()
+    cu_ranges = cu[1:5] - cu[:4]
+    qsl_ranges = starts[1:5] - starts[:4]
+    assert torch.equal(capacities.cpu(), torch.tensor([3, 0, 0, 2], dtype=torch.int32))
+    assert torch.equal(cu_ranges.cpu(), torch.tensor([4, 0, 0, 3], dtype=torch.int32))
+    assert torch.equal(qsl_ranges.cpu(), torch.tensor([4, 0, 0, 4], dtype=torch.int32))
+    assert bool((cu_ranges <= qsl_ranges).all())
+    live = int(cu[4].item())
+    assert live == 7
+    assert torch.equal(
+        expanded[:live].cpu(), torch.tensor([10, 10, 10, 10, 40, 40, 40])
+    )
+    assert torch.equal(expanded[live:].cpu(), torch.zeros(num_logits - live, dtype=torch.int64))
+    assert torch.equal(local[live:].cpu(), torch.zeros(num_logits - live, dtype=torch.int32))
 
 
 def _budget_case(num_reqs, gen, steps=DRAFTS):

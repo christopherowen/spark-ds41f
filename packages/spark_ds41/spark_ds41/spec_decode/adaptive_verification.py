@@ -1081,6 +1081,12 @@ class AdaptiveVerificationManager:
         else:
             scheduled_drafts = np.array(drafts_entry[:num_reqs], dtype=np.int32, copy=True)
             num_non_draft_tokens = np.asarray(non_drafts_entry[:num_reqs], dtype=np.int32)
+        if (num_non_draft_tokens <= 0).any():
+            num_non_draft_tokens = np.maximum(num_non_draft_tokens, 0)
+            scheduled_drafts = np.where(
+                num_non_draft_tokens > 0, np.maximum(scheduled_drafts, 0), 0
+            ).astype(np.int32, copy=False)
+            draft_budget = min(int(draft_budget), int(scheduled_drafts.sum()))
         num_tokens = int(num_non_draft_tokens.sum()) + draft_budget
 
         # Rank draft slots by survival probability and admit the best prefix.
