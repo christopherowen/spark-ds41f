@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # start-eight.sh COMMIT [END]   Starts eight.sh of COMMIT of this branch on dgx4, under the hold "one-spark work: draft-price", which has to be there.
-# END (UTC, 2026-12-29T05:45:00Z if not given) is when all must be over. The tests and eight boots take about 176 minutes, and nothing starts if
+# END (UTC, 2026-12-29T06:15:00Z if not given) is when all must be over. The tests and eight boots take about 176 minutes, and nothing starts if
 # they do not fit. Copy it to the node first: it changes the checkout ~/projects/draft-price, which the profiles name.
 set -euo pipefail
-holder="one-spark work: draft-price" commit=$1 end=${2:-2026-12-29T05:45:00Z}
+holder="one-spark work: draft-price" commit=$1 end=${2:-2026-12-29T06:15:00Z}
 main=~/projects/spark-ds41f own=~/projects/draft-price out=~/draft-price-out-dgx4 need=178
 stop() { echo "nothing started: $*"; exit 1; }
 [[ $(hostname) == dgx4 ]] || stop "this is $(hostname)"

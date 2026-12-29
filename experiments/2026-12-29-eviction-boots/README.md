@@ -23,7 +23,7 @@ One turn on dgx4 serves this record and `2026-12-28-draft-price-boots`: eight bo
     B=origin/exp/2026-12-29-eviction-boots; git show ${B}:experiments/2026-12-29-eviction-boots/start-eight.sh | ssh dgx4 'cat > ~/one-spark-work/start-eight.sh'
     ssh dgx4 "bash ~/one-spark-work/start-eight.sh $(git rev-parse $B)"
 
-`start-eight.sh` needs the hold "one-spark work: draft-price", no running container and 178 minutes before 05:45 UTC. The results are in `~/draft-price-out-dgx4`. `eight.sh` then
+`start-eight.sh` needs the hold "one-spark work: draft-price", no running container and 178 minutes before 06:15 UTC. The results are in `~/draft-price-out-dgx4`. `eight.sh` then
 
 1. proves the code of each arm (`prove.py`): its package is unpacked where the profile mounts it, and the check of `exp/2026-12-29-start-checks-package` has to find the git tree of the arm's commit there;
 2. runs the unit tests of both packages, that of `held` and that of `whole`; if one fails, nothing boots;
@@ -41,7 +41,7 @@ Both comparisons lean on `held`, so its two boots have to be sound. The rule was
 - the drive throttled during one of them (a thermal management count rose), or another container ran or started beside its client;
 - the memory guard ended one of them. That is the one failure after which the other boots go on; a second one stops the turn.
 
-It has to fit before 05:45 UTC with 25 minutes. All three then count in both comparisons; none is left out.
+It has to fit before 06:15 UTC with 25 minutes. All three then count in both comparisons; none is left out.
 
 ## What the boots should show, set before they run
 
