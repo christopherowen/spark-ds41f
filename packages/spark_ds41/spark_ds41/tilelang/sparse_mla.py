@@ -480,6 +480,7 @@ def sparse_mla_fwd_v41(
     emit_mxfp8: bool = False,
     apply_q_rope: bool = False,
     compact_smem: bool = False,
+    live_limit: int = 0,
 ):
     """Build one schedule of the sparse MLA kernel.
 
@@ -507,6 +508,12 @@ def sparse_mla_fwd_v41(
     (``[rows, segments, heads, 2]``). Both write ``Output``
     (``[rows, heads, 512]`` BF16): WO-A's input (``wo_input``). ``rows``, the cache
     page counts and strides, and the page-table width are dynamic.
+
+    With a ``live_limit`` the two are launched one after the other, and the GPU picks
+    who scans the keys by how many of the launched rows are live. Up to that many,
+    ``decode`` splits each row's segments over blocks and leaves its workspaces, and
+    ``extend`` adds the segments up. With more, ``decode`` ends at once and ``extend``
+    scans as it does alone. Both take the workspaces, and only ``extend`` the output.
     """
     # Cache pages are rows of a vLLM page buffer, which may interleave other
     # layers' pages (BLHNC) or pad: the row stride is a runtime value.
@@ -524,6 +531,7 @@ def sparse_mla_fwd_v41(
     scale_log2 = sm_scale * LOG2E
 
     assert schedule in ("extend", "decode"), schedule
+    assert not live_limit or idx_width, "a pair needs indexed keys"
     assert block_H % 16 == 0, "block_H must be a multiple of the 16-row MMA atom"
     assert BI % 16 == 0, "block_I must be a multiple of 16"
     head_blocks = tilelang.cdiv(heads, block_H)
@@ -1163,6 +1171,20 @@ def sparse_mla_fwd_v41(
         return (SwaLengths[row] > 0) | (IdxLengths[row] > 0)
 
     @T.macro
+    def count_live(SwaLengths, IdxLengths):
+        """The launch's live rows; every thread of the block takes part (rows <= threads)."""
+        at = T.get_thread_binding()
+        return T.call_extern(
+            T.int32,
+            "__syncthreads_count",
+            T.if_then_else(
+                (at < rows) & row_active(SwaLengths, IdxLengths, T.min(at, rows - 1)),
+                1,
+                0,
+            ),
+        )
+
+    @T.macro
     def seg_active(seg, SwaLengths, IdxLengths, row):
         swa_active = (seg * G < swa_blocks) & (seg * G * BI < SwaLengths[row])
         if not idx_blocks:
@@ -1189,6 +1211,8 @@ def sparse_mla_fwd_v41(
         CosSin,
         Output,
         OutputSf=None,
+        Partial=None,
+        PartialStats=None,
     ):
         with T.Kernel(head_blocks, rows, threads=threads) as (hb, row):
             Q_shared = T.alloc_shared([block_H, D], dtype)
@@ -1253,204 +1277,105 @@ def sparse_mla_fwd_v41(
                 cs_shared[i] = CosSin[pos_ext, i]
 
             pdl.chain()
+            if live_limit:
+                live = T.alloc_var(T.int32)
+                live = count_live(SwaLengths, IdxLengths)
 
             if row_active(SwaLengths, IdxLengths, row):
-                # Resolve the row's slots once, so record copies never wait on index loads.
-                gather_swa(SwaIndices, SwaLengths, row, 0, swa_blocks * BI, slots, 0)
-                if idx_blocks:
-                    gather_idx(
-                        IdxIndices,
-                        IdxLengths,
-                        IdxPageTable,
-                        row,
+                if live_limit:
+                    if live <= live_limit:
+                        # The splitting kernel before this one scanned the segments: add
+                        # them up as the scan does.
+                        T.fill(acc_o, 0)
+                        T.fill(L, 1)
+                        for c in T.unroll(segments):
+                            for h in T.Parallel(block_H):
+                                m_seg = PartialStats[row, c, T.min(h0 + h, heads - 1), 0]
+                                l_g[h] = PartialStats[row, c, T.min(h0 + h, heads - 1), 1]
+                                m_new = T.max(M[h], m_seg)
+                                a[h] = T.exp2(M[h] - m_new)
+                                b[h] = T.exp2(m_seg - m_new)
+                                L[h] = T.fma(l_g[h], b[h], T.fmul(L[h], a[h]))
+                                M[h] = m_new
+                            # A segment without keys has no sums, only its empty state.
+                            for h, d in T.Parallel(block_H, D):
+                                if l_g[h] > 0:
+                                    acc_o[h, d] = T.fma(
+                                        Partial[row, c, T.min(h0 + h, heads - 1), d],
+                                        b[h],
+                                        T.fmul(acc_o[h, d], a[h]),
+                                    )
+                if not live_limit or live > live_limit:
+                    # Resolve the row's slots once, so record copies never wait on index loads.
+                    gather_swa(SwaIndices, SwaLengths, row, 0, swa_blocks * BI, slots, 0)
+                    if idx_blocks:
+                        gather_idx(
+                            IdxIndices,
+                            IdxLengths,
+                            IdxPageTable,
+                            row,
+                            0,
+                            idx_blocks * BI,
+                            slots,
+                            swa_blocks * BI,
+                        )
+                    T.sync_threads()
+                    stage_chunk(
+                        SwaRecords,
+                        IdxRecords,
                         0,
-                        idx_blocks * BI,
                         slots,
-                        swa_blocks * BI,
+                        0,
+                        staged_swa,
+                        staged_idx,
+                        copy_slot,
                     )
-                T.sync_threads()
-                stage_chunk(
-                    SwaRecords,
-                    IdxRecords,
-                    0,
-                    slots,
-                    0,
-                    staged_swa,
-                    staged_idx,
-                    copy_slot,
-                )
-                if use_smla4_qk:
-                    T.call_extern(
-                        "handle",
-                        "smla4_load_q_swiz",
-                        T.address_of(Q[row, h0, 0]),
-                        T.address_of(Q_shared[0, 0]),
-                        T.get_thread_binding(),
-                    )
-                    if apply_q_rope:
-                        T.sync_threads()
+                    if use_smla4_qk:
                         T.call_extern(
                             "handle",
-                            "smla4_rope_q_swiz",
-                            T.address_of(cs_shared[0]),
+                            "smla4_load_q_swiz",
+                            T.address_of(Q[row, h0, 0]),
                             T.address_of(Q_shared[0, 0]),
                             T.get_thread_binding(),
                         )
-                    T.sync_threads()
-                else:
-                    load_q(Q, row, h0, Q_shared, cs_shared)
-                T.fill(acc_o, 0)
-                T.fill(L, 1)
+                        if apply_q_rope:
+                            T.sync_threads()
+                            T.call_extern(
+                                "handle",
+                                "smla4_rope_q_swiz",
+                                T.address_of(cs_shared[0]),
+                                T.address_of(Q_shared[0, 0]),
+                                T.get_thread_binding(),
+                            )
+                        T.sync_threads()
+                    else:
+                        load_q(Q, row, h0, Q_shared, cs_shared)
+                    T.fill(acc_o, 0)
+                    T.fill(L, 1)
 
-                active_segs = T.alloc_var(T.int32)
-                active_end = T.alloc_var(T.int32)
-                if idx_blocks and skip_inactive and swa_blocks % G == 0:
-                    active_segs = (swa_blocks // G) + T.min(
-                        tilelang.cdiv(T.max(IdxLengths[row], 0), G * BI),
-                        segments - (swa_blocks // G),
-                    )
-                    active_end = T.min(active_segs * G, chunks)
-                else:
-                    active_segs = segments
-                    active_end = chunks
-                if use_fast_extend:
-                    swa_segs = swa_blocks // G
-                    swa_active_segs = T.min(active_segs, swa_segs)
-                    # SWA segments 0..swa_active_segs-1, then prime 2-stage indexed cp.async.
-                    for seg in T.serial(swa_active_segs):
-                        for c in T.unroll(G):
-                            chunk = seg * G + c
-                            T.ptx_wait_group(0)
-                            T.sync_threads()
-                            dequant_swa(staged_swa, staged_swa_fp8, KV_shared)
-                            T.sync_threads()
-                            if chunk + 1 < swa_active_segs * G:
-                                stage_chunk(
-                                    SwaRecords,
-                                    IdxRecords,
-                                    chunk + 1,
-                                    slots,
-                                    (chunk + 1) * BI,
-                                    staged_swa,
-                                    staged_idx,
-                                    copy_slot,
-                                )
-                            elif (chunk + 1 == swa_blocks) & (active_end > swa_blocks):
-                                load_idx_slots_fast(slots, swa_blocks * BI, copy_slot)
-                                issue_idx_staged(IdxRecords, staged_idx, 0, copy_slot)
-                                if swa_blocks + 1 < active_end:
-                                    load_idx_slots_fast(
-                                        slots, (swa_blocks + 1) * BI, copy_slot
-                                    )
-                                    issue_idx_staged(IdxRecords, staged_idx, 1, copy_slot)
-                            chunk_update_fast(
-                                Q_shared,
-                                KV_shared,
-                                slots,
-                                chunk * BI,
-                                P_shared,
-                                acc_s,
-                                acc_g,
-                                m_g,
-                                l_g,
-                                m_prev,
-                                alpha,
-                                red_max_sh,
-                                red_sum_sh,
-                                c == 0,
-                            )
-                        for h in T.Parallel(block_H):
-                            m_seg = red_sum_sh[0, h] if use_smla4_qk else m_g[h]
-                            l_seg = red_sum_sh[1, h] if use_smla4_qk else l_g[h]
-                            m_new = T.max(M[h], m_seg)
-                            a[h] = T.exp2(M[h] - m_new)
-                            b[h] = T.exp2(m_seg - m_new)
-                            L[h] = T.fma(l_seg, b[h], T.fmul(L[h], a[h]))
-                            M[h] = m_new
-                        for h, d in T.Parallel(block_H, D):
-                            acc_o[h, d] = T.fma(
-                                acc_g[h, d], b[h], T.fmul(acc_o[h, d], a[h])
-                            )
-
-                    # Indexed segments swa_segs..active_segs-1: 2-stage double-buffered cp.async.
-                    for seg in T.serial(swa_segs, active_segs):
-                        for c in T.unroll(G):
-                            chunk = seg * G + c
-                            cur_buf = c % 2
-                            if c < G - 1:
-                                T.ptx_wait_group(1)
-                            elif seg + 1 < active_segs:
-                                T.ptx_wait_group(1)
-                            else:
-                                T.ptx_wait_group(0)
-                            T.sync_threads()
-                            dequant_idx_staged(
-                                staged_idx_fp8, staged_idx_fp4, KV_shared, cur_buf
-                            )
-                            if c < G - 2:
-                                load_idx_slots_fast(
-                                    slots, (chunk + 2) * BI, copy_slot
-                                )
-                            elif seg + 1 < active_segs:
-                                load_idx_slots_fast(
-                                    slots, (chunk + 2) * BI, copy_slot
-                                )
-                            T.sync_threads()
-                            if c < G - 2:
-                                issue_idx_staged(
-                                    IdxRecords, staged_idx, cur_buf, copy_slot
-                                )
-                            elif seg + 1 < active_segs:
-                                issue_idx_staged(
-                                    IdxRecords, staged_idx, cur_buf, copy_slot
-                                )
-                            chunk_update_fast(
-                                Q_shared,
-                                KV_shared,
-                                slots,
-                                chunk * BI,
-                                P_shared,
-                                acc_s,
-                                acc_g,
-                                m_g,
-                                l_g,
-                                m_prev,
-                                alpha,
-                                red_max_sh,
-                                red_sum_sh,
-                                c == 0,
-                            )
-                        for h in T.Parallel(block_H):
-                            m_seg = red_sum_sh[0, h] if use_smla4_qk else m_g[h]
-                            l_seg = red_sum_sh[1, h] if use_smla4_qk else l_g[h]
-                            m_new = T.max(M[h], m_seg)
-                            a[h] = T.exp2(M[h] - m_new)
-                            b[h] = T.exp2(m_seg - m_new)
-                            L[h] = T.fma(l_seg, b[h], T.fmul(L[h], a[h]))
-                            M[h] = m_new
-                        for h, d in T.Parallel(block_H, D):
-                            acc_o[h, d] = T.fma(
-                                acc_g[h, d], b[h], T.fmul(acc_o[h, d], a[h])
-                            )
-                else:
-                    for seg in T.serial(active_segs):
-                        clear_segment(acc_g, m_g, l_g)
-                        for c in T.serial(G):
-                            chunk = seg * G + c
-                            if chunk < chunks:
+                    active_segs = T.alloc_var(T.int32)
+                    active_end = T.alloc_var(T.int32)
+                    if idx_blocks and skip_inactive and swa_blocks % G == 0:
+                        active_segs = (swa_blocks // G) + T.min(
+                            tilelang.cdiv(T.max(IdxLengths[row], 0), G * BI),
+                            segments - (swa_blocks // G),
+                        )
+                        active_end = T.min(active_segs * G, chunks)
+                    else:
+                        active_segs = segments
+                        active_end = chunks
+                    if use_fast_extend:
+                        swa_segs = swa_blocks // G
+                        swa_active_segs = T.min(active_segs, swa_segs)
+                        # SWA segments 0..swa_active_segs-1, then prime 2-stage indexed cp.async.
+                        for seg in T.serial(swa_active_segs):
+                            for c in T.unroll(G):
+                                chunk = seg * G + c
                                 T.ptx_wait_group(0)
                                 T.sync_threads()
-                                dequant_chunk(
-                                    chunk,
-                                    staged_swa,
-                                    staged_swa_fp8,
-                                    staged_idx_fp8,
-                                    staged_idx_fp4,
-                                    KV_shared,
-                                )
+                                dequant_swa(staged_swa, staged_swa_fp8, KV_shared)
                                 T.sync_threads()
-                                # The next chunk's records load while this chunk computes.
-                                if chunk + 1 < active_end:
+                                if chunk + 1 < swa_active_segs * G:
                                     stage_chunk(
                                         SwaRecords,
                                         IdxRecords,
@@ -1461,7 +1386,15 @@ def sparse_mla_fwd_v41(
                                         staged_idx,
                                         copy_slot,
                                     )
-                                chunk_update(
+                                elif (chunk + 1 == swa_blocks) & (active_end > swa_blocks):
+                                    load_idx_slots_fast(slots, swa_blocks * BI, copy_slot)
+                                    issue_idx_staged(IdxRecords, staged_idx, 0, copy_slot)
+                                    if swa_blocks + 1 < active_end:
+                                        load_idx_slots_fast(
+                                            slots, (swa_blocks + 1) * BI, copy_slot
+                                        )
+                                        issue_idx_staged(IdxRecords, staged_idx, 1, copy_slot)
+                                chunk_update_fast(
                                     Q_shared,
                                     KV_shared,
                                     slots,
@@ -1473,22 +1406,140 @@ def sparse_mla_fwd_v41(
                                     l_g,
                                     m_prev,
                                     alpha,
-                                    row_sum,
+                                    red_max_sh,
+                                    red_sum_sh,
+                                    c == 0,
                                 )
-                        # Fold the segment into the running state, as the decode merge does,
-                        # in the form no constant can change (see FOLD below).
-                        for h in T.Parallel(block_H):
-                            m_seg = red_sum_sh[0, h] if use_smla4_qk else m_g[h]
-                            l_seg = red_sum_sh[1, h] if use_smla4_qk else l_g[h]
-                            m_new = T.max(M[h], m_seg)
-                            a[h] = T.exp2(M[h] - m_new)
-                            b[h] = T.exp2(m_seg - m_new)
-                            L[h] = T.fma(l_seg, b[h], T.fmul(L[h], a[h]))
-                            M[h] = m_new
-                        for h, d in T.Parallel(block_H, D):
-                            acc_o[h, d] = T.fma(
-                                acc_g[h, d], b[h], T.fmul(acc_o[h, d], a[h])
-                            )
+                            for h in T.Parallel(block_H):
+                                m_seg = red_sum_sh[0, h] if use_smla4_qk else m_g[h]
+                                l_seg = red_sum_sh[1, h] if use_smla4_qk else l_g[h]
+                                m_new = T.max(M[h], m_seg)
+                                a[h] = T.exp2(M[h] - m_new)
+                                b[h] = T.exp2(m_seg - m_new)
+                                L[h] = T.fma(l_seg, b[h], T.fmul(L[h], a[h]))
+                                M[h] = m_new
+                            for h, d in T.Parallel(block_H, D):
+                                acc_o[h, d] = T.fma(
+                                    acc_g[h, d], b[h], T.fmul(acc_o[h, d], a[h])
+                                )
+
+                        # Indexed segments swa_segs..active_segs-1: 2-stage double-buffered cp.async.
+                        for seg in T.serial(swa_segs, active_segs):
+                            for c in T.unroll(G):
+                                chunk = seg * G + c
+                                cur_buf = c % 2
+                                if c < G - 1:
+                                    T.ptx_wait_group(1)
+                                elif seg + 1 < active_segs:
+                                    T.ptx_wait_group(1)
+                                else:
+                                    T.ptx_wait_group(0)
+                                T.sync_threads()
+                                dequant_idx_staged(
+                                    staged_idx_fp8, staged_idx_fp4, KV_shared, cur_buf
+                                )
+                                if c < G - 2:
+                                    load_idx_slots_fast(
+                                        slots, (chunk + 2) * BI, copy_slot
+                                    )
+                                elif seg + 1 < active_segs:
+                                    load_idx_slots_fast(
+                                        slots, (chunk + 2) * BI, copy_slot
+                                    )
+                                T.sync_threads()
+                                if c < G - 2:
+                                    issue_idx_staged(
+                                        IdxRecords, staged_idx, cur_buf, copy_slot
+                                    )
+                                elif seg + 1 < active_segs:
+                                    issue_idx_staged(
+                                        IdxRecords, staged_idx, cur_buf, copy_slot
+                                    )
+                                chunk_update_fast(
+                                    Q_shared,
+                                    KV_shared,
+                                    slots,
+                                    chunk * BI,
+                                    P_shared,
+                                    acc_s,
+                                    acc_g,
+                                    m_g,
+                                    l_g,
+                                    m_prev,
+                                    alpha,
+                                    red_max_sh,
+                                    red_sum_sh,
+                                    c == 0,
+                                )
+                            for h in T.Parallel(block_H):
+                                m_seg = red_sum_sh[0, h] if use_smla4_qk else m_g[h]
+                                l_seg = red_sum_sh[1, h] if use_smla4_qk else l_g[h]
+                                m_new = T.max(M[h], m_seg)
+                                a[h] = T.exp2(M[h] - m_new)
+                                b[h] = T.exp2(m_seg - m_new)
+                                L[h] = T.fma(l_seg, b[h], T.fmul(L[h], a[h]))
+                                M[h] = m_new
+                            for h, d in T.Parallel(block_H, D):
+                                acc_o[h, d] = T.fma(
+                                    acc_g[h, d], b[h], T.fmul(acc_o[h, d], a[h])
+                                )
+                    else:
+                        for seg in T.serial(active_segs):
+                            clear_segment(acc_g, m_g, l_g)
+                            for c in T.serial(G):
+                                chunk = seg * G + c
+                                if chunk < chunks:
+                                    T.ptx_wait_group(0)
+                                    T.sync_threads()
+                                    dequant_chunk(
+                                        chunk,
+                                        staged_swa,
+                                        staged_swa_fp8,
+                                        staged_idx_fp8,
+                                        staged_idx_fp4,
+                                        KV_shared,
+                                    )
+                                    T.sync_threads()
+                                    # The next chunk's records load while this chunk computes.
+                                    if chunk + 1 < active_end:
+                                        stage_chunk(
+                                            SwaRecords,
+                                            IdxRecords,
+                                            chunk + 1,
+                                            slots,
+                                            (chunk + 1) * BI,
+                                            staged_swa,
+                                            staged_idx,
+                                            copy_slot,
+                                        )
+                                    chunk_update(
+                                        Q_shared,
+                                        KV_shared,
+                                        slots,
+                                        chunk * BI,
+                                        P_shared,
+                                        acc_s,
+                                        acc_g,
+                                        m_g,
+                                        l_g,
+                                        m_prev,
+                                        alpha,
+                                        row_sum,
+                                    )
+                            # Fold the segment into the running state, as the decode merge does,
+                            # in the form no constant can change (see FOLD below).
+                            for h in T.Parallel(block_H):
+                                m_seg = red_sum_sh[0, h] if use_smla4_qk else m_g[h]
+                                l_seg = red_sum_sh[1, h] if use_smla4_qk else l_g[h]
+                                m_new = T.max(M[h], m_seg)
+                                a[h] = T.exp2(M[h] - m_new)
+                                b[h] = T.exp2(m_seg - m_new)
+                                L[h] = T.fma(l_seg, b[h], T.fmul(L[h], a[h]))
+                                M[h] = m_new
+                            for h, d in T.Parallel(block_H, D):
+                                acc_o[h, d] = T.fma(
+                                    acc_g[h, d], b[h], T.fmul(acc_o[h, d], a[h])
+                                )
 
                 for h in T.Parallel(block_H):
                     L[h] = 1.0 / L[h]
@@ -1583,16 +1634,16 @@ def sparse_mla_fwd_v41(
         IdxIndices,
         IdxLengths,
         IdxPageTable,
-        Sinks,
-        Positions,
-        CosSin,
         Partial,
         PartialStats,
-        Output,
-        OutputSf=None,
     ):
         with T.Kernel(segments, head_blocks, rows, threads=threads) as (seg, hb, row):
             pdl.chain()
+            if live_limit:
+                live = T.alloc_var(T.int32)
+                live = count_live(SwaLengths, IdxLengths)
+                if live > live_limit:
+                    T.thread_return()
             h0 = hb * block_H
             if use_compact_decode:
                 # 50,176 B SMEM (Q 16 KiB + KV 32 KiB + P 1 KiB) -> 2 CTAs/SM on GB10.
@@ -2143,6 +2194,18 @@ def sparse_mla_fwd_v41(
                             PartialStats[row, seg, h0 + h, 0] = -T.infinity(accum_dtype)
                             PartialStats[row, seg, h0 + h, 1] = T.Cast(accum_dtype, 0)
 
+    @T.macro
+    def fold_body(
+        SwaLengths,
+        IdxLengths,
+        Sinks,
+        Positions,
+        CosSin,
+        Partial,
+        PartialStats,
+        Output,
+        OutputSf=None,
+    ):
         # Fold the segment partials in order from the sink; store WO-A's input.
         with T.Kernel(heads, rows, threads=128) as (hc, rc):
             o = T.alloc_fragment([D], accum_dtype)
@@ -2196,6 +2259,84 @@ def sparse_mla_fwd_v41(
                         OutputSf[rc, hc, b] = 0
 
     out_dtype = T.float8_e4m3fn if emit_mxfp8 else dtype
+    if schedule == "extend" and live_limit:
+        if emit_mxfp8:
+
+            @T.prim_func
+            def sparse_mla(
+                Q: T.Tensor([rows, heads, D], dtype),
+                SwaRecords: T.StridedTensor([swa_pool, swa_bytes], [swa_stride, 1], T.uint8),
+                SwaIndices: T.Tensor([rows, swa_width], T.int32),
+                SwaLengths: T.Tensor([rows], T.int32),
+                IdxRecords: T.StridedTensor([idx_pool, idx_bytes], [idx_stride, 1], T.uint8),
+                IdxIndices: T.Tensor([rows, idx_width], T.int32),
+                IdxLengths: T.Tensor([rows], T.int32),
+                IdxPageTable: T.Tensor([rows, idx_pages], T.int32),
+                Sinks: T.Tensor([heads], accum_dtype),
+                Positions: T.Tensor([rows], T.int64),
+                CosSin: T.Tensor([positions_max, ROPE_DIM], accum_dtype),
+                Partial: T.Tensor([rows, segments, heads, D], accum_dtype),
+                PartialStats: T.Tensor([rows, segments, heads, 2], accum_dtype),
+                Output: T.Tensor([rows, heads, D], out_dtype),
+                OutputSf: T.Tensor([rows, heads, blocks_per_head], T.uint8),
+            ):
+                extend_body(
+                    Q,
+                    SwaRecords,
+                    SwaIndices,
+                    SwaLengths,
+                    IdxRecords,
+                    IdxIndices,
+                    IdxLengths,
+                    IdxPageTable,
+                    Sinks,
+                    Positions,
+                    CosSin,
+                    Output,
+                    OutputSf,
+                    Partial,
+                    PartialStats,
+                )
+
+            return sparse_mla
+
+        @T.prim_func
+        def sparse_mla(
+            Q: T.Tensor([rows, heads, D], dtype),
+            SwaRecords: T.StridedTensor([swa_pool, swa_bytes], [swa_stride, 1], T.uint8),
+            SwaIndices: T.Tensor([rows, swa_width], T.int32),
+            SwaLengths: T.Tensor([rows], T.int32),
+            IdxRecords: T.StridedTensor([idx_pool, idx_bytes], [idx_stride, 1], T.uint8),
+            IdxIndices: T.Tensor([rows, idx_width], T.int32),
+            IdxLengths: T.Tensor([rows], T.int32),
+            IdxPageTable: T.Tensor([rows, idx_pages], T.int32),
+            Sinks: T.Tensor([heads], accum_dtype),
+            Positions: T.Tensor([rows], T.int64),
+            CosSin: T.Tensor([positions_max, ROPE_DIM], accum_dtype),
+            Partial: T.Tensor([rows, segments, heads, D], accum_dtype),
+            PartialStats: T.Tensor([rows, segments, heads, 2], accum_dtype),
+            Output: T.Tensor([rows, heads, D], dtype),
+        ):
+            extend_body(
+                Q,
+                SwaRecords,
+                SwaIndices,
+                SwaLengths,
+                IdxRecords,
+                IdxIndices,
+                IdxLengths,
+                IdxPageTable,
+                Sinks,
+                Positions,
+                CosSin,
+                Output,
+                None,
+                Partial,
+                PartialStats,
+            )
+
+        return sparse_mla
+
     # SWA-only layers (idx_width == 0) compile without the indexed tensors.
     if schedule == "extend":
         if emit_mxfp8:
@@ -2338,6 +2479,36 @@ def sparse_mla_fwd_v41(
 
         return sparse_mla
 
+    if live_limit:
+
+        @T.prim_func
+        def sparse_mla(
+            Q: T.Tensor([rows, heads, D], dtype),
+            SwaRecords: T.StridedTensor([swa_pool, swa_bytes], [swa_stride, 1], T.uint8),
+            SwaIndices: T.Tensor([rows, swa_width], T.int32),
+            SwaLengths: T.Tensor([rows], T.int32),
+            IdxRecords: T.StridedTensor([idx_pool, idx_bytes], [idx_stride, 1], T.uint8),
+            IdxIndices: T.Tensor([rows, idx_width], T.int32),
+            IdxLengths: T.Tensor([rows], T.int32),
+            IdxPageTable: T.Tensor([rows, idx_pages], T.int32),
+            Partial: T.Tensor([rows, segments, heads, D], accum_dtype),
+            PartialStats: T.Tensor([rows, segments, heads, 2], accum_dtype),
+        ):
+            decode_body(
+                Q,
+                SwaRecords,
+                SwaIndices,
+                SwaLengths,
+                IdxRecords,
+                IdxIndices,
+                IdxLengths,
+                IdxPageTable,
+                Partial,
+                PartialStats,
+            )
+
+        return sparse_mla
+
     if emit_mxfp8:
         if idx_blocks:
 
@@ -2372,6 +2543,12 @@ def sparse_mla_fwd_v41(
                     IdxIndices,
                     IdxLengths,
                     IdxPageTable,
+                    Partial,
+                    PartialStats,
+                )
+                fold_body(
+                    SwaLengths,
+                    IdxLengths,
                     Sinks,
                     Positions,
                     CosSin,
@@ -2407,6 +2584,12 @@ def sparse_mla_fwd_v41(
                 None,
                 None,
                 None,
+                None,
+                Partial,
+                PartialStats,
+            )
+            fold_body(
+                SwaLengths,
                 None,
                 Sinks,
                 Positions,
@@ -2451,6 +2634,12 @@ def sparse_mla_fwd_v41(
                 IdxIndices,
                 IdxLengths,
                 IdxPageTable,
+                Partial,
+                PartialStats,
+            )
+            fold_body(
+                SwaLengths,
+                IdxLengths,
                 Sinks,
                 Positions,
                 CosSin,
@@ -2483,6 +2672,12 @@ def sparse_mla_fwd_v41(
             None,
             None,
             None,
+            Partial,
+            PartialStats,
+        )
+        fold_body(
+            SwaLengths,
+            None,
             Sinks,
             Positions,
             CosSin,
@@ -2492,6 +2687,11 @@ def sparse_mla_fwd_v41(
         )
 
     return sparse_mla
+
+
+# Heads a node: the rows up to which a pair of kernels is launched on 48 SMs, and the most
+# live rows whose segments its first kernel splits over blocks.
+PAIR_ROWS = {64: (12, 8), 32: (24, 18), 24: (48, 22), 16: (48, 30), 8: (48, 30)}
 
 
 class SparseMlaV41Plan:
@@ -2504,6 +2704,8 @@ class SparseMlaV41Plan:
       CTAs (``split_max_rows``);
     - ``decode`` with ``block_H``-head blocks while it needs at most
       ``DECODE_MAX_WAVES`` waves (``decode_max_rows``);
+    - a pair up to ``pair_max_rows``: ``decode``'s partial sums (``few``), then
+      ``extend`` (``many``), which adds them up or, with many live rows, scans;
     - ``extend`` with ``block_H``-head blocks above that.
 
     The plan holds no buffers: ``scratch_specs(rows)`` lists the segment
@@ -2524,6 +2726,7 @@ class SparseMlaV41Plan:
         self.decode_max_rows = routes.decode_max_rows
         self.split_max_rows = routes.split_max_rows
         self.extend_compact_max_rows = routes.extend_compact_max_rows
+        self.pair_max_rows = routes.pair_max_rows
         self.kernels = {
             name: function(*call_args, **call_kwargs)
             for name, (function, call_args, call_kwargs) in routes.kernels.items()
@@ -2544,6 +2747,7 @@ class SparseMlaV41Plan:
         segment_chunks=SEGMENT_CHUNKS,
         decode_max_rows=None,
         split_max_rows=None,
+        pair_max_rows=None,
         sm_scale=HEAD_DIM**-0.5,
         block_H=32,
         split_block_H=16,
@@ -2585,6 +2789,14 @@ class SparseMlaV41Plan:
             if use_extend_compact
             else 0
         )
+        # Between the decode kernel's limit and this one the faster way depends on how many
+        # of the launched rows are live, which only the GPU knows.
+        pair_rows, live_limit = PAIR_ROWS.get(heads, (0, 0))
+        if decode_max_rows is not None or segments != 5 or apply_q_rope:
+            pair_rows = 0
+        if pair_max_rows is None:
+            pair_max_rows = round(pair_rows * sms / 48)
+        live_limit = max(1, round(live_limit * sms / 48))
         if decode_max_rows is None:
             # Single-segment layers (e.g. SWA-only) have no K/V segments to split:
             # decode/split would write FP32 Partial to DRAM and launch a merge kernel
@@ -2641,6 +2853,9 @@ class SparseMlaV41Plan:
         split_max_rows = min(split_max_rows, decode_max_rows)
         if extend_compact_max_rows <= decode_max_rows:
             extend_compact_max_rows = 0
+        pair_max_rows = min(pair_max_rows, max_rows, threads // 2)
+        if pair_max_rows <= decode_max_rows:
+            pair_max_rows = 0
         kernels = {
             "extend": prepare.call(
                 sparse_mla_fwd_v41,
@@ -2686,6 +2901,10 @@ class SparseMlaV41Plan:
                 compact_smem=(split_block_H == 16 and split_threads == 128),
                 **config,
             )
+        if pair_max_rows:
+            scan = kernels["extend_compact" if extend_compact_max_rows else "extend"]
+            for name, (function, args, kwargs) in (("few", kernels["decode"]), ("many", scan)):
+                kernels[name] = prepare.call(function, *args, **kwargs, live_limit=live_limit)
         return SimpleNamespace(
             heads=heads,
             max_rows=max_rows,
@@ -2696,6 +2915,7 @@ class SparseMlaV41Plan:
             decode_max_rows=decode_max_rows,
             split_max_rows=split_max_rows,
             extend_compact_max_rows=extend_compact_max_rows,
+            pair_max_rows=pair_max_rows,
             emit_mxfp8=emit_mxfp8,
             apply_q_rope=apply_q_rope,
             kernels=kernels,
@@ -2720,6 +2940,8 @@ class SparseMlaV41Plan:
             return "split"
         if rows <= self.decode_max_rows:
             return "decode"
+        if rows <= self.pair_max_rows:
+            return "pair"
         if rows <= self.extend_compact_max_rows:
             return "extend_compact"
         return "extend"
@@ -2750,7 +2972,7 @@ class SparseMlaV41Plan:
         page buffers may have any row stride.
 
         The indexed tensors are required when ``idx_width > 0`` and absent
-        otherwise. ``kernel`` forces ``"split"``, ``"decode"`` or ``"extend"``.
+        otherwise. ``kernel`` forces ``"split"``, ``"decode"``, ``"pair"`` or ``"extend"``.
         """
         rows = q.shape[0]
         assert rows <= self.max_rows, f"{rows} rows exceed the plan ({self.max_rows})"
@@ -2776,13 +2998,16 @@ class SparseMlaV41Plan:
         if kernel in ("extend", "extend_compact"):
             self.kernels[kernel](*args, *out_args)
         else:
-            assert rows <= self.decode_max_rows, (
-                f"{rows} rows exceed the decode route ({self.decode_max_rows})"
-            )
+            limit = max(self.decode_max_rows, self.pair_max_rows)
+            assert rows <= limit, f"{rows} rows exceed the decode route ({limit})"
             if scratch is None:
                 scratch = [
                     torch.empty(shape, dtype=dtype, device=q.device)
                     for shape, dtype in self.scratch_specs(rows, kernel)
                 ]
+            if kernel == "pair":
+                # The first one needs the queries and the keys, but neither sinks nor RoPE.
+                self.kernels["few"](*args[:-3], *scratch)
+                kernel = "many"
             self.kernels[kernel](*args, *scratch, *out_args)
         return out

@@ -1,0 +1,11 @@
+case                              live  steps where it splits | without any cost: us a layer, ms a step, % | with 1.5 us for the idle launch
+one Spark, 2 requests, prose      2.76                    67% |   6.9 us  0.262 ms  0.22% |   5.2 us  0.198 ms  0.17%
+one Spark, 2 requests, code       3.16                    53% |   5.1 us  0.195 ms  0.14% |   3.4 us  0.130 ms  0.09%
+two Sparks, 4 requests, prose     2.42                    96% |   8.4 us  0.321 ms  0.58% |   6.9 us  0.263 ms  0.47%
+two Sparks, 4 requests, code      2.69                    92% |   7.0 us  0.265 ms  0.47% |   5.4 us  0.206 ms  0.37%
+three Sparks, 8 requests, prose   2.59                    50% |   3.3 us  0.125 ms  0.35% |   1.8 us  0.068 ms  0.19%
+three Sparks, 8 requests, code    3.16                    17% |   0.8 us  0.032 ms  0.08% |  -0.7 us -0.025 ms -0.06%
+four Sparks, 6 requests, prose    2.97                    94% |   7.3 us  0.277 ms  0.97% |   5.8 us  0.219 ms  0.77%
+four Sparks, 6 requests, code     5.21                     3% |   0.1 us  0.004 ms  0.01% |  -1.4 us -0.054 ms -0.14%
+four Sparks, 8 requests, prose    3.03                    53% |   2.6 us  0.097 ms  0.31% |   1.0 us  0.038 ms  0.12%
+four Sparks, 8 requests, code     5.20                     0% |   0.0 us  0.000 ms  0.00% |  -1.5 us -0.057 ms -0.14%

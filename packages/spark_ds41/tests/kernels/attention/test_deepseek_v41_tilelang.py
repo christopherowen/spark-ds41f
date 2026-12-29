@@ -52,6 +52,7 @@ from spark_ds41.tilelang.indexer import (  # noqa: E402
 from spark_ds41.tilelang.sparse_mla import (  # noqa: E402
     HEAD_DIM,
     IDX_GROUP,
+    PAIR_ROWS,
     ROPE_DIM,
     SWA_GROUP,
     SparseMlaV41Plan,
@@ -1052,8 +1053,11 @@ def _idx_slots(case, logical):
     return torch.where(logical >= 0, pages * page + logical.long() % page, -1)
 
 
-def _mla_run(case, swa_pool=None, idx_pool=None, swa_idx=None, idx_logical=None):
-    """Every route's output, from the case's caches unless pools are given."""
+def _mla_run(
+    case, swa_pool=None, idx_pool=None, swa_idx=None, idx_logical=None, scratch=None
+):
+    """Every route's output, from the case's caches unless pools are given. ``scratch``:
+    the pair's workspaces, to look at after its launch."""
     plan, rows = case["plan"], case["q"].shape[0]
     indexed = {}
     if case["idx"] is not None:
@@ -1067,7 +1071,10 @@ def _mla_run(case, swa_pool=None, idx_pool=None, swa_idx=None, idx_logical=None)
         )
     pool = _paged(case["swa"], case["swa_page"]) if swa_pool is None else swa_pool
     outs = {}
-    for kernel in plan.kernels:
+    routes = [name for name in plan.kernels if name not in ("few", "many")]
+    if rows <= plan.pair_max_rows:
+        routes.append("pair")
+    for kernel in routes:
         out = torch.empty(
             (rows, case["q"].shape[1], HEAD_DIM), dtype=torch.bfloat16, device=DEVICE
         )
@@ -1081,6 +1088,7 @@ def _mla_run(case, swa_pool=None, idx_pool=None, swa_idx=None, idx_logical=None)
             case["rope"],
             out,
             kernel=kernel,
+            scratch=scratch if kernel == "pair" else None,
             **indexed,
         )
         outs[kernel] = out
@@ -1374,6 +1382,7 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     assert r16.segments == 5
     assert r16.split_max_rows == 9
     assert r16.decode_max_rows == 32
+    assert r16.pair_max_rows == 48
     assert r16.kernels["extend"][2]["block_H"] == 16
     assert r16.kernels["extend"][2]["threads"] == 128
     assert r16.kernels["decode"][2]["block_H"] == 16
@@ -1387,6 +1396,7 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     assert r24.segments == 5
     assert r24.split_max_rows == 0
     assert r24.decode_max_rows == 24
+    assert r24.pair_max_rows == 48
     assert "split" not in r24.kernels
     assert r24.kernels["extend"][2]["block_H"] == 32
     assert r24.kernels["extend"][2]["threads"] == 256
@@ -1406,6 +1416,7 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     )
     assert r24_explicit.split_max_rows == 4
     assert r24_explicit.decode_max_rows == 28
+    assert r24_explicit.pair_max_rows == 0
     assert r24_explicit.kernels["split"][2]["block_H"] == 16
     assert r24_explicit.kernels["split"][2]["threads"] == 128
     assert r24_explicit.kernels["split"][2].get("skip_inactive", True) is True
@@ -1421,6 +1432,11 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
         routes = SparseMlaV41Plan.routes(heads, 128, 512, 128, swa_page_size=128, max_rows=2048)
         assert routes.segments == 5
         assert (routes.split_max_rows, routes.decode_max_rows, routes.extend_compact_max_rows) == (4, decode, compact)
+        # The pair takes the rows between, and scans as the compact kernel does.
+        assert routes.pair_max_rows == compact
+        for name in ("few", "many"):
+            assert routes.kernels[name][2]["live_limit"] == PAIR_ROWS[heads][1]
+        assert routes.kernels["many"][2]["block_H"] == 16
 
     # TP1 (64 heads) and TP2 (32 heads) on full 17-segment layers (swa=128, idx=2048).
     r64 = SparseMlaV41Plan.routes(64, 128, 2048, 64, swa_page_size=1, max_rows=2048)
@@ -1428,6 +1444,7 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     assert r64.split_max_rows == 6
     assert r64.decode_max_rows == 6
     assert r64.extend_compact_max_rows == 12
+    assert r64.pair_max_rows == 0
     assert r64.kernels["split"][2]["block_H"] == 16
     assert r64.kernels["split"][2]["compact_smem"] is True
     assert r64.kernels["extend_compact"][2]["block_H"] == 16
@@ -1499,6 +1516,35 @@ def test_sparse_mla_short_indexed_segments_match_across_routes(heads, rows=6):
         assert torch.equal(out, outs["extend"]), f"{kernel} differs from extend"
 
 
+@pytest.mark.parametrize("heads", [16, 24, 32, 64])
+@pytest.mark.parametrize("live", [1, 2, 3, 4, 5, 6])
+def test_sparse_mla_pair_picks_by_live_rows(heads, live):
+    """Above the decode kernel's rows a pair is launched. With few live rows its first
+    kernel leaves partial sums that the second one adds up, with many the first one ends
+    at once and the second one scans. Requests of six rows with ``live`` kept ones, one of
+    them with a short context, give the scan's bits either way, zeros in dead rows too."""
+    rows, limit = PAIR_ROWS[heads]
+    case = _mla_case(512, heads, rows)
+    dead = torch.arange(rows, device=DEVICE) % 6 >= live
+    case["swa_len"] = case["swa_len"].masked_fill(dead, 0)
+    case["idx_len"] = case["idx_len"].masked_fill(dead, 0)
+    case["idx_len"][0] = 40  # its last segments have no keys
+    case["plan"] = plan = SparseMlaV41Plan(
+        heads, 128, 512, case["idx_page"], swa_page_size=case["swa_page"], max_rows=rows
+    )
+    assert plan.kernel_for(rows) == "pair" and plan.kernel_for(plan.decode_max_rows) == "decode"
+    # What the workspaces held before must not reach the output, and only a launch with
+    # few live rows writes them.
+    scratch = [
+        torch.full(shape, float("nan"), dtype=dtype, device=DEVICE)
+        for shape, dtype in plan.scratch_specs(rows)
+    ]
+    outs = _mla_run(case, scratch=scratch)
+    assert torch.equal(outs["pair"], outs["extend"])
+    assert not outs["extend"][dead].any() and outs["extend"][~dead].any()
+    assert scratch[1].isnan().all() == (int((~dead).sum()) > limit)
+
+
 def test_sparse_mla_tp3_default_cutoff_matches_forced_routes():
     """Default 24-head TP3 plan caps decode at 2 waves without split, and matches
     forced extend bit-for-bit on both sides of the decode_max_rows cutoff."""
@@ -1514,7 +1560,7 @@ def test_sparse_mla_tp3_default_cutoff_matches_forced_routes():
     assert plan.decode_max_rows == expected_cutoff
     assert "split" not in plan.kernels
     assert plan.kernel_for(expected_cutoff) == "decode"
-    assert plan.kernel_for(rows_ext) == "extend"
+    assert plan.kernel_for(rows_ext) == "pair"
 
     case = _mla_case(512, 24, rows_ext)
     case["idx_len"][0] = 0
