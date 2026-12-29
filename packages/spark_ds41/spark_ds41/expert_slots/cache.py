@@ -3870,7 +3870,7 @@ class GlobalExpertSlotPool:
         else:
             self.prefill_layers, self._plan_request = 0, None
 
-    def observe_reuse(self, start: int, rows: int, prompt: bool) -> None:
+    def observe_reuse(self, start: int, rows: int, prompt: bool, actual: int) -> None:
         """Snapshot at a step boundary. Only the single-stream diagnostic enables this.
 
         Report the preceding chunk's routes with the next step's counters, so that
@@ -3878,12 +3878,17 @@ class GlobalExpertSlotPool:
         """
         self._observed_steps = 0 if prompt else self._observed_steps + 1
         record = {
-            "start": start, "rows": rows, "prompt": prompt,
+            "start": start, "rows": rows, "prompt": prompt, "actual": actual,
             "decode": self._observed_steps, "layers": self.prefill_layers,
             "mapped": int(self.mapped_slots), "lent": int(self.lent_slots),
             "ahead": int(self.ahead_reads), "previous": self._encoder_routes,
         }
         self._encoder_routes = None
+        if prompt:
+            record["pool"] = [
+                np.packbits(v.expert_to_slot_np[:v.num_experts] >= 0, bitorder="little").tobytes().hex()
+                for v in self.views if not v.nowait_decode
+            ]
         if prompt and rows >= 1024:
             record["stride"] = int(self.meta.expert_stride)
             record["resident"] = [
@@ -3891,10 +3896,9 @@ class GlobalExpertSlotPool:
                 for v in self.views[:self.whole_layers]
             ]
             self._encoder_routes = {}
-        if prompt or self._observed_steps <= 25 or self._observed_steps % 8 == 1:
-            record["counters"] = self.timing_summary()
-            record["ns"] = time.perf_counter_ns()
-            print("PROMPT_REUSE " + json.dumps(record, separators=(",", ":")), flush=True)
+        record["counters"] = self.timing_summary()
+        record["ns"] = time.perf_counter_ns()
+        print("PROMPT_REUSE " + json.dumps(record, separators=(",", ":")), flush=True)
 
     def start_chunk(self, request: str, start: int) -> None:
         """Tell the pool whose rows a prompt step runs, and from which token of the prompt on."""
@@ -4353,6 +4357,12 @@ class GlobalExpertSlotPool:
             self.bg_inflight_map[(view.view_id, expert)] = slot
             self.bg_slot_to_key[slot] = (view.view_id, expert)
         rank = {expert: i for i, expert in enumerate(wanted)}
+        if self._encoder_routes is not None:
+            prior = [self._bg_prev_owner.get(s, (-1, -1))[:2] for s in slots]
+            print("READ_SET " + json.dumps({
+                "ahead": experts, "layer": int(view.view_id), "victims": prior,
+                "tick": int(self.call_counter),
+            }, separators=(",", ":")), flush=True)
         self._mod.enqueue_pool_bg_reads(
             self._reader,
             np.full(len(experts), file_idx, dtype=np.int32).tobytes(),
@@ -4511,6 +4521,11 @@ class GlobalExpertSlotPool:
             self._reader, int(file_idx), int(max_target_step)
         )
         cancelled = 0
+        if self._encoder_routes is not None:
+            sets = [[self.bg_slot_to_key.get(s) for s in np.frombuffer(buf, dtype=np.int32).tolist()]
+                    for buf in (unstarted_b, started_rdy_b, started_inf_b) if buf is not None]
+            if any(sets):
+                print("READ_SET " + json.dumps({"cancel": sets}), flush=True)
         if unstarted_b:
             for s in np.frombuffer(unstarted_b, dtype=np.int32).tolist():
                 key = self.bg_slot_to_key.pop(s, None)
@@ -5162,6 +5177,10 @@ class GlobalExpertSlotPool:
                         self.max_score, float(v.expert_scores[exp]) + 1.0
                     )
                     self.slot_score[s] = float(v.expert_scores[exp])
+        if self._encoder_routes is not None and not probationary:
+            print("READ_SET " + json.dumps({
+                "demand": exps_final, "layer": int(view_id), "tick": int(tick),
+            }, separators=(",", ":")), flush=True)
         return exps_final, chosen
 
     def close(self) -> None:

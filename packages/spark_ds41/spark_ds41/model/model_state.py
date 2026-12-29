@@ -692,6 +692,7 @@ class DeepseekV41ModelState(DefaultModelState):
                     int(batch.num_computed_prefill_tokens_np[0]),
                     int(batch.num_scheduled_tokens[0]),
                     bool(batch.has_prefill),
+                    int(batch.query_start_loc_np[1] - batch.query_start_loc_np[0]),
                 )
 
     def stage_full_cudagraph_attn(self, input_batch: InputBatch) -> None:

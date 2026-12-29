@@ -175,6 +175,15 @@ class CopyDrafter:
                     else async_tensor_h2d(wrap_rows, dtype=torch.int64, device=device)
                 )
                 tilelang_inputs.fill_rows(wrap_t, self.hash_table, 0)
+            # Diagnostic only. Sample resets before a new request can write drafts.
+            import os
+            if os.getenv("SPARK_CHECK_COPY_RESET") == "1":
+                import json
+                keys = ("int_state", "float_state", "resume_int", "resume_float", "word_table", "draft_tags")
+                for slot in self._new_rows:
+                    check = {k: int(torch.count_nonzero(getattr(self, k)[slot]).item())
+                             for k in keys if hasattr(self, k)}
+                    print("COPY_RESET " + json.dumps(dict(slot=int(slot), nonzero=check)), flush=True)
             self._new_rows.clear()
 
     def _slots_needing_index(self) -> list[int] | None:
