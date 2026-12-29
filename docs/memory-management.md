@@ -306,6 +306,33 @@ of about 4,000 tokens after a long one. A change that needs less memory there is
 
 The rows are separate comparisons on different builds; their percentages do not add up.
 
+## Memory that PyTorch keeps
+
+A prompt step runs outside the captured graphs and asks PyTorch for some hundred buffers whose sizes
+go by its rows. PyTorch keeps every block it once got from the driver and uses it again only for a
+request that fits. So prompts that are each longer than all before them take new blocks beside the
+old ones. How far that goes depends on the shape:
+
+- **One Spark: bounded.** The engine empties PyTorch's cache before every step of 1,024 to 4,095
+  rows, and longer steps use the memory of the slots. 18 rising lengths from 50 to 4,095 tokens took
+  0.83 GiB with 5,781 slots, and 3.84 GiB were left (available memory plus the per-CPU lists).
+- **Two to four Sparks: not measured yet.** From the code, nothing empties the cache for steps of up
+  to 4,096 rows there. PyTorch's allocator alone, replayed with the requests of one recorded step of
+  one Spark, keeps 3.0 GiB after 28 rising lengths and 9.8 after 102, where the largest step needs
+  0.55. A client for two Sparks is on `exp/2026-12-29-memory-of-many-lengths`.
+- **Prompts with scores (`prompt_logprobs`): a real loss on one Spark**, and by the code on every
+  shape. The logits of up to 1,024 rows were made at once, up to 505 MiB in one block of the
+  prompt's own size. Three prompts of 330, 560 and 800 tokens took 0.77 GiB, and 14 of 100 to 787
+  tokens 4.7. `exp/2026-12-29-prompt-scores-in-pieces` makes them in pieces of 256 rows, always the
+  same 126 MiB. Its unit tests pass; no engine has run it yet.
+
+One block for the memory of all prompt steps was tried on one Spark. It keeps the level constant, but
+it takes 0.7 GiB from the start to save 0.83 at most, so one Spark does not use it.
+
+`expandable_segments` is not a way out: it builds memory from pieces of 2 MiB whose page tables Linux
+cannot move, which broke up the free blocks of 512 MiB and cost 1.2% decode speed
+(`2026-11-21-boot-variance-contiguous-pool`).
+
 ## Memory that was freed
 
 Parts of one Spark's memory that turned out not to be needed, measured with 4 KiB pages:
@@ -421,6 +448,7 @@ Folders are under `experiments/`. "On main's line" means the record is in candid
 | Per-CPU lists | `2026-12-28-freed-pages-on-cpu-lists` | `exp/2026-12-28-freed-pages-on-cpu-lists` |
 | Freed memory | `2026-12-28-memory-for-experts` | `exp/2026-12-28-one-spark-gains-64k` |
 | Lent memory | `2026-12-26-prompt-memory-slots`, `2026-12-28-prompt-buffers`, `2026-12-28-tp1-64k-slots` | on main's line |
+| Memory PyTorch keeps | `2026-12-29-memory-of-many-lengths`, `2026-12-29-prompt-scores-in-pieces` | branches of the same names |
 | KV pool, tightest point | `2026-12-28-kv-memory-for-experts`, `2026-12-28-shared-kv-blocks` | `exp/2026-12-28-kv-memory-for-experts`, `exp/2026-12-28-shared-kv-blocks-no-memory` |
 | Kinds of memory, slots | `2026-12-26-resident-experts-gpu-memory`, `2026-12-26-expert-read-options` | on main's line |
 | Copies, drive-written slots | `2026-12-28-copies-during-prompts` | `exp/2026-12-28-copies-during-prompts` |
