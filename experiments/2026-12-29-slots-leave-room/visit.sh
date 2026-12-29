@@ -18,7 +18,7 @@ for layer in 1 14; do ls $main/cache/spark-ds41f/engram-*/engram-layer$layer-tp1
 mkdir -p ${repo%/*} && [[ -d $repo/.git ]] || { git clone -q --shared --no-checkout $main $repo && git -C $repo remote set-url origin "$(git -C $main remote get-url origin)"; } || exit 1
 cd $repo && git fetch -q origin ${BRANCH:-exp/2026-12-29-one-spark-memory} && git checkout -q --detach FETCH_HEAD || exit 1
 printf '{\n  "schema_version": 1,\n  "ssh_user": "%s",\n  "nodes": [\n    {"name": "%s", "rank": 0, "management_ip": "127.0.0.1", "head": true}\n  ]\n}\n' "$USER" "$(hostname)" > config/nodes-tp1.local.json
-echo "$(date -u +%T) $(git log --oneline -1); screens: $(cat /sys/class/drm/card*-*/status | grep -cx connected) connected"
+echo "$(date -u +%T) $(git log --oneline -1); node up since $(uptime -s), its clock $(date +%Z); screens: $(cat /sys/class/drm/card*-*/status | grep -cx connected) connected"
 if [[ -z $parts ]]; then
     bash $round/tests.sh $work/tests 420; echo "$(date -u +%T) unit tests: exit $?"
 fi

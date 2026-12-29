@@ -21,7 +21,7 @@ docker run --rm --network none --entrypoint tar spark-ds41f:exp-candidate-91-r12
 patch -s -p1 -d cache/engine/vllm < experiments/2026-12-27-candidate-91/vllm-shared-vocabulary/0061-*.patch || exit 1
 [[ $name == old-1 ]] || { python3 $here/marks.py cache/engine/spark_ds41/expert_slots/cache.py && python3 $round/moves.py cache/engine/spark_ds41/expert_slots/cache.py; } || exit 1  # the same lines in the log of every arm; old-1 runs exactly the commit
 for _ in {1..60}; do (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )) && break; sleep 2; done
-{ date -u +%FT%TZ; hostname; uname -r; git rev-parse HEAD "$version"; cat /proc/sys/vm/percpu_pagelist_high_fraction; } > "$out/summary.txt"
+{ date -u +%FT%TZ; hostname; uname -r; echo "up since $(uptime -s) $(date +%Z)"; git rev-parse HEAD "$version"; cat /proc/sys/vm/percpu_pagelist_high_fraction; } > "$out/summary.txt"
 python3 $here/watch.py "$out/lists.jsonl" 30 0.1 & watch=$!
 trap 'kill $watch 2>/dev/null' EXIT
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
