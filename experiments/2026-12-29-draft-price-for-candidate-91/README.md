@@ -34,13 +34,13 @@ Open.
 ## Confirming boot on this base
 
 The base also has the order of a prompt's victims and 229 more slots, which change how many experts an added draft misses, so the boots of the older code do not settle rows, tokens and time a step here. `confirm.sh OUTDIR HOLDER` starts this checkout's code in the
-image of r12 (`boot.json`, as the proven branch did for its first start), sends the prose and code questions alone and four at once, counts each step's drafts for two answers, and prints the numbers a step. About ten minutes.
+image of r12 (`boot.json`, as the proven branch did for its first start), sends the prose and code questions alone and four at once and copying requests four and two at once, counts each step's drafts for two answers, and prints the numbers a step. About thirteen minutes.
 
-    bash experiments/2026-12-29-draft-price-for-candidate-91/confirm.sh ~/draft-price-confirm-out "$HOLDER"
+    COPIES=~/draft-price-copies/without-1/client.json bash experiments/2026-12-29-draft-price-for-candidate-91/confirm.sh ~/draft-price-confirm-out "$HOLDER"
 
 Comparison: `boot-1` of `experiments/2026-12-29-window-blocks-and-freed-memory`, the same code without the change, with the same client and questions, on dgx1. It checked 2.41 rows a step in prose and 4.14 in code, for 2.01 and 3.55 tokens, and wrote
 19.84 and 24.37 tokens a second with one request, 31.87 and 34.38 with four. Expected here with one request: 2.7 to 2.8 rows and 2.1 to 2.2 tokens in prose, 4.4 to 4.6 rows and 3.8 to 3.9 tokens in code, every answer the same, and no group slower
-by more than two boots of one build differ (2.3% with four requests).
+by more than two boots of one build differ (2.3% with four requests). The copies are not in the recorded boot; they are compared with another start of the base on the same node (`COPIES`).
 
 ## Cluster shapes
 
