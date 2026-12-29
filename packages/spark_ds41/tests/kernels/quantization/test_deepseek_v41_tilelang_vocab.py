@@ -391,10 +391,12 @@ def test_packed_bf16_lm_head_method_tilelang(monkeypatch):
         layer = torch.nn.Module()
         with torch.device(DEVICE):
             method.create_weights(layer, 512, [1000], 512, 1000, torch.bfloat16)
+        assert layer.weight._direct_own_storage
         original = _head(1000, 512, seed=77)
         layer.weight.data.copy_(original)
         method.process_weights_after_loading(layer)
         packed = method.packed_weight(layer)
+        assert packed.values.untyped_storage().nbytes() == packed.values.nbytes
         assert torch.equal(
             unpack_bf16_weight(packed).view(torch.int16), original.view(torch.int16)
         )

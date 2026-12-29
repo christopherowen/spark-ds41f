@@ -1,0 +1,49 @@
+{
+  "notes": "candidate-91's one-Spark profile for 64 KiB pages in the r12 image, with the spark_ds41 and the two tokenizer files that node.sh unpacks for the boot, and 16 GB of the drive for saved conversations instead of 128. node.sh writes boot.local.json from this with the boot's slots.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {
+      "path": "{home}/one-spark-gains/repo"
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    },
+    "container": {
+      "name": "spark-ds41f-gains",
+      "image": "spark-ds41f:exp-candidate-91-r12",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "b5f4d98f11700a98ce3287dffe555a24a4287c893696b30d379add7b9f6ea7c4"
+      },
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/one-spark-gains/kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{home}/one-spark-gains/arm/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ],
+        [
+          "{home}/one-spark-gains/arm/vllm/vllm/tokenizers/hf.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/tokenizers/hf.py",
+          "ro"
+        ],
+        [
+          "{home}/one-spark-gains/arm/vllm/vllm/tokenizers/deepseek_v41.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/tokenizers/deepseek_v41.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

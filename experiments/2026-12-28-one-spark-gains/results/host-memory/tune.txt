@@ -1,0 +1,26 @@
+== 22:57:14 after the reload of the driver | swappiness 60, lru_gen 0x0003
+mlock of 256 MiB: 0.74 ms
+GB/s                         8 MiB first           8 MiB again       8 MiB scattered         256 MiB first         256 MiB again     256 MiB scattered
+registered                 143 (137-146)      1971 (1969-1971)         227 (225-228)         165 (165-166)         169 (168-169)         166 (166-166)
+locked+registered          200 (145-202)      1971 (1971-1971)         223 (223-224)         166 (166-167)         169 (169-169)         167 (167-167)
+cudaHostAlloc              198 (177-202)         171 (163-234)         116 (115-215)         253 (248-253)         252 (248-252)         236 (235-236)
+cudaMalloc                 237 (228-705)      1971 (1971-1971)         317 (309-730)         238 (237-239)         246 (246-246)         221 (220-221)
+== 22:57:17 as it is | swappiness 60, lru_gen 0x0003
+host 0xe02e865d0000, device pointer 0xe02e865d0000: the same
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 55 of 552
+RESULT device-pointer short: 60 s, rounds 3541, 17 events, 0 pages changed place, 70575 pages moved on the node, 3372592 page faults, 109 flushes, longest read 356.9 ms; wrong: 11 rounds, 21952 words
+== 22:58:19 swappiness 0 | swappiness 0, lru_gen 0x0003
+host 0xfe35a80f0000, device pointer 0xfe35a80f0000: the same
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 0 of 592
+RESULT device-pointer files: 60 s, rounds 4490, 170 events, 0 pages changed place, 23963 pages moved on the node, 58415 page faults, 0 flushes, longest read 21.2 ms; wrong: 0 rounds, 0 words
+== 22:59:22 put back | swappiness 60, lru_gen 0x0003
+== 22:59:22 lru_gen 1 | swappiness 60, lru_gen 0x0001
+host 0xf82271a40000, device pointer 0xf82271a40000: the same
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 50 of 568
+RESULT device-pointer short: 60 s, rounds 3692, 18 events, 0 pages changed place, 47879 pages moved on the node, 3698674 page faults, 88 flushes, longest read 343.6 ms; wrong: 25 rounds, 99072 words
+== 23:00:23 put back | swappiness 60, lru_gen 0x0003
+== 23:00:23 as it is | swappiness 60, lru_gen 0x0003
+host 0xf26438800000, device pointer 0xf26438800000: the same
+the range at the end: 262144 KiB in memory, 262144 marked as used, 0 locked; looks with unmarked pages: 0 of 585
+RESULT device-pointer files: 60 s, rounds 4538, 184 events, 0 pages changed place, 14761 pages moved on the node, 45129 page faults, 0 flushes, longest read 19.3 ms; wrong: 0 rounds, 0 words
+== 23:01:24 end | swappiness 60, lru_gen 0x0003

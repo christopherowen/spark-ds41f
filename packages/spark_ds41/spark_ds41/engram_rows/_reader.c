@@ -41,6 +41,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -57,7 +58,7 @@ static void system_error(failure_t *failure, const char *operation) {
 #include "_row_plan.h"
 
 #define READER_CAPSULE "vllm.engram_rows.reader"
-#define ABI_VERSION 8
+#define ABI_VERSION 9
 
 /* Control block: 32-bit words in mapped host memory, one 64-byte line per writer. */
 #define CTRL_IDS_SEQ 0      /* the GPU stream: the step whose row IDs are on the host */
@@ -89,6 +90,7 @@ typedef struct {
     int64_t *early;   /* the host's IDs (UNKNOWN_ID where only the GPU knows), or NULL */
     bool has_unknown; /* some lookup needs the GPU's ID */
     bool is_prefetch; /* warm the user-space row cache without publishing a GPU step */
+    bool is_trim;     /* give the memory that only large steps use back */
 } step_t;
 
 typedef struct {
@@ -96,7 +98,8 @@ typedef struct {
     bool poisoned;
     unsigned slots_count;
     slot_t *slots;
-    char *buffers;
+    char *buffers; /* the shared ones, or own_buffers */
+    char *own_buffers;
     struct io_uring ring;
     bool ring_ready;
     bool files_registered;
@@ -106,9 +109,12 @@ typedef struct {
     /* Mapped host buffers, owned by the Python wrapper for the reader's lifetime. */
     const char *ids;
     char *weights, *scales;
-    char *early_weights, *early_scales;
+    char *early_weights, *early_scales; /* rows ahead of their step: see take_early */
+    char *small_early_weights, *small_early_scales;
+    size_t small_early_rows;
     int64_t *prefetched_early;
     uint32_t prefetched_count;
+    char *prefetched_weights, *prefetched_scales; /* where the prefetched rows lie */
     char *active_weights, *active_scales;
     uint32_t *control;
     int64_t *late; /* the GPU's IDs of a step's lookups the host did not know, -1 elsewhere */
@@ -353,12 +359,29 @@ static void ple_uring_run_single(reader_t *reader) {
 #define PLE_PAR_HELPERS (PLE_PAR_LANES - 1u)
 #define PLE_PAR_QD 256u
 #define PLE_PAR_MIN_JOBS 64u
+#define PLE_SHARED_SLOTS (PLE_PAR_LANES * PLE_PAR_QD)
+
+/* The buffers every ring of the process reads into. One worker thread runs one read at a
+ * time, on a reader's own ring or on the lanes', and has taken what it needs from the
+ * buffers (ple_cache_commit) before the next, so the rings can share them. Never freed. */
+static char *shared_buffers;
+
+static void allocate_shared_buffers(void) {
+    void *buffers = NULL;
+    if (posix_memalign(&buffers, PLE_BLOCK, (size_t)PLE_SHARED_SLOTS * PLE_READ_MAX) == 0)
+        shared_buffers = buffers;
+}
+
+static char *get_shared_buffers(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, allocate_shared_buffers);
+    return shared_buffers;
+}
 
 typedef struct {
     struct io_uring ring;
     bool ring_ready;
     bool failed_init;
-    char *buffers;
     slot_t slots[PLE_PAR_QD];
     struct iovec iovecs[PLE_PAR_QD];
     unsigned free_slots[PLE_PAR_QD];
@@ -392,13 +415,14 @@ static void pin_worker_to_max_l2_cpus(void);
 static bool ple_lane_init(ple_lane_t *lane) {
     if (lane->ring_ready) return true;
     if (lane->failed_init) return false;
-    if (posix_memalign((void **)&lane->buffers, PLE_BLOCK,
-                       (size_t)PLE_PAR_QD * PLE_READ_MAX) != 0) {
+    char *buffers = get_shared_buffers();
+    if (!buffers) {
         lane->failed_init = true;
         return false;
     }
+    buffers += (size_t)(lane - ple_par.lanes) * PLE_PAR_QD * PLE_READ_MAX;
     for (unsigned i = 0; i < PLE_PAR_QD; i++) {
-        lane->slots[i].buffer = lane->buffers + (size_t)i * PLE_READ_MAX;
+        lane->slots[i].buffer = buffers + (size_t)i * PLE_READ_MAX;
         lane->iovecs[i].iov_base = lane->slots[i].buffer;
         lane->iovecs[i].iov_len = PLE_READ_MAX;
     }
@@ -420,15 +444,11 @@ static bool ple_lane_init(ple_lane_t *lane) {
         if (err == 0) break;
     }
     if (err < 0) {
-        free(lane->buffers);
-        lane->buffers = NULL;
         lane->failed_init = true;
         return false;
     }
     if (io_uring_register_buffers(&lane->ring, lane->iovecs, PLE_PAR_QD) < 0) {
         io_uring_queue_exit(&lane->ring);
-        free(lane->buffers);
-        lane->buffers = NULL;
         lane->failed_init = true;
         return false;
     }
@@ -784,7 +804,87 @@ static failure_t read_rows_into(reader_t *reader, const char *ids, uint32_t coun
     return reader->plan.failure;
 }
 
+/* The early buffers of large steps, 192 MiB for a 32K prompt chunk on one Spark. The readers
+ * share them, since the worker serves one step at a time and only a prefetch leaves rows in
+ * them for later. The worker alone allocates and fills them; the mutex guards holder, whose
+ * prefetched rows they may hold, against that reader's release. */
+static struct {
+    pthread_mutex_t mutex;
+    char *weights, *scales;
+    size_t rows;
+    reader_t *holder;
+} large_early = {.mutex = PTHREAD_MUTEX_INITIALIZER};
+
+/* Point early_weights and early_scales at buffers for a step of ``count`` lookups: the
+ * reader's own for a small step, else the shared ones. Rows prefetched into them are gone:
+ * their step then reads them itself. */
+static bool take_early(reader_t *reader, uint32_t count) {
+    if (count <= reader->small_early_rows) {
+        reader->early_weights = reader->small_early_weights;
+        reader->early_scales = reader->small_early_scales;
+        if (reader->prefetched_weights == reader->early_weights) reader->prefetched_count = 0;
+        return true;
+    }
+    size_t rows = reader->plan.max_owned_lookups;
+    pthread_mutex_lock(&large_early.mutex);
+    if (large_early.holder) large_early.holder->prefetched_count = 0;
+    large_early.holder = reader;
+    pthread_mutex_unlock(&large_early.mutex);
+    if (large_early.rows < rows) {
+        free(large_early.weights);
+        free(large_early.scales);
+        large_early.weights = NULL;
+        large_early.scales = malloc(rows * 8u);
+        /* Huge pages: zeroing 192 MiB takes 4 ms with them and 27 ms without. */
+        void *weights = NULL;
+        if (posix_memalign(&weights, 2u << 20, rows * 256u) == 0) {
+            madvise(weights, rows * 256u, MADV_HUGEPAGE);
+            large_early.weights = weights;
+        }
+        large_early.rows = large_early.weights && large_early.scales ? rows : 0;
+    }
+    reader->early_weights = large_early.weights;
+    reader->early_scales = large_early.scales;
+    if (large_early.rows) return true;
+    snprintf(reader->plan.failure.message, sizeof(reader->plan.failure.message),
+             "no memory for the rows of %zu Engram lookups", rows);
+    return false;
+}
+
+/* The whole pages of a buffer read as zeros from now on, and take memory again when written. */
+static void drop_pages(void *buffer, size_t bytes) {
+    uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    uintptr_t begin = ((uintptr_t)buffer + page - 1) & ~(page - 1);
+    uintptr_t end = ((uintptr_t)buffer + bytes) & ~(page - 1);
+    if (buffer && begin < end) madvise((void *)begin, end - begin, MADV_DONTNEED);
+}
+
+/* Give back what a prompt chunk's step used and small steps do not. Rows prefetched for a
+ * step still to come stay. On the worker, between two steps. */
+static void trim(reader_t *reader) {
+    if (!reader->plan.miss_count) {
+        drop_pages(reader->plan.fragments, reader->plan.capacity * sizeof(*reader->plan.fragments));
+        drop_pages(reader->plan.jobs, reader->plan.capacity * sizeof(*reader->plan.jobs));
+        if (reader->plan.cache_sets) {
+            size_t rows = reader->plan.max_owned_lookups;
+            drop_pages(reader->plan.miss_lookups, rows * sizeof(*reader->plan.miss_lookups));
+            drop_pages(reader->plan.miss_ids, rows * sizeof(*reader->plan.miss_ids));
+        }
+    }
+    drop_pages(reader->late, reader->plan.max_owned_lookups * sizeof(*reader->late));
+    pthread_mutex_lock(&large_early.mutex);
+    if (!large_early.holder || !large_early.holder->prefetched_count) {
+        drop_pages(large_early.weights, large_early.rows * 256u);
+        drop_pages(large_early.scales, large_early.rows * 8u);
+    }
+    pthread_mutex_unlock(&large_early.mutex);
+}
+
 static failure_t read_rows(reader_t *reader, const char *ids, uint32_t count, bool ids_compact) {
+    /* A large step's rows for the cache wait in the early buffers. */
+    if (ple_stages_apart(&reader->plan, count) && !take_early(reader, count))
+        return reader->plan.failure;
+    ple_stage_misses(&reader->plan, count, reader->early_weights, reader->early_scales);
     return read_rows_into(reader, ids, count, ids_compact, reader->weights, reader->scales, false);
 }
 
@@ -908,9 +1008,9 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
                 continue;
             if (reader->plan.cache_sets) reader->plan.cache_hits++;
             memcpy(reader->weights + dst_slot * 256u,
-                   reader->early_weights + dst_slot * 256u, 256u);
+                   reader->prefetched_weights + dst_slot * 256u, 256u);
             memcpy(reader->scales + dst_slot * 8u,
-                   reader->early_scales + dst_slot * 8u, 8u);
+                   reader->prefetched_scales + dst_slot * 8u, 8u);
         }
         for (uint32_t i = copy_count; i < step.count; i++) {
             if (step.early[i] != UNKNOWN_ID) (*early_count)++;
@@ -918,7 +1018,9 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
         *early_read = (double)(now_ns() - copy_start) * 1e-9;
         return true;
     }
-    reader->prefetched_count = 0;
+    /* Decode steps run between the parts of a prompt chunk: keep the rows prefetched for a
+     * later part while the steps before it leave their buffers alone. */
+    if (step.count > reader->small_early_rows) reader->prefetched_count = 0;
     if (reached(__atomic_load_n(&reader->control[CTRL_CONSUMED_SEQ], __ATOMIC_ACQUIRE), previous)) {
         *consumed_wait = 0.0;
         uint64_t read_start = now_ns();
@@ -933,6 +1035,10 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
     uint64_t read_start = now_ns();
     pause_for_delay(reader);
     control_store(reader, CTRL_PHASE, PHASE_READING);
+    if (!take_early(reader, step.count)) {
+        *failure = reader->plan.failure;
+        return false;
+    }
     *failure = read_rows_into(reader, (const char *)step.early, step.count, false,
                               reader->early_weights, reader->early_scales, true);
     uint64_t read_done = now_ns();
@@ -1072,7 +1178,8 @@ static void serve(reader_t *reader, step_t step) {
     failure_t failure = {{0}};
     if (step.is_prefetch) {
         reader->prefetched_count = 0;
-        if (step.early && reader->plan.cache_sets && reader->prefetched_early) {
+        if (step.early && reader->plan.cache_sets && reader->prefetched_early &&
+            take_early(reader, step.count)) {
             reader->plan.is_prefetch = true;
             failure = read_rows_into(reader, (const char *)step.early, step.count, false,
                                      reader->early_weights, reader->early_scales, true);
@@ -1087,6 +1194,8 @@ static void serve(reader_t *reader, step_t step) {
                     if (reader->plan.col_to_slot[c] < 0) continue;
                     reader->prefetched_early[slot++] = step.early[i];
                 }
+                reader->prefetched_weights = reader->early_weights;
+                reader->prefetched_scales = reader->early_scales;
                 reader->prefetched_count = step.count;
             }
             (void)drop_plan_page_cache(reader);
@@ -1312,7 +1421,8 @@ static void *worker_main(void *arg) {
         pthread_mutex_lock(&job.reader->mutex);
         bool failed = job.reader->failure.message[0] != 0;
         pthread_mutex_unlock(&job.reader->mutex);
-        if (!failed) serve(job.reader, job.step);
+        if (!failed && job.step.is_trim) trim(job.reader);
+        else if (!failed) serve(job.reader, job.step);
         free(job.step.early);
         pthread_mutex_lock(&queue.mutex);
         job.reader->pending--;
@@ -1335,13 +1445,16 @@ static void release(reader_t *reader) {
     if (reader->ring_ready) io_uring_queue_exit(&reader->ring);
     free(reader->iovecs);
     free(reader->late);
-    free(reader->early_weights);
-    free(reader->early_scales);
+    pthread_mutex_lock(&large_early.mutex);
+    if (large_early.holder == reader) large_early.holder = NULL;
+    pthread_mutex_unlock(&large_early.mutex);
+    free(reader->small_early_weights);
+    free(reader->small_early_scales);
     free(reader->prefetched_early);
     free(reader->free_slots);
     free(reader->registered_fds);
     ple_plan_release(&reader->plan);
-    free(reader->buffers);
+    free(reader->own_buffers);
     free(reader->slots);
     pthread_mutex_destroy(&reader->mutex);
     free(reader);
@@ -1407,16 +1520,23 @@ static PyObject *py_reader(PyObject *self, PyObject *args) {
     reader->check_early = check_early != 0;
     size_t max_owned = reader->plan.max_owned_lookups;
     reader->late = malloc(max_owned * sizeof(*reader->late));
-    reader->early_weights = malloc(max_owned * 256u);
-    reader->early_scales = malloc(max_owned * 8u);
+    reader->small_early_rows = max_owned < PLE_CACHE_MAX_LOOKUPS ? max_owned : PLE_CACHE_MAX_LOOKUPS;
+    reader->small_early_weights = malloc(reader->small_early_rows * 256u);
+    reader->small_early_scales = malloc(reader->small_early_rows * 8u);
     reader->prefetched_early = malloc(max_owned * sizeof(*reader->prefetched_early));
-    if (!reader->late || !reader->early_weights || !reader->early_scales || !reader->prefetched_early) {
+    if (!reader->late || !reader->small_early_weights || !reader->small_early_scales ||
+        !reader->prefetched_early) {
         release(reader);
         return PyErr_NoMemory();
     }
     reader->slots_count = (unsigned)depth;
     reader->slots = calloc(reader->slots_count, sizeof(*reader->slots));
-    error = posix_memalign((void **)&reader->buffers, PLE_BLOCK, (size_t)reader->slots_count * PLE_READ_MAX);
+    reader->buffers = reader->slots_count <= PLE_SHARED_SLOTS ? get_shared_buffers() : NULL;
+    if (!reader->buffers) {
+        error = posix_memalign((void **)&reader->own_buffers, PLE_BLOCK,
+                               (size_t)reader->slots_count * PLE_READ_MAX);
+        reader->buffers = reader->own_buffers;
+    }
     if (!reader->slots || error) {
         release(reader);
         return PyErr_NoMemory();
@@ -1824,7 +1944,7 @@ static PyObject *py_submit(PyObject *self, PyObject *args) {
         }
         if (!problem) {
             __atomic_store_n(&reader->started, true, __ATOMIC_RELAXED);
-            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {sequence, count, early, has_unknown, false}};
+            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {sequence, count, early, has_unknown, false, false}};
             early = NULL;
             queue.tail++;
             reader->pending++;
@@ -1836,6 +1956,23 @@ static PyObject *py_submit(PyObject *self, PyObject *args) {
     free(early); /* not queued */
     if (failure.message[0]) return PyErr_Format(PyExc_RuntimeError, "%s", failure.message);
     if (problem) return PyErr_Format(PyExc_RuntimeError, "%s", problem);
+    Py_RETURN_NONE;
+}
+
+/* trim(reader): after the steps queued so far, give back the memory that only large steps
+ * use. Skipped when the worker has nothing to give back yet or is far behind. */
+static PyObject *py_trim(PyObject *self, PyObject *capsule) {
+    (void)self;
+    reader_t *reader = get_reader(capsule);
+    if (!reader) return NULL;
+    pthread_mutex_lock(&queue.mutex);
+    if (queue.started && queue.tail - queue.head < QUEUE) {
+        queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, 0, NULL, false, false, true}};
+        queue.tail++;
+        reader->pending++;
+        pthread_cond_signal(&queue.wake);
+    }
+    pthread_mutex_unlock(&queue.mutex);
     Py_RETURN_NONE;
 }
 
@@ -1904,7 +2041,7 @@ static PyObject *py_prefetch(PyObject *self, PyObject *args) {
         }
         if (!problem) {
             __atomic_store_n(&reader->started, true, __ATOMIC_RELAXED);
-            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, (uint32_t)total, early, false, true}};
+            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, (uint32_t)total, early, false, true, false}};
             early = NULL;
             queue.tail++;
             reader->pending++;
@@ -2030,6 +2167,7 @@ static PyMethodDef methods[] = {
     {"has_unknown", py_has_unknown, METH_O, NULL},
     {"submit", py_submit, METH_VARARGS, NULL},
     {"prefetch", py_prefetch, METH_VARARGS, NULL},
+    {"trim", py_trim, METH_O, NULL},
     {"pause_timeout", py_pause_timeout, METH_O, NULL},
     {"resume_timeout", py_resume_timeout, METH_O, NULL},
     {"status", py_status, METH_O, NULL},
