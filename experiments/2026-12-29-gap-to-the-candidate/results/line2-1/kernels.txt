@@ -1,0 +1,64 @@
+32,000 tokens, 14.42 s; drive: 20 gaps with 3.0 s, of them 18 with 2.9 s right before a layer asks for its experts
+  short :  0.45 s, read   1.8 GB, drive without work 0.16 s, GPU busy 30%; slots at its end: layers 0-19 2556, layers 20-39 2167, drafter 198, without an expert 860
+  pass 1: 13.48 s, read 120.6 GB, drive without work 3.71 s, GPU busy 66%; slots at its end: layers 0-19 2546, layers 20-39 2470, drafter 200, without an expert 565
+  short :  0.47 s, read   5.7 GB, drive without work 0.03 s, GPU busy 37%; slots at its end: layers 0-19 2513, layers 20-39 2504, drafter 200, without an expert 564
+120,000 tokens, 38.82 s; drive: 73 gaps with 9.4 s, of them 59 with 8.4 s right before a layer asks for its experts
+  short :  0.19 s, read   0.4 GB, drive without work 0.12 s, GPU busy 0%; slots at its end: layers 0-19 2507, layers 20-39 2201, drafter 206, without an expert 867
+  pass 1: 11.14 s, read  95.5 GB, drive without work 2.83 s, GPU busy 62%; slots at its end: layers 0-19 4708, layers 20-39 0, drafter 206, without an expert 867
+  pass 2:  7.88 s, read  56.3 GB, drive without work 2.81 s, GPU busy 90%; slots at its end: layers 0-19 4708, layers 20-39 0, drafter 206, without an expert 867
+  pass 3:  8.00 s, read  56.1 GB, drive without work 3.01 s, GPU busy 92%; slots at its end: layers 0-19 4708, layers 20-39 0, drafter 206, without an expert 867
+  pass 4: 11.08 s, read 104.4 GB, drive without work 2.78 s, GPU busy 69%; slots at its end: layers 0-19 2915, layers 20-39 2094, drafter 207, without an expert 565
+  short :  0.52 s, read   6.4 GB, drive without work 0.02 s, GPU busy 39%; slots at its end: layers 0-19 2776, layers 20-39 2235, drafter 207, without an expert 563
+profiler inside the engine: exit 0
+ok
+120,000 tokens, first token 38.17 s under the profiler, 50525 kernels and 414797 copies recorded, 4 passes
+| kernel | launches | pass 1 | pass 2 | pass 3 | pass 4 | short steps | all, s | share |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ws_gate_up_96_kernel` | 272 | 1.45 | 1.38 | 1.38 | 0.96 | 0.00 | 5.17 | 20.1% |
+| `gemm_mxfp8_kernel` | 2958 | 1.33 | 1.28 | 1.26 | 0.84 | 0.02 | 4.74 | 18.4% |
+| `moe_grouped_fp8_fp4_gemm_kernel` | 826 | 0.92 | 0.90 | 0.91 | 0.95 | 0.07 | 3.75 | 14.6% |
+| `sparse_mla_kernel` | 1240 | 1.02 | 1.01 | 1.01 | 0.66 | 0.00 | 3.69 | 14.3% |
+| `mhc_project_streams_chunk_kernel` | 9671 | 0.67 | 0.64 | 0.62 | 0.42 | 0.00 | 2.35 | 9.1% |
+| `copy_valid_routes_kernel` | 685 | 0.43 | 0.42 | 0.42 | 0.28 | 0.00 | 1.56 | 6.1% |
+| `gemm_mxfp8_grouped_cast_kernel` | 1246 | 0.30 | 0.29 | 0.28 | 0.19 | 0.00 | 1.07 | 4.2% |
+| `moe_combine_kernel` | 220 | 0.24 | 0.24 | 0.24 | 0.15 | 0.00 | 0.87 | 3.4% |
+| `engram_rows_step_kernel` | 10 | 0.09 | 0.26 | 0.29 | 0.04 | 0.00 | 0.69 | 2.7% |
+| `indexer_score_blockmax_kernel` | 1121 | 0.04 | 0.11 | 0.16 | 0.14 | 0.00 | 0.45 | 1.7% |
+| `gemm_bf16_kernel` | 112 | 0.07 | 0.08 | 0.07 | 0.04 | 0.00 | 0.26 | 1.0% |
+| `mhc_finalize_prefill_kernel` | 9671 | 0.07 | 0.06 | 0.06 | 0.04 | 0.00 | 0.23 | 0.9% |
+| `rope_kernel` | 1387 | 0.06 | 0.05 | 0.05 | 0.03 | 0.00 | 0.20 | 0.8% |
+| `engram_post_gate_kernel` | 10 | 0.04 | 0.04 | 0.04 | 0.03 | 0.00 | 0.15 | 0.6% |
+| `activation_swiglu_clamp_cast_kernel` | 146 | 0.03 | 0.03 | 0.03 | 0.02 | 0.00 | 0.13 | 0.5% |
+| `norm_forward_and_per_token_cast_kernel_kernel` | 299 | 0.02 | 0.02 | 0.02 | 0.01 | 0.00 | 0.07 | 0.3% |
+| `gemm_bf16_two_kernel` | 12 | 0.02 | 0.02 | 0.02 | 0.01 | 0.00 | 0.07 | 0.3% |
+| `per_token_cast_kernel_kernel` | 159 | 0.02 | 0.02 | 0.02 | 0.01 | 0.00 | 0.06 | 0.2% |
+| `indexer_topk_gather32_kernel` | 1025 | 0.00 | 0.02 | 0.02 | 0.02 | 0.00 | 0.05 | 0.2% |
+| `indexer_mxfp4_quantize_kernel` | 36 | 0.01 | 0.01 | 0.01 | 0.01 | 0.00 | 0.03 | 0.1% |
+| `metadata_decode_kernel` | 1084 | 0.00 | 0.01 | 0.01 | 0.01 | 0.00 | 0.02 | 0.1% |
+| `indexer_topk_segment_kernel` | 1130 | 0.01 | 0.00 | 0.00 | 0.00 | 0.00 | 0.02 | 0.1% |
+| `moe_topk_gate_forward_kernel_kernel` | 80 | 0.01 | 0.01 | 0.01 | 0.00 | 0.00 | 0.02 | 0.1% |
+| `cache_writer_kernel` | 140 | 0.01 | 0.00 | 0.00 | 0.00 | 0.00 | 0.02 | 0.1% |
+| `at::native::warpMergeSortKVInPlace<2, -1, 128, 16, long, long, at::nat` | 100 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.01 | 0.0% |
+| `moe_dispatch_kernel` | 1080 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.01 | 0.0% |
+| `compress_kernel` | 20 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.01 | 0.0% |
+| `at::native::vectorized_elementwise_kernel<4, at::native::FillFunctor<c` | 4 | 0.01 | 0.00 | 0.00 | 0.00 | 0.00 | 0.01 | 0.0% |
+| `vocab_packed_embedding_kernel` | 7 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.01 | 0.0% |
+| `unpack_packed_bf16_kernel` | 80 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.01 | 0.0% |
+| `l2_prefetch_kernel` | 111 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.01 | 0.0% |
+| `zero_packs_kernel` | 8 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `at::native::elementwise_kernel<128, 2, at::native::gpu_kernel_impl_noc` | 738 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `vocab_packed_projection_kernel` | 1 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `at::native::index_elementwise_kernel<128, 4, at::native::gpu_index_ker` | 333 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `vocab_drafter_mxfp4_lm_head_kernel` | 2 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `vocab_screen_greedy_partials_kernel` | 1 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `metadata_pages_kernel` | 1122 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `moe_w13_fused_swiglu_1bit_kernel` | 6 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `mhc_project_streams_kernel` | 87 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `vocab_drafter_mxfp8_markov_partials_kernel` | 10 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `metadata_chunk_kernel` | 119 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `moe_w2_fused_combine_1bit_kernel` | 6 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `at::native::vectorized_elementwise_kernel<2, at::native::` | 100 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| `at::native::vectorized_elementwise_kernel<4, at::native::BinaryFunctor` | 333 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0% |
+| all kernels | 39923 | 6.87 | 6.92 | 6.96 | 4.90 | 0.12 | 25.77 | 100% |
+| length of the pass | | 10.72 | 7.92 | 7.97 | 11.03 | | 38.17 | |
+copies: 9.02 s in all, some of it beside kernels
