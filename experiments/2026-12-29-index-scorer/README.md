@@ -4,7 +4,8 @@
 SM. What is left of the change is one line, four blocks, and the test. `indexer.py` is the same, byte for byte, as in `exp/2026-12-29-index-scorer`, whose tests passed. Do not merge it before the timing on
 dgx1 stands below.
 
-**Status: unit tests passed; the timing of this branch has not run yet.**
+**Status: dropped, do not merge.** Timed on 29 December 2026: decode steps are faster over all positions (`exp/2026-12-29-index-all-positions-for-candidate-91`), and for the prompt chunks that are left
+four and five blocks are level. The results are in this record on `exp/2026-12-29-index-scorer`.
 
 **Base:** `ae5f6e51511` (candidate-91, r15). Two changes, one commit each:
 
