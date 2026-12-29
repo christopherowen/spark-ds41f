@@ -38,6 +38,11 @@ if __name__ == "__main__":
         t = compare(pol, "engine, cut 0.3", off=(0, 5)); b = best(t, "engine")
         for n in say_: verdict(t, best(t, n), b, n)
         n = best(t, f"seen at {len(every)}"); print("best:", n)
+    if what == "nearer":
+        n1, o1, n2 = (files(names_dir, t) for t in ("near1+fit", "near1+fit+old", "near2+fit")); one = tuple(x[None] for x in n1); old = tuple(x[None] for x in o1); two = tuple(np.stack([a, b]) for a, b in zip(n1, n2)); was2 = tuple(np.stack([a[0], b]) for a, b in zip(NEAR1, files(names_dir, "near2")))
+        pol = {"engine, cut 0.3": Policy(c, .3, near=NEAR1)} | {f"{t}, from {lo}, {m} wait": Policy(c, .3, near=n_, near_low=lo, near_most=m) for t, n_ in (("as today", NEAR1), ("fitted", one), ("fitted and old", old), ("two ahead, not fitted", was2), ("two ahead, fitted", two)) for lo in (.1, .15, .2) for m in (1, 2)}
+        t = compare(pol, "engine, cut 0.3")
+        for h in ("as today", "fitted,", "fitted and old", "two ahead, not", "two ahead, fitted"): verdict(t, best(t, h), "engine, cut 0.3", h)
     if what == "names":
         pol = {"engine, cut 0.3": Policy(c, .3, near=NEAR1)}
         F_ = files(names_dir, "far+use"); N1 = tuple(x[None] for x in files(names_dir, "near1+far")); n2, n3 = files(names_dir, "near2+far"), files(names_dir, "near3+far"); N12 = tuple(np.stack([a[0], b]) for a, b in zip(N1, n2)); N123 = tuple(np.stack([a[0], b, d_]) for a, b, d_ in zip(N1, n2, n3))
