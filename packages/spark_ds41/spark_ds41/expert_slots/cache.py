@@ -4048,13 +4048,17 @@ class GlobalExpertSlotPool:
         self.slot_ready_np[first:end] = 1
         self._free_slots[:0] = range(end - 1, first - 1, -1)
 
-    def prepare_memory(self, rows: int, *, prompt_under_way: bool) -> None:
+    def prepare_memory(self, rows: int, *, prompt_under_way: bool, served: bool = True) -> None:
         """Before a step of ``rows`` tokens: move the memory of the last slots to where the
         step needs it.
 
         A large prompt step needs it for the buffers of ``prompt_memory`` and for its hidden
         states, which PyTorch allocates once the slots have freed it. A smaller one needs a part
         of it, for its hidden states only. The slots get it back after some small steps.
+
+        The start's own steps are not ``served``. They leave the last slots without memory: the
+        captures and the API server still take 0.9 GiB after them, and until the server is ready
+        the host's guard stops the engine at a higher limit.
         """
         if self.memory_slots == 0 or not self._allocated:
             return
@@ -4076,7 +4080,7 @@ class GlobalExpertSlotPool:
             if not self._lent_to_step:
                 self._lend_to_step()
             return
-        if self.mapped_slots < self.total_slots and not prompt_under_way:
+        if self.mapped_slots < self.total_slots and served and not prompt_under_way:
             self._small_steps += 1
             if self._small_steps == 1:
                 prompt_memory.trim()

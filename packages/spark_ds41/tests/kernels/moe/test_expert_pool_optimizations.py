@@ -761,6 +761,31 @@ def test_a_request_that_takes_a_seat_starts_without_rows_before_it():
     assert past[2, -1].tolist() == [1, 2]
 
 
+def test_the_pool_learns_which_steps_are_the_starts_own(monkeypatch):
+    """Those leave the last slots without memory, which the rest of the start needs."""
+    from spark_ds41.model.model_state import DeepseekV41ModelState
+
+    pool, asked = _pair_pool(), []
+    pool.pause_first_fill = lambda: None
+    pool.memory_slots = 1
+    pool.prepare_memory = lambda rows, **how: asked.append((rows, how["served"]))
+    monkeypatch.setattr(GlobalExpertSlotPool, "_active_pool", pool)
+    state = object.__new__(DeepseekV41ModelState)
+    state.__dict__["model"] = None
+    batch = SimpleNamespace(
+        num_reqs=1,
+        req_ids=["a"],
+        num_scheduled_tokens=np.full(1, 3),
+        query_start_loc_np=np.array([0, 3]),
+        num_computed_prefill_tokens_np=np.full(1, 100),
+        prefill_len_np=np.full(1, 100),
+    )
+    state._prepare_slot_memory(batch)
+    state.__dict__["_live_requests"] = {"a"}
+    state._prepare_slot_memory(batch)
+    assert asked == [(3, False), (3, True)]
+
+
 def test_a_step_counts_the_rows_that_run_not_the_drafts_its_budget_left_out(monkeypatch):
     """Four requests with five drafts each, of which the budget admits three in all: the
     batch still says six rows each, the layers run seven rows and padding."""
