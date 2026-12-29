@@ -101,7 +101,7 @@ Still to do:
 | One Spark | no: it has no exchange region. Only a trace file, with tracing on | - | nothing |
 | Two | the exchange region of long prompts | the memory's speed and the tests, on one node | the pair: a prompt above 2,048 tokens against r14, answers and first token |
 | Three | the same | the same | as two |
-| Four | the same | the same | **the ring first:** `test_direct_mesh.py` between nodes, then as two |
+| Four | the same | the same | **the ring first:** boots without, with, with, without; prompts of about 3,000 and 20,000 tokens, answers and first token |
 | Six and more | the same code | nothing | as four |
 
 The expert-to-slot table of one and two Sparks is not part of this branch. It lies in `cudaHostAlloc` memory, which is safe. Locked memory for it was timed on
