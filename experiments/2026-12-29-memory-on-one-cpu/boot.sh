@@ -13,7 +13,7 @@ python3 $here/marks.py cache/engine/expert_slots/cache.py || exit 1  # the same 
 [[ $name == old-1 ]] && touch cache/kv/snapshot-wanted
 for _ in {1..60}; do (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )) && break; sleep 2; done
 { date -u +%FT%TZ; hostname; uname -r; git rev-parse HEAD "$version"; cat /proc/sys/vm/percpu_pagelist_high_fraction; } > "$out/summary.txt"
-python3 $here/watch.py "$out/lists.jsonl" 8 0.1 & watch=$!
+python3 $here/watch.py "$out/lists.jsonl" 14 0.1 & watch=$!
 trap 'kill $watch 2>/dev/null' EXIT
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape > "$out/start.txt" 2>&1
 code=$?
