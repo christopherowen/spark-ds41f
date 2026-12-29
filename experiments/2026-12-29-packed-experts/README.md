@@ -104,6 +104,13 @@ kernel and one or two arriving experts, an expert is ready about 0.02 ms after i
 a kernel of up to 0.93 ms. With kernels of 1.8 to 3.7 ms it is ready 0.16 ms (one expert) or
 0.32 ms (two) after the kernel's end.
 
+## Choice per visit
+
+By calculation, reading everything packed costs 1 to 3% with one request on prose and code. Plain
+files with one or two missing and packed ones from three on gain 1.2 to 5.6%, depending on the load.
+The code for that choice is written and has never been compiled or run. `HANDOFF.md` has the table,
+the commands and the order of the next steps.
+
 ## Open
 
 - How long unpacking waits in a real step. That needs an engine with every layer packed.
