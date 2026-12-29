@@ -440,10 +440,10 @@ def log_startup_memory_breakdown(
     pool = GlobalExpertSlotPool.get_active_pool()
     if pool is not None:
         pool.resume_first_fill()  # the start's own steps are over
-        if worker.vllm_config.parallel_config.tensor_parallel_size == 1:
-            # On several nodes every rank must hold the same experts: the waves of a prompt
-            # are the same on all of them.
-            pool.reads_in_idle_times = True
+        # On several nodes each reads until its next step begins, so one may hold a few experts
+        # that another does not. That changes nothing but the wait for its own reads: every node
+        # sums the experts' output over its own waves before the one exchange of a layer.
+        pool.reads_in_idle_times = True
     return breakdown
 
 
