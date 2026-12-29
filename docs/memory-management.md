@@ -1,6 +1,6 @@
 # Memory management on DGX Spark
 
-What we know about the memory of a DGX Spark and how the engine uses it, as of 2026-12-28, 23:30 UTC.
+What we know about the memory of a DGX Spark and how the engine uses it, as of 2026-12-29, 08:30 UTC.
 It collects results from many experiment records, listed at the end. Sizes per shape and KV capacity
 are in [memory-profiles.md](memory-profiles.md).
 
@@ -28,6 +28,9 @@ and Linux 7.0.0-1027, either with 64 KiB pages (`dgx1` to `dgx4`) or with 4 KiB 
 7. **We solve this in code where we can.** An extra Linux setting is the last choice, because
    everybody who runs a release would have to install it. See
    [Code or Linux setting](#code-or-linux-setting).
+8. **How large the free blocks are hardly matters on one Spark.** After a restart of the node almost
+   all slots lay in whole blocks of 512 MiB, and the engine was not measurably faster. For three
+   and four Sparks it is open. See [Block size](#block-size).
 
 ## What a Spark has
 
@@ -139,6 +142,52 @@ the same rank.
 
 Placing each layer's experts in chosen halves was built twice. The kernels alone gain 1.3 ms a
 step, but the engine shows nothing: 0 to 0.4% on three Sparks and no gain beyond the spread on one.
+
+## Block size
+
+The driver takes GPU memory page by page from Linux's free lists, so an allocation is only as
+contiguous as the free memory is. With 64 KiB pages the largest block is 512 MiB.
+
+**A node in use has no free block of 512 MiB, and only a restart gives them back.** Small objects of
+the kernel lie in all of them: on `dgx3` 246 of 260 held slab pages and 240 other pages of the kernel
+or a driver. They cannot be moved, and only a small part of the slab can be dropped. The tidying in
+`cluster start` already reaches the most there is, at every size:
+
+| Blocks of | Free on a used node | At best | Just after a restart |
+|---|---|---|---|
+| 2 MiB and more | 112.9 GiB | 113.4 | 118.1 |
+| 32 MiB and more | 72.0 GiB | 72.1 | 117.9 |
+| 128 MiB and more | 22.0 GiB | 22.1 | 117.5 |
+| 512 MiB | 0 | 0 | 116.5 |
+
+**A restart is a snapshot.** Of its 233 whole blocks 187 were left after one engine, 164 after two.
+
+**It does not make one Spark faster.** With 84.5 of the slots' 87.5 GiB in whole blocks, against none
+before, the same build was 0.18% faster in the first start and 0.39% in the second; the rule set
+before the test asked for 0.8%. A few tenths may be real, but there was one start to compare with.
+So large blocks are no reason to restart a node that serves with one Spark.
+
+### Linux moves memory every 32 seconds
+
+Linux compacts memory by itself (`vm.compaction_proactiveness`, 20 by default). Every half second its
+thread `kcompactd` looks whether at least 10% of the free memory lies in blocks of the largest huge
+page. If not, it moves programs' memory and page cache about to make some, and if that brings
+nothing, it tries again 32 seconds later. On a used node with 64 KiB pages it can never succeed, so
+it goes on for ever.
+
+- **It breaks up blocks while the engine starts.** Measured on `dgx4`: 4.5 s on a whole core, 4.8 GiB
+  moved, and the free pieces below 2 MiB grew from 0.9 to 4.9 GiB. No allocation asked for it.
+- **Our tidying sets the timer.** It wakes the thread, so one run comes at once and the next 32 s
+  later. On one Spark the slots are taken 45 to 47 s after the tidying, so one run always comes
+  before them, and they get 3 to 4 GiB of small pieces. As the restart shows, that costs next to
+  nothing.
+- **While the engine serves the runs are short:** up to 70 ms every 32 s on a restarted node, and
+  less than 0.25 s on a used one. Whether single steps get slower is not measured yet.
+- **On a restarted node** it does not run as long as enough whole blocks are free.
+
+Two ways would keep a run from coming before the large memory is taken: take that memory first, or
+let the tidying pause the timer. Neither is built. On one Spark there is next to nothing to win, and
+on three and four Sparks the times are not measured.
 
 ## Page size
 
@@ -395,7 +444,9 @@ they can take turns with one set:
 - **`cluster start` cleans up first:** it drops caches, compacts memory and puts it in order. This
   changes no permanent setting.
 - **The loader uses up small free pieces first**, before it places the weights. So they lie in
-  blocks of 2 MiB or more even on a node that has been in use for long.
+  blocks of 2 MiB or more even on a node that has been in use for long. The expert slots of one
+  Spark come later and still get 3 to 4 GiB of smaller pieces
+  ([why](#linux-moves-memory-every-32-seconds)).
 
 ## Code or Linux setting
 
@@ -404,6 +455,7 @@ they can take turns with one set:
 | Kernels read correct host memory | Locked and registered in code (in work) | yes |
 | Per-CPU lists | Serving: the main thread stays on one CPU. Start: in work | yes |
 | Memory in order at the start | `cluster start` | already code |
+| Linux compacts memory before the large memory is taken | Nothing is done; costs next to nothing on one Spark | probably: take the large memory within 32 s of the tidying |
 | No swap, unlimited locked memory | Container flags that `bin/spark` sets | already ours |
 | 64 KiB pages and the memory saver | Kernel and driver module on the host | no; without them the 4 KiB profiles run with fewer slots |
 | On 64 KiB pages: huge pages off, 45,166 KiB reserve, own swap file | Boot service on the host, as today | not examined |
@@ -436,6 +488,10 @@ they can take turns with one set:
 8. Slots the drive writes directly, without staging: built, never run in an engine.
 9. Proof of the driver fault, and whether to report it to NVIDIA.
 10. Prompts just under 4,096 tokens leave one Spark only 0.32 GiB above the guard's line.
+11. What block size is worth on three and four Sparks, where all experts are in memory. Broken-up
+    blocks once cost 1.2% decode speed on three, before free memory was put in order by halves. The
+    first step is a log of one start: when Linux compacts, and when the experts' memory is taken.
+12. Whether steps get slower during Linux's compaction runs on a used node.
 
 ## Sources
 
@@ -453,6 +509,7 @@ Folders are under `experiments/`. "On main's line" means the record is in candid
 | Kinds of memory, slots | `2026-12-26-resident-experts-gpu-memory`, `2026-12-26-expert-read-options` | on main's line |
 | Copies, drive-written slots | `2026-12-28-copies-during-prompts` | `exp/2026-12-28-copies-during-prompts` |
 | Memory halves | `2026-12-27-page-kind-sort` | on main's line |
+| Block size, Linux's compaction | `2026-12-29-contiguous-memory`; the speeds: `2026-12-29-gap-to-the-candidate` | branches of the same names |
 | Layouts by half | `2026-12-28-slots-in-the-fast-half`, `2026-12-28-layer-experts-in-one-half`, `2026-12-27-layer-memory-layout` | branches of the same names |
 | Sort on one Spark, prompt loss on three | `2026-12-28-sorted-memory-one-spark`, `2026-12-28-sort-and-long-prompts` | `exp/2026-12-28-sorted-memory-one-spark`, `exp/2026-12-28-freed-pages-on-cpu-lists` |
 | Encoder split, idle launcher | `TODO.md`, `2026-10-29-headless-memory` | on main's line |
