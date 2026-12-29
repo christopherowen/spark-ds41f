@@ -263,6 +263,51 @@ def test_the_cache_goes_back_before_the_guards_limit(monkeypatch):
     assert pool._cache_need == 200 * mib and len(given) == 2
 
 
+def test_the_last_slots_give_their_memory_when_little_is_available(monkeypatch):
+    """After PyTorch's cache, a part at a time, and they come back like those a prompt had."""
+    gib, slot = 1 << 30, 64 << 20
+    least = 2 * gib + cache.OTHERS_MEMORY
+    pool = _bare_pool()
+    pool.memory_slots, pool._allocated, pool.mapped_slots = 8, True, pool.total_slots
+    pool.guard_bytes, pool._slot_parts = 2 * gib, [8, 14, 16]
+    free, lists, calls = [least], [0], []
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: free[0])
+    monkeypatch.setattr(cache, "cpu_list_bytes", lambda *_: lists[0])
+
+    def empty() -> None:
+        calls.append("lists")
+        free[0], lists[0] = free[0] + lists[0], 0
+
+    def unmap(keep: int) -> None:
+        calls.append(keep)
+        free[0] += (pool.mapped_slots - keep) * slot
+        pool.mapped_slots, pool._slot_parts = keep, [p for p in pool._slot_parts if p <= keep]
+
+    monkeypatch.setattr(cache, "empty_cpu_lists", empty)
+    pool._unmap_slots, pool._step_slots = unmap, lambda: 2
+    pool._take_memory_back = lambda: calls.append("back")
+    step = lambda: pool.prepare_memory(1, prompt_under_way=False)
+    step()
+    assert calls == []  # just enough
+    free[0], lists[0] = least - slot, slot
+    step()
+    assert calls == ["lists"] and pool.mapped_slots == 16
+    free[0] -= slot
+    step()
+    assert calls[1:] == [14] and pool._lent_to_step and free[0] == least + slot
+    for _ in range(cache.MEMORY_BACK_STEPS - 2):
+        step()
+    assert calls[2:] == []
+    step()
+    assert calls[2:] == ["back"]  # refused here
+    free[0] = least - slot
+    pool._watch_memory()  # no step runs, and the other process goes on
+    assert calls[3:] == [8]
+    free[0] = gib
+    pool._watch_memory()
+    assert calls[4:] == []  # no more to give
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_a_return_frees_only_what_nobody_uses():
     pool = _bare_pool()

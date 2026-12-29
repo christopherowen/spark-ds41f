@@ -153,7 +153,7 @@ def test_the_available_memory_is_watched_while_idle(chat, quick, monkeypatch):
     pool, views, run, prompts, answer = chat
     monkeypatch.setattr(pool, "memory_slots", 1)
     looked = []
-    monkeypatch.setattr(pool, "_watch_cache", lambda: looked.append(pool._steps_running))
+    monkeypatch.setattr(pool, "_watch_memory", lambda: looked.append(pool._steps_running))
     pool.read_while_idle()
     wait_for(lambda: len(looked) > 2)  # again and again, not once for each idle time
     with pool.step():

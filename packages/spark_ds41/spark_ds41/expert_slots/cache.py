@@ -2982,7 +2982,7 @@ class GlobalExpertSlotPool:
                     and self.memory_slots > 0
                     and time.monotonic() - last >= IDLE_SECONDS / 4
                 ):
-                    self._watch_cache()  # other processes take memory at any time
+                    self._watch_memory()  # other processes take memory at any time
                 if (
                     self._steps_running == 0
                     and not self._idle_reads_failed
@@ -4052,7 +4052,7 @@ class GlobalExpertSlotPool:
         self.pause_first_fill()
         # Steps of ``BORROW_MIN_ROWS`` and more get their memory from the slots, below.
         small_prompt = prompt and rows < BORROW_MIN_ROWS
-        self._watch_cache(rows if small_prompt else 0)
+        self._watch_memory(rows if small_prompt else 0)
         beside_slots = self._lent_to_step or (
             self.mapped_slots > self.total_slots - self.memory_slots
         )
@@ -4078,6 +4078,32 @@ class GlobalExpertSlotPool:
                 self._small_steps = MEMORY_BACK_STEPS - MEMORY_BACK_RETRY_STEPS
         if small_prompt:
             self._cache_step = rows, torch.cuda.memory_reserved(self.device)
+
+    def _watch_memory(self, rows: int = 0) -> None:
+        """Before a step, of ``rows`` prompt tokens or of none, and now and then while none runs:
+        when little memory is available, give up first what PyTorch keeps unused, then the
+        memory of the last slots. They get it back as after a prompt, once it is there again.
+        """
+        self._watch_cache(rows)
+        if self.mapped_slots <= self._slot_parts[0]:
+            return  # a long prompt has it all, or had it last
+        limit = self.guard_bytes + OTHERS_MEMORY
+        available = _mem_available_bytes()
+        if available >= limit:
+            return
+        started, slots = time.perf_counter(), self.mapped_slots
+        if available + cpu_list_bytes() >= limit:
+            # Enough waits on the CPUs' lists, where the guard does not count it: some 50 ms.
+            empty_cpu_lists()
+        if _mem_available_bytes() < limit:
+            self._lend_to_step()
+            self._small_steps, self._memory_was_short = 0, True
+        logger.info(
+            "Little memory was available, %.2f GiB and less than %.2f: %d expert slots gave theirs "
+            "up in %.1f ms, and %.2f are now",
+            available / (1 << 30), limit / (1 << 30), slots - self.mapped_slots,
+            1e3 * (time.perf_counter() - started), _mem_available_bytes() / (1 << 30),
+        )
 
     def _watch_cache(self, rows: int = 0) -> None:
         """Before a step, of ``rows`` prompt tokens or of none, and now and then while none runs:
