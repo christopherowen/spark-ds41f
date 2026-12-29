@@ -2368,6 +2368,7 @@ def indexer_score_blockmax_v41(
     min_blocks: int = 0,
     request_blocks: int = 0,
     request_spread: int = 4,
+    request_unit: int = 2,
 ):
     """Dense prefill score kernel emitting both ``Scores`` and 32-position ``BlockMax``.
 
@@ -2458,15 +2459,23 @@ def indexer_score_blockmax_v41(
         first, tiles = chunk_of(total_tiles, share, shares, rounds, chunk_n)
         return T.Select(tiles > 0, rounds, 0)
 
+    def whole_units(tiles):
+        """Tiles rounded up to whole pages of keys, so that a chunk of whole pages
+        still fits ``chunk_t``."""
+        return T.ceildiv(tiles, request_unit) * request_unit if request_blocks else tiles
+
     def chunk_of(total_tiles, chunk, shares, rounds, chunk_n):
-        """The first tile of a chunk and its tiles. By request the text is split evenly;
-        otherwise all chunks but the last have ``chunk_n`` tiles."""
+        """The first tile of a chunk and its tiles. By request the text is split evenly,
+        between pages of keys where a block has a page or more; otherwise all chunks but
+        the last have ``chunk_n`` tiles."""
         if not request_blocks:
             first = chunk * chunk_n
             return first, T.min(chunk_n, total_tiles - first)
         chunks = shares * rounds
-        first = chunk * total_tiles // chunks
-        return first, (chunk + 1) * total_tiles // chunks - first
+        unit = T.Select(total_tiles >= request_unit * chunks, request_unit, 1)
+        units = T.ceildiv(total_tiles, unit)
+        first = T.min(chunk * units // chunks * unit, total_tiles)
+        return first, T.min((chunk + 1) * units // chunks * unit, total_tiles) - first
 
     @T.macro
     def issue_k_whole(KPool, KScale, PageTable, K_s, SFK_s, row_k, p0, tx, stage):
@@ -2726,7 +2735,7 @@ def indexer_score_blockmax_v41(
             total_tiles = T.alloc_var(T.int32, init=(max_ext + 63) >> 6)
             # Tiles a chunk: as few as spread this group's text over all its blocks. A fixed chunk leaves
             # most blocks without work until the text is ctas * chunk_t tiles long.
-            rounds = T.max(T.ceildiv(total_tiles, shares * chunk_t), 1)
+            rounds = T.max(T.ceildiv(whole_units(total_tiles), shares * chunk_t), 1)
             chunk_n = T.alloc_var(
                 T.int32,
                 init=T.min(
