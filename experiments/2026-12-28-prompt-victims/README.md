@@ -272,7 +272,7 @@ and the thread for idle times ran to the end in each boot.
 
 ### Four copying requests
 
-Three short boots' worth of groups in each arm, 900 tokens a request, arms in the order base, victims, victims, base (`runs/pair/copies.txt`):
+Two boots an arm with three groups each, 900 tokens a request, in the order base, victims, victims, base (`runs/pair/copies.txt`):
 
 | | base-1, base-2 | victims-1, victims-2 | mean |
 | --- | ---: | ---: | ---: |
