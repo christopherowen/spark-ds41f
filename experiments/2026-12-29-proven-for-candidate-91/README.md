@@ -1,6 +1,7 @@
 # Proven changes, ready for candidate-91
 
-> **For the integrator: everything since candidate-91 r18, on `exp/2026-12-29-rounds-four-and-five`.** Merge it as one, with one new image and one lock command.
+> **For the integrator: everything since candidate-91 r18, on `exp/2026-12-29-rounds-four-to-six`.** Merge it as one, with one new image and one lock command.
+> `exp/2026-12-29-rounds-four-and-five` is the same without round six (point 7), in case round six does not pass its tests and starts.
 >
 > 1. **Build a new image, and lock once for everything together, in the commit of the build:**
 >    `bin/spark --cluster-config experiments/2026-12-27-candidate-91/tp4.json build prepare --lock`. It needs no command of its own for SparkNet, and `tp4.json` stands for all shapes: the command
@@ -32,16 +33,22 @@
 >    **No boot has run an image built from this code.** All of them ran an older image (r12 on one Spark, r15 with the locked SparkNet on two) with this package mounted over it and, since r18's vLLM patch 0061, its two tokenizer files. So the first start of
 >    the new image is itself a test, on every shape. Also not shown: a first start with an empty cache on a node with a connected screen.
 >
-> 6. **If a start on three or four Sparks fails:** six changes since r18 act there. Each comes out alone with `git revert -m 1` of its merge; this was tried on `ccfd78ff9b5`, one at a time, without running any test on the result.
+> 6. **If a start on three or four Sparks fails:** seven changes since r18 act there. Each comes out alone with `git revert -m 1` of its merge; this was tried on `ccfd78ff9b5` and `8705c124767`, one at a time, without running any test on the result. A conflict in this table does not count.
 >
 >    | Change | Revert | Where it acts, so where a fault would show | Besides the code |
 >    | --- | --- | --- | --- |
 >    | Locked host memory (SparkNet) | `89b4971a21c` | at the start, when the exchange region is made and locked, and in prompts above 2,048 tokens | clean. SparkNet's tree is r18's again, so the image is built anew |
 >    | Shared window blocks, ends on the drive | `7508dadefdc` | at the start (size and layout of the KV pool), long prompts, a conversation's next turn | delete `tests/v1/core/test_shared_window.py`, the one conflict in the package. One Spark needs `global_slots` 5,781 and `kv_cache_memory_bytes` 2,751,463,424 back |
 >    | Index over all positions | `5170673e16b` | every decode step of up to 96 rows | clean; the old kernels are compiled again |
+>    | One candidate a row (part of the head, round six) | `1c115fa575e` | every decode step that checks drafts from the head: each rank sends its best token of a row instead of its best four | clean; takes the head in two halves of one Spark out too |
 >    | Prompt scores in pieces | `1a4b157a231` | only requests with `prompt_logprobs` | clean |
 >    | Buffers for a step's sampling settings | `d814ec64316` | requests with sampling settings: penalties, bias, bad words, scores, thinking budget | clean |
->    | The unused shared KV pool is removed | `719c5dd487a` | nowhere, if a profile does not name `sparse_kv_pool`; none does | one conflict, in this table |
+>    | The unused shared KV pool is removed | `719c5dd487a` | nowhere, if a profile does not name `sparse_kv_pool`; none does | clean |
+> 7. **Round six is two changes for one Spark and the repair of a repository test.**
+>    - **The head in two halves** needs a table, `tilelang/head_directions.bin` (1.3 MB), which `pyproject.toml` now packs. **The table is fitted offline:** 256 directions from 2,048 recorded steps of the model's own answers to twelve prompts written for this; no user's text.
+>      It never chooses a word. It only rules out words that provably cannot win, for any directions at right angles; poor ones would only leave more rows to read in full.
+>    - With it, a step asks for the best token of a row instead of the best four. **This part acts on every shape** (point 6). By reading, the answers stay the same.
+>    - **Copied text is read ahead** acts on one Spark only: it needs `pair_eviction`, which only `tp1` and `tp1-4k` set. To take it out alone: `91c9e38f4c8`.
 
 This branch is the way from the experiments into the candidate. It starts at the candidate's tip and takes a change as soon as it is proven, one merge
 each, so that proven work does not wait for the rest. Every change also keeps its own branch and record (`exp/2026-12-29-changes-by-shape`).
@@ -83,6 +90,8 @@ each, so that proven work does not wait for the rest. Every change also keeps it
 | **Two Sparks: one boot. One Spark: boot to come.** Decode steps of up to 96 rows score the sparse index over all positions, instead of block maxima first | `3611e51ad76` | all shapes | the four index layers of a step, one request 0.09 to 0.10 ms less, eight 0.4 to 1.8 ms less; slower only for two requests of 24 rows each over 256,000 tokens (1.67 ms against 1.44). The same positions chosen in every case. 128 unit tests (dgx2). Kernel timings on one GB10, no step of an engine was timed (`2026-12-29-index-all-positions`) | one Spark; three and more |
 | **No engine yet in this form.** One Spark: the 32-, 64- and 96-row expert tiles start at 96, 192 and 1,280 rows | `45bd6f129d8` | one Spark | one expert layer 3 to 19% faster at 96 to 192 rows, 27.2 > 25.2 ms at 384 rows, 43.8 > 29.7 at 1,023. An engine with two other kernel changes in it was level from 130 to 4,000 tokens, where most of the time goes to reading experts, all answers the same. 227 unit tests (dgx2) (`2026-12-29-expert-tiles-one-spark`) | one boot |
 | An error line in the log when the thread that reads experts in idle times ends. Before, it ended without a word and nothing was read ahead any more | `9e62dfee5ad` | one and two Sparks | a test with a broken read; the experts' list with it on the joined tip, 441 tests (dgx3) (`exp/2026-12-29-idle-thread-error-on-proven`) | |
+| **Boots on this code to come.** The head in two halves: one Spark reads the upper 4 bits of every vocabulary row first, then the lower 4 bits of the rows that can still win, instead of 8 bits of all. With it, a step asks for the best token of a row and no longer for the best four | `d8be36a2ec8`, `664da6df478` | halves: one Spark. One candidate a row: all shapes, about 0.01 ms a step on two to four | the head's kernels 4.3 > 2.9 ms in a copying step. Decode +2.0 to +3.6%, against r18's package with 5,781 slots, one start each on `84301477269`, not on this code; that comparison also holds the 88 slots of the window blocks, so the own share is partly calculated. 28 of 28 answers the same (`2026-12-29-two-pass-head-for-candidate-91`, `2026-12-29-gap-to-the-candidate`) | a second start; two and more Sparks |
+| **Boots on this code to come.** Copied text: when a draft copies from the request's own text, the experts used there are read ahead and kept | `57c1b0707b6` | one Spark | a copying step 4.1 ms shorter with prose and 6.1 with code. Decode +1.2 to +4.3%, against r18's package with 5,781 slots, one start each on `84301477269`, not on this code; that comparison also holds the 88 slots of the window blocks, so the own share is partly calculated. 28 of 28 answers the same (`2026-12-28-copied-text-ahead`, `2026-12-29-gap-to-the-candidate`) | a second start; two Sparks would need `pair_eviction` first |
 | Documents and one test: `docs/memory-management.md`, the ends of two records, and a test that no kernel reads the second half of a missing expert before its wait | `a5f6c038630` | nothing served changes | the test passes on both sizes | |
 
 **State:** on candidate-91 r18 (`274d3c7a116`), which holds everything down to the display's reserve, the order of victims and the freed memory (`5476c4f6747`). One Spark has run everything above together, with 5,869 slots: `1e6f109fa1a`, one boot and its restart (`2026-12-29-window-blocks-and-freed-memory`). Every recorded answer came back, 36 of 36 in the first start and 19 of 19 in the second. What has started on two Sparks, and what has not, is in the note above.
