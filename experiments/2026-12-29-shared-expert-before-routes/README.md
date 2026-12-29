@@ -1,7 +1,7 @@
 # The shared expert starts before the host has the routes
 
 - **Date:** 2026-12-29
-- **Status:** written, no test on this branch and no boot has run yet.
+- **Status:** unit tests passed; no boot has run yet.
 - **Branch:** `exp/2026-12-29-shared-expert-before-routes`, on `exp/2026-12-29-proven-for-candidate-91` (09ae09fccde). An older form, on candidate-91 r10, is `exp/2026-12-28-shared-expert-before-routes` (5e473454b79)
 - **One variable:** where the shared expert is launched in a decode layer whose experts are in slots: behind the layer's own experts, or before the host waits for the routes.
 
@@ -27,6 +27,11 @@ There is no switch.
 ## Commands
 
 Unit tests and boots together with the change that builds on this one, `exp/2026-12-29-dispatch-before-wait`: its `tests.sh` runs this branch's commit on its own as well, and its `ways.py` measures today's way, this change alone and both in one engine.
+
+## Results
+
+**Unit tests** (`dgx1`, 29 December, 06:59 to 07:07 UTC, r12 image, code of `8b226fd98b3`): all passed, 474. The small steps bit by bit 13, the reader 31, the rest of the experts' list 351 and 79.
+The script is `tests.sh` of `exp/2026-12-29-dispatch-before-wait`.
 
 ## Cluster shapes
 
