@@ -332,3 +332,5 @@ memory-moves	5c6445503f6	-	Hold the thread before the workspaces give their memo
 memory-moves	7fcb27a88f2	-	Results from dgx2; the test waits for the kernel's counters and prints what it read
 memory-moves	8acaf0f7e5a	-	Keep the thread on one CPU while memory moves between slots and prompts
 memory-moves	b45bd65e9fc	-	Move the memory between slots and prompts on one CPU and count what waits there
+lock-bounce-rings	29250b97169	-	Lock direct_io and kv_uring host bounce rings with mlock before cudaHostRegister
+pdl-eager-spin	8eb11f44ac4	-	Lengthen PDL test producer spin so eager overlap survives launch recording
