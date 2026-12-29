@@ -6,7 +6,7 @@
 #                                                           without the checkpoint's pages in the page cache; the third with long prompts too
 #   SET=.. BASE=.. OUT=DIR node.sh pair SLOTS PROMPT_SLOTS GROUPS  one build against another: short boots of both with the prompts that leave the least memory, then without, with, with, without;
 #                                                           without has 5,640 slots, 526 of them for prompts
-# TRACE=DIR in the environment loads DIR/host_copies.so into the engine (trace.sh). How to start it: README.md. Needs the r12 image, the packed Engram files for one Spark and 60 GiB of free disk. Runs only while the holder in
+# TRACE=DIR in the environment loads DIR/host_copies.so into the engine (trace.sh). TENSORS=1 lists the engine's GPU tensors after the last request. How to start it: README.md. Needs the r12 image, the packed Engram files for one Spark and 60 GiB of free disk. Runs only while the holder in
 # ~/spark-hold.json names "memory for experts"; it writes neither the hold nor its heartbeat, uses a container name of its own (spark-ds41f-gains) and never
 # touches another container. Stops at the first test that fails only with the set, the first boot that fails, the first answer of the normal model that
 # differs, and before a boot that finds less than 40 GiB of free disk. The same command goes on after a stop: a boot that ended well is not repeated.
@@ -66,7 +66,9 @@ unpack() {  # unpack COMMIT: what the boot's containers mount
 profile() {  # profile SLOTS PROMPT_SLOTS
     jq --argjson s "$1" --argjson p "$2" '.set.expert_offload = {global_slots: $s, prefill_memory_slots: $p}
         | if env.TRACE then .set.container.mounts += [[env.TRACE, "/trace", "rw"]]
-            | .set.environment = {LD_PRELOAD: "/trace/host_copies.so", HOST_COPIES_OUT: "/trace/host_copies"} else . end' $here/boot.json > $here/boot.local.json
+            | .set.environment = {LD_PRELOAD: "/trace/host_copies.so", HOST_COPIES_OUT: "/trace/host_copies"} else . end
+        | if env.TENSORS then .set.container.mounts += [["{home}/one-spark-gains/memory", "/cache/memory", "rw"]]
+            + [("tensor_list.py", "tensor_list.pth") | ["{home}/one-spark-gains/repo/'$tools'/" + ., "/usr/local/lib/python3.14/dist-packages/" + ., "ro"]] else . end' $here/boot.json > $here/boot.local.json
 }
 
 start() { bin/spark --cluster-config $here/boot.local.json cluster start --apply --replace --change-shape --unqualified-shape > "$1" 2>&1; }
@@ -79,6 +81,7 @@ boot() {  # boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS
     [[ -e $dir ]] && mv "$dir" "$out/$1.failed-$n"
     mkdir -p "$dir"
     sudo -n rm -f $work/kv/kv_slots.bin
+    [[ ${TENSORS:-} ]] && { sudo -n rm -rf $work/memory; mkdir -p $work/memory; }
     unpack "$2"; profile "$3" "$4"; until_free
     { date -u +%FT%TZ; echo "spark_ds41 of $2, $3 slots, $4 of them for prompts"; drive before; } > "$dir/summary.txt"
     began=$(date +%s)
@@ -96,6 +99,7 @@ boot() {  # boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS
         sudo -n python3 $tools/breakdown.py > "$dir/memory-start.txt" 2>&1
         ( cd $work/prompts && timeout 1700 python3 $repo/$tools/client.py http://127.0.0.1:8000 "$dir/client.json" "$5" ) > "$dir/client.txt" 2>&1
         sudo -n python3 $tools/breakdown.py > "$dir/memory-end.txt" 2>&1
+        if [[ ${TENSORS:-} ]]; then touch $work/memory/list-tensors; sleep 40; cp $work/memory/tensors-*.txt "$dir/"; fi
     fi
     kill $sampler 2> /dev/null; sampler=
     docker logs --timestamps $name > "$dir/engine.log" 2>&1
