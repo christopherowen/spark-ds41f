@@ -112,11 +112,11 @@ mixed = random.Random(5).sample(rising, len(rising))
 def main():
     for q in ("Summarise the plot of Hamlet.", "Write a C++ matrix class with operator overloading."):
         if not note("warm", [ask(chat(q), 128)]): return
-    for a, b in zip(PROSE, CODE):
+    for a, b in zip(PROSE, CODE) if "short" not in sys.argv[3] else ():
         if not note("one-prose", [ask(chat(a), 256)]) or not note("one-code", [ask(chat(b), 256)]): return
-    if not note("four", together([chat(q) for q in PROSE + CODE], 192)): return
+    if "short" not in sys.argv[3] and not note("four", together([chat(q) for q in PROSE + CODE], 192)): return
     if not note("30K", [ask(take(30000), 128)]): return
-    for group, lengths in (("rising", rising), ("mixed", mixed)):
+    for group, lengths in (("rising", rising), ("mixed", mixed if "short" not in sys.argv[3] else [])):
         for n in lengths:
             if not note(group, [ask(take(n), 4)]): return
     for n in (300, 420, 560, 720, 900):
