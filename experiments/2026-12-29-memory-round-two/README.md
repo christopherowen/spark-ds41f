@@ -1,6 +1,6 @@
 # Memory for 58 more expert slots, and shorter first starts
 
-Status: joined and checked line by line; no test and no engine has run on it yet.
+Status: joined, checked line by line, unit tests passed. No engine has run the joined changes yet; the base has made its first start with an empty kernel cache (below).
 
 Base: `84301477269` (`exp/2026-12-29-proven-next`: candidate-91 r18 with the shared window blocks, the settings buffers, the reader's repair and the prompt gaps). This branch joins four
 changes for one visit to a node; each has its own branch and record.
@@ -50,8 +50,28 @@ and the second start of an arm
 `lengths.py` of `2026-12-29-window-blocks-and-freed-memory` (eight rising lengths and three prompts with scores). The first prompts are those of
 `2026-12-29-memory-of-middle-prompts/client.py`, the table is made by that folder's `table.py`.
 
+## Results
+
+**Unit tests** (dgx4, 29 December, 04:28 to 04:42 UTC, r12 image; engine code of `d2704b101b8`):
+
+| Tests | Result |
+|---|---|
+| Experts' list (17 files) | 438 passed, 2 failed: `test_a_planned_prompt_reads_less_and_computes_the_same` used a fixture under a name that the base has changed. Repaired in `8bc728a4808`; the file then passed, 16 of 16 |
+| `test_prompt_memory.py`, beside six other containers | 16 passed, 4 not checked: the others moved the node's memory by 0.8 to 1.9 GiB meanwhile |
+| `test_prompt_memory.py`, alone on the empty node | 20 passed |
+| compile processes, CPU lists, prompt scores | 17, 8 and 18 passed |
+
+**First start of the base with nothing in the kernel cache** (`84301477269`, 5,869 slots, dgx4, one start, `boot.sh old-1` with `START_ONLY=10`):
+
+| | |
+|---|---|
+| Container started to "startup complete" | 423 s (04:42:07 to 04:49:10 UTC) |
+| Compiling | 378 kernels of the model in 223 s, 247 of the drafter and the rest in 121 s; 5, then 4 processes |
+| Lowest available memory | 4.54 GiB at the very end; 4.89 with the CPUs' lists. The guard stops a start below 3 |
+| Then, one request at a time | prose 19.2 to 22.5, code 23.8 and 24.3 tokens a second in the last four; no error |
+
 ## Cluster shapes
 
 - Acts on: the first change only on one Spark (`prefill_memory_slots`); the second on the start of every shape.
-- Measured on: nothing yet.
+- Measured on: the base's first start on one Spark; the changes themselves nowhere yet.
 - To test on the others: one first start each, with the lowest available memory.
