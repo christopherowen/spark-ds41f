@@ -7,7 +7,7 @@ Base: `exp/2026-12-29-proven-for-candidate-91` (`33c4fb8b685`), with two merges 
 | Part | Branch | What it frees | Slots |
 | --- | --- | --- | ---: |
 | shared window blocks | `exp/2026-12-29-shared-window-blocks-on-proven` | KV memory from 2,751,463,424 to 1,148,313,600 bytes | +88 |
-| freed memory | `exp/2026-12-29-freed-memory-for-candidate-91` | buffers, tables and program copies, about 2.5 GiB | +141, to 5,781 |
+| freed memory | `exp/2026-12-29-freed-memory-for-candidate-91` | buffers, tables and program copies, about 2.4 GiB | +141, to 5,781 |
 
 Both change the number of expert slots on one Spark, so one boot has to show that both numbers fit together: **5,869 slots, 563 of them for prompts, KV 1,148,313,600 bytes**. All three are calculated.
 

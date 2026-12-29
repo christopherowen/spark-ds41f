@@ -20,7 +20,7 @@ threading.Thread(target=watch, daemon=True).start()
 model = json.load(urllib.request.urlopen(URL + "/v1/models", timeout=60))["data"][0]["id"]
 all_low = []
 for i, size in enumerate((300, 700, 1200, 1900, 2700, 3500, 4050, 4090)):
-    tokens = post("/tokenize", dict(model=model, prompt=SOURCE[400_000 + i * 20_000:][:size * 6]))["tokens"][:size]
+    tokens = post("/tokenize", dict(model=model, prompt=SOURCE[10_000 + i * 20_000:][:size * 6]))["tokens"][:size]
     low[0], began = 1e9, time.time()
     post("/v1/completions", dict(model=model, prompt=tokens, max_tokens=16, temperature=0, ignore_eos=True, cache_salt=uuid.uuid4().hex))
     all_low.append(low[0])
