@@ -1,4 +1,4 @@
-# Two changes on round four, six boots of one Spark
+# Two changes on round five, six boots of one Spark
 
 **State: prepared, not run.** This branch is for the boots only and is not merged anywhere; each change has its own branch.
 
@@ -6,11 +6,11 @@ Two changes wait for the same proof, two boots with and two without. With one co
 
 | Arm | Package | What it changes | Its branch and record |
 |---|---|---|---|
-| `base` | `a1ae6fab348`, round four (`5f7a1a93e8c`) | - | `exp/2026-12-29-round-four` |
-| `counts` | `deaa2f7a569` | The expert pairs are counted behind the layer's launch, in steps of answers and of prompts. Each layer evicts the same experts as before | `exp/2026-12-29-pair-counts-after-launch`, `7e24ce8cc8f` |
-| `head` | `79b60a5ce5e` | The best token of a row is found in two passes over 4 bits instead of one over 8, and a step keeps one candidate a row | `exp/2026-12-29-two-pass-head-for-candidate-91`, `c1da1687bb8` |
+| `base` | `8a2a5628e02`, round five (`306854ebea5`) | - | `exp/2026-12-29-prompt-plan-for-candidate-91` |
+| `counts` | `8fe62c7d3ce` | The expert pairs are counted behind the layer's launch, in steps of answers and of prompts. Each layer evicts the same experts as before | `exp/2026-12-29-pair-counts-after-launch`, `7e24ce8cc8f` |
+| `head` | `c5f3cc340af` | The best token of a row is found in two passes over 4 bits instead of one over 8, and a step keeps one candidate a row | `exp/2026-12-29-two-pass-head-on-round-five`, `ea89c50ac1e` |
 
-Both arms are merges of the branch into round four. Git merged the packages without a conflict. All three have one more line of times, for these boots only: `before_launch` in `[expert_pool_timing]`, the time from a layer's routes to its first kernel without waits for the drive. Everything else is the same: profile, image r12, the two tokenizer files of vLLM patch 0061, client.
+`counts` is a merge of its branch into round five, without a conflict in the package; `head` stands on round five. All three have one more line of times, for these boots only: `before_launch` in `[expert_pool_timing]`, the time from a layer's routes to its first kernel without waits for the drive. Everything else is the same: profile, image r12, the two tokenizer files of vLLM patch 0061, client.
 
 ## Commands
 

@@ -1,8 +1,15 @@
 # The head in two halves of 4 bits, for candidate-91
 
+<<<<<<< HEAD
 **Not tested, not for a candidate yet.** Its unit tests have not run on this base, and no engine was started with it. What has to happen first is under "Before it goes into a candidate".
 
 - **Base:** first `47ea3ae06b1` (`exp/2026-12-29-proven-next`), now that branch's `09ae09fccde`, merged without a conflict as `02867c9c9e5`. The boots without the head run `09ae09fccde`.
+=======
+**State: on round five, unit tests and boots open.** What has to happen before it goes into a candidate is at the end.
+
+- **Base:** `306854ebea5`, round five of the proven changes (`exp/2026-12-29-prompt-plan-for-candidate-91`). This branch, `exp/2026-12-29-two-pass-head-on-round-five`, has only the head's own commits. They were written on `47ea3ae06b1` and are kept there as
+  `exp/2026-12-29-two-pass-head-for-candidate-91`, which also carries the locked host memory. The files that the change touches are the same on both, because rounds four and five touch none of them.
+>>>>>>> c5f3cc340afaa8caa458e7beffb06a77e30fb5bb
 - **Record of the measurements:** `exp/2026-12-28-two-pass-head` (`4fb835315f5`), `experiments/2026-12-28-two-pass-head`, with all runs, result files and scripts. They are not copied here: 36,100 lines.
 - **One variable:** how one Spark finds the best token of a row. Today it reads an 8-bit copy of the whole head. Here it reads the upper 4 bits of every vocabulary row, then the lower 4 bits of the rows that
   can still win. A second change belongs to it: a step asks for the best token of a row and no longer for the best four.
@@ -11,8 +18,13 @@
 
 | Commit | What |
 |---|---|
+<<<<<<< HEAD
 | `731ad222926` | The change as tested in `43cc108a1cf`, as one commit on the new base |
 | `96e45aeb9f1` | A repair (below) and its test |
+=======
+| `d8be36a2ec8` (first `731ad222926`) | The change as tested in `43cc108a1cf`, as one commit |
+| `664da6df478` (first `96e45aeb9f1`) | A repair (below) and its test |
+>>>>>>> c5f3cc340afaa8caa458e7beffb06a77e30fb5bb
 
 One commit and not a merge, because the history of `43cc108a1cf` holds the middle pass (`dc0a229f609`, taken out again by `ade798ecaec`) and the result files. `git merge-base --is-ancestor` therefore does not find
 the old commits here; compare the files instead.
@@ -23,7 +35,11 @@ Size: 1,130 lines added and 350 removed in the package, 880 of them in the new f
 
 **Left over:** `SinkSampler.alternates_of_greedy_top_candidates` is now used by tests only.
 
+<<<<<<< HEAD
 ## Conflicts with the new base
+=======
+## Conflicts when it left the old base
+>>>>>>> c5f3cc340afaa8caa458e7beffb06a77e30fb5bb
 
 - `tilelang/vocab.py`, three places: the base took `__restrict__` from parameters that the kernel before may still write; the change gave the same parameters new types. Both are kept.
 - `tilelang/vocab_halves.py`, no conflict in Git but a fault: see the repair.
@@ -64,7 +80,11 @@ every boot; 64 of 64 further replies whose rows collapse onto the start token.
 four of prose (tides, a short story, the printing press, central banks), four of code (Python, Go, Rust, SQL) and four in other languages (Chinese, German, Japanese, Portuguese). 2,048 steps, greedy and sampled, three
 prompts with thinking on; no user's text.
 
+<<<<<<< HEAD
 They decide only how early a row is certain, **never which word wins**: point 1 holds for any directions at right angles. Poor directions leave more rows to read. How much that costs was timed with directions fitted on the other two
+=======
+They cannot change an answer. They decide only how early a row is certain, **never which word wins**: point 1 holds for any directions at right angles. Poor directions leave more rows to read. How much that costs was timed with directions fitted on the other two
+>>>>>>> c5f3cc340afaa8caa458e7beffb06a77e30fb5bb
 kinds of text ("held out" in the record).
 
 ## One candidate a row

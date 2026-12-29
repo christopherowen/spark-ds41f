@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# boots.sh OUTDIR HOLDER END [ARM-NUMBER ...]   Boots of one Spark, one after the other, about ten minutes each: `base` is round four, `counts` has the pair counts
+# boots.sh OUTDIR HOLDER END [ARM-NUMBER ...]   Boots of one Spark, one after the other, about ten minutes each: `base` is round five, `counts` has the pair counts
 # behind the launch, `head` the head in two passes. Without a list: base-1 counts-1 head-1 head-2 counts-2 base-2. END is UTC (2026-12-29T11:00:00Z); no boot
 # starts with less than eleven minutes left. HOLDER is the exact `holder` of ~/spark-hold.json, looked at before every boot. No container may run; it stops only
 # its own engine. The first boot that fails ends the series. With PLAN=1 it only prints what the first start would do.
 # The client, the guard and the evaluation come from the boots that measured the draft price (exp/2026-12-29-eviction-boots, fetched as $tools).
 set -uo pipefail
 out=$(realpath -m "$1") holder=$2 end=$(date -d "$3" +%s) tools=41d35e737bc own=spark-ds41f-counts-head work=~/counts-head-work main=~/projects/spark-ds41f; shift 3
-declare -A arms=([base]=a1ae6fab3480891cbbf68fce90af722e6d061adb [counts]=deaa2f7a5695541d44c406a391108511621007c5 [head]=79b60a5ce5e78f3b2bd1c459d69a3f4b2d723e7d)
+declare -A arms=([base]=8a2a5628e024ab2ea51b08716ac65f17ef692b41 [counts]=8fe62c7d3ce64538f9b4ea114881346235b3344f [head]=c5f3cc340afaa8caa458e7beffb06a77e30fb5bb)
 (( $# )) || set -- base-1 counts-1 head-1 head-2 counts-2 base-2
 here=experiments/2026-12-29-counts-and-head-boots; cd "$(git rev-parse --show-toplevel)" || exit 1
 stop() { echo "STOP $(date -u +%T): $*"; exit 1; }
