@@ -188,6 +188,17 @@ engine imports is among them. So the fault of `exp/2026-12-28-drive-save-imports
 
 Taken with 5,040 blocks and the ends on the drive. The shared window blocks without the ends would need about 9,000 (+38 slots instead of +88) to keep most next turns that go on today; that is only simulated.
 
+## One allocation or pieces
+
+Read from the source (image r12 and this branch), not measured:
+
+- **The KV memory is one allocation, made once at the start.** vLLM asks for `kv_cache_memory_bytes` in one `torch.zeros` call, and every layer and every group of the cache is a view into it. Nothing is added, given back
+  or mapped while serving. vLLM also has a cache that grows in mapped pieces; it is off as soon as a profile gives the size, and the serve command of every shape does.
+- **The shared window blocks allocate nothing.** They are ordinary blocks of that memory, taken from the free list while a prompt is read. Which blocks a chunk gets follows from that list, so its blocks need not lie
+  side by side. With the change a chunk uses far fewer of them, and the next chunk uses the same ones again.
+- **The ends on the drive** go through the drive engine's ring of 32 MiB, which exists from the start.
+- **Not known:** how many physical pieces Linux and the driver give the one allocation. It is made after the weights and the expert slots, from what is left. The step that takes large free pieces first is for the weights only.
+
 ## Unit tests
 
 On dgx1 at 21:39 UTC, without an engine, on `2d91ecdd6d3` of `exp/2026-12-28-shared-kv-blocks` (`results/dgx1-tests`): 42 + 71 + 1,771 (1 skipped) + 263 + 11 + 33 passed. One of the 33,
