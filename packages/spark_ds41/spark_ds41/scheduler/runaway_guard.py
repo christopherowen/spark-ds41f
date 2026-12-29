@@ -3,63 +3,51 @@
 """Server-side runaway generation guard for the Spark scheduler.
 
 Stops a single looping request with ``finish_reason="length"``
-(``RequestStatus.FINISHED_LENGTH_CAPPED``) before it can pin a decode slot for
-tens of minutes or wedge the API server.
+(``RequestStatus.FINISHED_LENGTH_CAPPED``) before it can pin a decode slot
+until its context limit.
 
-Two independent detectors run per request. Only a full lock-in window
-can trigger a prompt lookup. The copy check retains only positions:
+A request is stopped only for repeating itself without a single token of
+difference: its output must end in one block of any length ``p >= 1`` repeated
+at least ``RUNAWAY_MIN_CYCLES`` consecutive times, covering at least:
 
-1. **Sustained full-length copy-draft lock-in:** when ``copy_drafts`` accepts
-   100% of the full verification lookahead for
-   ``RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS`` consecutive verification steps
-   without a single rejection. Exempt a verified, forward-only copy from
-   the original prompt, never from the growing prompt-plus-output history.
-2. **Repeated identical n-grams inside tool arguments:** once a request enters
-   a DSML tool block (genuine ``｜DSML｜`` token) or structured-output tool
-   generation, when any identical ``RUNAWAY_TOOL_NGRAM_SIZE``-token n-gram
-   recurs ``RUNAWAY_TOOL_NGRAM_MAX_REPEATS`` non-overlapping times within the
-   rolling ``RUNAWAY_TOOL_NGRAM_WINDOW_TOKENS`` window.
+- the stretch copied during ``RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS``
+  consecutive full-width copy-draft steps (~3,100 tokens),
+- ``RUNAWAY_TOOL_LOOP_TOKENS`` tokens inside a DSML or structured tool call, or
+- ``RUNAWAY_TEXT_LOOP_TOKENS`` tokens in ordinary text.
+
+Rows that share most of their text but differ in an ID, name, or value (such as
+SQL seed rows, JSON fixtures, or HTML tables), long files copied or edited from
+the prompt, and files written twice are never exact three-cycle loops and finish
+cleanly.
 """
 
 from __future__ import annotations
 
 from array import array
-from collections import deque
 from collections.abc import Collection, Sequence
 import functools
 import json
-import logging
 from typing import Any
 
-# Maximum consecutive verification steps a single request may sustain 100%
-# full-length copy-draft acceptance (every scheduled copy draft accepted at the
-# full copy-draft lookahead width with zero rejections) before the scheduler
-# terminates the request with finish_reason="length".
-#
-# At copy_drafts.max_drafts=30, 100 consecutive steps equals 3,100 identically
-# copied tokens without a single token of divergence. During the 2026-12-14
-# live incident, runaway loops remained pinned at 30/30 acceptance (Mean
-# acceptance length 31.00) for 900s (~360k tokens) and 1,253s.
+# Consecutive verification steps accepting 100% of full-width copy drafts
+# before checking whether the copied output is an exact >=3-cycle loop (or
+# stopping directly when the caller provides no output buffer).
 RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS: int = 100
 
-# Token n-gram length checked for repeated identical sequences inside tool
-# arguments. Sixteen tokens (~50-70 characters) avoids colliding with ordinary
-# JSON or code punctuation while catching repeating tool-argument loops even
-# when the cycle period exceeds vLLM's contiguous repetition_detection window.
-RUNAWAY_TOOL_NGRAM_SIZE: int = 16
+# Tokens an exact >=3-cycle loop must cover inside a tool call.
+RUNAWAY_TOOL_LOOP_TOKENS: int = 8192
 
-# Maximum non-overlapping occurrences of any single identical N-gram allowed
-# inside a request's tool arguments within the rolling window before the
-# scheduler terminates the request with finish_reason="length". Requiring
-# non-overlapping occurrences means at least 64 * 16 = 1,024 tokens of the
-# identical repeated sequence are needed to trip, avoiding false positives on
-# short divider lines or indentation while stopping runaway tool loops in
-# seconds rather than minutes.
-RUNAWAY_TOOL_NGRAM_MAX_REPEATS: int = 64
+# Tokens an exact >=3-cycle loop must cover outside tool calls when not driven
+# by unbroken full-width copy-draft acceptance.
+RUNAWAY_TEXT_LOOP_TOKENS: int = 16384
 
-# Rolling window (in tool-argument tokens) retained per active tool-calling
-# request for n-gram frequency tracking so memory stays strictly bounded.
-RUNAWAY_TOOL_NGRAM_WINDOW_TOKENS: int = 8192
+# Minimum consecutive identical copies of the repeating block (so a file asked
+# for twice in one answer is never stopped).
+RUNAWAY_MIN_CYCLES: int = 3
+
+# Minimum tokens between periodic cycle checks; above 32x this, checks space out
+# by 1/32 of output length so total guard work stays O(N) over a 1M-token answer.
+RUNAWAY_CHECK_INTERVAL_TOKENS: int = 512
 
 # DeepSeek V4.1 genuine DSML atom token ID ("｜DSML｜") marking entry into a
 # DSML tool-call block when the scheduler operates on token IDs without a
@@ -69,6 +57,8 @@ DEEPSEEK_V41_DSML_ATOM_TOKEN_ID: int = 128825
 DEFAULT_TOOL_MARKER_TOKEN_IDS: frozenset[int] = frozenset(
     {DEEPSEEK_V41_DSML_ATOM_TOKEN_ID}
 )
+
+_TOKEN_BYTES = array("i").itemsize
 
 _DSML_ATOM_TEXT = "｜DSML｜"
 _DSML_STRUCTURAL_TAG_STYLES = frozenset({"deepseek_v4_1_xml"})
@@ -101,10 +91,6 @@ def _is_tool_structural_tag_dict(obj: Any) -> bool:
     if not isinstance(fmt, dict):
         return False
     fmt_type = fmt.get("type")
-    # ``OrFormat`` combines a tool-call branch with an ordinary structured
-    # response branch (tool_choice="auto" + response_format); do not treat it
-    # as unconditionally generating tool arguments (the DSML atom token still
-    # activates the detector if the model actually enters a tool block).
     if fmt_type == "or":
         return False
     if fmt_type not in ("sequence", "tags_with_separator", "triggered_tags", "tag"):
@@ -170,13 +156,7 @@ def _is_required_tool_json_schema_json(raw: str) -> bool:
 
 
 def is_structured_tool_output_params(params: Any) -> bool:
-    """Return True only when ``StructuredOutputsParams`` constrains a tool call.
-
-    Ordinary ``response_format`` JSON schemas, ``json_object``, ``regex``,
-    ``choice``, ``grammar``, and ``OrFormat`` auto-tool+schema tags return
-    ``False`` so non-tool structured responses never trip the tool-argument
-    repetition detector.
-    """
+    """Return True only when ``StructuredOutputsParams`` constrains a tool call."""
     if params is None:
         return False
     structural_tag = getattr(params, "structural_tag", None)
@@ -204,133 +184,100 @@ def is_structured_tool_output_request(request: Any) -> bool:
     return is_structured_tool_output_params(getattr(structured_req, "params", None))
 
 
-def _has_two_cycles(ids: Sequence[int]) -> bool:
-    """Detect two complete periods even if the window ends mid-period."""
-    # Longest proper prefix that is also a suffix gives the shortest period.
-    border = [0] * len(ids)
-    n = 0
-    for i in range(1, len(ids)):
-        while n and ids[i] != ids[n]:
-            n = border[n - 1]
-        if ids[i] == ids[n]:
-            n += 1
-        border[i] = n
-    return bool(ids) and n * 2 >= len(ids)
-
-
-def _prompt_copy_end(
-    request: Any, start: int, source_floor: int, steps: int
-) -> int | None:
-    """Prove the committed window matches fresh prompt tokens, or fail closed.
-
-    Only reached once per full window (normally 3,100 tokens). The common
-    continuation path reads one window. A new match may scan the prompt
-    in native code. No index or token history is kept between checks.
-    """
-    prompt = getattr(request, "prompt_token_ids", None)
-    output = getattr(request, "output_token_ids", None)
-    if (
-        prompt is None
-        or output is None
-        or getattr(request, "resumable", False)
-        or getattr(request, "prompt_embeds", None) is not None
-        or getattr(request, "prompt_is_token_ids", None) is not None
+def _match_length(data: bytes, shift: int) -> int:
+    """Bytes, in whole tokens, over which ``data`` equals itself ``shift`` later."""
+    at, end, step = 0, len(data) - shift, 4096
+    while at < end and data[at : at + step] == data[at + shift : at + shift + step]:
+        at += step
+    while (
+        at < end
+        and data[at : at + _TOKEN_BYTES] == data[at + shift : at + shift + _TOKEN_BYTES]
     ):
-        return None
-    size = len(output) - start
-    if start < 0 or size < steps or size > len(prompt) - source_floor:
-        return None
-    window = list(output[start:])
-    if _has_two_cycles(window):
-        return None
-    if start >= size and window == list(output[start - size : start]):
-        return None
-    if window == list(prompt[source_floor : source_floor + size]):
-        return source_floor + size
+        at += _TOKEN_BYTES
+    return min(at, end)
 
-    # vLLM stores token IDs in TokenBuffer (a signed int32 array). Keep
-    # exact integer boundaries: an unaligned byte match is not a token match.
-    try:
-        needle = array("i", window)
-        data = (
-            prompt
-            if isinstance(prompt, array) and prompt.typecode == "i"
-            else array("i", prompt)
-        )
-    except (OverflowError, TypeError, ValueError):
-        return None
-    stride = needle.itemsize
-    raw = data.tobytes()
-    pos = raw.find(needle, source_floor * stride)
-    while pos >= 0:
-        index, remainder = divmod(pos, stride)
-        if not remainder:
-            return index + size
-        pos = raw.find(needle, (index + 1) * stride)
-    return None
+
+def _is_exact_cycle(newest_first: bytes, span: int) -> bool:
+    """Whether the output ends in one block repeated at least 3 times over ``span``.
+
+    ``newest_first`` holds the output as signed int32, newest token first. A
+    block of ``p`` tokens must repeat seamlessly across ``max(span,
+    RUNAWAY_MIN_CYCLES * p)`` trailing tokens.
+    """
+    if span <= 0:
+        return False
+    size = len(newest_first)
+    span_bytes = span * _TOKEN_BYTES
+    if size < max(span_bytes, RUNAWAY_MIN_CYCLES * _TOKEN_BYTES):
+        return False
+    known = max(
+        _TOKEN_BYTES,
+        span_bytes - (span_bytes // RUNAWAY_MIN_CYCLES // _TOKEN_BYTES) * _TOKEN_BYTES,
+    )
+    start = _TOKEN_BYTES
+    while True:
+        shift = newest_first.find(newest_first[:known], start)
+        if shift < 0 or max(span_bytes, RUNAWAY_MIN_CYCLES * shift) > size:
+            return False
+        if shift % _TOKEN_BYTES:
+            start = shift + 1
+            continue
+        match = _match_length(newest_first, shift)
+        if shift + match >= max(span_bytes, RUNAWAY_MIN_CYCLES * shift):
+            return True
+        start = max(shift, match) + _TOKEN_BYTES
+        known = max(known, shift + match + _TOKEN_BYTES)
 
 
 class _RequestRunawayState:
     __slots__ = (
         "full_copy_streak",
         "copy_start",
-        "source_floor",
-        "in_tool_args",
-        "tool_token_pos",
-        "tail",
-        "ring",
-        "counts",
-        "last_pos",
+        "copy_check_due",
+        "in_tool",
+        "output",
+        "next_check",
         "tripped_reason",
     )
 
-    def __init__(self, ngram_size: int) -> None:
+    def __init__(self, next_check: int) -> None:
         self.full_copy_streak: int = 0
         self.copy_start: int | None = None
-        self.source_floor = 0
-        self.in_tool_args: bool = False
-        self.tool_token_pos: int = 0
-        self.tail: deque[int] = deque(maxlen=ngram_size)
-        self.ring: deque[tuple[int, tuple[int, ...]]] = deque()
-        self.counts: dict[tuple[int, ...], int] = {}
-        self.last_pos: dict[tuple[int, ...], int] = {}
+        self.copy_check_due: bool = False
+        self.in_tool: bool = False
+        self.output: array[int] = array("i")
+        self.next_check: int = next_check
         self.tripped_reason: str | None = None
 
 
 class RunawayGuard:
-    """Per-request runaway copy-draft and tool-argument repetition guard."""
+    """Per-request guard against output that repeats an exact cycle."""
 
     def __init__(
         self,
         *,
         max_consecutive_copy_steps: int = RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS,
-        tool_ngram_size: int = RUNAWAY_TOOL_NGRAM_SIZE,
-        max_tool_ngram_repeats: int = RUNAWAY_TOOL_NGRAM_MAX_REPEATS,
-        tool_ngram_window: int = RUNAWAY_TOOL_NGRAM_WINDOW_TOKENS,
+        tool_loop_tokens: int = RUNAWAY_TOOL_LOOP_TOKENS,
+        text_loop_tokens: int = RUNAWAY_TEXT_LOOP_TOKENS,
         tool_marker_token_ids: Collection[int] = DEFAULT_TOOL_MARKER_TOKEN_IDS,
     ) -> None:
         if max_consecutive_copy_steps <= 0:
             raise ValueError("max_consecutive_copy_steps must be positive")
-        if tool_ngram_size <= 0:
-            raise ValueError("tool_ngram_size must be positive")
-        if max_tool_ngram_repeats < 2:
-            raise ValueError("max_tool_ngram_repeats must be at least 2")
-        if tool_ngram_window < tool_ngram_size * max_tool_ngram_repeats:
+        if not RUNAWAY_MIN_CYCLES <= tool_loop_tokens <= text_loop_tokens:
             raise ValueError(
-                "tool_ngram_window must cover at least "
-                "tool_ngram_size * max_tool_ngram_repeats tokens"
+                "tool_loop_tokens must hold the minimum cycles and not exceed "
+                "text_loop_tokens"
             )
         self.max_consecutive_copy_steps = max_consecutive_copy_steps
-        self.tool_ngram_size = tool_ngram_size
-        self.max_tool_ngram_repeats = max_tool_ngram_repeats
-        self.tool_ngram_window = tool_ngram_window
+        self.tool_loop_tokens = tool_loop_tokens
+        self.text_loop_tokens = text_loop_tokens
         self.tool_marker_token_ids: frozenset[int] = frozenset(tool_marker_token_ids)
         self._states: dict[str, _RequestRunawayState] = {}
 
     def _state_for(self, request_id: str) -> _RequestRunawayState:
         state = self._states.get(request_id)
         if state is None:
-            state = _RequestRunawayState(self.tool_ngram_size)
+            state = _RequestRunawayState(self.tool_loop_tokens)
             self._states[request_id] = state
         return state
 
@@ -343,40 +290,37 @@ class RunawayGuard:
         full_copy_width: int,
         output_start: int | None = None,
     ) -> str | None:
-        """Record one decode verification step for copy-draft lock-in detection.
+        """Record one decode verification step for full-width copy-draft streaks.
 
-        With output_start (the committed length before this step), defer
-        the decision until observe_output_tokens sees the committed window.
-
-        Returns the trip reason string when the request exceeds
-        ``max_consecutive_copy_steps`` consecutive steps of full-length
-        copy-draft acceptance, or ``None`` otherwise.
+        Direct callers without ``output_start`` trip after
+        ``max_consecutive_copy_steps``. When ``output_start`` is provided, every
+        multiple of ``max_consecutive_copy_steps`` schedules an exact-cycle
+        check in ``observe_output_tokens`` over the copied window.
         """
         state = self._states.get(request_id)
         if state is not None and state.tripped_reason is not None:
             return state.tripped_reason
         if full_copy_width <= 0:
             return None
-        is_full_copy = (
-            num_drafter_tokens >= full_copy_width
-            and num_accepted_tokens == num_drafter_tokens
-        )
-        if not is_full_copy:
+        if (
+            num_drafter_tokens < full_copy_width
+            or num_accepted_tokens != num_drafter_tokens
+        ):
             if state is not None:
                 state.full_copy_streak = 0
                 state.copy_start = None
+                state.copy_check_due = False
             return None
         if state is None:
             state = self._state_for(request_id)
-        if not state.full_copy_streak:
+        if state.full_copy_streak == 0 or state.copy_start is None:
             state.copy_start = output_start
         state.full_copy_streak += 1
-        # Direct callers without a commit hook retain the original behavior.
-        if (
-            state.full_copy_streak >= self.max_consecutive_copy_steps
-            and state.copy_start is None
-        ):
-            state.tripped_reason = "copy_draft_lock_in"
+        if output_start is None:
+            if state.full_copy_streak >= self.max_consecutive_copy_steps:
+                state.tripped_reason = "copy_draft_lock_in"
+        elif state.full_copy_streak % self.max_consecutive_copy_steps == 0:
+            state.copy_check_due = True
         return state.tripped_reason
 
     def observe_output_tokens(
@@ -387,101 +331,72 @@ class RunawayGuard:
         in_structured_tool_output: bool = False,
         request: Any | None = None,
     ) -> str | None:
-        """Observe newly committed output tokens for tool-argument n-gram loops.
-
-        Returns the trip reason string if either the copy-draft guard or the
-        tool-argument n-gram guard has tripped for ``request_id``.
-        """
+        """Check committed output tokens for an exact >=3-cycle loop when due."""
         state = self._states.get(request_id)
         if state is not None and state.tripped_reason is not None:
             return state.tripped_reason
-        if (
-            state is not None
-            and state.full_copy_streak >= self.max_consecutive_copy_steps
-        ):
-            end = (
-                _prompt_copy_end(
-                    request,
-                    state.copy_start,
-                    state.source_floor,
-                    state.full_copy_streak,
-                )
-                if state.copy_start is not None
-                else None
-            )
-            if end is None:
-                state.tripped_reason = "copy_draft_lock_in"
-                return state.tripped_reason
-            # Never spend the same prompt span twice, even after a rejection.
-            if not state.source_floor:
-                logging.getLogger(__name__).info(
-                    "Runaway guard: verified forward prompt copy for request %s "
-                    "after %d steps",
-                    request_id,
-                    state.full_copy_streak,
-                )
-            state.source_floor = end
-            state.full_copy_streak = 0
-            state.copy_start = None
-            # Still check this batch for repeated tool arguments below.
-        if not new_token_ids:
-            return None
 
-        # Fast path: stay allocation-free until the request actually enters a
-        # tool block (genuine DSML marker or structured output) or already has
-        # state tracked.
-        if state is None:
-            if not in_structured_tool_output and not any(
-                tok in self.tool_marker_token_ids for tok in new_token_ids
+        committed = getattr(request, "output_token_ids", None)
+        if committed is not None:
+            size = len(committed)
+            if state is None:
+                if (
+                    size < self.tool_loop_tokens
+                    and not in_structured_tool_output
+                    and not any(tok in self.tool_marker_token_ids for tok in new_token_ids)
+                ):
+                    return None
+                state = self._state_for(request_id)
+            if (
+                not state.copy_check_due
+                and size < state.next_check
+                and not in_structured_tool_output
+                and not any(tok in self.tool_marker_token_ids for tok in new_token_ids)
             ):
                 return None
-            state = self._state_for(request_id)
+            if size < len(state.output):
+                del state.output[:]
+            fresh = array("i", committed[len(state.output) :])
+        else:
+            if not new_token_ids and (state is None or not state.copy_check_due):
+                return None
+            if state is None:
+                state = self._state_for(request_id)
+            fresh = array("i", new_token_ids)
 
-        if in_structured_tool_output:
-            state.in_tool_args = True
+        state.output.extend(fresh)
+        if (
+            not state.in_tool
+            and (
+                in_structured_tool_output
+                or any(marker in fresh for marker in self.tool_marker_token_ids)
+            )
+        ):
+            state.in_tool = True
 
-        ngram_size = self.tool_ngram_size
-        max_repeats = self.max_tool_ngram_repeats
-        window = self.tool_ngram_window
-        markers = self.tool_marker_token_ids
-        tail = state.tail
-        ring = state.ring
-        counts = state.counts
-        last_pos = state.last_pos
+        size = len(state.output)
+        reversed_bytes: bytes | None = None
 
-        for tok in new_token_ids:
-            if not state.in_tool_args:
-                if tok in markers:
-                    state.in_tool_args = True
-                continue
+        if state.copy_check_due:
+            state.copy_check_due = False
+            start = state.copy_start if state.copy_start is not None else 0
+            copied_span = max(self.max_consecutive_copy_steps, size - start)
+            state.copy_start = size
+            reversed_bytes = state.output[::-1].tobytes()
+            if _is_exact_cycle(reversed_bytes, copied_span):
+                state.tripped_reason = "copy_draft_lock_in"
+                return state.tripped_reason
 
-            state.tool_token_pos += 1
-            pos = state.tool_token_pos
-
-            while ring and pos - ring[0][0] >= window:
-                _, old_gram = ring.popleft()
-                remaining = counts[old_gram] - 1
-                if remaining <= 0:
-                    del counts[old_gram]
-                    last_pos.pop(old_gram, None)
-                else:
-                    counts[old_gram] = remaining
-
-            tail.append(tok)
-            if len(tail) < ngram_size:
-                continue
-
-            gram = tuple(tail)
-            prev = last_pos.get(gram)
-            if prev is None or pos - prev >= ngram_size:
-                last_pos[gram] = pos
-                ring.append((pos, gram))
-                new_count = counts.get(gram, 0) + 1
-                counts[gram] = new_count
-                if new_count >= max_repeats:
-                    state.tripped_reason = "tool_arg_ngram_repetition"
-                    return state.tripped_reason
-
+        if size < state.next_check:
+            return None
+        state.next_check = size + max(RUNAWAY_CHECK_INTERVAL_TOKENS, size // 32)
+        if reversed_bytes is None:
+            reversed_bytes = state.output[::-1].tobytes()
+        span = self.tool_loop_tokens if state.in_tool else self.text_loop_tokens
+        if _is_exact_cycle(reversed_bytes, span):
+            state.tripped_reason = (
+                "tool_arg_ngram_repetition" if state.in_tool else "output_repetition"
+            )
         return state.tripped_reason
 
     def tripped_reason(self, request_id: str) -> str | None:
