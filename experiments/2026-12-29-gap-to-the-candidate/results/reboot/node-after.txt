@@ -1,0 +1,140 @@
+2026-12-29T08:01:49Z
+ 09:01:49 up 1 min,  3 users,  load average: 0.73, 0.26, 0.09
+7.0.0-1027-nvidia-64k
+NVRM version: NVIDIA UNIX Open Kernel Module for aarch64  580.196.07  Release Build  (dvs-builder@U22-I3-AF03-28-5)  Wed Oct  7 19:18:49 UTC 2026
+/proc/sys/vm/min_free_kbytes 45166
+/proc/sys/vm/swappiness 60
+/proc/sys/vm/overcommit_memory 0
+/proc/sys/vm/percpu_pagelist_high_fraction 0
+/sys/kernel/mm/transparent_hugepage/enabled always madvise [never]
+Filename				Type		Size		Used		Priority
+/swap-64k.img                           file		16777152	0		-1
+failed units:
+services:
+  sys-bus-pci-drivers-nvidia.device                                                        loaded    active   plugged   /sys/bus/pci/drivers/nvidia
+  sys-module-nvidia.device                                                                 loaded    active   plugged   /sys/module/nvidia
+  nvidia-cdi-refresh.path                                                                  loaded    active   waiting   Trigger CDI refresh on NVIDIA driver or toolkit install / upgrade events
+  dgx-fan-control.service                                                                  loaded    active   running   DGX Spark additive fan-floor controller
+  nv-docker-gpus.service                                                                   loaded    inactive dead      Configure NVIDIA Docker to only use Compute GPUs
+  nvidia-cdi-refresh.service                                                               loaded    inactive dead      Refresh NVIDIA CDI specification file
+  nvidia-conf-xconfig.service                                                              loaded    inactive dead      NVIDIA Xconfig service
+  nvidia-console-settings.service                                                          loaded    inactive dead      Configure grub console-settings
+  nvidia-disable-aqc-nic.service                                                           loaded    inactive dead      Remove AQC nic before shutdown
+  nvidia-disable-init-on-alloc.service                                                     loaded    inactive dead      NVIDIA Disable Init On Alloc
+  nvidia-disable-numa-balancing.service                                                    loaded    inactive dead      NVIDIA Disable Numa Balancing Config
+  nvidia-earlycon.service                                                                  loaded    inactive dead      Configure grub earlycon
+  nvidia-enable-power-meter-cap.service                                                    loaded    inactive dead      NVIDIA Enable Power Meter Capability Config
+  nvidia-grubserial.service                                                                loaded    inactive dead      Configure grubserial
+  nvidia-hibernate.service                                                                 loaded    inactive dead      NVIDIA system hibernate actions
+● nvidia-nvme-interrupt-coalescing.service                                                 masked    inactive dead      nvidia-nvme-interrupt-coalescing.service
+  nvidia-pci-realloc.service                                                               loaded    inactive dead      Configure grub pci=realloc
+  nvidia-persistenced.service                                                              loaded    active   running   NVIDIA Persistence Daemon
+  nvidia-raid-config.service                                                               loaded    inactive dead      NVIDIA RAID Configuration
+  nvidia-redfish-config.service                                                            loaded    inactive dead      NVIDIA Redfish Configuration
+  nvidia-resume.service                                                                    loaded    inactive dead      NVIDIA system resume actions
+  nvidia-spark-run-apt-upgrade-once.service                                                loaded    inactive dead      One-time run of apt upgrade after the updated apt pin is in place
+  nvidia-suspend.service                                                                   loaded    inactive dead      NVIDIA system suspend actions
+  spark-ds41f-kernel-memory.service                                                        loaded    active   exited    Page-size-specific swap and memory policy for Spark
+  spark-management-health.service                                                          loaded    inactive dead      Check DGX Spark management-plane services
+  systemd-backlight@backlight:nvidia_0.service                                             loaded    inactive dead      Load/Save Screen Backlight Brightness of backlight:nvidia_0
+● nvidia-gpu-reset.target                                                                  not-found inactive dead      nvidia-gpu-reset.target
+  spark-management-health.timer                                                            loaded    active   waiting   Periodically check DGX Spark management-plane services
+spark-ds41f-gap Exited (0) 7 minutes ago
+spark-ds41f-side Exited (0) 5 hours ago
+
+==============NVSMI LOG==============
+
+Timestamp                                              : Tue Dec 29 09:01:49 2026
+Driver Version                                         : 580.196.07
+CUDA Version                                           : 13.0
+
+Attached GPUs                                          : 1
+GPU 0000000F:01:00.0
+    Performance State                                  : P8
+    Clocks Event Reasons
+        Idle                                           : Not Active
+        Applications Clocks Setting                    : Not Active
+        SW Power Cap                                   : Active
+        HW Slowdown                                    : Not Active
+            HW Thermal Slowdown                        : Not Active
+            HW Power Brake Slowdown                    : Not Active
+        Sync Boost                                     : Not Active
+        SW Thermal Slowdown                            : Not Active
+        Display Clock Setting                          : Not Active
+    Clocks Event Reasons Counters
+        SW Power Capping                               : 47007950 us
+        Sync Boost                                     : 0 us
+        SW Thermal Slowdown                            : 0 us
+        HW Thermal Slowdown                            : 0 us
+        HW Power Braking                               : 0 us
+    Sparse Operation Mode                              : N/A
+    Temperature
+        GPU Current Temp                               : 41 C
+        GPU T.Limit Temp                               : 55 C
+        GPU Shutdown T.Limit Temp                      : N/A
+        GPU Slowdown T.Limit Temp                      : N/A
+        GPU Max Operating T.Limit Temp                 : 0 C
+        GPU Target Temperature                         : N/A
+        Memory Current Temp                            : N/A
+        Memory Max Operating T.Limit Temp              : N/A
+    GPU Power Readings
+        Average Power Draw                             : 4.24 W
+        Instantaneous Power Draw                       : 4.28 W
+        Current Power Limit                            : N/A
+        Requested Power Limit                          : N/A
+        Default Power Limit                            : N/A
+        Min Power Limit                                : N/A
+        Max Power Limit                                : N/A
+    Power Samples
+        Duration                                       : Not Found
+        Number of Samples                              : Not Found
+        Max                                            : Not Found
+        Min                                            : Not Found
+        Avg                                            : Not Found
+    GPU Memory Power Readings 
+        Average Power Draw                             : N/A
+        Instantaneous Power Draw                       : N/A
+    Module Power Readings
+        Average Power Draw                             : N/A
+        Instantaneous Power Draw                       : N/A
+        Current Power Limit                            : N/A
+        Requested Power Limit                          : N/A
+        Default Power Limit                            : N/A
+        Min Power Limit                                : N/A
+        Max Power Limit                                : N/A
+    Clocks
+        Graphics                                       : 208 MHz
+        SM                                             : 208 MHz
+        Memory                                         : N/A
+        Video                                          : 598 MHz
+    Applications Clocks
+        Graphics                                       : 2418 MHz
+        Memory                                         : N/A
+    Default Applications Clocks
+        Graphics                                       : 2418 MHz
+        Memory                                         : N/A
+    Deferred Clocks
+        Memory                                         : N/A
+    Max Clocks
+        Graphics                                       : 3003 MHz
+        SM                                             : 3003 MHz
+        Memory                                         : N/A
+        Video                                          : 3003 MHz
+    Max Customer Boost Clocks
+        Graphics                                       : N/A
+    SM Clock Samples
+        Duration                                       : N/A
+        Number of Samples                              : N/A
+        Max                                            : N/A
+        Min                                            : N/A
+        Avg                                            : N/A
+    Memory Clock Samples
+        Duration                                       : N/A
+        Number of Samples                              : N/A
+        Max                                            : N/A
+        Min                                            : N/A
+        Avg                                            : N/A
+    Clock Policy
+        Auto Boost                                     : N/A
+        Auto Boost Default                             : N/A
+

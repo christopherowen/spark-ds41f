@@ -81,6 +81,30 @@ A copying step, prose / code, of 19.4 / 18.3 ms between line 2 and best:
   of the 347 experts a step reads, 35 (10%) had lost their slot in the step before, and only 3 of them had been used shortly before that. After steps of 28 to 32 rows it is 43 of 376 (11%), 13 of them used shortly before.
   So the reads come from experts that were gone for longer. With the present price this was not recorded.
 
+**Does a reboot help?** (`reboot-plan.md` holds the expected values and the rule, written before; `results/reboot/`.) No, not on one Spark. Round six twice after a reboot of dgx3, against this morning's start:
+
+| tokens a second | this morning | first start after the boot | second start |
+|---|---:|---:|---:|
+| warm-up | 21.61 | 21.71 (+0.5%) | 21.69 (+0.4%) |
+| one, prose | 20.48 | 20.58 (+0.5%) | 20.58 (+0.5%) |
+| one, code | 25.38 | 25.45 (+0.3%) | 25.48 (+0.4%) |
+| eight, prose | 31.64 | 31.81 (+0.5%) | 31.63 (0.0%) |
+| eight, code | 31.05 | 30.72 (-1.1%) | 31.16 (+0.4%) |
+| copying prose | 37.31 | 37.47 (+0.4%) | 37.49 (+0.5%) |
+| copying code | 46.79 | 46.86 (+0.1%) | 47.09 (+0.7%) |
+| mean of the seven | | +0.18% | +0.39% |
+
+| in whole blocks of 512 MiB | before the reboot | first start | second start | after it |
+|---|---:|---:|---:|---:|
+| free blocks without an engine | 0 | 233 | 187 | 164 |
+| GPU memory of the engine, lower / upper half | 0 / 0% (the start with the former price) | 80 / 76% | 71 / 60% | |
+
+- The rule asked for a mean of +0.8% in both starts. The expected 1 to 2% did not come, although the memory was in fact broken up before and nearly whole after the boot.
+- Six of seven groups are a little faster in both starts. 0.3 to 0.5% may be real; this morning's side is one start, so it is not shown.
+- Answers, first tokens (within 1.6%), time to be ready (82, 82, 83 s), GPU clock and power are the same. The drive's heat counters are 0.
+- This holds for one Spark, where the drive sets much of the pace. Three Sparks lost 1.2% after their first start on 2026-11-21.
+- The lowest memory in the summaries of these two starts (3.3 GiB) is not the engine's: `cluster start` and `cluster stop` hold the free memory as huge pages for less than a second while they put it in order.
+
 **Kernels and waits** (`results/steps/`, 20 copying steps and 40 with one prose request, the same steps of the same answers): while copying, best is 16.5 ms a step faster than line 2, its kernels take 2.4 ms more
 and the GPU waits 18.9 ms less. The recorded traces themselves (2 MB a start) are not in the repository.
 

@@ -7,7 +7,6 @@ hold_is_ours
   cat /proc/swaps; echo "failed units:"; systemctl --failed --no-legend; echo "services:"; systemctl list-units --all --no-legend | grep -iE "fan|spark|nvidia"; docker ps -a --format '{{.Names}} {{.Status}}' | head -20
   nvidia-smi -q -d CLOCK,TEMPERATURE,PERFORMANCE,POWER; } > "$R/node-$(date -u +%H%M%S).txt" 2>&1
 for arm in "$@"; do
-    [[ -e $W/after-$arm.sh ]] && stop "a hook $W/after-$arm.sh would run"
     [[ -e $OUT/$arm ]] && stop "$arm exists"
     bash $HERE/memory_state.sh $R/$arm-before
     ( for what in "launched:launched [0-9a-f]:start.txt" "ready:start exit 0:summary.txt"; do IFS=: read -r name text file <<< "$what"
