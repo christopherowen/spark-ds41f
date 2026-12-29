@@ -1,4 +1,4 @@
-"""One Spark's prompt experts alone, 384 experts of real or drawn weights and uneven routes, 96 rows a tile.   expert_kernels.py panels|copy|whole|agree [ROWS...]
+"""One Spark's prompt experts alone, 384 experts of real or drawn weights and uneven routes, 96 rows a tile.   expert_kernels.py panels|copy|whole|agree|steady [ROWS...]
 
 `panels`  the gate and up kernel in other launch orders: `swizzle_panel` column blocks of 12 are launched for one row of tiles before the next row follows. Served: 8. 12 is all of a row.
           Once with all experts in the layout and once with every second one, as in a wave.
@@ -6,8 +6,10 @@
 `whole`   a layer that has all its experts in memory: today's ticket path (`base`) against one wave in strips, in place, with its join.
 `agree`   no timing: which rows do the ways of that layer write differently? Tickets, one wave, two waves, one strip after the other through `run`, each three times, the second time
           with other bytes in the scratch before it. For every way that differs from the tickets: how many rows, and the experts that these rows have in common.
+`steady`  no timing: which way is wrong? The sum is computed again with PyTorch from the experts' result rows, in the order of the experts, and every way runs 12 times against it: the
+          tickets, the tickets without `discard`, one wave, two waves. For the first value that is wrong: the orders of adding that give what the way wrote.
 """
-import sys
+import itertools, sys
 
 import torch
 
@@ -20,7 +22,7 @@ from spark_ds41.tilelang.linear import cast_mxfp8
 from vllm.config import VllmConfig, set_current_vllm_config
 
 D, INTER = "cuda", 2304
-ROWS = {"panels": (8192, 32816), "copy": (2048, 8192, 32816), "whole": (2048, 8192, 32816), "agree": (600, 1024, 1300, 1535, 1536, 1800, 2047, 2048, 2048, 2048, 2049, 3072, 4096, 6144, 8192)}
+ROWS = {"panels": (8192, 32816), "copy": (2048, 8192, 32816), "whole": (2048, 8192, 32816), "steady": (2048, 2048, 1300, 3072, 8192), "agree": (600, 1024, 1300, 1535, 1536, 1800, 2047, 2048, 2048, 2048, 2049, 3072, 4096, 6144, 8192)}
 PANELS = (2, 3, 4, 6, 12)
 
 
@@ -85,12 +87,67 @@ def agree(plan, tokens, ids, routed, weights, space, shared, slot_of, out, layer
         print(note["rows"], name, n, text, flush=True)
 
 
+def without_discard(plan):
+    """The served ticket kernel for many rows, with the line taken out that drops a finished row's sums from the L2 cache."""
+    make, args, options = plan.kernels()["tall_down_l2_ticket"]
+    header, line = moe._W2_L2_TICKET_HEADER, next(l for l in moe._W2_L2_TICKET_HEADER.splitlines() if "discard.global.L2" in l)
+    try:
+        moe._W2_L2_TICKET_HEADER = header.replace(line, "")
+        return make(*args, **options)
+    finally:
+        moe._W2_L2_TICKET_HEADER = header
+
+
+def steady(plan, plain, tokens, ids, routed, weights, space, shared, slot_of, out, layer, strips, joined, note):
+    rows, served = note["rows"], plan.tall_down_l2_ticket
+    if plan.tile_height(rows) != 96:
+        return print(rows, "not 96 rows a tile", flush=True)
+
+    def tickets(kernel):
+        plan.tall_down_l2_ticket = kernel
+        try:
+            plan.run_l2_ticket_direct(tokens, ids, routed, weights, out, workspace=space, shared=shared, expert_to_slot=slot_of)
+        finally:
+            plan.tall_down_l2_ticket = served
+
+    strips.fill_(float("nan")); layer(1, False); torch.cuda.synchronize()
+    routes = torch.cat(list(strips), 1).clone()  # one BF16 row a route
+    strips.fill_(float("nan")); layer(2, False); torch.cuda.synchronize()
+    again = torch.cat(list(strips), 1)
+    print(rows, "result rows of one wave and of two:", "the same bytes" if torch.equal(routes.view(torch.int16), again.view(torch.int16)) else "DIFFERENT", flush=True)
+    del again
+    right = torch.empty((rows, HIDDEN), dtype=torch.bfloat16, device=D)
+    for at in range(0, rows, 1024):
+        parts = routes[joined[at:at + 1024].long()].float()
+        total = parts[:, 0]
+        for k in range(1, TOPK):
+            total = total + parts[:, k]
+        right[at:at + 1024] = (total + shared[at:at + 1024].float()).bfloat16()
+    ways = {"tickets": lambda: tickets(served), "tickets without discard": lambda: tickets(plain), "one wave": lambda: layer(1, False), "two waves": lambda: layer(2, False)}
+    for name, way in ways.items():
+        found, shown = [], None
+        for n in range(12):
+            out.fill_(float("nan")); way(); torch.cuda.synchronize()
+            wrong = out.view(torch.int16) != right.view(torch.int16)
+            found.append(int(wrong.any(1).sum()))
+            if found[-1] and shown is None:
+                row, col = (int(v) for v in wrong.nonzero()[0])
+                parts, value = routes[joined[row].long(), col].float().cpu(), out[row, col].item()
+                orders = [o for o in itertools.permutations(range(TOPK)) if (sum((parts[i] for i in o[1:]), parts[o[0]]) + shared[row, col].float().cpu()).bfloat16().item() == value]
+                bands = torch.unique(wrong.nonzero()[:, 1] // 256).tolist()
+                shown = (f"; first at row {row}, column {col}: {value} for {right[row, col].item()}, result rows {[round(v, 6) for v in parts.tolist()]}, shared {shared[row, col].item():.6f}, "
+                         f"orders that give it: {len(orders)} of 720 {orders[:2]}; {int(wrong.sum())} values in {len(bands)} of {HIDDEN // 256} pieces of 256 columns {bands[:8]}, "
+                         f"experts of the row {sorted(ids[row].tolist())}")
+        print(rows, f"{name}: rows wrong in each run {found}{shown or ''}", flush=True)
+
+
 def main():
     mode = sys.argv[1]
     ab.HOST_US, ab.PAIRS = 2000, 4
     gen = torch.Generator(device=D).manual_seed(29)
     with set_current_vllm_config(VllmConfig()):
-        plan, used = make_plan(mode == "agree")
+        plan, used = make_plan(mode in ("agree", "steady"))
+        plain = without_discard(plan) if mode == "steady" else None
         weights = plan.prepare_weights(*weights_of(INTER, gen))
         torch.cuda.empty_cache()
         slot_of = torch.arange(EXPERTS, dtype=torch.int32, device=D)
@@ -103,7 +160,7 @@ def main():
             print(sources(kernels), fit(kernels), flush=True)
         popularity = torch.randn(EXPERTS, device=D, generator=gen)
         for rows in [int(r) for r in sys.argv[2:]] or ROWS[mode]:
-            assert mode == "agree" or plan.tile_height(rows) == 96 and plan._uses_column_strips(rows)
+            assert mode in ("agree", "steady") or plan.tile_height(rows) == 96 and plan._uses_column_strips(rows)
             noise = -torch.log(-torch.log(torch.rand(rows, EXPERTS, device=D, generator=gen).clamp(1e-20, 1 - 1e-7)))
             ids = (popularity + noise).topk(TOPK, -1).indices
             del noise
@@ -140,6 +197,9 @@ def main():
 
             if mode == "agree":
                 agree(plan, tokens, ids, routed, weights, space, shared, slot_of, out, layer, note)
+                continue
+            if mode == "steady":
+                steady(plan, plain, tokens, ids, routed, weights, space, shared, slot_of, out, layer, strips, joined, note)
                 continue
             if mode == "copy":
                 arms, written = {"base": lambda i: layer(2, False), "copied": lambda i: layer(2, True)}, [strips, out]
