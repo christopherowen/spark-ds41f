@@ -126,8 +126,8 @@ Question: should a row cost more in steps that are already wide, where one more 
 
 - **No price for wide steps wins everywhere.** The best with eight of code, 20 / 0.30, loses 4% with four copies. The others gain less than 1% with eight of code and nothing that stands out of the spread elsewhere.
 - **What they gain is not the price.** They keep steps below 28 rows, where the pool does not yet evict what the next step needs. The hold removes that cause and gains more; with it the former price adds 0.2 points, less than the spread.
-- **The replay's gain with the hold is an upper value.** In steps of 500 experts and more the engine evicts fewer experts that the same step still needs than the replay does (5 of 104 such steps against 16 to 23% of them). With the engine's share, eight of code gain
-  about 1%.
+- **The replay's gain with the hold is an upper value.** Most of it comes from steps that read 500 experts and more. In the engine 5 of 104 steps of eight code requests were that wide, in the replay 16% (former price) and 23% (0.20). At equal reads a step both evict about the same.
+  With the engine's share of wide steps, eight of code gain about 1%.
 - **0.15 with one request:** prose +0.94 ±0.08, code -0.11 ±0.06. The last draft is right less often in the engine than in the replay (above), which takes that back.
 
 The scripts stand on those in `experiments/2026-12-28-draft-price-boots/replay` (`exp/2026-12-29-eviction-boots`) and on recordings that are not in the repository: `replay/measured3.py` makes the table (`PACE=line`), `replay/look.py` prints it
