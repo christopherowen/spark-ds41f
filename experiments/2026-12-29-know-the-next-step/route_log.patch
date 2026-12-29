@@ -38,8 +38,8 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py w/
          if p.counts_prompt:
 diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/spark_ds41/spark_ds41/route_log.py
 --- a/packages/spark_ds41/spark_ds41/route_log.py	1970-01-01 01:00:00
-+++ w/packages/spark_ds41/spark_ds41/route_log.py	2026-12-29 02:38:07
-@@ -0,0 +1,184 @@
++++ w/packages/spark_ds41/spark_ds41/route_log.py	2026-12-29 02:39:31
+@@ -0,0 +1,190 @@
 +"""Measurement only: one record per decode step with its drafts, confidences and expert routes.
 +
 +/cache/route-log/mode names the recording and how it drafts: "natural" leaves the engine as it is, "all" keeps
@@ -52,9 +52,10 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/
 +step's first token, from the step before.
 +The router inputs of a step, [main layer, INPUTS rows, width] as the bits of BF16, are record number `inputs` of
 +/cache/route-log/<mode>.inputs, whose shape is in the header's `inputs_shape`; rows that did not run are 0.
-+In "all" every step also takes the weight of one of its six experts from row DROPPED in one main layer, the header's `drop`:
-+(layer, place, expert), expert -1 if nothing was taken. That row is a draft that "all" never keeps, so no answer
-+changes; its routes in the next layer show how well attention does without that expert.
++In "all" row DROPPED also runs as if nobody waited for the drive: from one main layer on, another one each step, it goes
++without the experts that are not in memory (in that first layer without one of its six if all are there). The header's
++`drop` holds that layer and [layer, place, expert] of each. The row is a draft that "all" never keeps, so no answer
++changes; its routes in the layers after show how far ahead the model can be run on what is in memory.
 +In "all" the drafter always runs its longest block, and a draft is alive down to a survival of FLOOR.
 +"""
 +import os
@@ -69,7 +70,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/
 +STATES = 7  # drafts whose states are kept
 +INPUTS = 8  # rows whose router inputs are kept
 +FLOOR = 0.01
-+DROPPED = 6  # row whose expert is dropped
++DROPPED = 6  # the row that goes without experts
 +try:
 +    MODE = open(f"{DIR}/mode").read().strip()
 +except OSError:
@@ -201,18 +202,23 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/
 +        if _staged:
 +            _step.update(ids=_ids.numpy().copy(), conf=_conf.numpy().copy(), misc=_misc.numpy().copy(), state=_state.numpy().copy(),
 +                         target=None if _target_host is None else _target_host.numpy().copy())
-+        _step["drop"] = [_steps % (len(main) - 1), _steps // (len(main) - 1) % 6, -1] if ALL and _staged else [-1, -1, -1]
++        _step["drop"] = (_steps % (len(main) - 1), []) if ALL and _staged else (len(main), [])
 +        _steps += _staged
 +        _staged = False
 +        plan.clear()
 +    if _step is not None:
 +        _step["routes"].append(np.array(routes, dtype=np.int16))
 +        _step["missing"].append(np.array(missing, dtype=np.int16))
-+        index, (at, place, _) = main.index(view.view_id), _step["drop"]
++        index, (at, gone) = main.index(view.view_id), _step["drop"]
 +        _keep_inputs(index, len(main), x)
-+        if index == at and weights is not None and weights.dim() == 2 and len(routes) > DROPPED and routes[DROPPED][place] >= 0:
-+            weights[DROPPED, place] = 0
-+            _step["drop"][2] = int(routes[DROPPED][place])
++        if index >= at and weights is not None and weights.dim() == 2 and len(routes) > DROPPED:
++            absent = {int(e) for e in missing}
++            places = [k for k, e in enumerate(routes[DROPPED]) if int(e) in absent]
++            if index == at and not places and routes[DROPPED][0] >= 0:
++                places = [_steps // len(main) % 6]
++            for k in places:
++                weights[DROPPED, k] = 0
++                gone.append((index, k, int(routes[DROPPED][k])))
 +        if view.view_id == main[-1]:
 +            _step.update(inputs=_write_inputs(), inputs_shape=tuple(_inputs.shape))
 +            _write(("step", _step["t"], _step))

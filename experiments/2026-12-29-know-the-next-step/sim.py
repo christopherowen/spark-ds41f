@@ -218,7 +218,8 @@ def busy_slots(rd, queue, nq, t, prot):
     prot[:] = 0
     for i in range(len(prot)): prot[i] = rd[i, 2] > t
 
-# par: ahead_low < 1: while a layer waits for the drive, the GPU runs the next layer's attention and router on what the experts in memory gave, and the names from that replace the guesses for the next layers (ahead_e/p [D, 40, K]); ahead_gpu: ms that this run takes, and by which it can hold up the real one
+# par: ahead_low < 1: while a layer waits for the drive, the GPU runs the next layer's attention and router on what the experts in memory gave, and the names from that replace the guesses for the layers ahead (ahead_e/p [D, 40, K])
+#      Before the reads are back it goes on to the layer after, up to D layers, each with ahead_gpu ms on top of the layer's own time.
 #      ahead_early > 0: no attention, only the next router on the sum that is known, so the names come so many ms before the layer would end, in every layer; ahead_gpu is then added to the layer's own time
 # par: worth, per_miss, per_layer, stop_from: from that layer on ``weigh_rows`` decides at every layer, after the routes are known, which rows still pay; rows_run: a stopped row only reads nothing more, its computing goes on
 # par: window, then the least chance and the most that wait of near, far and next names; the layer from which on names for the next step are offered; ms a layer for the guesses' kernels; ms a step for all else
@@ -297,24 +298,30 @@ def step(pool, d, rd, queue, nq, routes, until, near_e, near_p, far_e, far_p, ne
             end = max(end, max(a13 + A13[0] + A13[1] * n + A13[2] * waiting + A13[3] * RES[l], a2 + A2[0] + A2[1] * n + A2[2] * waiting + A2[3] * RES[l]))
         seen_at = 1e18
         if ahead_low < 1 and ahead_early > 0 and l + 1 < L: seen_at = t + RES[l] + ROW * n + 0.0113 + gpu + ahead_gpu - ahead_early; end = max(end, t + RES[l] + ROW * n + 0.0113 + gpu + ahead_gpu)
-        elif ahead_low < 1 and waiting and l + 1 < L:
-            seen_at = t + RES[l] + ROW * n + 0.0113 + gpu  # when the next routes would be known if nothing were missing
-            if max(a13, a2) < seen_at - 0.5 * ahead_gpu: seen_at = 1e18  # the reads are back too soon: not worth starting
-            else: end = max(end, seen_at + A13[0] + A13[1] * n + A13[2] * waiting + A13[3] * RES[l] - 0.0)
+        chain = 1 if seen_at < 1e18 else 0; ready = max(a13, a2)
+        if ahead_low < 1 and ahead_early == 0 and waiting:  # one layer after the other on what is in memory, while the next one ends before the reads do
+            s_ = t + RES[l] + ROW * n + 0.0113 + gpu + ahead_gpu
+            if s_ <= ready: seen_at = s_; chain = 1
+        q = 0
         for w in range(3):
             if w == 0: x, y = cpu, cpu
             elif w == 1: x, y = max(a13, cpu), max(a2, a13, cpu)
             else: x, y = max(a2, cpu) + LAUNCH, end
             if w == 1 and not waiting: continue
-            if w == 2 and seen_at < x: seen_at = x
-            if y >= seen_at:
-                nq = pump(d, rd, queue, nq, x, min(y, seen_at), window); i = 0; stat[2] += 1000  # counted in thousands
-                while i < nq:
-                    if l < ol[int(queue[i, 0])] <= l + ahead_e.shape[0] and queue[i, 2] == NEAR and rd[int(queue[i, 0]), 0] == 0: nq = drop(pool, rd, queue, nq, i)
-                    else: i += 1
-                for q in range(ahead_e.shape[0]):
-                    if l + 1 + q < L: nq = offer(pool, rd, queue, nq, l, l + 1 + q, ahead_e[q, l + 1 + q], ahead_p[q, l + 1 + q], ahead_low, ahead_most, NEAR, prot, stat)
-                x = max(x, seen_at); seen_at = 1e18
+            while chain and (seen_at <= y or w == 2):
+                nq = pump(d, rd, queue, nq, x, min(y, max(x, seen_at)), window); x = max(x, seen_at); stat[2] += 1000  # counted in thousands
+                for j in range(q, ahead_e.shape[0] if ahead_early > 0 else q + 1):
+                    T = l + 1 + j
+                    if T >= L: break
+                    i = 0
+                    while i < nq:
+                        if ol[int(queue[i, 0])] == T and queue[i, 2] == NEAR and rd[int(queue[i, 0]), 0] == 0: nq = drop(pool, rd, queue, nq, i)
+                        else: i += 1
+                    nq = offer(pool, rd, queue, nq, l, T, ahead_e[j, T], ahead_p[j, T], ahead_low, ahead_most, NEAR, prot, stat)
+                q += 1; chain = 0
+                if ahead_early == 0 and q < ahead_e.shape[0] and l + 1 + q < L:
+                    s_ = seen_at + RES[l + q] + ROW * n + ahead_gpu
+                    if s_ <= ready: seen_at = s_; chain = 1
             nq = pump(d, rd, queue, nq, x, y, window)
         t = end
     for i in range(nq):  # names for the step that comes take their place among that step's
