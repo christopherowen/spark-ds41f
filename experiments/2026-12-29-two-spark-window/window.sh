@@ -44,7 +44,7 @@ rsync -a --include='*.txt' --exclude='*' "$peer:two-spark-tests/" "$out/tests-dg
 (( near == 0 && other == 0 )) || stop "a unit test failed, see $out/tests-*: no boots"
 
 boots=()
-if (( $(left) >= 118 )); then usual="base-1 gains-1 all-1 all-2 gains-2 base-2 no-pairs-1 no-plan-1"; else usual="base-1 gains-1 gains-2 base-2"; fi
+if (( $(left) >= 118 )); then usual="base-1 base-2 gains-1 all-1 all-2 gains-2 base-3 no-pairs-1 no-plan-1"; else usual="base-1 base-2 gains-1 gains-2"; fi
 echo "$(date -u +%T) boots: ${ARMS:=$usual}"
 for name in $ARMS; do
     [[ -e $out/stop ]] && stop "told to stop"

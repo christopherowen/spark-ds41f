@@ -32,8 +32,8 @@ fused expert kernel stay without `__restrict__`, as in r15.
 
 ## Order
 
-`base-1 gains-1 all-1 all-2 gains-2 base-2 no-pairs-1 no-plan-1`. Both comparisons share the boots of `base`, and a drift of the nodes hits every arm alike. If fewer than 118 minutes are left after the
-unit tests, only `base-1 gains-1 gains-2 base-2`, because the decode gains wait for this window to go into candidate-91. The last two arms have one boot each and no spread: a hint at what a part does, not
+`base-1 base-2 gains-1 all-1 all-2 gains-2 base-3 no-pairs-1 no-plan-1`. `base` comes first, because the locked host memory waits only for its two boots to go into candidate-91. Both comparisons share the
+boots of `base`; its third boot, after the other arms, shows a drift of the nodes. If fewer than 118 minutes are left after the unit tests, only `base-1 base-2 gains-1 gains-2`, because the decode gains wait for this window to go into candidate-91. The last two arms have one boot each and no spread: a hint at what a part does, not
 a result.
 
 ## What is measured
@@ -89,7 +89,7 @@ When `~/spark-hold.json` on both nodes names "one-spark work: two-spark-window" 
     ssh dgx1 "nohup bash ~/one-spark-work/two-spark-window.sh $(git rev-parse $B) > ~/two-spark-window.txt 2>&1 < /dev/null &"
 
 It copies the image from dgx2 to dgx1 if needed, makes `~/projects/two-spark-window` on both nodes, runs the unit tests on both (about 10 minutes) and then the arms, about 18 minutes each. It starts no boot
-with less than 23 minutes left, checks both holds before each, compares after each, and ends with no engine running. All eight boots need about two and a half hours. `touch ~/two-spark-out/stop` on dgx1 ends it after the running boot.
+with less than 23 minutes left, checks both holds before each, compares after each, and ends with no engine running. All nine boots need about two and three quarter hours. `touch ~/two-spark-out/stop` on dgx1 ends it after the running boot.
 
 **Dry run.** `dry/dry.sh` runs both scripts from the first to the last line on one machine without a GPU, with two directories as the two nodes. The checkouts, the client, the guards, the samplers and the
 comparisons are the real ones; `ssh`, `docker`, the start, the stop and the engine are stand-ins. Done on 29 December before the window:
