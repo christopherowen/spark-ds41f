@@ -1,5 +1,6 @@
 """usage: free.py OUT_DIR    c) without a fit: the chance that an answer uses an expert in the next 32 tokens from plain counts, as serving can keep them for each request. Writes free-NAME.npy like soon.py.
 The rate of an expert is (its uses, each halved every H rows, + K x its rate in the prompts before) / (rows, halved alike, + K); the chance is 1 - exp(-32 x rate). With "own" the counts start from the prompt's own rows, else from nothing."""
+import sys
 from text import *
 OUT = sys.argv[1]; R0 = routes[:, :, 0].astype(np.int64); PROMPT = {int(k[7:]): z[k].astype(np.int64)[:, :, :6] for k in z.files if k.startswith("prompt_")}; L_, E_ = 40, 384; li = np.arange(L_)[:, None]
 def one(r): x = np.zeros((L_, E_), np.float32); x[li, r] = r >= 0; return x
