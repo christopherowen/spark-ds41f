@@ -213,6 +213,7 @@
     "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_pdl.py": "PDL along the decode chain: programmatic edges live in CUDA graphs, no read before the wait, one layer's chain bit-equal over poisoned replays",
     "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_rope.py": "TileLang RoPE against the reference rotation's bits and FP64",
     "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_vision.py": "the TileLang vision tower: SIMT projection at few rows, torch's GELU, accuracy against FP64",
+    "packages/spark_ds41/tests/kernels/test_mhc_grid_barrier.py": "Sense-reversing mHC grid barrier across 32-bit rollover and multi-warp GPU launches (#1516/#1526)",
     "packages/spark_ds41/tests/kernels/test_prepare_memory_awareness.py": "Memory-aware TileLang kernel preparation and post-compaction contiguous pool pre-sizing",
     "packages/spark_ds41/tests/model_executor/model_loader/test_direct_loader.py": "the direct loader (--load-format direct) without a GPU: its descriptors executed on host memory equal Torch's copies (TP shards, strided and padded destinations, BF16 expansion, scratch conversions), header checks, Engram file-source descriptors, the host-page-table refusal, the helper's build",
     "packages/spark_ds41/tests/model_executor/model_loader/test_direct_loader_cuda.py": "the direct loader's O_DIRECT bounce ring on the GPU: exact bytes at large offsets, untouched padding, failures without a buffered retry, a routed module's bytes equal to a Torch copy's; DIRECT_IO_TEST_DIR on /c",
