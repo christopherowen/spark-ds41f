@@ -7,10 +7,20 @@ It tests the interaction of the 17 reviewed changes below. The base, original
 profiles, and promoted recipe remain unchanged. The [selection](receipts/selection.json)
 records the exact heads. No performance result from a component qualifies this build.
 
+## Revision 2
+
+The first image passed both reader sequence checks. The cold Engram priority
+test timed kernel compilation inside a 1.5 s deadline. A diagnostic repeat
+took 1.84 s, including 1.65 s of kernel preparation. A second process with
+the compiled kernel took 0.032 s. Before enqueueing any reads, r2 prepares
+the gather kernel and inputs. It keeps both row caches cold, the 72 background
+submissions, the two foreground streams and the original deadline. Only the
+test changed in the package. Its new digest requires a new image.
+
 ## What to verify
 
 Use the 14 shape overlays here and their matching development overlays.
-All resolve to `spark-ds41f:exp-candidate-92-r1` with prebuilt native readers.
+All resolve to `spark-ds41f:exp-candidate-92-r2` with prebuilt native readers.
 The [lock](upstreams.lock.json) and [manifest](source-manifest.json) select
 vLLM v0.36.0 plus 62 patches. [The series](vllm/series) includes r20's first
 61 and adds the long-request middleware. TileLang and SparkNet keep r20's pins.

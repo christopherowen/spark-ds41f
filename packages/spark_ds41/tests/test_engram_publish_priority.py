@@ -68,13 +68,15 @@ def test_foreground_step_preempts_queued_background_prefetches_and_isolates_gpu_
         ptr2 = int(r2.control.host[58:60].view(torch.int64)[0].item())
         assert ptr1 != 0 and ptr2 != 0 and ptr1 != ptr2
 
-        # Flood background queue with 48 large cold prefetches on r2 (including
-        # overflow past QUEUE=64, which must drop cleanly rather than failing),
-        # then immediately submit an urgent foreground step on r1.
-        rng = np.random.default_rng(99)
-        for _ in range(72):
-            pf_ids = rng.integers(0, table_rows, size=(1024 * 24,), dtype=np.int64)
-            r2.prefetch(pf_ids)
+        # Prepare the shared gather kernel as the engine does. Compiling it
+        # inside the timed interval can exceed the deadline on its own. Do
+        # this before enqueueing anything so both row caches stay cold.
+        from spark_ds41.tilelang.engram_rows import row_kernel_calls
+
+        for fn, args, kwargs in row_kernel_calls(
+            r1.max_lookups, r1.shard_start, r1.shard_end, r1.columns
+        ):
+            fn(*args, **kwargs)
 
         stream = torch.cuda.Stream(device=dev)
         side = torch.cuda.Stream(device=dev)
@@ -83,10 +85,19 @@ def test_foreground_step_preempts_queued_background_prefetches_and_isolates_gpu_
         live = torch.tensor([4], dtype=torch.int32, device=dev)
         out1 = torch.empty((4, 24 * ROW_BYTES), dtype=torch.bfloat16, device=dev)
         out2 = torch.empty((4, 24 * ROW_BYTES), dtype=torch.bfloat16, device=dev)
+        early1 = ids1.cpu().numpy().reshape(-1)
+        early2 = ids2.cpu().numpy().reshape(-1)
+
+        # Offer more than the 64 background queue slots, then submit both
+        # foreground steps immediately. Overflow may drop prefetches.
+        rng = np.random.default_rng(99)
+        for _ in range(72):
+            pf_ids = rng.integers(0, table_rows, size=(1024 * 24,), dtype=np.int64)
+            r2.prefetch(pf_ids)
 
         t0 = time.monotonic()
-        r1.stage(stream, ids1, 4 * 24, ids1.cpu().numpy().reshape(-1))
-        r2.stage(side, ids2, 4 * 24, ids2.cpu().numpy().reshape(-1))
+        r1.stage(stream, ids1, 4 * 24, early1)
+        r2.stage(side, ids2, 4 * 24, early2)
         with torch.cuda.stream(stream):
             r1.gather(out1, ids1, live)
         with torch.cuda.stream(side):
