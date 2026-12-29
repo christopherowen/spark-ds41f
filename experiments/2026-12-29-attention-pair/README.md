@@ -1,6 +1,6 @@
 # Attention: the live rows decide how the keys are scanned
 
-**Status: written on 29 December 2026; not compiled, not timed, not tested yet.**
+**Status: written on 29 December 2026. Unit tests on dgx2 at `f44c0998005`, 01:16:50 UTC: 112 passed, 1 skipped. Not timed yet, no engine yet.**
 
 **Base:** `2c7a7ae3682` (`exp/2026-12-29-attention-limits`). **One variable:** above the rows that `decode` serves, two kernels are launched instead of one, and the GPU picks who
 scans the keys by the number of live rows. Every way writes the same bytes.
