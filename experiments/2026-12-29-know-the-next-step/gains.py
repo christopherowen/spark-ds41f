@@ -5,6 +5,7 @@
   weigh    every layer weighs the rows anew: their chance as last seen against the experts that only they miss and the layers to come
   names    b) experts named before the step for its rows, and for the step after it
   evict    c) the same names, and the uses expected in the next tokens, in the choice of victims
+  stack    names and expected uses on the eviction rule of the stack (STACK=1, the default; the tables above were made with r10's, STACK=0)
   all      d) everything together, one after the other, each with the limits that were best before it"""
 from walk import *
 def files(names_dir, tag): v = np.load(f"{names_dir}/{tag}.npz"); return v["e"], v["p"].astype(np.float32)
@@ -50,6 +51,12 @@ if __name__ == "__main__":
         pol = {"today's look-ahead": Policy(c, .3, near=NEAR1), "fitted": Policy(c, .3, near=one, near_low=.1), "fitted, two ahead": Policy(c, .3, near=two, near_low=.1, near_most=1), "exact names at once": Policy(c, .3, near=(x[None], np.ones((1, *x.shape), np.float32)), near_most=8)}
         pol |= {f"run ahead, {q} right, {g_} ms, {m} wait": Policy(c, .3, near=one, near_low=.1, ahead=A[q], ahead_low=.5, ahead_most=m, ahead_gpu=g_) for q in A for g_ in (.6, 1.2) for m in (2, 8) if q == .9 or (g_ == .6 and m == 8)}
         compare(pol, "today's look-ahead", off=(0, 5))
+    if what == "stack":  # names and expected uses on the stack's rule (STACK=1), alone and together
+        two = tuple(np.stack([a, b]) for a, b in zip(files(names_dir, "near1+fit"), files(names_dir, "near2+fit"))); kw = dict(near=two, near_low=.1, near_most=1); counts, soon = (np.load(f"{names_dir}/{t}.npy", mmap_mode="r") for t in ("soon-counts", "soon"))
+        pol = {"engine": Policy(c, .3, near=NEAR1), "no reads ahead": Policy(c, .3)} | {f"cut {x}": Policy(c, x, near=NEAR1) for x in (.2, .25, .35)} | {f"fitted, two ahead, {m} wait": Policy(c, .3, **(kw | dict(near_most=m))) for m in (1, 2)}
+        pol |= {f"counts {g_}": Policy(c, .3, near=NEAR1, soon=counts, g_soon=g_) for g_ in (3., 10., 30., 100.)} | {f"states {g_}": Policy(c, .3, near=NEAR1, soon=soon, g_soon=g_) for g_ in (10., 30.)} | {f"both {g_}": Policy(c, .3, soon=counts, g_soon=g_, **kw) for g_ in (10., 30.)}
+        t = compare(pol, "engine")
+        for h in ("cut", "fitted", "counts", "states", "both"): verdict(t, best(t, h), "engine", h)
     if what == "names":
         pol = {"engine, cut 0.3": Policy(c, .3, near=NEAR1)}
         F_ = files(names_dir, "far+use"); N1 = tuple(x[None] for x in files(names_dir, "near1+far")); n2, n3 = files(names_dir, "near2+far"), files(names_dir, "near3+far"); N12 = tuple(np.stack([a[0], b]) for a, b in zip(N1, n2)); N123 = tuple(np.stack([a[0], b, d_]) for a, b, d_ in zip(N1, n2, n3))

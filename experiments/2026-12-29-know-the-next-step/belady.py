@@ -4,7 +4,7 @@ def path(off):
     seq = []; pool = new_pool(SLOTS, HOT); rd = new_reads(SLOTS); seen = np.zeros(E, np.uint8); miss = np.empty(384, np.int64); own = n = 0; c = conf_chance(); per = []
     def do(r, dec):
         got = 0
-        for l in range(L): got += layer_pool(pool, rd, l, np.ascontiguousarray(r[l]), np.full(r.shape[1], L), np.zeros(SLOTS, np.uint8), seen, miss); x = np.unique(r[l]); seq.append((l, x[x >= 0], dec))
+        for l in range(L): got += layer_pool(pool, rd, l, np.ascontiguousarray(r[l]), np.full(r.shape[1], L), np.zeros(SLOTS, np.uint8), seen, miss, np.array([r.shape[1]]), np.zeros(1, np.int64)); x = np.unique(r[l]); seq.append((l, x[x >= 0], dec))
         return got
     for i, first, m in ANSWERS:
         for l, x in PRE.get(i, ()): prefill_layer(pool, l, x); seq.append((l, np.unique(x), 0))

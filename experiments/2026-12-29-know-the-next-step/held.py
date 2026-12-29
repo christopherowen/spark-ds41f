@@ -7,6 +7,6 @@ for i in sorted(set(ask)):
     for p in [None] * len(rows) + list(np.flatnonzero(ask == i)):
         if p is not None: out[p] = np.packbits(pool[0] >= 0, axis=1)
         r = rows[0] if p is None else np.ascontiguousarray(R[p][:, :2])
-        for l in range(L): total += layer_pool(pool, rd, l, r[l], np.full(r.shape[1], L), np.zeros(SLOTS, np.uint8), seen, miss) * (p is not None)
+        for l in range(L): total += layer_pool(pool, rd, l, r[l], np.full(r.shape[1], L), np.zeros(SLOTS, np.uint8), seen, miss, np.array([r.shape[1]]), np.zeros(1, np.int64)) * (p is not None)
         n += p is not None
 np.save(f"{DATA}/held.npy", out); print("missing a step", total / n)

@@ -24,6 +24,21 @@ SLOTS = 5640
 WORTH, LOOK = PAR.index("worth"), np.ones((1, L)); ROWS_NEED, NONE = 6, np.zeros((1, L, E), np.uint8)
 sig = lambda x: 1 / (1 + np.exp(-x))
 
+class Prompts:
+    """What a prompt does to the pool. Counts for the stack's rule how many of the recent prompt steps used each expert (IDLE_PROMPT_STEPS 8, PROMPT_HELD_SHARE 0.75, from the second step on)."""
+    def __init__(s, pool, rd, slots): s.pool, s.rd, s.use, s.steps, s.prot, s.seen, s.miss = pool, rd, np.zeros((L, E)), np.zeros(L), np.zeros(slots, np.uint8), np.zeros(E, np.uint8), np.empty(6 * 512, np.int64)
+    def count(s, l, ids):
+        used = np.zeros(E); used[ids[ids >= 0]] = 1; s.use[l] += (used - s.use[l]) / 8; s.steps[l] += 1
+        if s.steps[l] >= 2: s.pool[16][l] = s.use[l] / (1 - (7 / 8) ** s.steps[l]) >= .75
+    def enter(s, i, seat, alone):
+        """Prompt i takes a seat; alone: no answer runs beside it."""
+        pool = s.pool; pool[14][:, seat] = -1
+        if alone and STACK: pool[8][:] = 1
+        for l, x in PRE.get(i, ()): prefill_layer(pool, l, x); pool[15][l] = 1 << 60; s.count(l, x)
+        if i in PROMPT:
+            r = PROMPT[i]; n = r.shape[1]
+            for l in range(L): s.prot[:] = 0; layer_pool(pool, s.rd, l, np.ascontiguousarray(r[l]), np.full(n, L), s.prot, s.seen, s.miss, np.array([n]), np.array([seat])); pool[15][l] = 1 << 60; s.count(l, r[l])
+
 class Policy:
     """What is verified, where rows stop, and what is read ahead. chance: [position, 7] log odds of each draft; cut: the least survival that is verified; most: drafts a step.
     stops: ((layer, [position, 7] log odds seen there, cut), ...): after that layer a row whose survival is below the cut runs no further.
@@ -39,16 +54,13 @@ def survival(lo, p, m): return np.cumprod(sig(lo[p, :m].astype(float)))
 def walk(pol, off=0, each=None):
     """Per answer: tokens, steps, drafts verified, accepted, then STAT, MiB read, ms in which the drive stands still between needed reads."""
     pool = new_pool(pol.slots, HOT); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); out = []
-    seen = np.zeros(E, np.uint8); missv = np.empty(6 * 64, np.int64); prot = np.zeros(pol.slots, np.uint8); ne, np_ = (np.full((1, L, pol.K), -1, np.int64), np.zeros((1, L, pol.K))) if pol.near is None else (np.full((len(pol.near[0]), L, pol.K), -1, np.int64), np.zeros((len(pol.near[0]), L, pol.K)))
+    prompts = Prompts(pool, rd, pol.slots); seat0 = np.zeros(1, np.int64); ne, np_ = (np.full((1, L, pol.K), -1, np.int64), np.zeros((1, L, pol.K))) if pol.near is None else (np.full((len(pol.near[0]), L, pol.K), -1, np.int64), np.zeros((len(pol.near[0]), L, pol.K)))
     fe, fp, xe, xp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)), np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)); ae, ap = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K))
     for i, first, m in ANSWERS:
         while nq: nq = drop(pool, rd, queue, nq, 0)
         rd[:, 1:3] = -1e9; rd[:, 3] = 0
-        for l, x in PRE.get(i, ()): prefill_layer(pool, l, x)
-        if i in PROMPT:
-            r = PROMPT[i]
-            for l in range(L): prot[:] = 0; layer_pool(pool, rd, l, np.ascontiguousarray(r[l]), np.full(r.shape[1], L), prot, seen, missv)
-        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); mib = d[MIB]; idle = d[IDLE]; d[FREE] = max(d[FREE], d[CLOCK])
+        prompts.enter(i, 0, True)
+        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); part = np.zeros((3, 2)); mib = d[MIB]; idle = d[IDLE]; d[FREE] = max(d[FREE], d[CLOCK])
         while p < end:
             most = min(pol.most, end - p, int(n_rows[p]) - 1); s = survival(pol.chance, p, most); k = int((s >= pol.cut).sum()); until = np.full(k + 1, L); keep = k
             for l, lo, c in pol.stops:
@@ -70,33 +82,29 @@ def walk(pol, off=0, each=None):
                 look = np.ones((k + 1, L)); look[1:] = s[:k, None]
                 for l, lo in pol.sight: look[1:, l:] = survival(lo, p, k)[:, None]
             if pol.ahead is not None: join(pol.ahead[0][p, :k + 1], pol.ahead[1][p, :k + 1], until, np.ones(k + 1), held, ae, ap)
-            nq = sim.step(pool, d, rd, queue, nq, np.ascontiguousarray(R[p][:, :k + 1]), until, ne, np_, fe, fp, xe, xp, par, stat, look, ae, ap)
+            nq = sim.step(pool, d, rd, queue, nq, np.ascontiguousarray(R[p][:, :k + 1]), until, ne, np_, fe, fp, xe, xp, par, stat, look, ae, ap, np.array([k + 1]), seat0)
             if par[WORTH] > 0: keep = int((until == L).sum()) - 1
             good = min(keep, int(ACC[p])); t += (1 + good, 1, k, good)
+            b = 0 if t[1] <= 12 else 1 if t[1] <= 32 else 2; part[b] += (1 + good, stat[0] - part[:, 1].sum())
             if each is not None: each.append((p, k, keep, good, *stat, d[IDLE]))
             p += 1 + good
-        out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle]]))
+        out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle], part.ravel()]))
     return np.array(out)
 def walk_many(pol, off=0, many=4):
     """``many`` answers at once: a step runs the rows of all of them. The answers of one kind and fold take turns, the next one enters when one ends, and a group ends when fewer are left. Returns per group what ``walk`` returns per answer.
     Stops at fixed layers are followed; weighing rows anew (worth) is for one request."""
     pool = new_pool(pol.slots, HOT); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); assert par[WORTH] == 0; out = []
-    seen = np.zeros(E, np.uint8); missv = np.empty(16 * 64, np.int64); prot = np.zeros(pol.slots, np.uint8); ae, ap = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)); D_ = 1 if pol.near is None else len(pol.near[0]); ne, np_ = np.full((D_, L, pol.K), -1, np.int64), np.zeros((D_, L, pol.K)); fe, fp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K))
-    def enter(a):
-        i, first, m = a
-        for l, x in PRE.get(i, ()): prefill_layer(pool, l, x)
-        if i in PROMPT:
-            r = PROMPT[i]
-            for l in range(L): prot[:] = 0; layer_pool(pool, rd, l, np.ascontiguousarray(r[l]), np.full(r.shape[1], L), prot, seen, missv)
-        return [first + min(off, m - 40), first + m - 1]
+    prompts = Prompts(pool, rd, pol.slots); ae, ap = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)); D_ = 1 if pol.near is None else len(pol.near[0]); ne, np_ = np.full((D_, L, pol.K), -1, np.int64), np.zeros((D_, L, pol.K)); fe, fp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K))
+    def enter(a, now=()):
+        i, first, m = a; seat = min(set(range(SEATS)) - {n[2] for n in now}); prompts.enter(i, seat, not now); return [first + min(off, m - 40), first + m - 1, seat]
     for kind in (False, True):
         for f in range(FOLDS):
             todo = [a for a in ANSWERS if is_code[a[0]] == kind and fold_of[a[0]] == f]; d[FREE] = max(d[FREE], d[CLOCK]); stat = np.zeros(8); t = np.zeros(4); mib, idle = d[MIB], d[IDLE]
             while nq: nq = drop(pool, rd, queue, nq, 0)
-            now = [enter(todo.pop(0)) for _ in range(many)]
+            now = []; [now.append(enter(todo.pop(0), now)) for _ in range(many)]
             while len(now) == many:
                 rows, until, ends, take = [], [], [], []
-                for p, end in now:
+                for p, end, _ in now:
                     most = min(pol.most, end - p, int(n_rows[p]) - 1); s = survival(pol.chance, p, most); k = int((s >= pol.cut).sum()); u = np.full(k + 1, L); keep = k
                     for l, lo, c in pol.stops:
                         if keep:
@@ -108,10 +116,10 @@ def walk_many(pol, off=0, many=4):
                     for q in range(D_): join(cat(pol.near[0][q]), cat(pol.near[1][q]), u, ones, pool[0], ne[q], np_[q])
                 if pol.g_soon: miss_ = np.ones((L, E)); [np.multiply(miss_, 1 - pol.soon[p] / 255.0, out=miss_) for p, _ in rows]; pool[13][:] = pol.g_soon * (1 - miss_)
                 if pol.ahead is not None: join(cat(pol.ahead[0]), cat(pol.ahead[1]), u, ones, pool[0], ae, ap)
-                nq = sim.step(pool, d, rd, queue, nq, np.ascontiguousarray(np.concatenate([R[p][:, :k + 1] for p, k in rows], 1)), u, ne, np_, fe, fp, fe, fp, par, stat, LOOK, ae, ap)
+                nq = sim.step(pool, d, rd, queue, nq, np.ascontiguousarray(np.concatenate([R[p][:, :k + 1] for p, k in rows], 1)), u, ne, np_, fe, fp, fe, fp, par, stat, LOOK, ae, ap, np.cumsum([k + 1 for _, k in rows]), np.array([a[2] for a in now]))
                 for a, (k, good) in zip(now, take): a[0] += 1 + good; t += (1 + good, 0, k, good)
                 t[1] += 1; now = [a for a in now if a[0] < a[1]]
-                while len(now) < many and todo: now.append(enter(todo.pop(0)))
+                while len(now) < many and todo: now.append(enter(todo.pop(0), now))
             out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle]]))
     return np.array(out)
 KIND, FOLD = np.array([is_code[i] for i, *_ in ANSWERS]), np.array([fold_of[i] for i, *_ in ANSWERS])
@@ -132,7 +140,7 @@ def compare(policies, ref, off=OFF, workers=18, quiet=False):
         for a, o in pool.imap_unordered(_one, [(n, o) for n in policies for o in off]): res[a] = o
     base = {o: score(res[ref, o]) for o in off}; table = {}
     for n in policies:
-        g = np.array([100 * (score(res[n, o]) / base[o] - 1) for o in off]); s = sum(res[n, o].sum(0) for o in off); st = s[1]; table[n] = g.mean(0)
+        g = np.array([100 * (score(res[n, o]) / base[o] - 1) for o in off]); s = sum(res[n, o].sum(0) for o in off); st = s[1]; table[n] = g.mean(0); s0 = sum(res[ref, o].sum(0) for o in off); steps_ = "" if len(s) < 20 else " | steps 1-12, 13-32, later " + " ".join(f"{100 * (s[14 + 2 * b] / s[15 + 2 * b] / (s0[14 + 2 * b] / s0[15 + 2 * b]) - 1):+.1f}" for b in range(3))
         if not quiet: print(f"{n:58s} {np.mean([score(res[n, o])[0] for o in off]):6.2f} tok/s {g[:, 0].mean():+6.2f}% ±{g[:, 0].std(ddof=1) / len(off) ** .5:.2f} prose {g[:, 1].mean():+6.2f} code {g[:, 2].mean():+6.2f} folds {' '.join(f'{v:+5.1f}' for v in g[:, 3:].mean(0))} | "
-              f"ms {s[4] / st:5.1f} tokens {s[0] / st:.2f} drafts {s[2] / st:.2f} right {s[3] / max(1, s[2]):.2f} missing {s[5] / st:4.1f} late {s[9] / st:4.1f} in time {s[7] / st:4.1f} named {s[8] / st:4.1f} rows {s[10] / st / 40:.2f} GiB {s[12] / st / 1024:.2f} idle {s[13] / st:4.1f} ms", flush=True)
+              f"ms {s[4] / st:5.1f} tokens {s[0] / st:.2f} drafts {s[2] / st:.2f} right {s[3] / max(1, s[2]):.2f} missing {s[5] / st:4.1f} late {s[9] / st:4.1f} in time {s[7] / st:4.1f} named {s[8] / st:4.1f} rows {s[10] / st / 40:.2f} GiB {s[12] / st / 1024:.2f} idle {s[13] / st:4.1f} ms{steps_}", flush=True)
     return table
