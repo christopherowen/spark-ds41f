@@ -1,0 +1,86 @@
+"""The recorded answers walked with a policy, one request at a time, prompt after prompt, through sim.py. Also the parts that every study uses: the base, the score, and running many at once."""
+import importlib.util, sys
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
+from text import *
+import sim
+from sim import *
+_h = Path(__file__).resolve().parents[2] / "packages/spark_ds41/spark_ds41/expert_slots/hotlist.py"
+spec = importlib.util.spec_from_file_location("hotlist", _h); hot = importlib.util.module_from_spec(spec); spec.loader.exec_module(hot)
+HOT = np.stack([np.argsort(-hot.load_expert_hotlist(E)[l], kind="stable") for l in range(L)]).astype(np.int32)
+R = routes.astype(np.int64)
+PRE = {}
+for k in z.files:
+    if k.startswith("pre_"): v = z[k]; PRE.setdefault(int(v[0]), []).append((int(k[4:]), int(v[1]), v[2:].astype(np.int64)))
+PRE = {i: [(l, x) for _, l, x in sorted(v, key=lambda a: a[0])] for i, v in PRE.items()}
+PROMPT = {int(k[7:]): z[k].astype(np.int64)[:, :, :6] for k in z.files if k.startswith("prompt_")}
+ANSWERS = []  # (request, first position, positions)
+for i in sorted(set(ask)):
+    x = np.flatnonzero(ask == i); m = 1
+    while m < len(x) and follows[x[m - 1]]: m += 1
+    if m >= 48: ANSWERS.append((int(i), int(x[0]), m))
+ACC = right.cumsum(1).max(1)  # drafts that are right in a row
+SLOTS = 5640
+NOBODY = (np.full((1, L, 1), -1, np.int64), np.zeros((1, L, 1)))
+sig = lambda x: 1 / (1 + np.exp(-x))
+
+class Policy:
+    """What is verified, where rows stop, and what is read ahead. chance: [position, 7] log odds of each draft; cut: the least survival that is verified; most: drafts a step.
+    stops: ((layer, [position, 7] log odds seen there, cut), ...): after that layer a row whose survival is below the cut runs no further.
+    near: (experts, chances) of the running look-ahead [distance, position, row, 40, K]; far: names made before the step [position, row, 40, K]; nexts: use far's names also for drafts that are not verified."""
+    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, **par):
+        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K = chance, cut, most, stops, near, far, nexts, slots, K
+        s.par = dict(window=8, near_low=.2, near_most=2, far_low=9., far_most=0, next_low=9., next_most=0, gpu=0., extra=0.) | par
+def survival(lo, p, m): return np.cumprod(sig(lo[p, :m].astype(float)))
+
+def walk(pol, off=0, each=None):
+    """Per answer: tokens, steps, drafts verified, accepted, then STAT, MiB read, ms in which the drive stands still between needed reads."""
+    pool = new_pool(pol.slots, HOT); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); out = []
+    seen = np.zeros(E, np.uint8); missv = np.empty(6 * 64, np.int64); prot = np.zeros(pol.slots, np.uint8); ne, np_ = (np.full((1, L, pol.K), -1, np.int64), np.zeros((1, L, pol.K))) if pol.near is None else (np.full((len(pol.near[0]), L, pol.K), -1, np.int64), np.zeros((len(pol.near[0]), L, pol.K)))
+    fe, fp, xe, xp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)), np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K))
+    for i, first, m in ANSWERS:
+        while nq: nq = drop(pool, rd, queue, nq, 0)
+        rd[:, 1:3] = -1e9; rd[:, 3] = 0
+        for l, x in PRE.get(i, ()): prefill_layer(pool, l, x)
+        if i in PROMPT:
+            r = PROMPT[i]
+            for l in range(L): prot[:] = 0; layer_pool(pool, rd, l, np.ascontiguousarray(r[l]), np.full(r.shape[1], L), prot, seen, missv)
+        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); mib = d[MIB]; idle = d[IDLE]; d[FREE] = max(d[FREE], d[CLOCK])
+        while p < end:
+            most = min(pol.most, end - p, int(n_rows[p]) - 1); s = survival(pol.chance, p, most); k = int((s >= pol.cut).sum()); until = np.full(k + 1, L); keep = k
+            for l, lo, c in pol.stops:
+                if keep:
+                    k2 = int((survival(lo, p, keep) >= c).sum())
+                    if k2 < keep: until[k2 + 1:keep + 1] = l + 1; keep = k2
+            held = pool[0]
+            if pol.near is not None:
+                for q in range(len(ne)): join(pol.near[0][q][p, :k + 1], pol.near[1][q][p, :k + 1], until, np.ones(k + 1), held, ne[q], np_[q])
+            if pol.far is not None:
+                a = min(k + 1, pol.far[0].shape[1]); join(pol.far[0][p, :a], pol.far[1][p, :a], until[:a], np.ones(a), held, fe, fp)
+                if pol.nexts and a < pol.far[0].shape[1]:
+                    b = min(pol.far[0].shape[1], int(n_rows[p])); w = np.ones(b - a); w[:] = survival(pol.chance, p, 7)[a - 1:b - 1]; join(pol.far[0][p, a:b], pol.far[1][p, a:b], np.full(b - a, L), w, held, xe, xp)
+            nq = sim.step(pool, d, rd, queue, nq, np.ascontiguousarray(R[p][:, :k + 1]), until, ne, np_, fe, fp, xe, xp, par, stat)
+            good = min(keep, int(ACC[p])); t += (1 + good, 1, k, good)
+            if each is not None: each.append((p, k, keep, good, *stat, d[IDLE]))
+            p += 1 + good
+        out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle]]))
+    return np.array(out)
+KIND, FOLD = np.array([is_code[i] for i, *_ in ANSWERS]), np.array([fold_of[i] for i, *_ in ANSWERS])
+def tps(o, pick): s = o[pick].sum(0); return 1e3 * s[0] / s[4]
+def score(o):
+    """tokens a second: all, prose, code, the three folds."""
+    every = np.ones(len(o), bool); return np.array([tps(o, every), tps(o, ~KIND), tps(o, KIND)] + [tps(o, FOLD == f) for f in range(FOLDS)])
+POLICIES = {}
+def _one(a): return a, walk(POLICIES[a[0]], a[1])
+OFF = (0, 3, 6, 9)
+def compare(policies, ref, off=OFF, workers=18, quiet=False):
+    """Walks every policy from several first positions; prints gains on ``ref`` with their error over the starts."""
+    POLICIES.clear(); POLICIES.update(policies); res = {}
+    with get_context("fork").Pool(workers) as pool:
+        for a, o in pool.imap_unordered(_one, [(n, o) for n in policies for o in off]): res[a] = o
+    base = {o: score(res[ref, o]) for o in off}; table = {}
+    for n in policies:
+        g = np.array([100 * (score(res[n, o]) / base[o] - 1) for o in off]); s = sum(res[n, o].sum(0) for o in off); st = s[1]; table[n] = g.mean(0)
+        if not quiet: print(f"{n:58s} {np.mean([score(res[n, o])[0] for o in off]):6.2f} tok/s {g[:, 0].mean():+6.2f}% ±{g[:, 0].std(ddof=1) / len(off) ** .5:.2f} prose {g[:, 1].mean():+6.2f} code {g[:, 2].mean():+6.2f} folds {' '.join(f'{v:+5.1f}' for v in g[:, 3:].mean(0))} | "
+              f"ms {s[4] / st:5.1f} tokens {s[0] / st:.2f} drafts {s[2] / st:.2f} right {s[3] / max(1, s[2]):.2f} missing {s[5] / st:4.1f} late {s[9] / st:4.1f} in time {s[7] / st:4.1f} named {s[8] / st:4.1f} rows {s[10] / st / 40:.2f} GiB {s[12] / st / 1024:.2f} idle {s[13] / st:4.1f} ms", flush=True)
+    return table

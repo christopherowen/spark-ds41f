@@ -1,0 +1,201 @@
+"""One replay for all of it: the slot pool (its scores, pair gain and victims, from sim.py of 2026-12-28-better-draft-choice), the drive and the layer times (replay.py of
+2026-12-28-read-two-layers-ahead with its constants, fitted there on r10), named experts that take a slot when their read is queued, and rows that stop partway through a step.
+
+A step begins when the routes of layer 0 are known and ends when those of the next step's layer 0 are. A missing expert is 12 pieces of matrices 1 and 3, then 6 of matrix 2. Named experts
+are read only while no needed read waits, nearest layer first, with at most ``window`` pieces with the drive. A name whose layer has run without it loses what is not yet with the drive; if any of it is missing
+the slot is free again, else the expert stays on probation, the first to go. What stays in memory, what leaves it and when is therefore replayed, not priced.
+"""
+import ast
+from pathlib import Path
+import numpy as np, numba as nb
+L, E = 40, 384
+J = nb.njit(cache=True, nogil=True)
+OLD = Path(__file__).resolve().parent.parent / "2026-12-28-better-draft-choice" / "replay" / "sim.py"
+# --- the pool: taken from the older replay as it is
+want = {"DECAY", "MAXS", "pair_gain", "victims", "install", "prefill_layer", "tick_step"}
+tree = ast.parse(OLD.read_text()); exec(compile(ast.Module([n for n in tree.body if getattr(n, "name", None) in want or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) in want)], []), str(OLD), "exec"))
+def new_pool(slots, hot):
+    """hot: [40, 384] the experts of each layer in the order of the engine's start list."""
+    e2s = np.full((L, E), -1, np.int32); esc = np.zeros((L, E), np.float32); ol = np.full(slots, -1, np.int32); oe = np.full(slots, -1, np.int32)
+    ss = np.zeros(slots, np.float32); lc = np.zeros(slots, np.int64); pr = np.zeros(slots, np.uint8); cnt = np.zeros(L, np.int32); s = 0
+    for l in range(L):
+        k = slots // L + (l < slots % L)
+        for i, e in enumerate(hot[l][:k]):
+            esc[l, e] = 0.01 + 0.08 * (1 - i / k); ss[s] = esc[l, e]; e2s[l, e] = s; ol[s] = l; oe[s] = e; s += 1
+        cnt[l] = k
+    return (e2s, esc, ol, oe, ss, lc, pr, cnt, np.ones((L, E), np.float32), np.zeros((L, E, E), np.uint16), np.zeros((L, E), np.int32), np.zeros((L, E), np.uint16), np.array([L, min(48, max(1, slots // (2 * L)))] + [0] * L, np.int64))
+
+# --- the constants of runs/analysis/replay.json of 2026-12-28-read-two-layers-ahead
+RES = np.array([3.1458, 1.4889, 1.3569, 1.2999, 1.2362, 1.2190, 1.1882, 1.3028, 1.1861, 1.1588, 1.1553, 1.1509, 1.2068, 2.0070, 1.2110, 1.3362, 1.2646, 1.1910, 1.1695, 1.4648, 1.2085, 1.1883, 1.2063, 1.2804, 1.1794, 1.1056,
+                1.1160, 1.1799, 1.1464, 1.1695, 1.1520, 1.1918, 1.1820, 1.1896, 1.2020, 1.2533, 1.2265, 1.2115, 1.1907, 11.2464])
+ROW, ASK, RATE, LAT, LAUNCH, GLAT = 0.23178, 0.2386, 11.812, 0.1116, 0.3301, 0.18
+A2, A13 = np.array([-0.52640, 0.011065, 0.024673, 1.05631]), np.array([-0.073525, 0.10362, -0.10973, 1.02564])
+N13, N2, S13, S2 = 12, 6, 11.33 / 12, 5.67 / 6
+EFF = np.array([1, .35, .6, .735, .89, .94, .975] + [1] * 18)
+FREE, BUSY13, BUSY2, CLOCK, MIB, NFLY, IDLE = range(7)  # the drive's state; from 8 on the ends of the named pieces with the drive
+def new_drive(): d = np.zeros(8 + 64); d[:3] = -1e9; return d
+# a slot's read: pieces sent, when matrices 1 and 3 are there, when all is there, 1 while it waits in the queue, 2 once sent and not used yet, else 0
+def new_reads(slots): r = np.zeros((slots, 4)); r[:, 0] = N13 + N2; r[:, 1:3] = -1e9; return r
+NEAR, FAR, NEXT = 0.0, 1.0, 2.0  # who named it: the running look-ahead, the names for this step, those for the step that comes
+STAT = ("ms", "missing", "waits", "in time", "named", "late", "rows", "dropped")
+
+@J
+def issue(d, now, size):
+    d[IDLE] += max(0.0, now - max(d[FREE], d[CLOCK])); d[FREE] = max(d[FREE], now + LAT) + size / RATE; d[MIB] += size; return d[FREE]
+
+@J
+def pump(d, rd, queue, nq, now, until, window):
+    """Sends named pieces from ``now`` on until ``until``. queue: [slot, key, who], the smallest key first."""
+    t = max(now, d[BUSY13])
+    if t > until: return nq
+    fly = d[8:]; cur = -1
+    while nq > 0:
+        n = 0
+        for i in range(int(d[NFLY])):
+            if fly[i] > t: fly[n] = fly[i]; n += 1
+        d[NFLY] = n
+        if n >= window: nxt = fly[n - window]
+        elif t < d[BUSY2] and d[FREE] - t >= 24.0 / RATE: nxt = d[FREE] - 24.0 / RATE + 1e-6
+        else:
+            if cur < 0:
+                cur = 0
+                for i in range(1, nq):
+                    if queue[i, 1] < queue[cur, 1]: cur = i
+            s = int(queue[cur, 0]); k = int(rd[s, 0]); size = S13 if k < N13 else S2
+            if t >= d[BUSY2]: d[FREE] = max(d[FREE], t + GLAT) + size / (RATE * EFF[window]); d[MIB] += size; f = d[FREE]
+            else: f = issue(d, t, size)
+            fly[n] = f; d[NFLY] = n + 1; k += 1; rd[s, 0] = k
+            if k == N13: rd[s, 1] = f; cur = -1
+            elif k == N13 + N2: rd[s, 2] = f; rd[s, 3] = 2; nq -= 1; queue[cur] = queue[nq]; cur = -1
+            continue
+        if nxt > until or nxt <= t: return nq
+        t = nxt
+    return nq
+
+@J
+def drop(pool, rd, queue, nq, i):
+    """Takes name i out of the queue; its slot, which is not whole, is free again."""
+    s = int(queue[i, 0]); e2s, esc, ol, oe, ss, lc, pr, cnt = pool[:8]
+    e2s[ol[s], oe[s]] = -1; cnt[ol[s]] -= 1; ol[s] = -1; oe[s] = -1; pr[s] = 0; lc[s] = 0; ss[s] = 0
+    rd[s, 0] = N13 + N2; rd[s, 1] = rd[s, 2] = -1e9; rd[s, 3] = 0; queue[i] = queue[nq - 1]; return nq - 1
+
+@J
+def offer(pool, rd, queue, nq, l, T, ex, ch, low, most, who, prot, stat):
+    """Queues the experts ``ex`` of layer T with chance ``ch`` >= low, while fewer than ``most`` names of this kind or an earlier one wait. l: the running layer."""
+    e2s, esc, ol, oe, ss, lc, pr, cnt = pool[:8]; m = 0; todo = np.empty(len(ex), np.int64); cd = np.empty(len(ex)); w = 0
+    for i in range(nq): w += queue[i, 2] <= who
+    for k in range(len(ex)):
+        if ch[k] < low or w + m >= most or nq + m >= len(queue): break
+        if ex[k] >= 0 and e2s[T, ex[k]] < 0: todo[m] = ex[k]; cd[m] = ch[k]; m += 1
+    if not m: return nq
+    v = victims(pool, m, l, prot, False, pool[12][0])
+    for k in range(len(v)):
+        s = v[k]; e = todo[k]
+        if ol[s] >= 0: e2s[ol[s], oe[s]] = -1; cnt[ol[s]] -= 1
+        ol[s] = T; oe[s] = e; e2s[T, e] = s; cnt[T] += 1; pr[s] = 1; lc[s] = pool[12][0]; ss[s] = esc[T, e]; rd[s, 0] = 0; rd[s, 1] = rd[s, 2] = 1e18; rd[s, 3] = 1
+        queue[nq, 0] = s; queue[nq, 1] = (T + (L if who == NEXT else 0)) * 10 + (0.5 if who > NEAR else 0.0) - cd[k]; queue[nq, 2] = who; nq += 1; prot[s] = 1; stat[4] += 1
+    return nq
+
+@J
+def layer_pool(pool, rd, l, routes, until, prot, seen, miss):
+    """The pool's part of a decode layer (``layer`` of the older replay without its journal): returns the number of missing experts, in ``miss``, now installed."""
+    e2s, esc, ol, oe, ss, lc, pr, cnt, gain, counts, uses, prev, misc = pool
+    tick = tick_step(pool, l); cur = np.empty(routes.shape[0] * 6, np.int64); nc = 0; nm = 0; seen[:] = 0
+    for r in range(routes.shape[0]):
+        if until[r] <= l: continue
+        for k in range(6):
+            e = routes[r, k]
+            if e < 0 or seen[e]: continue
+            seen[e] = 1; cur[nc] = e; nc += 1; s = e2s[l, e]
+            if s >= 0: pr[s] = 0; lc[s] = tick; esc[l, e] = min(MAXS, esc[l, e] + np.float32(1)); ss[s] = esc[l, e]; prot[s] = 1
+            else: miss[nm] = e; nm += 1
+    if nc: misc[2 + l] = pair_gain(gain[l], counts[l], uses[l], prev[l], misc[2 + l], cur[:nc])
+    if nm:
+        miss[:nm] = np.sort(miss[:nm]); v = np.sort(victims(pool, nm, l, prot, False, tick))
+        for k in range(len(v)): install(pool, v[k], l, miss[k], tick, False); s = v[k]; rd[s, 0] = N13 + N2; rd[s, 1] = rd[s, 2] = -1e9; rd[s, 3] = 0; prot[s] = 1
+    return nm
+
+@J
+def busy_slots(rd, queue, nq, t, prot):
+    prot[:] = 0
+    for i in range(len(prot)): prot[i] = rd[i, 2] > t
+
+# par: window, then the least chance and the most that wait of near, far and next names; ms a layer for the guesses' kernels; ms a step for all else
+PAR = ("window", "near_low", "near_most", "far_low", "far_most", "next_low", "next_most", "gpu", "extra")
+@J
+def step(pool, d, rd, queue, nq, routes, until, near_e, near_p, far_e, far_p, next_e, next_p, par, stat):
+    """routes [40, rows, 6]; row r runs in the layers below until[r]. near_e/p [D, 40, K]: experts of layer T named one (D = 0), two, ... layers before it. far_e/p [40, K]: named before the step.
+    next_e/p [40, K]: for the next step, offered once their layer has run in this one. Returns the number of names still queued."""
+    window, near_low, near_most, far_low, far_most, next_low, next_most, gpu, extra = par; window = int(window)
+    e2s, esc, ol, oe = pool[:4]; t = d[CLOCK]; t0 = t; seen = np.zeros(E, np.uint8); miss = np.empty(routes.shape[1] * 6, np.int64); prot = np.zeros(len(ol), np.uint8)
+    for l in range(L):
+        n = 0
+        for r in range(routes.shape[1]): n += until[r] > l
+        stat[6] += n; cpu = t + ASK; busy_slots(rd, queue, nq, t, prot)
+        nm = layer_pool(pool, rd, l, routes[l], until, prot, seen, miss); waiting = nm; f13 = cpu; f2 = cpu; need13 = nm * N13; need2 = nm * N2; stat[1] += nm
+        for e in range(E):  # named before
+            if not seen[e]: continue
+            s = e2s[l, e]
+            if rd[s, 2] > t:
+                waiting += 1; stat[5] += 1; k = int(rd[s, 0])
+                if k < N13: need13 += N13 - k; need2 += N2
+                else:
+                    f13 = max(f13, rd[s, 1])
+                    if k < N13 + N2: need2 += N13 + N2 - k
+                    else: f2 = max(f2, rd[s, 2])
+                if rd[s, 3] == 1:
+                    for i in range(nq):
+                        if int(queue[i, 0]) == s: queue[i] = queue[nq - 1]; nq -= 1; break
+                rd[s, 0] = N13 + N2; rd[s, 1] = rd[s, 2] = -1e9
+            elif rd[s, 3] == 2: stat[3] += 1
+            rd[s, 3] = 0
+        i = 0
+        while i < nq:  # names for this layer that were wrong
+            if ol[int(queue[i, 0])] == l and queue[i, 2] < NEXT: nq = drop(pool, rd, queue, nq, i); stat[7] += 1
+            else: i += 1
+        for k in range(need13): f13 = max(f13, issue(d, cpu, S13))
+        if need13: d[BUSY13] = d[FREE]
+        for k in range(need2): f2 = max(f2, issue(d, cpu, S2))
+        if need2: d[BUSY2] = d[FREE]
+        busy_slots(rd, queue, nq, t, prot)
+        for e in range(E):
+            if seen[e]: prot[e2s[l, e]] = 1
+        for q in range(near_e.shape[0]):
+            if l + 1 + q < L: nq = offer(pool, rd, queue, nq, l, l + 1 + q, near_e[q, l + 1 + q], near_p[q, l + 1 + q], near_low, near_most, NEAR, prot, stat)
+        if far_low < 1:
+            for T in range(l + 1, L):
+                if nq >= far_most: break
+                nq = offer(pool, rd, queue, nq, l, T, far_e[T], far_p[T], far_low, far_most, FAR, prot, stat)
+        if next_low < 1:
+            for T in range(l + 1):
+                if nq >= next_most: break
+                nq = offer(pool, rd, queue, nq, l, T, next_e[T], next_p[T], next_low, next_most, NEXT, prot, stat)
+        end = t + RES[l] + ROW * n + 0.0113 + gpu; a13 = cpu; a2 = cpu
+        if waiting:
+            stat[2] += 1; a13 = f13; a2 = f2
+            end = max(end, max(a13 + A13[0] + A13[1] * n + A13[2] * waiting + A13[3] * RES[l], a2 + A2[0] + A2[1] * n + A2[2] * waiting + A2[3] * RES[l]))
+        nq = pump(d, rd, queue, nq, cpu, cpu, window)
+        if waiting: nq = pump(d, rd, queue, nq, max(a13, cpu), max(a2, a13, cpu), window)
+        nq = pump(d, rd, queue, nq, max(a2, cpu) + LAUNCH, end, window); t = end
+    for i in range(nq):  # names for the step that comes take their place among that step's
+        if queue[i, 2] == NEXT: queue[i, 2] = FAR; queue[i, 1] -= 10 * L
+    t += extra; stat[0] += t - t0; d[CLOCK] = t; return nq
+
+@J
+def join(ne, np_, until, w, held, out_e, out_p):
+    """Per layer the chance that any of the rows needs an expert that is not in memory, from each row's candidates [row, 40, K]; the best first. w: a factor for each row's chances."""
+    K = out_e.shape[1]; miss = np.empty(E)
+    for T in range(L):
+        miss[:] = 1.0
+        for r in range(ne.shape[0]):
+            if until[r] <= T: continue
+            for k in range(ne.shape[2]):
+                e = ne[r, T, k]
+                if e >= 0: miss[e] *= 1 - w[r] * np_[r, T, k]
+        for k in range(K): out_e[T, k] = -1; out_p[T, k] = 0
+        for e in range(E):
+            p = 1 - miss[e]
+            if p < 0.02 or held[T, e] >= 0 or p <= out_p[T, K - 1]: continue
+            k = K - 1
+            while k > 0 and out_p[T, k - 1] < p: out_p[T, k] = out_p[T, k - 1]; out_e[T, k] = out_e[T, k - 1]; k -= 1
+            out_p[T, k] = p; out_e[T, k] = e
