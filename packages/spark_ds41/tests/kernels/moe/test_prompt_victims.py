@@ -117,7 +117,7 @@ def test_the_latest_step_of_running_answers_stays(pool):
     def prompt_layer(layer):
         pool.prompt_tick = pool.step_tick(is_prefill=True)
         pool.slot_last_call[layer * HELD + np.arange(4)] = pool.prompt_tick
-        pool.count_prompt_rows(layer, np.tile([0, 1, 2, 3], (2000, 1)))
+        count(pool, layer, np.tile([0, 1, 2, 3], (2000, 1)))
 
     def held():
         return {tuple(x) for x in np.argwhere(pool._answers_used).tolist()}
@@ -128,7 +128,7 @@ def test_the_latest_step_of_running_answers_stays(pool):
     of_step = {(layer, e) for layer in range(LAYERS) for e in (0, 6)}
     assert held() == of_step
     prompt_layer(0)
-    pool.count_prompt_rows(1, np.tile([0, 1, 2, 3], (2000, 1)))
+    count(pool, 1, np.tile([0, 1, 2, 3], (2000, 1)))
     everything = {(layer, e) for layer in range(LAYERS) for e in range(HELD)}
     assert victims(pool, 32 - 8 - 3, 1) == everything - of_step - {(1, 1), (1, 2), (1, 3)}
     start(pool, [2000], answering=True)  # no step of the answers since: theirs is the same
