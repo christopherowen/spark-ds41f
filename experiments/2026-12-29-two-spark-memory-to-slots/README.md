@@ -1,0 +1,59 @@
+# Two Sparks: memory that one Spark already frees becomes expert slots
+
+**Status, 29 December, 08:30 UTC:** written; **nothing measured yet.** All sizes below are arithmetic or one Spark's figures unless they say otherwise. Open: unit tests in the image, two boots with and two without.
+
+- **Base:** `691166b5d36`, rounds four to six for candidate-91. **Branch:** `exp/2026-12-29-two-spark-memory-to-slots`, one commit for each part.
+- **Why:** two Sparks hold 10,240 of their 15,360 half experts and read the others from the drive. Four ways to free memory acted on one Spark only.
+- **Why they were limited to it:** the comments and records give one reason, that the memory was worth more there. None names a fault.
+- **No new setting.** The condition is `ExpertOffloadConfig.reads_into_slots`: expert offload is on and has a folder on the drive.
+
+## The parts
+
+| Part | Commit | Frees on each of two Sparks | Slots of 8.51 MiB |
+|---|---|---:|---:|
+| 1. Position tables: memory only for the rows in use | `6ab7eff37a6` | 448 MiB: 512 less the 64 that stay locked | 52 |
+| 2. The host's copies of the GPU programs in a file | `367db59a921` | about 0.83 GiB, one Spark's figure | about 95 |
+| 3. LoRA batches use the graphs that hold both kinds | `6e70bcac28d` | about 0.1 GiB, 12 of 52 captures | about 9 |
+| 4. KV pool of 10,829 blocks instead of 14,138 | `e9dc1ccddf2` | 719 MiB | 84 |
+
+Together 240 slots: 10,480 instead of 10,240.
+
+### What each one needs on two Sparks
+
+- **1. Position tables.** Both ranks hold the whole table and lock the same rows, those of the step's batch. A row that is not locked has no memory, and a read of it is a fault of the GPU. Two Sparks split long prompts and pad them, which one Spark never does, so this was
+  checked first: every split path passes `positions[start : start + real]`, real rows only.
+- **2. Program copies.** Every rank loads its own programs and moves its own copies.
+- **3. Graphs.** One Spark has one set for GLP, low-latency and LoRA batches. **That would cost speed on two:** with LoRA kernels a step gives up the direct way over the network for the attention output, one overlap in the attention's projection and part of the split of long prompts.
+  A GLP or low-latency batch would pay for a LoRA it does not use. The other way round nothing changes the path, so only LoRA batches move, and two of three sets remain.
+- **4. KV pool.** 3,309 blocks only held the second copy of a prompt's window rows, which the shared window blocks (`ccae1396575`) no longer need. The smaller pool holds the same conversations: 2.49 full contexts, or eight of 317,696 tokens (`tests/test_kv_capacity.py`).
+- **The ranks agree on the slot count,** because it is one number in the profile. dgx1 has the API server and the screen and decides how large it can be.
+- **Not lifted:** reading experts in idle times (`worker/mixin.py`) stays with one Spark. Both ranks must hold the same experts there.
+
+## Memory that is free without any of this
+
+The pair's boots of 29 December left at least 7.31 GiB available on dgx1 and 9.23 on dgx2, start included (`plan-1`, `263b46c2805`, `exp/2026-12-29-two-spark-test-build`). The parts above are the smaller half of what two Sparks can turn into slots.
+How much of it can go is open: that boot had no full context and no `/tokenize` of a million tokens. These boots have both.
+
+## Boots
+
+Planned for after 11:45 UTC on dgx1 and dgx2, about 20 minutes each: `without-1 with-1 with-2 without-2`. `without` is the package of `691166b5d36` with the sizes that two Sparks had.
+
+    setup.sh COMMIT                          # on dgx1, the checkouts; starts nothing
+    HOLDER="..." boot.sh without-1 691166b5d36 ~/two-spark-slots-out
+
+`client.py` of the pair's window gives decode and first tokens, with four groups of short questions. `after.py` then sends the three other names of the model, three `/tokenize` of a million tokens, a full context, ten prompts of 366 to 4,050 tokens and two long ones.
+
+**Rules, written before the first boot:**
+
+1. It goes in if all answers are the same as without, and decode or first tokens gain in both boots with nothing slower beyond the spread.
+2. The lowest available memory stays above 2.6 GiB on both nodes, while starting and with the full context.
+3. An `ultra` answer (LoRA) must not be slower beyond the spread; else part 3 comes out.
+4. The slot count is set from the lowest value of the two boots with the change, not from this page.
+
+## Cluster shapes
+
+- **Acts on:** `tp2-direct` and `tp2-switched`. On one Spark parts 1 to 3 do what they did.
+- **Measured on:** nothing yet. `tp2-switched` has the same sizes and the same code but for the network; no pair on a switch is here to test it.
+- **Three Sparks and more** hold every expert in memory and have no slots; nothing changes there.
+- **`tp3-triangle-4k`, if it were extended, by calculation:** about 1.0 GiB more headroom on each Spark. About 0.83 GiB from the program copies, 138 MiB from 637 blocks of the KV pool, 64 MiB from the position tables, since it serves 262,144 tokens and not a million. Nothing from the
+  graphs: it has neither GLP nor LoRA. It would need a folder on the drive. Not changed.
