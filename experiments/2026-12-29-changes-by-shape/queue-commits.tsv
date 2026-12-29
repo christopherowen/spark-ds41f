@@ -202,6 +202,8 @@ read-ahead	b416f866c0b	-	Read-ahead: its tests without the second kind of slots
 read-ahead	cc6e192e166	older	While the drive is still reading ahead, a layer's kernels start before its other reads are asked for
 read-ahead	dfcbe53620f	-	Read ahead with 96 MiB in flight, like a layer's own reads
 l2-reset	5911d4ddadf	-	Take the L2 cache's marks off inside the stream
+long-last-chunk	17b0233f1eb	-	Long last chunk: the test's scheduler gives two steps a pause
+long-last-chunk	19f558d5065	-	Long last chunk: pause after every layer while another request is there
 long-last-chunk	4988913df57	-	Long last chunk: test sizes in which nothing but a rest can join
 long-last-chunk	4a184cfdb15	-	Long last chunk: count the shared window blocks, and size the KV pool for usual chunks
 long-last-chunk	8f2c6fd5523	-	The last whole chunk of a prompt takes the rest along
