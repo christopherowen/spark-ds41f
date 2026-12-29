@@ -206,6 +206,7 @@ def test_the_thread_gets_its_cpus_back_even_if_a_move_fails(monkeypatch):
             with pytest.raises(RuntimeError, match="no memory"):
                 move()
             assert len(seen.pop()) == 1 and os.sched_getaffinity(0) == some
+            assert pool.mapped_slots == 1  # the last slot's memory is gone
         assert not left_on_one_cpu(before)
     finally:
         os.sched_setaffinity(0, allowed)
