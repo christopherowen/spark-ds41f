@@ -4525,10 +4525,10 @@ class GlobalExpertSlotPool:
             gain = self.pair_gain[view_id]
             gain[held] = np.maximum(gain[held], np.float32(PROMPT_HELD_WEIGHT))
 
-    def _pair_args(self, is_prefill: bool) -> tuple[int, ...]:
+    def _pair_args(self, by_prompt: bool) -> tuple[int, ...]:
         """The last arguments of ``pool_select_victims``. Taken anew for every call,
         because the table moves when the pool grows."""
-        if self.pair_gain is None or is_prefill:
+        if self.pair_gain is None or by_prompt:
             return ()
         return (
             int(self.slot_owner_expert.ctypes.data),
@@ -4568,6 +4568,10 @@ class GlobalExpertSlotPool:
         if getattr(self, "_first_fill", None) is not None:
             self.pause_first_fill()
 
+        # Only a prompt's experts leave by a prompt's rule. A step of many rows without a prompt is
+        # answers that copy: their next step is like this one, as after any step of answers.
+        by_prompt = is_prefill and (self.runs_prompt or self.prefill_layers > 0)
+
         exps_sorted = sorted(int(e) for e in experts)
         chosen: list[int] = []
         picked_victims: list[int] = []
@@ -4578,7 +4582,7 @@ class GlobalExpertSlotPool:
         if rem > 0:
             if not stream_synced and torch.cuda.is_available():
                 torch.cuda.current_stream(self.device).synchronize()
-            if is_prefill and (self.prefill_layers > 0 or self.runs_prompt):
+            if by_prompt:
                 held = () if protected_slots is None else protected_slots
                 planned = self._next_use_victims(rem, [*held, *chosen], view_id)
                 if planned is not None:
@@ -4606,7 +4610,7 @@ class GlobalExpertSlotPool:
                     int(rem),
                     int(exclude_view_id),
                     prot_bytes,
-                    1 if is_prefill else 0,
+                    1 if by_prompt else 0,
                     int(n_target),
                     int(self.held_since),
                     float(self.lru_window_frac),
@@ -4619,7 +4623,7 @@ class GlobalExpertSlotPool:
                     int(self.layer_slot_count.size),
                     int(view_id),
                     float(self.max_score),
-                    *self._pair_args(is_prefill),
+                    *self._pair_args(by_prompt),
                 )
                 if (len(picked_bytes) // 4) < rem and self.bg_inflight_map:
                     for _, bg_slot in list(self.bg_inflight_map.items()):
@@ -4630,7 +4634,7 @@ class GlobalExpertSlotPool:
                         int(rem),
                         int(exclude_view_id),
                         prot_bytes,
-                        1 if is_prefill else 0,
+                        1 if by_prompt else 0,
                         int(n_target),
                         int(self.held_since),
                         float(self.lru_window_frac),
@@ -4643,7 +4647,7 @@ class GlobalExpertSlotPool:
                         int(self.layer_slot_count.size),
                         int(view_id),
                         float(self.max_score),
-                        *self._pair_args(is_prefill),
+                        *self._pair_args(by_prompt),
                     )
                 if picked_bytes:
                     picked_victims.extend(
@@ -4693,7 +4697,7 @@ class GlobalExpertSlotPool:
                 )
                 ms_ev = max(1.0, float(self.max_score))
                 s_vals = np.maximum(self.slot_score[cand_idx].astype(np.float64), 0.0)
-                if self.pair_gain is not None and not is_prefill:
+                if self.pair_gain is not None and not by_prompt:
                     exps_ev = self.slot_owner_expert[cand_idx]
                     known = (owners >= 0) & (exps_ev >= 0)
                     known &= exps_ev < self.pair_gain.shape[1]
@@ -4720,7 +4724,7 @@ class GlobalExpertSlotPool:
                 recent[np.asarray(own, dtype=np.intp)] = False
                 n_used = len(own) + int(np.count_nonzero(recent))
                 if (
-                    not is_prefill
+                    not by_prompt
                     and 0.0 < self.lru_window_frac < 1.0
                     and n_used < WINDOW_STEP_SHARE * self.total_slots
                     and cand_idx.size > max(take * 2, 16)
@@ -4736,7 +4740,7 @@ class GlobalExpertSlotPool:
                             )
                             in_mru = self.slot_last_call[cand_idx] > lc_cut
                             base_prio = np.where(in_mru, base_prio + 1e3, base_prio)
-                if is_prefill:
+                if by_prompt:
                     warm = ~in_last_step & (self.slot_score[cand_idx] >= 1.0)
                     base_prio = np.where(warm, base_prio + 1e3, base_prio)
                 base_prio = np.where(in_last_step, base_prio + 2e3, base_prio)
@@ -5894,7 +5898,7 @@ class PooledLayerSlotView:
 
         if is_prefill:
             if not self.nowait_decode:
-                p.update_pair_gain(self.view_id, topk_np, weigh=False)
+                p.update_pair_gain(self.view_id, topk_np, weigh=not p.runs_prompt)
                 if p.runs_prompt:
                     p.count_prompt_rows(self.view_id, topk_np)
             return self._run_prefill(

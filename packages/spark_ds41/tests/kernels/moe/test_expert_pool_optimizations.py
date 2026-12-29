@@ -555,6 +555,8 @@ def test_a_wide_step_keeps_the_experts_of_the_step_before(in_c: bool, is_prefill
     pool = _pair_pool(_load_native() if in_c else None)
     if in_c:
         _open_reader(pool)
+    pool.runs_prompt = is_prefill
+    pool._next_use_victims = lambda *_: None  # test_prompt_victims.py
     pool.held_since = 50
     pool.slot_last_call[:] = [*range(30, 34), *range(51, 63)]
     pool.slot_score[:4], pool.slot_score[4:] = 9.0, np.linspace(0.1, 0.9, 12)
@@ -579,6 +581,25 @@ def test_the_newer_half_stays_only_after_a_narrow_step(in_c: bool, used: int, vi
     pool.slot_score[:16], pool.slot_score[16:] = np.linspace(5, 6, 16), np.linspace(1, 2, 16)
     pool.held_since = 32 - used
     assert sorted(pool.allocate_slots(1, range(4), stream_synced=True, tick=40)[1]) == victims
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+@pytest.mark.parametrize("runs_prompt", [False, True])
+def test_a_wide_step_of_answers_chooses_as_a_narrow_one(in_c: bool, runs_prompt: bool):
+    """Slots 0..7 have the more uses, but by the weights run in another text. A step of answers
+    evicts them, whatever its rows; the rule for prompts knows only the uses."""
+    pool = _pair_pool(_load_native() if in_c else None)
+    if in_c:
+        _open_reader(pool)
+    pool.runs_prompt = runs_prompt
+    pool._next_use_victims = lambda *_: None  # test_prompt_victims.py
+    pool.slot_last_call[:] = 10
+    pool.held_since = 20
+    pool.slot_score[:8], pool.slot_score[8:] = np.linspace(0.5, 0.9, 8), np.linspace(0.1, 0.4, 8)
+    pool.pair_gain[0, :8], pool.pair_gain[0, 8:] = 0.01, 4.0
+    kept = dict(is_prefill=True, stream_synced=True, tick=40)
+    want = [8, 9, 10, 11] if runs_prompt else [0, 1, 2, 3]
+    assert sorted(pool.allocate_slots(1, range(4), **kept)[1]) == want
 
 
 @pytest.mark.parametrize("in_c", [False, True])
