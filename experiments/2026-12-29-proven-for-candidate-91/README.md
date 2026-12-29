@@ -1,0 +1,26 @@
+# Proven changes, ready for candidate-91
+
+This branch is the way from the experiments into the candidate. It starts at the candidate's tip and takes a change as soon as it is proven, one merge
+each, so that proven work does not wait for the rest. Every change also keeps its own branch and record (`exp/2026-12-29-changes-by-shape`).
+
+**A change comes in when**
+
+1. two boots with it and two without show the gain, or, for a fix, a test fails without it and passes with it and one boot has run with it;
+2. answers at temperature 0 are the same, or differ only where the fix says so;
+3. its unit tests pass on this branch, on top of the candidate's newest commit;
+4. its record says which cluster shapes it acts on and which have not run it.
+
+| Change | Commit | Acts on | Proof | Not tested |
+|---|---|---|---|---|
+| Decode: experts in memory start first, the first read starts before its slot is chosen, experts of rejected drafts are kept | `9e6aa4fc667` | one and two Sparks | one Spark: +7.6 to +9.9% with one request, +4.8 to +6.1% with four | two Sparks: boots on 29 December |
+| Long prompts: the missing experts are spread evenly over the layers | `45182f57d33` | one Spark | one Spark, two boots against three: first token 4.6 to 8.2% sooner above 100,000 tokens, else level | nothing, it acts on no other shape |
+
+**State:** both are merged on candidate-91 `ae5f6e51511` (r15). The one conflict was a flag in a test script; the candidate's version stays.
+The unit tests on this merge are still to run. Hand it over only after them.
+
+**Next in line** (proof under way on 29 December): shared window blocks together with the whole window of continued turns, freed memory for more slots,
+free memory during the start, what a prompt evicts, the draft price, the eviction rules, locked host memory for two and more Sparks.
+
+## Cluster shapes
+
+See the table. Three and four Sparks keep all experts in memory, so neither change so far acts there.
