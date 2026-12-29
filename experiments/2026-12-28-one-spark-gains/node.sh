@@ -6,7 +6,7 @@
 #                                                           without the checkpoint's pages in the page cache; the third with long prompts too
 #   SET=.. BASE=.. OUT=DIR node.sh pair SLOTS PROMPT_SLOTS GROUPS  one build against another: short boots of both with the prompts that leave the least memory, then without, with, with, without;
 #                                                           without has 5,640 slots, 526 of them for prompts
-# HOLDER and CLIENT replace the name in the hold and the client. TRACE=DIR in the environment loads DIR/host_copies.so into the engine (trace.sh). TENSORS=1 lists the engine's GPU tensors after the last request. How to start it: README.md. Needs the r12 image, the packed Engram files for one Spark and 60 GiB of free disk. Runs only while the holder in
+# HOLDER and CLIENT replace the name in the hold and the client. TRACE=DIR in the environment loads DIR/host_copies.so into the engine (trace.sh). TENSORS=1 lists the engine's GPU tensors after the last request. KV_BYTES sets the KV cache's memory. How to start it: README.md. Needs the r12 image, the packed Engram files for one Spark and 60 GiB of free disk. Runs only while the holder in
 # ~/spark-hold.json names "memory for experts"; it writes neither the hold nor its heartbeat, uses a container name of its own (spark-ds41f-gains) and never
 # touches another container. Stops at the first test that fails only with the set, the first boot that fails, the first answer of the normal model that
 # differs, and before a boot that finds less than 40 GiB of free disk. The same command goes on after a stop: a boot that ended well is not repeated.
@@ -68,6 +68,7 @@ profile() {  # profile SLOTS PROMPT_SLOTS
     jq --argjson s "$1" --argjson p "$2" '.set.expert_offload = {global_slots: $s, prefill_memory_slots: $p}
         | .set.upstreams_config = "'$here'/r12.lock.json"
         | .set.container.expected_labels += {"local.spark-ds41f.vllm.tree": "61694c53d044b9605394ff9f247eabb2a3bc55aa", "local.spark-ds41f.vllm.patch-head": "7c879988ab981412dbab7c0bc4cb167dba9db762"}
+        | if env.KV_BYTES then .set.sizing.kv_cache_memory_bytes = (env.KV_BYTES | tonumber) else . end
         | if env.TRACE then .set.container.mounts += [[env.TRACE, "/trace", "rw"]]
             | .set.environment = {LD_PRELOAD: "/trace/host_copies.so", HOST_COPIES_OUT: "/trace/host_copies"} else . end
         | if env.TENSORS then .set.container.mounts += [["{home}/one-spark-gains/memory", "/cache/memory", "rw"]]
