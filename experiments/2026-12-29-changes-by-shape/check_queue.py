@@ -37,6 +37,9 @@ FAULTS = [  # commits with a known fault, by the start of their titles; what cur
     # 078a99576d2, fb42429453e: in steps of more than 32 rows the pair weights of copied text's experts grow without end, and those experts
     # cannot leave their slots until the next ordinary step. Speed only. Cure: 917f98738c9
     ("078a99576d2, weights of copied text grow without end", "Name the experts of copied text from where it was first", ("Copied text: leave the pair weights alone in steps that run as prompts",)),
+    # fe0b7f3c7d3: wrong sums on one and two Sparks when an expert has no slot. Cure: e27e5c17e78
+    ("fe0b7f3c7d3, expert kernels leave out tiles", "Expert kernels of a decode step: blocks take the used tiles in turn",
+     ("Dead expert rows: with a slot map every slab keeps a block of its own",)),
 ]
 # 569d197ceb2, 493b8aaeda6, ca44cd5547e: kernels read host memory that is a file's or not locked. The cure is the form of
 # 2026-12-29-freed-memory-for-candidate-91, so this is judged by content: no MappedTable, the others only with lock_for_kernels.
