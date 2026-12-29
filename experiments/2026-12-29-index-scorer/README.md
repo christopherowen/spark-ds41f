@@ -1,6 +1,7 @@
 # Index scorer with block maxima: three faults, then four blocks an SM
 
-**Status: unit tests passed; the timing of this branch has not run yet.**
+**Status: timed on 29 December 2026. The three repairs are in `exp/2026-12-29-kernel-limits-for-candidate-91`. Four blocks an SM are dropped: decode steps now score all positions
+(`2026-12-29-index-all-positions`), and for the prompt chunks that are left four and five are level.**
 
 **Base:** `ae5f6e51511` (candidate-91, r15). Two changes, one commit each:
 
@@ -28,6 +29,17 @@ faster in 136 of 154 cases. To explain:
 - 12 rows with 4 live at 256K, warm: 50.8 us with five, 56.9 with four.
 - 48 full rows at 4K, warm: 15.9 us with five, 16.9 with four.
 - 48 full rows at 256K, cold: the fixed kernel with five blocks took 926 us, candidate-91's 894.
+
+## Answer
+
+Runs: `runs/` of `2026-12-29-index-all-positions`, dgx1, nothing else running, same bytes everywhere.
+
+- **The repairs:** the scorer alone takes 113.6 us at 4K and eight requests in candidate-91 and 22.9 after them, 151.6 and 100.8 at 32K, 396 and 375 at 128K.
+- **Four blocks against five:** 1 to 8% faster at eight requests, up to 4% slower at two requests with two live rows (67.2 and 70.0 us at 128K), 5% slower at eight requests and 4K with everything in the cache (13.7 and 14.5).
+  Prompt chunks of 97 and 128 rows: 2% faster to 3% slower.
+- **The cases to explain:** at 48 full rows and 256K five blocks lost to candidate-91 again (819 and 852 us), and four did not win (822 and 811), while groups of six rows took 511. So blocks are not the cause:
+  every second group of four rows holds rows of two requests, which have no keys in common and are read row by row. Why the two small cases lose with
+  four (1 us at 4K, up to 3 us at two requests) was not found out, and matters no longer.
 
 ## Commands
 
