@@ -1,12 +1,12 @@
 # Host memory that kernels read must not be aged
 
-**Status: ready to merge into candidate-91; it needs a new image.** Base commit: `9f61dd05632` (candidate-91 r14). The candidate at `ae5f6e51511` (r15) is merged in, so the branch differs from it only by this change.
+**Status: ready to merge into candidate-91; the image is built and tested on one node, and no engine has run it yet.** Base commit: `9f61dd05632` (candidate-91 r14). The candidate at `ae5f6e51511` (r15) is merged in, so the branch differs from it only by this change.
 
 | Question | Answer |
 |---|---|
 | What is proven | On one node: kernels read wrong words from memory that is only registered, and none from locked memory (table below). The new code's own tests and SparkNet's CPU tests pass. Reading is as fast as before, 0 to 1% slower for scattered rows |
 | What is not proven | No engine and no cluster has run it. Prompts, answers and first token on two or more Sparks are open (see "Cluster shapes") |
-| What it needs | A new image. SparkNet and the package are both in it, and the r15 image has neither change. The profiles still name r15 but expect the new labels, so a start is refused until the image is built and named |
+| What it needs | A new image, because SparkNet and the package are both in it. It is built on dgx2: `spark-ds41f:exp-candidate-91-r15-locked` (see "The image"). The profiles on this branch name it |
 | Which test failed | One limit in SparkNet's simulation, on a Spark's slow cores, with and without this change. Patch 0017 repairs it (see "The simulation that failed") |
 
 **One variable:** how SparkNet takes the host memory that kernels read: private memory registered with CUDA (r14), or the same memory locked with `mlock` first.
@@ -95,13 +95,31 @@ The branch is complete up to the image. It already changes, for the next build (
 
 Still to do:
 
-1. Build an image under a new tag and set `container.image` in the profiles. They still name r15, whose labels do not match, so a start with them is refused.
+1. Take the image below or build one under a new tag, and set `container.image` in the profiles. The r15 image's labels do not match, so a start with it is refused.
 2. After merging with other package changes, lock again: `bin/spark --cluster-config experiments/2026-12-27-candidate-91/tp4.json build prepare --only sparknet --lock`.
    The label of the package covers its tests too, so any other branch changes it.
 3. That command does not write three values: `patch_count` in the lock, `tree` in the manifest, and the number of patches in both texts. They are right on this branch.
 4. To take only 0015, stop at commit `e44b615f4cf`.
 5. The last commits name a test image in the profiles, `spark-ds41f:exp-candidate-91-r15-locked`, for the runs of this branch. For a candidate merge `653e10ac050`, the commit before that name,
    or keep the candidate's own tag.
+
+## The image
+
+`spark-ds41f:exp-candidate-91-r15-locked`, ID `sha256:aceac8a38dfca37eef334df892b2d8db85545999cb7c6f442f45c708b53f7037`, built on dgx2 from `5a3b86bea1e` in 1,004 s with five compile
+jobs beside other work; the least memory available was 56.2 GiB. The build's own checks passed: GPU, TileLang, SparkNet, `torch.distributed`.
+
+Tests inside it (`image-tests.sh`, `runs/image-tests/`), 28 and 29 December:
+
+| Test | Result |
+|---|---|
+| SparkNet and the package in the image against the sources | the same files |
+| Exchange region of 64 MiB (`region.py`) | locked; released after a failed setup |
+| The same in the r12 image, which has the fault | not locked; still registered after a failed setup |
+| SparkNet's memory and mesh tests | 18 passed |
+| `test_host_memory_for_kernels.py`, `test_prompt_memory.py` | 16 passed |
+| All of SparkNet's CPU tests, twelve cores, with the whole simulation | 133 passed in 270 s |
+
+`memory-old.txt` proves nothing about the fault: the r12 image fails there because it lacks the new module.
 
 ## Cluster shapes
 
@@ -123,7 +141,7 @@ On dgx1 in image `spark-ds41f:exp-candidate-91-r12`, with `tests.sh`:
 | Test | Result |
 |---|---|
 | SparkNet's CPU tests, r14's tree | 125 passed |
-| SparkNet's CPU tests, with both patches | 132 of 133 passed; the C simulation of the exchange has not passed in one piece, see below |
+| SparkNet's CPU tests, with both patches | 132 of 133 passed; the C simulation of the exchange stopped at a limit of the test, see below. With that repaired all 133 pass, see "The image" |
 | That simulation in two parts, on the fast cores | every check passed, the last ones three times |
 | `test_host_memory.py` and `test_direct_mesh.py` with an unlimited lock | 7 and 11 passed |
 | 0015 alone: `test_direct_mesh.py` | 11 passed; its new test fails on r14's code, where the memory stays registered |
@@ -168,7 +186,8 @@ Allowed is twice the number of 3 ms waits that fit the time; no check at all is 
 | broken on purpose: spin again after every wait | slow, fast | 147,711; 103,700 | refused |
 | broken on purpose: wait without an end | slow, fast | 0; 0 | refused |
 
-The whole simulation in one piece, on the same three core sets: passed on the ten slow cores, in 6 min 52 s. The runs on the other two sets have not finished, and no pass is claimed for them.
+The whole simulation in one piece: passed on the ten slow cores in 6 min 52 s and on all twelve in 3 min 52 s. On cores 0, 18 and 19 alone the script's limit of 10 minutes ended it before it had
+finished. That is no pass and no failed check: three cores are too few for its threads in that time.
 
 Before the repair, on 29 December: third run, on the fast cores without CPU 0: it passed everything up to the check of the thread placement, which needs CPU 0. The checks from the idle relays to the end then passed
 three times on the fast cores and CPU 0 (`last-checks.sh`).
