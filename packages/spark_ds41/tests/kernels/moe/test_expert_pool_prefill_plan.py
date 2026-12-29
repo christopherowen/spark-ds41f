@@ -216,9 +216,10 @@ def test_memory_goes_and_comes_back():
 
 
 def test_the_cache_goes_back_before_the_guards_limit(monkeypatch):
-    """The limit follows from the guard and from what one prompt step took, and each prompt step
-    makes at most one return."""
+    """The limit follows from the guard, from what other processes may take and from what one
+    prompt step took, and each prompt step makes at most one return."""
     gib, mib = 1 << 30, 1 << 20
+    least = 2 * gib + cache.OTHERS_MEMORY
     pool = _bare_pool()
     pool.memory_slots, pool._allocated, pool.mapped_slots = 4, True, pool.total_slots
     pool.guard_bytes = 2 * gib
@@ -241,16 +242,16 @@ def test_the_cache_goes_back_before_the_guards_limit(monkeypatch):
     step(300, 200 * mib)
     step(1, prompt=False)
     assert given == [] and pool._cache_need == 200 * mib
-    free[0] = 2 * gib + 300 * mib
+    free[0] = least + 300 * mib
     step(300)  # fits the blocks it finds
     assert given == []
     step(500, 100 * mib)  # more rows than any before: it may take more
-    assert given == [(free[0], 2 * gib + 400 * mib)]
+    assert given == [(free[0], least + 400 * mib)]
     step(1, prompt=False)
     assert pool._cache_need == 200 * mib and len(given) == 1
-    free[0] = 2 * gib + 100 * mib  # another process takes memory while the engine decodes
+    free[0] = least + 100 * mib  # another process takes memory while the engine decodes
     step(1, prompt=False)
-    assert given[1:] == [(free[0], 2 * gib + 200 * mib)]
+    assert given[1:] == [(free[0], least + 200 * mib)]
     for _ in range(3):  # nothing more to give until the next prompt step
         step(1, prompt=False)
     assert len(given) == 2
