@@ -11,7 +11,7 @@ arms=("$@"); (( $# )) || arms=(${ARMS:-pieces-1 ahead-unit ahead-1 even-code-1 g
 export SONAR=$(ls -d ~/projects/spark-ds41f/.work/sonar/"$(jq -r .revision config/sonar.json)") || exit 1
 echo "$(date -u +%T) at $(git log --oneline -1)"
 ahead=82992b43ad47ff8453306e3fb11bdcf5584614d3
-both=d3fe8bc564a076f0907103470828575ae938c8c3
+both=cc6e192e166448dd52e5157584d9519d304b8bb1
 git cat-file -e "$ahead^{commit}" 2>/dev/null || git fetch -q origin exp/2026-12-29-read-ahead-in-attention
 git cat-file -e "$both^{commit}" 2>/dev/null || git fetch -q origin exp/2026-12-29-prompt-gaps-with-read-ahead
 for arm in "${arms[@]}"; do
