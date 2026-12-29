@@ -1008,6 +1008,8 @@ incidents, stopped ranks and private logs.
   answering SSH, the boot gate, and the GB10 clock latch.
 - [memory-profiles.md](memory-profiles.md) covers the page-size profiles in
   more depth.
+- [memory-management.md](memory-management.md) covers how the engine uses a
+  Spark's memory and what can go wrong with it.
 - [switchless-topology.md](switchless-topology.md) covers three- and
   four-node fabrics and their transports.
 - [switched-fabric.md](switched-fabric.md) covers a fabric through a switch

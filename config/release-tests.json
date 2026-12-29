@@ -173,6 +173,7 @@
     "packages/spark_ds41/tests/kernels/moe/test_expert_pool_optimizations.py": "GlobalExpertSlotPool double-buffered prefill waves, 128-row C-split routing, and offload slot optimizations",
     "packages/spark_ds41/tests/kernels/moe/test_expert_pool_prefill_plan.py": "GlobalExpertSlotPool prefill plan and page-kind sorting contract",
     "packages/spark_ds41/tests/kernels/moe/test_expert_start_without_reading.py": "warm start without reading checkpoint experts when prepared NVMe slot files pass header and 4-expert byte checks, falling back to full load on mismatch",
+    "packages/spark_ds41/tests/kernels/moe/test_missing_expert_arrival.py": "no kernel of a missing expert reads the second half of its weights before the wait for it",
     "packages/spark_ds41/tests/kernels/moe/test_moe_output_outlives_workspace.py": "a modular MoE kernel's output is never a view into the workspace arena, so the next lease (the next layer's mHC entry at TP1) cannot overwrite it (changed by the series)",
     "packages/spark_ds41/tests/kernels/moe/test_tilelang_moe_column_strips.py": "TileLang MoE column-stripped prefill streaming, workspace monotonicity, and bit-exact 0-ULP combine",
     "packages/spark_ds41/tests/kernels/moe/test_tp12_vision_and_mem.py": "TP1/TP2 vision offload materialization and unified-memory headroom optimizations",

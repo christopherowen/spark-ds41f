@@ -69,6 +69,8 @@ Warm `cluster start --apply` improved from `84.59, 83.97 s` (mean `84.28 s`) to 
 | `fast-64k-2` | `start.json` | ready | 12.49 | **69.35** | 4,946 / 4,946 in 7.9 s | 17.28 | 21.07 | 6.97 | yes |
 | `base-64k-2` | `copy.json` (`b4cd13b7a3b`) | ready | 16.73 | 77.78 | — | 17.34 | 21.13 | 7.59 | yes |
 
+**First starts, with an empty kernel cache** (dgx4, 29 December, candidate-91 r12 with and without `exp/2026-12-29-memory-on-one-cpu`, three starts): the fill read 5,114 of 5,114 experts in 7.8 s each time and was done before the first of the 378 kernels of the model compiled. So it takes nothing from the longest part of such a start.
+
 *(An initial `fast-64k-1` attempt failed before readiness with `ENOSPC` because three separate 128 GiB experiment `kv_slots.bin` files had accumulated under `cache/*-kv`; removing the unused experiment `*-kv` directories freed 384 GiB and all four ABBA boots above ran cleanly.)*
 
 Warm `cluster start --apply` on 64 KiB pages improved from `77.96, 77.78 s` (mean `77.87 s`) to **`69.62, 69.35 s`** (mean **`69.49 s`, `-8.38 s` / `-10.8%`**), and preflight plan time dropped from `16.81 s` to `12.62 s` (`-24.9%`).
