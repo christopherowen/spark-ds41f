@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 158 in all. **As of 01:11 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 158 in all. **As of 01:12 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 `check_ledger.py` in this folder compares this page with origin. It names branches without a line, lines whose tip has changed, and branches called "in the candidate" that have code outside it.
@@ -234,7 +234,7 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-second-half-after-its-wait` | `74b9fd73223` | open | `74b9fd73223`. A test that no kernel reads the second half of a missing expert too early, on the proven branch. | Run it with the unit tests of the proven branch | With those tests |
 | `2026-12-29-slot-count-of-a-failed-move` | `3a95a3b2cfe` | open | `b76f61c2829`. Unit tests. No boot yet. | Unit tests on r15, then arm `new` of the same `visit.sh` | No date. One node, about 30 minutes |
 | `2026-12-29-split-steps-in-bands` | `87ea78a4dab` | open | `87ea78a4dab`. Kernels up to +8.6% on three and +5.1% on four Sparks. | First token at 448, 512, 640 and 768 tokens on four Sparks, then three | No date. First free time of all four Sparks |
-| `2026-12-29-start-checks-package` | `e6ed71f4203` | open | `4ec863d6bf7`. A start is refused when the image has another package than the checkout, and the code that runs is recorded. With tests; no result in a record | Run `tests/test_image_code.py` and write down the result | No date. Before the next start from this branch |
+| `2026-12-29-start-checks-package` | `1ffb8e50a8e` | open | `4ec863d6bf7`, `1ffb8e50a8e`. A start is refused when the image has another package than the checkout, unless the profile mounts one over it, and the code that runs is recorded. With tests; no result in a record | Run `tests/test_image_code.py` and write down the result | No date. Before the next start from this branch |
 | `2026-12-29-two-chunks-on-read-ahead` | `ff50a822383` | open | `ff50a822383`. Two prompt chunks read a layer's experts once, on the read-ahead during attention. Nothing has run | Unit tests, then item 2 with it: `chain.sh` measures the prompt changes one on another | After the long-prompt window on dgx4, 29 December |
 | `2026-12-29-wide-steps-by-answer-rule` | `f015b1dd696` | open | `f015b1dd696`. Replays. Not compiled yet. | Part of the four eviction boots, and of the arm `all` on two Sparks | dgx4, 29 December, over by 07:30 UTC |
 | `2026-12-29-window-blocks-continued-turns` | `a297fa10f55` | open | **Not ready to merge.** Shared window blocks with the same repair of continued turns (`b3ab1558e26`, tests `a297fa10f55`) and so the same open case | As `2026-12-29-fix-continued-turns` | As that branch |
