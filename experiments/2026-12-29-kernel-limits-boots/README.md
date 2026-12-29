@@ -1,8 +1,9 @@
 # The kernel limits in an engine: one Spark, with and without
 
-**Status: open.** Two boots on dgx2 on 29 December 2026, from 02:28 UTC.
+**Status: open.** On dgx2 on 29 December 2026, from 02:28 UTC at the latest.
 
-**Base commit:** `f56dd19caed` (`exp/2026-12-29-proven-for-candidate-91`, candidate-91 r16 with the proven changes). It is the arm `without`.
+**Base commit:** `f56dd19caed` (`exp/2026-12-29-proven-for-candidate-91`, candidate-91 r16 with the proven changes). It is the arm `proven`, and this is its first engine: dgx1 stopped it at 2.99 GiB because
+of a connected screen. So its own checks come first.
 
 **One variable:** the package `spark_ds41` with or without three merged branches, which only choose between kernels that write the same bytes, or repair kernels:
 
@@ -10,7 +11,7 @@
 - (b1) `exp/2026-12-29-expert-tiles-one-spark-for-candidate-91` (`0d9d81a6b38`)
 - (c) `exp/2026-12-29-attention-limits-for-candidate-91` (`eed2b33bd10`)
 
-The arm `with` is `7754b6708a2` on `exp/2026-12-29-kernel-limits-boots`. The branch is for this test only; merge the three above.
+The arm `limits` is `7754b6708a2` on `exp/2026-12-29-kernel-limits-boots`. The branch is for this test only; merge the three above.
 
 **Question:** are all answers at temperature 0 the same, and is any group of requests slower or faster?
 
@@ -26,15 +27,21 @@ where they come from the drive, less. 4,000 tokens: level. Decode with one reque
 
 ## Workload
 
-`client.py` is the client of the one-Spark test build, its code unchanged; `prompts.py` makes its prompts from this repository's docs at `917ff6c7bd0`. In this order, three seconds of pause before each:
-four warm-up requests; four prompts of prose and of code, each twice, one request at a time, 256 tokens; four together, three times each for prose and code; 128, 512, 1,000, 2,000 and 4,000 tokens of three texts,
-each prompt twice, in changing order; three conversations of three turns, the third the same as the first.
+`boots.sh`, taken from `first-boot.sh` of the proven branch, with the same image (`spark-ds41f:exp-candidate-91-r12`, the arm's `spark_ds41` mounted), profile and 5,640 slots:
+
+1. `proven` starts: `code:` line, slots without memory, errors, lowest memory during the start and while serving.
+2. `next_turns.py first`: three recorded next turns to the bit, the row of a start token decoded or computed, two conversations to save.
+3. The client of `2026-12-28-memory-for-experts` at `46cc49111f1`, groups `straight` and `four`: answers against the recorded ones (`same.py`), speed with one and four requests (`speeds.py`).
+4. `client.py`, the client of the one-Spark test build, with the prompts of `prompts.py` from this repository's docs at `917ff6c7bd0`: 128, 512, 1,000, 2,000 and 4,000 tokens of two texts, each prompt twice, in
+   changing order; three conversations of three turns, the third the same as the first.
+5. The same engine again: `next_turns.py restarted`, the conversations from the drive.
+6. `limits`: steps 1 to 4.
+
+`compare.py` compares the boots of steps 3 and 4 request by request.
 
     prompts.py TOKENIZER.json DOCS ~/kernel-limits-boots/prompts.json CLIENT.py     # in the r12 image, once
-    boots.sh OUT 7754b6708a2 f56dd19caed 0310
-    compare.py OUT/with/client.json OUT/without/client.json
-
-Image `spark-ds41f:exp-candidate-91-r12` with the arm's `spark_ds41` mounted, as in the first boot of the proven branch; both arms use `boot.json`.
+    boots.sh OUT f56dd19caed 7754b6708a2 0310
+    compare.py OUT/limits/speeds.json OUT/proven/speeds.json; compare.py OUT/limits/client.json OUT/proven/client.json
 
 ## Results
 
