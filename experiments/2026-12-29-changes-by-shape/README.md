@@ -31,11 +31,11 @@ What decides whether a change can matter on a shape:
 | Nothing is imported on the thread of a drive transfer | `2026-12-28-drive-save-imports` | `3e6e094f695` | r14 | all with KV on the drive | unit tests and the reader alone on one node | a boot; the code is the same on every shape |
 | Kernels read host memory only when it is locked and registered | `2026-12-28-fix-gpu-host-reads` | `8e590b602fd` | r14 | two and more (SparkNet), nothing on one | kernels and unit tests on one node, same speed within 1%; no engine has run it, needs a new image | ring tests on four, the pair on two |
 | Staging memory of the KV offload from CUDA | `2026-12-28-kv-staging-memory` | `125755e1230` | r14 | all with KV on the drive | nothing | not needed so far: 5.5 million GPU copies from and to ordinary memory had no wrong word |
-| A next turn's rows see their whole window | `2026-12-29-fix-continued-turns` | `d529ffd7950` | candidate-91 fixes | all | **not ready to merge**: in one conversation the next turn still depends on where the first answer ended, the cause is being looked for. Kernel tests: 9 of 9 cases fail without it, none with it | two to four: `turns.py` of `2026-12-29-prompt-against-decode` |
+| A next turn's rows see their whole window | `2026-12-29-fix-continued-turns` | `d529ffd7950` | candidate-91 fixes | all | **not ready to merge** until its attended positions are shown equal to the reference; the last open case came from another fault, F1 in the ledger. Kernel tests: 9 of 9 cases fail without it, none with it | two to four: `turns.py` of `2026-12-29-prompt-against-decode` |
 | The two-phase load of saved conversations is removed, no served profile uses it | `2026-12-29-remove-two-phase-load` | `656a494623c` | r15 (`558a09558ce`) | all with KV on the drive; what is served stays the same | nothing, its record has no test result yet | its tests, 2 minutes; then a boot that loads a saved conversation after a restart |
 | Test: no kernel reads the second half of a missing expert before its wait | `2026-12-29-second-half-after-its-wait` | `74b9fd73223` | the proven branch | one, two; a test only | not run yet | two: the same test |
-| Shared window blocks together with the repair of continued turns | `2026-12-29-window-blocks-continued-turns` | `a297fa10f55` | shared window blocks, a next turn's whole window | all | **not ready to merge**, for the same open case as the repair alone | as the repair |
-| A start is refused when the image has another package than the checkout | `2026-12-29-start-checks-package` | `4ec863d6bf7` | r15 (`ae5f6e51511`) | all, on the host only | no test result in a record yet | nothing of its own |
+| Shared window blocks together with the repair of continued turns | `2026-12-29-window-blocks-continued-turns` | `a297fa10f55` | shared window blocks, a next turn's whole window | all | **not ready to merge**, as the repair; the window blocks are not to blame for the open case | as the repair |
+| A start is refused when the image has another package than the checkout | `2026-12-29-start-checks-package` | `4ec863d6bf7` | r15 (`ae5f6e51511`) | all, on the host only | unit tests; all profiles of r15 pass it; no engine started with it | the `code:` line at the first start on more than one node |
 
 ## Decode
 
@@ -47,8 +47,8 @@ What decides whether a change can matter on a shape:
 | Experts of copied text are named and read ahead | `2026-12-28-copied-text-on-decode` | `8192954d4fe` | pair counts | one (needs `pair_eviction`) | unit tests; boot open | as pair counts |
 | Pair counts are halved after 8,192 rows, not 4,096 | `2026-12-28-pair-counts-8192-rows` | `602feeb9b19` | idle reads | one (needs `pair_eviction`) | replays: 1% fewer misses in all, 11% fewer for four answers after copying; tests not run | as pair counts |
 | Weight of the experts that most prompts use, 1/6 | `2026-12-28-prompt-experts-weight` | `840ec68f5be` | 8,192 rows | one (needs `pair_eviction`) | replays; tests not run | as pair counts |
-| Fixed price of a drafted row | `2026-12-28-fix-draft-price` | `a63c35b9f47` | r14 | one; other shapes have a fixed price already | unit tests; six boots open | nothing, their price is untouched |
-| Experts of the step before are evicted last | `2026-12-28-hold-last-step` | `c0c41aece75` | r14 | one | replays on one: level with 1 to 4 answers, up to +12% with copies; after a long prompt beside running answers the next 24 steps miss 3% more; six boots open | nothing on two, a replay shows no change in any group |
+| Fixed price of a drafted row | `2026-12-28-fix-draft-price` | `a63c35b9f47` | r14 | one; other shapes have a fixed price already | unit tests; boots on dgx4 on 29 December | nothing, their price is untouched |
+| Experts of the step before are evicted last | `2026-12-28-hold-last-step` | `c0c41aece75` | r14 | one | replays on one: level with 1 to 4 answers, up to +12% with copies; after a long prompt beside running answers the next 24 steps miss 3% more; boots on dgx4 on 29 December | nothing on two, a replay shows no change in any group |
 | The newer half of the slots is kept only while steps are narrow | `2026-12-29-window-by-step-width` | `3b04a10a44a` | hold | one, two | replays: +0.7% with four answers, +1.4% with eight on one, none worse on two; not run | two: boots with eight answers |
 | Pair weights count a step's requests by their rows | `2026-12-29-pair-weights-by-rows` | `4022855548d` | hold | one (needs `pair_eviction`) | replays on one: two copies beside two answers +3.7%, eight mixed +1.9%, one answer nothing; not run | as pair counts |
 | Wide steps that only copy evict like answers | `2026-12-29-wide-steps-by-answer-rule` | `f015b1dd696` | pair weights | one from 32 rows, two from 64 | replays: four copies +0.9% on one, eight copies 6.6% fewer misses on two; not run | two: boots with eight copies |
@@ -72,6 +72,7 @@ What decides whether a change can matter on a shape:
 | `pair_eviction` is no setting any more, eviction by pairs is the only way | `2026-12-29-pair-eviction-only-way` | `8fadd7c299a` | wide steps by the answers' rule | one (as today), two (new there) | nothing yet | **two**: arms `all` and `no-pairs` of the two-Spark window |
 | The same together with the plan of every long prompt | `2026-12-29-expert-slots-one-way` | `79fbd19cd5a` and `8fadd7c299a` | the two branches | one, two | nothing yet | as the two |
 | Index scorer: three faults repaired, four blocks an SM instead of five | `2026-12-29-index-scorer` | `97aca91a64e`, `b40975f301b` | r15 (`ae5f6e51511`) | all with 1M context, from two requests on, and prompt chunks from 97 rows | unit tests run, not timed yet; an earlier copy on dgx1: 128 to 14 us at 12 rows and 4K tokens. In the first timing four blocks were as fast or faster in 136 of 154 cases | a boot on one shape with 2, 4 and 8 requests at 4K and 32K |
+| A group of the index scorer holds the rows of one request | `2026-12-29-index-request-groups` | `15e9a54fcab`, `f483644369e` | index scorer | all with 1M context, from two requests on | nothing yet | as the index scorer |
 
 ## Long prompts
 
@@ -95,7 +96,7 @@ What decides whether a change can matter on a shape:
 
 | Change | Branch | Code | Builds on | Acts on | Measured on | Left to test |
 |---|---|---|---|---|---|---|
-| Freed memory for more slots, 11 parts | `2026-12-28-one-spark-gains-64k` | `dc0597a3b74` | the combined one-Spark branch | see below | one, two boots each: +1.2 to +2.0% with one request, +4.0 to +4.3% with four | see below |
+| Freed memory for more slots, 11 parts | `2026-12-28-one-spark-gains-64k` | `dc0597a3b74` | the combined one-Spark branch | see below | one, two boots each: +1.2 to +2.0% with one request, +4.0 to +4.3% with four, same answers | see below |
 | The same parts on their own, before the host memory was made safe | `2026-12-28-memory-for-experts-r12` | `569d197ceb2` | r12 | see below | one, 4 KiB pages | do not use with 64 KiB pages |
 | Window blocks shared by layers, ends of conversations on the drive | `2026-12-28-shared-kv-blocks-no-memory` | `7c5b8fb938d` | decode | all | one, 64 KiB pages, two boots each: decode +0.7 to 1.2% with one request, +1.8 to 2.6% with four, first token 1.6 to 2.0% sooner | four: `ring.sh four`; two and three have 0.6 to 0.7 GiB to gain |
 | As many lent slots return as fit | `2026-12-29-memory-of-middle-prompts` | `d7755114d2d` | candidate-91 fixes | one | unit tests; boots open | nothing while no other shape lends slots |
@@ -104,6 +105,7 @@ What decides whether a change can matter on a shape:
 | Free memory on CPU lists comes back during the start | `2026-12-29-memory-on-one-cpu` | `fc2160b3216` | candidate-91 fixes | all | one, two boots with it, one without and two recorded ones: 0.55 to 1.0 GiB more free at the lowest point, a first start 62 s shorter, same answers | two to four: `start_memory.sh` before and after |
 | One GiB is counted for a compile process, not 1.5 | `2026-12-29-compile-process-memory` | `471c2f45789` | free memory during the start | one, two: the first start of a build | nothing yet; calculated nine processes instead of 5 or 6, about a minute less of 345 s | two: a start with an empty kernel cache |
 | The vocabulary tables may lie in several pieces of the memory reserved for the display | `2026-12-29-display-reserve-in-pieces` | `a73fc663093` | r15 (`ae5f6e51511`) | all, on a node whose console splits the reserve | no result yet | nothing of its own; `reserve.sh` on each node with a screen |
+| `slot_memory` is no setting any more, expert slots are in GPU memory | `2026-12-29-slots-in-gpu-memory` | `1fc90644672`, `b2f0913fb00` | r15 (`ae5f6e51511`) | one, two; what is served stays the same | no test result yet | the unit tests; nothing to time |
 
 Parts of the freed memory by shape, each in commits of its own:
 
