@@ -1,7 +1,7 @@
 # Prompts of many lengths fill the memory
 
-**Status: not taken on one Spark; parked for two to four Sparks until the loss is measured there.** On one Spark the block works, but it costs 0.7 GiB
-from the start, and without it prompts of rising length take 0.83 GiB at most. The one real loss there, prompts with scores, is addressed separately on
+**Status: dropped.** On two Sparks prompts of rising length leave no memory behind (measured, below), so there is nothing for the block to do. On one
+Spark the block works, but it costs 0.7 GiB from the start, and without it prompts of rising length take 0.83 GiB at most. The one real loss there, prompts with scores, is addressed separately on
 `exp/2026-12-29-prompt-scores-in-pieces`.
 
 Base: `ae5f6e51511` (candidate-91 r15). Branch: `exp/2026-12-29-memory-of-many-lengths`. The one variable is where PyTorch gets the memory of a
@@ -15,10 +15,11 @@ tokens took 4.7 GiB (`exp/2026-12-29-shared-window-blocks`). Ordinary prompts do
 - **One Spark: bounded.** With expert slots that long prompts borrow, the engine empties PyTorch's cache before every step of 1,024 to 4,095 rows
   (`GlobalExpertSlotPool.prepare_memory`), and longer steps use the slots' memory. Only shorter steps and prompt scores can pile up. Measured: 18
   rising lengths from 50 to 4,095 tokens took 0.83 GiB.
-- **Two to four Sparks: by reading the code, not bounded** up to 4,096 rows, because no slots are lent there and nothing empties the cache for
-  such steps. Not measured. `two_nodes.py` measures it.
+- **Two Sparks: no loss.** 40 rising lengths from 50 to 4,095 tokens changed the level by 0.04 GiB at most and by nothing at the end.
+- **Three and four Sparks:** not measured.
 
-An earlier version of this page said that prompts lose memory without limit on every shape. That was wrong for one Spark.
+Earlier versions of this page said that prompts lose memory without limit on every shape, and then, from reading the code, on two to four Sparks.
+Both were wrong.
 
 **The cause.** A prompt step runs outside the captured graphs and asks PyTorch for some hundred buffers whose sizes go by its rows. PyTorch keeps
 every block it once got from the driver and gives it out again only for a request that fits. A longer prompt fits none of the blocks of the shorter
@@ -121,11 +122,25 @@ the start had measured a step, and the second was in a function that this image'
 (`no-block-stopped`, `no-block-stopped-2`); their 9 answers were equal too. The unit tests call the block directly and did not notice. A test of the
 call in the start is still missing and has to come before any further use.
 
+**Two Sparks** (`dgx1` and `dgx2`, 64 KiB pages, package `5a3b86bea1e`), 29 December 2026, after a boot of 04:01 to 04:10 UTC, with `two_nodes.py`. Available memory
+plus the pages on the CPUs' lists, in GiB:
+
+| | `dgx1` | `dgx2` |
+|---|---:|---:|
+| After emptying the cache | 7.42 | 9.37 |
+| After 40 rising lengths, up to 4,095 tokens | 7.42 | 9.37 |
+| After emptying the cache again | 7.42 | 9.37 |
+| After three prompts with scores | 7.41 | 9.36 |
+
+The level does not even fall by what one step of 4,002 rows needs, so these steps get their buffers from memory that PyTorch already holds and that emptying the
+cache does not give back. Which memory that is was not looked up. Each answer's line is in `experiments/2026-12-29-two-spark-window/results/base-2/rising/client.txt`
+on `exp/2026-12-29-two-spark-test-build`.
+
 Small results: `results/`.
 
 ## Cluster shapes
 
 - **One Spark:** measured, not taken.
-- **Two to four Sparks:** parked. `two_nodes.py` first measures on two Sparks whether the memory sinks. If it does by gigabytes, the block comes next, and
-  then it has to be taken right after the weight pool, from the same large free blocks, not at the end of the start. Its size changes too: without lent slots it
-  covers the longest prompt step of the profile (2.1 to 2.4 GiB for 16,000 to 18,000 rows by the replay). If the memory does not sink, the block is dropped.
+- **Two Sparks:** measured without the block; nothing to gain, dropped.
+- **Three and four Sparks:** not measured. Like two Sparks they lend no slots. If the memory ever sinks there, `two_nodes.py` shows it, and the block would have to be taken right
+  after the weight pool, from the same large free blocks, not at the end of the start.
