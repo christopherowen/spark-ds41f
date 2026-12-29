@@ -1,6 +1,6 @@
 # Several requests: each one's own use counts help to choose the experts that leave memory
 
-- **Status:** built, unit tests written. They have not run on this base yet, and no boot.
+- **Status:** built. The unit tests pass on GB10 (dgx2, 2026-12-29). No boot yet.
 - **Base:** `9a99713388c` (`exp/2026-12-29-pair-counts-on-round-six`: rounds four to six of the proven changes, and the pair counts behind the launch)
 - **One change:** while a step runs two or more requests, an expert's value for the choice of victims also comes from each request's own uses of it, the more the longer the request runs. One way, no switch, no setting.
 - **Nothing is fitted offline**, and no answer changes: only which experts stay in memory. The numbers 24, 0.5 and 192 were chosen in replays.
@@ -57,7 +57,7 @@ The scripts and outputs are in `2026-12-29-know-the-next-step` on its own branch
 
 Halving every 12, 24 and 48 rows were tried too. The -8.5% for copies is one kind of group in one boot, and there copied text was not read ahead.
 
-**Checked on the other recording** (`gains.py fade`, 68 answers of about 95 tokens to prompts of about 20, four at a time, a new one enters when one ends; 5,869 slots): this form was not chosen there.
+**Checked on the other recording** (`gains.py fade`, 68 answers of about 95 tokens to prompts of about 20, four at a time, a new one enters when one ends; 5,869 slots): this form was not chosen there. This replay drafts more than the engine does with several requests, about 2.7 tokens a request where the engine has 0.6 to 1.4, so its steps have too many rows; the recorded boots have the engine's own rows.
 
 | | decode | experts before the first token | whole question |
 | --- | --- | --- | --- |
@@ -69,9 +69,23 @@ Halving every 12, 24 and 48 rows were tried too. The -8.5% for copies is one kin
 **The first form failed that check the other way round.** On the 68 answers own uses with a hold for what 90% of the prompts used gave +1.5% decode and fewer experts before the first token. On the recorded boot it read 13% more experts in the answers of four questions, since long prompts
 use nearly every expert, and own uses alone lost there on short questions.
 
+## Beside the hold of a layer's last step
+
+`exp/2026-12-29-hold-last-step-for-candidate-91` keeps the experts that a layer used in its last step. Both rules on the two recorded boots, with the rows as they were (`hold.py` of `../2026-12-29-know-the-next-step`, `runs/replays/hold-0.txt` and `hold-1.txt` there). 5,869 slots, experts read in
+the answers, first / second recording:
+
+| | four copies | four prose | four code | eight |
+| --- | --- | --- | --- | --- |
+| today | 62,090 / 60,953 | 13,138 / 13,344 | 13,916 / 14,017 | 42,792 / 43,430 |
+| the hold | 54,161 / 53,136 | 13,139 / 13,346 | 13,916 / 14,017 | 42,781 / 43,335 |
+| own uses | 56,800 / 55,694 | 13,042 / 13,269 | 13,851 / 13,954 | 42,580 / 43,303 |
+| both | 53,204 / 52,491 | 13,038 / 13,270 | 13,851 / 13,954 | 42,572 / 43,219 |
+
+The hold takes most of what own uses give to four copies: 8.5% fewer experts alone, 1.2 to 1.8% on top of it. The 0.3 to 0.8% of the other groups stays. With the slots of two Sparks the hold changes nothing in any group, and own uses read 3 to 4% fewer for four copies and between 0.5% fewer and 0.3% more in the other groups.
+
 ## Unit tests
 
-`tests.sh OUTDIR [IMAGE]`, on a node that times nothing. `runs/unit-tests-first-form.txt` is the run of the first form on the older base. New or extended in `tests/kernels/moe/test_expert_pool_optimizations.py` and `test_copied_text.py`:
+`tests.sh OUTDIR [IMAGE]`, on a node that times nothing. All tests pass on dgx2, 2026-12-29 08:00 UTC, image r15: 93 on the base with pair eviction (`runs/unit-tests-on-pair-eviction.txt`), 95 on round six (`runs/unit-tests-on-round-six.txt`). In a first run at 07:40 two tests failed in both the C and the Python form: one gave the pool no shares for the step, the other used more rows than a decode step has. Both were faults of the tests; the code is unchanged since. `runs/unit-tests-first-form.txt` is the run of the first form on the older base. New or extended in `tests/kernels/moe/test_expert_pool_optimizations.py` and `test_copied_text.py`:
 
 - the C and the Python form agree to the bit, for the counts, the sums and the victims, also when the pairs are counted later than the weights are made;
 - two nodes that see the same steps choose the same victims, over 200 requests that come, end and stay, in 64 seats;
