@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-29
 - **Status:** written. The unit tests and an engine have not run yet.
-- **Branch:** `exp/2026-12-29-long-last-chunk`, on `4527b01b6f7` (`exp/2026-12-29-read-ahead-in-attention-for-candidate-91`: the common tip `1e6f109fa1a`, the L2 marks taken off inside the stream, the read-ahead). The memory
+- **Branch:** `exp/2026-12-29-long-last-chunk`, on `092f5841d57` (`exp/2026-12-29-read-ahead-in-attention-for-candidate-91`: line 3 of the proven changes `84301477269`, the L2 marks taken off inside the stream, the read-ahead). The memory
   that comes and goes with a chunk is from `exp/2026-12-28-two-chunks-a-layer` (`ff50a822383`), where every chunk of a prompt was to be long. That version never ran.
 - **One variable:** where the last chunk of a prompt begins that is alone in the engine.
 
@@ -50,9 +50,25 @@ Without `long_chunk_memory_slots` and a step budget (`max_num_batched_tokens`) w
   and of 61,440 tokens. If a single one differs, the cut has to follow from the prompt alone.
 - The first token comes sooner at every length with a rest, in both boots, by whatever amount.
 - **The first 60 tokens of the answer, timed on their own**, are no slower: the slots that gave their memory lose their experts, and the answer may miss them.
-- **The longest pass in seconds**, before and after, and the first token of a short request that arrives during it.
+- **The longest pass in seconds**, before and after, and the first token of a short request that arrives during it: no later than today, see the next section.
+- **Four requests that are answering**, before the long prompt comes or from its pauses on: their longest gap between two tokens is no longer than today.
 - Prompts without a rest or below 32,768 tokens, and decode with one and four requests: level.
 - The lowest memory available stays above what the profile asks for.
+
+## What others wait, calculated before any run
+
+From the times above (`passes.py`): layers 0 to 19 take 10.5 s in a first chunk of 32,768 tokens, 7.7 s in a later one, and 5.4 s more for 28,672 more rows with 0.9 s for the experts of 679 slots; layers 20 to 39 take 4.7 s, always in
+one piece. The step after the running one is chosen when that one ends, so a request that arrives waits for one piece at most, and then for its own step, which is the same with both cuts.
+
+| | Today | With the longer chunk |
+|---|---:|---:|
+| Longest pass without a pause, long prompt alone | 12.4 s (a last chunk of 28,000 tokens: 7.7 + 4.7) | 4.7 s (layers 20 to 39); three of the layers before them take 2.5 s |
+| So a short request that arrives waits at most | 12.4 s and its own step | 4.7 s and its own step |
+| Four requests answer before the long prompt comes: their longest gap | 4.7 s (layers 20 to 39 of the last chunk) | the same: the prompt is not alone, so its chunks are the usual ones, 8,192 tokens with a pause every third layer |
+| Four requests arrive during the pass and answer in its pauses: their longest gap | 4.7 s | 4.7 s, and 2.5 s in the pauses before, where 8,192 tokens take 0.8 s |
+
+The last row is the one place where something may get worse: not the longest gap, but the gaps of 2.5 s between every four steps while the long chunk still runs, for at most seven pauses. `boot.sh` measures all four rows. If the gaps
+of requests that answer in the pauses are longer than today's longest, the chunk has to pause after every layer.
 
 ## Cluster shapes
 
