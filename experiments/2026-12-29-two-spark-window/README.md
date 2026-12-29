@@ -227,20 +227,21 @@ engine, and a client would have waited up to 20 minutes for an engine that hung.
 
 It says nothing about the real image, the engine's start, the direct link's speed or the paths on the nodes. `window.sh` checks the image, the files and the holds on both nodes before its first test.
 
-## After the window: eviction by expert pairs with its repair
+## After the window: eviction by expert pairs as it is
 
-**State: prepared, waits for the repair.** `exp/2026-12-29-pair-eviction-for-candidate-91` gets one value that holds prompts' experts more firmly, chosen by a replay. Planned for about 11:45 UTC; without a value by 09:00 the boots with chunks of 32,768 tokens take that time.
+**State: prepared, not run.** Planned for about 11:45 UTC, behind the candidate. A replay found no constant that repairs the four prose questions (record of `exp/2026-12-29-pair-eviction-for-candidate-91`), and pair eviction is a net gain with one and with several requests, so it goes in with this
+loss; reads in the pause before a question are its repair. These boots are its proof on the code of rounds four to seven.
 
-    experiments/2026-12-29-two-spark-window/pairs.sh COMMIT HOLDER END      # on dgx1: pairs-1 plan-2 pairs-2, 28 minutes
+    experiments/2026-12-29-two-spark-window/pairs.sh COMMIT HOLDER END      # on dgx1: pairs-1 seven-1 seven-2 pairs-2, about 38 minutes
 
-Compared with `plan`, round four with the prompt plan. The rule, set before the boots:
+COMMIT is the tip of that branch, `seven` its base `9a99713388c`, which has not run on two Sparks either. Expected, set before the boots:
 
-1. Four prose questions at once, which come right after code, get their first token no later than in the later of the two `plan` boots (0.712 s in `plan-1`; 0.819 s with pairs before the repair).
-2. One request is not slower than the slower `plan` boot in either text (43.8 and 61.3 tokens a second in `plan-1`).
-3. Four requests in code and two copies beside two answers stay faster than both `plan` boots.
-4. All 109 answers are the same.
+1. All 109 answers are the same in all boots, and the same as before.
+2. One request is not slower than the slower `seven` boot in either text, now that the pairs are counted behind the launch.
+3. Four requests in code and two copies beside two answers are faster than in both `seven` boots.
+4. The first token of the four prose questions is at most 15% later, the loss that is known.
 
-If 1 or 2 fails, pairs stay a matter of one Spark for now and the cause is looked for again; if 3 fails, the repair costs what the pairs bring.
+If 1 fails, it does not go in before the cause is found. If 2 or 3 fails, or 4 is worse, the numbers go back to whoever decides.
 
 ## After the window: prompt chunks of 32,768 tokens
 

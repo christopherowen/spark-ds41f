@@ -1,0 +1,37 @@
+{
+  "notes": "As plan, with the package of exp/2026-12-29-pair-counts-on-round-six (rounds four to seven): the base for eviction by expert pairs.",
+  "extends": {
+    "config": "experiments/2026-12-29-two-spark-window/base.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/two-spark-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/two-spark-engine",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ],
+        [
+          "{checkout}/cache/two-spark-tokenizers/vllm/tokenizers/hf.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/tokenizers/hf.py",
+          "ro"
+        ],
+        [
+          "{checkout}/cache/two-spark-tokenizers/vllm/tokenizers/deepseek_v41.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/tokenizers/deepseek_v41.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
