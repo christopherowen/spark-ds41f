@@ -3098,7 +3098,10 @@ class GlobalExpertSlotPool:
     def _ensure_allocated(self) -> None:
         if self._allocated:
             return
-        from spark_ds41.direct_io.direct_loader import release_held_buddy_sponges
+        from spark_ds41.direct_io.direct_loader import (
+            held_sponge_bytes,
+            release_held_buddy_sponges,
+        )
 
         # The loader still holds the small free pieces. The slots are read in every step, so
         # they come from the larger blocks; what is allocated later gets the small pieces.
@@ -3179,6 +3182,11 @@ class GlobalExpertSlotPool:
             "w2",
             (S, m.hidden),
             torch.uint8,
+        )
+        logger.info(
+            "Allocated the expert slots, %.1f GiB, while the loader held %.1f GiB of small free pieces",
+            self.estimated_allocation_bytes() / (1 << 30),
+            held_sponge_bytes() / (1 << 30),
         )
         release_held_buddy_sponges(self.device)
 
