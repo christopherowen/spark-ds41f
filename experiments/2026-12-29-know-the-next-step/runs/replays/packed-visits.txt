@@ -1,0 +1,31 @@
+layers of a step by their missing experts: 0 | 1 | 2 | 3 | 4 | 5 | 6 to 8 | 9 to 12 | 13 and more
+one-prose    986 steps,  2.4 rows, 120.2 ms,  38.4 missing: 18.6 | 11.9 |  5.4 |  2.4 |  1.0 |  0.4 |  0.3 |  0.0 |  0.0
+one-code     600 steps,  3.8 rows, 157.1 ms,  65.5 missing: 11.6 | 11.4 |  7.4 |  4.4 |  2.4 |  1.3 |  1.2 |  0.2 |  0.0
+copy1        272 steps, 15.4 rows, 432.6 ms, 251.8 missing:  0.8 |  2.1 |  3.5 |  4.2 |  4.8 |  4.6 | 10.5 |  6.4 |  3.1
+four-prose   366 steps,  5.8 rows, 212.0 ms,  97.6 missing:  6.3 |  8.5 |  8.5 |  6.5 |  4.3 |  2.8 |  2.7 |  0.4 |  0.0
+four-code    235 steps,  8.8 rows, 308.2 ms, 173.3 missing:  2.4 |  4.7 |  5.7 |  5.4 |  5.4 |  4.4 |  7.8 |  3.4 |  0.7
+eight        198 steps, 10.4 rows, 583.7 ms, 369.3 missing:  3.3 |  3.0 |  2.5 |  1.8 |  2.0 |  1.9 |  5.8 |  7.9 | 11.9
+
+first file: ms a step against plain, and % more tokens a second
+one-prose   all packed  +3.65 ms -2.95% | packed from 3 missing  -1.44 ms +1.21% (of it beyond 12: -0.00 ms) | no loss at 1 and 2:  -1.44 ms +1.21% | the 10, 20, 30 layers with most visits of 3 and more: +0.39%, +0.73%, +1.01%
+one-code    all packed  +1.97 ms -1.24% | packed from 3 missing  -3.54 ms +2.30% (of it beyond 12: -0.01 ms) | no loss at 1 and 2:  -3.54 ms +2.30% | the 10, 20, 30 layers with most visits of 3 and more: +0.78%, +1.42%, +1.94%
+copy1       all packed -19.28 ms +4.66% | packed from 3 missing -20.87 ms +5.07% (of it beyond 12: -4.35 ms) | no loss at 1 and 2: -20.87 ms +5.07% | the 10, 20, 30 layers with most visits of 3 and more: +1.72%, +2.98%, +4.12%
+four-prose  all packed  -1.56 ms +0.74% | packed from 3 missing  -6.48 ms +3.15% (of it beyond 12: -0.03 ms) | no loss at 1 and 2:  -6.48 ms +3.15% | the 10, 20, 30 layers with most visits of 3 and more: +0.95%, +1.82%, +2.57%
+four-code   all packed -10.69 ms +3.60% | packed from 3 missing -13.68 ms +4.65% (of it beyond 12: -0.84 ms) | no loss at 1 and 2: -13.68 ms +4.65% | the 10, 20, 30 layers with most visits of 3 and more: +1.58%, +2.85%, +3.88%
+eight       all packed -29.27 ms +5.28% | packed from 3 missing -30.87 ms +5.58% (of it beyond 12: -18.39 ms) | no loss at 1 and 2: -30.87 ms +5.58% | the 10, 20, 30 layers with most visits of 3 and more: +1.60%, +3.16%, +4.51%
+
+second file: ms a step against plain, and % more tokens a second
+one-prose   all packed  +2.75 ms -2.24% | packed from 3 missing  -1.44 ms +1.21% (of it beyond 12: -0.00 ms) | no loss at 1 and 2:  -1.44 ms +1.21% | the 10, 20, 30 layers with most visits of 3 and more: +0.39%, +0.73%, +1.01%
+one-code    all packed  +0.86 ms -0.54% | packed from 3 missing  -3.54 ms +2.30% (of it beyond 12: -0.01 ms) | no loss at 1 and 2:  -3.54 ms +2.30% | the 10, 20, 30 layers with most visits of 3 and more: +0.78%, +1.42%, +1.94%
+copy1       all packed -19.72 ms +4.78% | packed from 3 missing -20.87 ms +5.07% (of it beyond 12: -4.35 ms) | no loss at 1 and 2: -20.87 ms +5.07% | the 10, 20, 30 layers with most visits of 3 and more: +1.72%, +2.98%, +4.12%
+four-prose  all packed  -2.72 ms +1.30% | packed from 3 missing  -6.48 ms +3.15% (of it beyond 12: -0.03 ms) | no loss at 1 and 2:  -6.48 ms +3.15% | the 10, 20, 30 layers with most visits of 3 and more: +0.95%, +1.82%, +2.57%
+four-code   all packed -11.44 ms +3.86% | packed from 3 missing -13.68 ms +4.65% (of it beyond 12: -0.84 ms) | no loss at 1 and 2: -13.68 ms +4.65% | the 10, 20, 30 layers with most visits of 3 and more: +1.58%, +2.85%, +3.88%
+eight       all packed -29.62 ms +5.35% | packed from 3 missing -30.87 ms +5.58% (of it beyond 12: -18.39 ms) | no loss at 1 and 2: -30.87 ms +5.58% | the 10, 20, 30 layers with most visits of 3 and more: +1.60%, +3.16%, +4.51%
+
+visits with 3 and more missing experts, %, by layer: first line one-prose, then the other groups
+one-prose    15  15  12  13  13  11   7   5   9   6   8   7  11  13  10  10  12  14   9  14   9  11  12  13   8   5   7  11  10   9  11  10  11  11  12  11  10  12   9  10
+one-code     28  29  24  17  31  22  17  16  17  18  22  16  26  33  23  26  22  31  24  34  17  27  23  30  20  12  19  26  12  20  24  24  24  27  27  26  26  30  30  34
+copy1        80  94  88  92  94  89  88  94  93  88  88  76  88  94  77  97  84  74  76  96  65  69  69  89  82  88  80  89  96  82  84  69  81  81  86  83  82  79  76  81
+four-prose   49  41  45  59  46  46  38  30  39  43  38  31  49  46  32  40  41  46  35  43  28  33  31  37  30  33  38  44  52  46  43  48  43  44  42  43  46  56  45  45
+four-code    68  71  64  68  74  66  51  54  50  56  57  45  66  82  63  80  64  74  68  81  65  72  77  80  59  47  61  74  46  67  72  69  70  78  75  77  77  79  83  83
+eight        65  61  73  77  75  76  74  75  75  81  79  77  81  78  77  73  81  82  84  76  76  80  80  80  77  77  79  82  79  81  81  83  79  83  83  80  78  83  80  74
