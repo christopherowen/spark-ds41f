@@ -194,6 +194,23 @@ kind of text -0.9%. This answer's own shares, known beforehand, would give +5.1%
 
 **Pair weights over about ten steps** (`stay 0.9`): +0.74% with one request. Whether it adds to the rest is not replayed yet.
 
+**Experts of fewer bytes** (`pack`, the proven branch's rule). On the drive: the read is shorter, and the expert is used a delay after its last byte arrives, beside the other reads; the time that unpacking itself takes on the GPU or the CPU is not in it. In memory: so many more slots, with kernels as fast as today's.
+
+| smaller by | 5% | 10% | 15% | 20% |
+| --- | --- | --- | --- | --- |
+| one request, on the drive, delay 0 | +3.6% | +7.4% | +11.4% | +15.7% |
+| delay 0.1 ms | +2.0% | +5.7% | +9.6% | +13.4% |
+| delay 0.3 ms | -1.0% | +2.7% | +6.3% | +9.9% |
+| one request, in memory only | +4.7% | +10.1% | +16.0% | +22.8% |
+| one request, both | +8.4% | +17.6% | +27.6% | +38.3% |
+| four requests, on the drive, delay 0 | +5.0% | +10.5% | +16.7% | +23.5% |
+| delay 0.1 ms | +4.6% | +10.1% | +16.1% | +22.6% |
+| delay 0.3 ms | +3.8% | +9.1% | +15.0% | +21.2% |
+| four requests, in memory only | +9.4% | +21.7% | +37.1% | +55.7% |
+| four requests, both | +14.9% | +34.2% | +58.7% | +88.3% |
+
+The scales take 1 bit each in the slots already, so what is left to pack are the 4-bit weights.
+
 ### e) Own use counts and the first token of the next prompt (the proven branch's rule, `WINDOW=2 HELD=0`)
 
 A prompt step finds fewer of its experts after answers whose own counts chose the victims. "Missing" is for each prompt; 1.44 ms of the drive each.
@@ -208,7 +225,7 @@ A prompt step finds fewer of its experts after answers whose own counts chose th
 | two requests, own uses | +3.25% | 30.6% of the prompt's experts, today 24.9% |
 | one request, the next prompt's uses x 0.3, 1, 3 | -1.3, -2.7, -5.0% | 548, 506, 470 (today 608) |
 
-**Both together** (`meet`, four requests): own uses, and a least count for what most of the recent prompts used.
+**Both together** (`meet`, four requests that take turns, so a prompt arrives while three answers run): own uses, and a least count for what most of the recent prompts used.
 
 | | decode | missing before the first token | whole question (answers of about 95 tokens) |
 | --- | --- | --- | --- |
