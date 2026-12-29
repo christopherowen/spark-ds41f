@@ -943,6 +943,8 @@ def bench_identity(cluster: dict, nodes: dict, config_name: str, config_path: Pa
             "image_id": image_id or None,
             "container_started_at": started_at or None,
             "checkout": checkout.stdout.strip() or None,
+            "code": recorded_code(run_ssh(nodes, node, "docker", "inspect", "--format",
+                                          f'{{{{index .Config.Labels "{CODE_LABEL}"}}}}', name).stdout),
         }
         try:
             image = read_running_image(nodes, node, image_id)
