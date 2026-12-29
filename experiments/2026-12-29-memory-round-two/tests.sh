@@ -19,6 +19,6 @@ mapfile -t experts < $proven/experts.txt; third=$(( (${#experts[@]} + 2) / 3 ))
 say "$(hostname), $commit"
 run prompt-memory 0-19 tests/test_prompt_memory.py
 run experts-1 0-4 "${experts[@]:0:third}" & run experts-2 5-9 "${experts[@]:third:third}" & run experts-3 10-14 "${experts[@]:2*third}" &
-run compile-and-scores 15-19 tests/kernels/test_prepare_memory_awareness.py tests/v1/worker/test_gpu_prompt_scores_in_pieces.py tests/v1/worker/test_prepare_kernels.py &
+run compile-and-scores 15-19 tests/kernels/test_prepare_memory_awareness.py tests/v1/worker/test_gpu_prompt_scores_in_pieces.py tests/v1/worker/test_prepare_kernels.py tests/test_cluster_features.py &
 wait
 [[ ! -e $bad ]] && say "all passed" || { say "NOT ALL PASSED"; exit 1; }
