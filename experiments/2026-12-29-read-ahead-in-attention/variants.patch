@@ -1,0 +1,194 @@
+diff --git a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+index e2e739f..8956958 100644
+--- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py
++++ b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+@@ -2473,6 +2473,20 @@ READ_AHEAD_EXPERTS = 128
+ # this or more: where the slots hold all that a prompt uses, only the rest is missing by then.
+ READ_AHEAD_ANY_ROWS = 8192
+ READ_AHEAD_MIN_CHANCE = 0.6
++
++
++def _variant() -> tuple[int, bool, bool, bool, bool]:
++    """Measurement only: /tmp/ahead holds how many experts to read ahead, "reset" to reset the L2 cache at each
++    attention, "keep" to leave the device limit of the L2 cache set between two steps, "any" to read any
++    missing expert in every large chunk, not only in a prompt's first, and "small" to read ahead without a plan
++    from 1,024 rows on, not from 8,192."""
++    try:
++        words = open("/tmp/ahead").read().split()
++    except OSError:
++        words = [READ_AHEAD_EXPERTS]
++    return int(words[0]), "reset" in words, "keep" in words, "any" in words, "small" in words
++
++
+ # In a chunk of ``SPLIT_MIN_ROWS`` and more, a layer that misses more than ``WAIT_FOR_EXPERTS``
+ # starts with the experts it has. One read takes 0.9 ms until the first kernel can use it.
+ SPLIT_MIN_ROWS = 16384
+@@ -4084,7 +4098,7 @@ class GlobalExpertSlotPool:
+             return 0
+         use = self.prefill_use[view.view_id, : view.num_experts]
+         missing = view.expert_to_slot_np < 0
+-        if self.later_chunk or rows < READ_AHEAD_ANY_ROWS:
++        if (self.later_chunk and not _variant()[3]) or rows < READ_AHEAD_ANY_ROWS:
+             missing &= use >= -np.log(1.0 - READ_AHEAD_MIN_CHANCE)
+         cold = np.flatnonzero(missing)
+         cold = cold[np.lexsort((-view.expert_scores[cold], -use[cold]))]
+@@ -4119,8 +4133,44 @@ class GlobalExpertSlotPool:
+         )
+         self._ahead_view = view.view_id
+         self.ahead_reads += len(experts)
++        self._asked_ahead = (view.view_id, np.asarray(experts), use[np.asarray(experts)])  # measurement only
+         return len(experts)
+ 
++    def _read_so_far(self) -> int:
++        """Measurement only."""
++        if self._reader is None or self._mod is None:
++            return 0
++        return int(self._mod.stats(self._reader)["total_bytes_read"])
++
++    @staticmethod
++    def _drive() -> tuple[float, int]:
++        """Measurement only: now, and how long the drive has been busy since its start, both in ms."""
++        busy = next(int(line.split()[12]) for line in open("/proc/diskstats") if line.split()[2] == "nvme0n1")
++        return time.perf_counter_ns() / 1e6, busy
++
++    def note_layer(self, view, rows: int, ids: np.ndarray, waited_ns: int) -> None:
++        """Measurement only: a line for each layer of a prompt step when the CPU has its routes."""
++        used = np.unique(ids[ids >= 0])
++        here = view.expert_to_slot_np[used] >= 0
++        ahead = {e for (v, e) in self.bg_inflight_map if v == view.view_id}
++        nothing = (-1, np.zeros(0, dtype=np.int64), np.zeros(0))
++        whose, asked, use = getattr(self, "_asked_ahead", nothing)
++        if whose != view.view_id:
++            _, asked, use = nothing
++        self._asked_ahead = nothing
++        # Those that the prompt's chunks so far would not have asked for.
++        rare = asked[use < -np.log(1.0 - READ_AHEAD_MIN_CHANCE)]
++        now, busy = self._drive()
++        since, busy_then = getattr(self, "_attention_began", (now, busy))
++        logger.info(
++            "[layer] %d rows=%d t=%.1f waited=%.1f GB=%.2f during=%.3f used=%d here=%d coming=%d asked=%d asked_used=%d rare=%d rare_used=%d attention=%.1f rest=%.1f disk=%d variant=%s",
++            view.view_id, rows, time.perf_counter_ns() / 1e6, waited_ns / 1e6,
++            self._read_so_far() / 1e9, (self._read_so_far() - getattr(self, "_read_before", 0)) / 1e9,
++            used.size, int(here.sum()),
++            sum(int(e) in ahead for e in used), asked.size, int(np.isin(asked, used).sum()), rare.size, int(np.isin(rare, used).sum()),
++            now - since, max(0.0, now - since - (busy - busy_then)), busy, _variant(),
++        )
++
+     def read_ahead_until(self, tensor: torch.Tensor) -> None:
+         """Go on with ``read_ahead``'s reads until the GPU has computed ``tensor``."""
+         if self._ahead_view >= 0 and tensor.is_cuda:
+@@ -4177,10 +4227,12 @@ class GlobalExpertSlotPool:
+         already-probationary overflow slots (zero eviction of active decode/tail slots).
+         With a plan for the prompt, read ahead by the plan instead. A chunk of many ``rows``
+         reads ahead as much as those slots hold."""
++        self._read_before = self._read_so_far()  # measurement only
++        self._attention_began = self._drive()
+         if self.prefill_layers > 0:
+             return self.read_ahead(
+                 self.views[self._next_view], rows,
+-                budget=READ_AHEAD_EXPERTS, protected_slots=protected_slots,
++                budget=_variant()[0], protected_slots=protected_slots,
+             )
+         if self._reader is None or self._mod is None or self._w2_pending:
+             return 0
+@@ -4192,7 +4244,7 @@ class GlobalExpertSlotPool:
+                 break
+         if next_v is None:
+             return 0
+-        if rows >= READ_AHEAD_ANY_ROWS and next_v.view_id < self.whole_layers:
++        if rows >= (1024 if _variant()[4] else READ_AHEAD_ANY_ROWS) and next_v.view_id < self.whole_layers:
+             # The experts of the waves before are done with, and first in line to go.
+             spare = self.slot_probationary | (self.slot_owner_layer < 0)
+             spare &= self.slot_ready_np != 0
+@@ -4200,7 +4252,7 @@ class GlobalExpertSlotPool:
+                 spare[np.fromiter(protected_slots, dtype=np.intp)] = False
+             return self.read_ahead(
+                 next_v, rows,
+-                budget=min(READ_AHEAD_EXPERTS, int(spare.sum())),
++                budget=min(_variant()[0], int(spare.sum())),
+                 protected_slots=protected_slots,
+             )
+         max_cap = min(16, max(4, int(self.lookahead_cap) * 4))
+@@ -5791,6 +5843,8 @@ class PooledLayerSlotView:
+         t_sync0 = time.perf_counter_ns()
+         p.read_ahead_until(topk_ids)
+         topk_np = topk_ids.detach().cpu().numpy()
++        if rows >= 1024 and not self.nowait_decode:
++            p.note_layer(self, rows, topk_np, time.perf_counter_ns() - t_sync0)
+         if not is_prefill and not self.nowait_decode:
+             p.host_sync_ns += time.perf_counter_ns() - t_sync0
+         t_host0 = time.perf_counter_ns()
+diff --git a/packages/spark_ds41/spark_ds41/tilelang/mhc.py b/packages/spark_ds41/spark_ds41/tilelang/mhc.py
+index 21ca23b..6153a19 100644
+--- a/packages/spark_ds41/spark_ds41/tilelang/mhc.py
++++ b/packages/spark_ds41/spark_ds41/tilelang/mhc.py
+@@ -291,6 +291,23 @@ def _l2_persist_supported(dev_idx: int) -> bool:
+     return ok
+ 
+ 
++_LIMIT_KEPT = False  # measurement only
++
++
++def _set_limit(rt, nbytes: int, when: str) -> int:
++    """Measurement only: how long the call holds the CPU."""
++    import logging
++    import time
++
++    before = time.perf_counter_ns()
++    code = rt.cudaDeviceSetLimit(ctypes.c_int(6), ctypes.c_size_t(nbytes))
++    after = time.perf_counter_ns()
++    logging.getLogger("vllm." + __name__).info(
++        "[limit] %s t=%.2f waited=%.2f", when, after / 1e6, (after - before) / 1e6
++    )
++    return code
++
++
+ def _ensure_l2_persist_limit(dev_idx: int) -> bool:
+     """Ensure persisting L2 cache carve-out is at least ``_L2_PERSIST_LIMIT_BYTES``
+     for prefill mHC chunks, saving the previous limit so ``_restore_l2_persist_limit``
+@@ -307,13 +324,13 @@ def _ensure_l2_persist_limit(dev_idx: int) -> bool:
+     if rt.cudaDeviceGetLimit(ctypes.byref(prev), ctypes.c_int(6)) != 0:
+         return False
+     prev_bytes = int(prev.value)
++    global _LIMIT_KEPT
++    if _LIMIT_KEPT and prev_bytes >= _L2_PERSIST_LIMIT_BYTES:
++        prev_bytes = 0
++        _set_limit(rt, 0, "lowered")
++        _LIMIT_KEPT = False
+     if prev_bytes < _L2_PERSIST_LIMIT_BYTES:
+-        if (
+-            rt.cudaDeviceSetLimit(
+-                ctypes.c_int(6), ctypes.c_size_t(_L2_PERSIST_LIMIT_BYTES)
+-            )
+-            != 0
+-        ):
++        if _set_limit(rt, _L2_PERSIST_LIMIT_BYTES, "begin") != 0:
+             return False
+         _L2_PERSIST_PREV_LIMIT[dev_idx] = prev_bytes
+     else:
+@@ -332,7 +349,13 @@ def _restore_l2_persist_limit(dev_idx: int) -> None:
+         return
+     rt.cudaCtxResetPersistingL2Cache()
+     if prev_bytes >= 0:
+-        rt.cudaDeviceSetLimit(ctypes.c_int(6), ctypes.c_size_t(prev_bytes))
++        from spark_ds41.expert_slots import cache  # measurement only
++
++        global _LIMIT_KEPT
++        if cache._variant()[2]:
++            _LIMIT_KEPT = True
++            return
++        _set_limit(rt, prev_bytes, "end")
+ 
+ 
+ def l2_persist_scope_active(dev_idx: int) -> bool:
+@@ -4081,6 +4104,10 @@ def _mhc_pre(
+         finally:
+             if use_l2:
+                 _set_l2_window(stream_ptr, 0, 0, None)
++                from spark_ds41.expert_slots import cache  # measurement only
++
++                if cache._variant()[1]:
++                    _get_cudart().cudaCtxResetPersistingL2Cache()
+                 if l2_marks:  # an error above: nothing has taken the marks off
+                     _get_cudart().cudaCtxResetPersistingL2Cache()
+                 if _L2_PERSIST_SCOPE_DEPTH.get(dev_idx, 0) == 0:

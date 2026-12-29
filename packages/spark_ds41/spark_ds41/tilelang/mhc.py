@@ -118,6 +118,7 @@ _PREFILL_PROJECT_CHUNK_PASS_CONFIGS = {
 }
 _L2_CHUNK_ROWS = 512
 _L2_PERSIST_LIMIT_BYTES = 12 * 1024 * 1024
+_L2_NORMAL, _L2_PERSISTING = 0, 2  # cudaAccessProperty
 
 
 class _AccessPolicyWindow(ctypes.Structure):
@@ -372,25 +373,24 @@ def l2_persist_scope(device: torch.device | int | None = None):
             _L2_PERSIST_SCOPE_DEPTH[dev_idx] = depth
 
 
-def _set_l2_persist_window(
-    stream_ptr: int, ptr: int, nbytes: int, enable: bool
+def _set_l2_window(
+    stream_ptr: int, ptr: int, nbytes: int, hit_prop: int | None
 ) -> None:
+    """Give the kernels launched on this stream from now on a cache window.
+
+    ``_L2_PERSISTING`` marks the lines they touch in the window, so these stay in the
+    L2 cache. ``_L2_NORMAL`` takes the mark off the lines they touch. ``None`` ends the
+    window, which leaves marks as they are."""
     rt = _get_cudart()
     if rt is None:
         return
     val = _StreamAttrValue()
-    if enable:
+    if hit_prop is not None:
         val.accessPolicyWindow.base_ptr = ptr
         val.accessPolicyWindow.num_bytes = nbytes
         val.accessPolicyWindow.hitRatio = 1.0
-        val.accessPolicyWindow.hitProp = 2  # cudaAccessPropertyPersisting
-        val.accessPolicyWindow.missProp = 1  # cudaAccessPropertyNormal
-    else:
-        val.accessPolicyWindow.base_ptr = 0
-        val.accessPolicyWindow.num_bytes = 0
-        val.accessPolicyWindow.hitRatio = 0.0
-        val.accessPolicyWindow.hitProp = 0
-        val.accessPolicyWindow.missProp = 0
+        val.accessPolicyWindow.hitProp = hit_prop
+        val.accessPolicyWindow.missProp = 1  # cudaAccessPropertyStreaming
     rt.cudaStreamSetAttribute(
         ctypes.c_void_p(stream_ptr), ctypes.c_int(1), ctypes.byref(val)
     )
@@ -3890,7 +3890,7 @@ def _mhc_pre(
         stream_ptr = torch.cuda.current_stream(dev).cuda_stream
         tail_done = False
         start_off = 0
-        l2_enabled = False
+        l2_marks = False
         try:
             if (
                 bands > 1
@@ -3962,10 +3962,10 @@ def _mhc_pre(
                     dev, hidden, _L2_CHUNK_ROWS
                 )
                 if use_l2:
-                    _set_l2_persist_window(
-                        stream_ptr, slab.data_ptr(), slab_bytes, True
+                    _set_l2_window(
+                        stream_ptr, slab.data_ptr(), slab_bytes, _L2_PERSISTING
                     )
-                    l2_enabled = True
+                    l2_marks = True
                 for m_off in range(start_off, tokens, _L2_CHUNK_ROWS):
                     mc = min(_L2_CHUNK_ROWS, tokens - m_off)
                     P_c = P_full[:mc]
@@ -4050,6 +4050,17 @@ def _mhc_pre(
                             Q_c,
                             int(m_off),
                         )
+                    # From the last whole chunk on, or the only one.
+                    unmark = l2_marks and tokens - m_off < 2 * _L2_CHUNK_ROWS
+                    if unmark:
+                        # Its finalize reads every marked line once more and takes the
+                        # mark off. Not cudaCtxResetPersistingL2Cache: work that other
+                        # streams get after that call waits for all kernels queued
+                        # before it. That is the whole attention, and the experts read
+                        # from the drive meanwhile could not be copied to their slots.
+                        _set_l2_window(
+                            stream_ptr, slab.data_ptr(), slab_bytes, _L2_NORMAL
+                        )
                     fin_c(
                         P_c,
                         S_c,
@@ -4065,16 +4076,15 @@ def _mhc_pre(
                         y_q[m_off : m_off + mc],
                         y_sf[m_off : m_off + mc],
                     )
+                    if unmark:
+                        l2_marks = False
         finally:
-            if l2_enabled:
-                _set_l2_persist_window(stream_ptr, 0, 0, False)
             if use_l2:
+                _set_l2_window(stream_ptr, 0, 0, None)
+                if l2_marks:  # an error above: nothing has taken the marks off
+                    _get_cudart().cudaCtxResetPersistingL2Cache()
                 if _L2_PERSIST_SCOPE_DEPTH.get(dev_idx, 0) == 0:
                     _restore_l2_persist_limit(dev_idx)
-                else:
-                    rt = _get_cudart()
-                    if rt is not None:
-                        rt.cudaCtxResetPersistingL2Cache()
         return
     use_async = (
         _async_sinkhorn_active()

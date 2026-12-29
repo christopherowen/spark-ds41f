@@ -205,12 +205,12 @@ class _Pool:
             taken_over.tobytes(), first,
         )
 
-    def guess(self, experts, slots, chance):
+    def guess(self, experts, slots, chance, *tier):
         experts, slots = (np.asarray(ids, dtype=np.int32) for ids in (experts, slots))
         layers = np.full(experts.size, self.layer, dtype=np.int32)
         steps, chances = np.ones(experts.size, np.int64), np.full(experts.size, chance, np.float32)
         arrays = (layers, experts, slots, steps, chances)
-        self.reader.enqueue_pool_bg_reads(self.capsule, *(a.tobytes() for a in arrays))
+        self.reader.enqueue_pool_bg_reads(self.capsule, *(a.tobytes() for a in arrays), *tier)
 
     def check(self, experts, slots, roles=("w13", "w2")):
         for role in roles:
@@ -394,6 +394,47 @@ def test_a_layer_takes_over_any_number_of_queued_reads(monkeypatch, disk, taken,
         stats = reader.stats(capsule)
         assert not any(stats[k] for k in ("pending_w13", "pending_w2", "pending_bg", "bg_queue_active"))
         assert pool.ready.all()
+    reader.close_reader(capsule)
+
+
+@pytest.mark.parametrize("staging", [(600, 300), (3, 2)], ids=["ample-staging", "short-staging"])
+def test_reading_ahead_goes_on_until_the_mark(monkeypatch, disk, staging):
+    """The likeliest expert first, each whole before the next, and all of them while the GPU is
+    busy, however little staging there is. What has not started can be dropped."""
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT + LATE_COPIES)
+    pool, submits = _Pool(reader, disk, 60, 40, *staging, stream=KERNEL_STREAM), _Submits.of(reader)
+    capsule, stream, ahead = pool.capsule, pool.stream, reader.BG_TIER_AHEAD
+    busy = ctypes.c_uint.in_dll(ctypes.CDLL(reader.__file__), "late_busy")
+    with pytest.raises(ValueError, match="no mark"):
+        reader.read_until_mark(capsule)
+    order, slots = pool.rng.permutation(60)[:40], np.arange(40)
+    pool.guess(order, slots, -np.arange(40), ahead)
+    busy.value = 5000
+    reader.mark_stream(capsule, KERNEL_STREAM)
+    reader.read_until_mark(capsule)
+    sent = list(submits.kind[: submits.count])
+    if staging == (3, 2):  # an expert that waits for staging lets the next one begin
+        assert sorted(sent) == sorted([5, 6, 7, 8] * 40)
+    else:
+        assert sent == [5, 6, 7, 8] * 40  # W13, its metadata, W2, its metadata
+    reader.drain_ready_cqes(capsule, stream, False)
+    assert pool.ready.all()
+    pool.check(order, slots)
+    # The GPU is done at once: nothing holds the caller, and the rest is dropped.
+    busy.value = 0
+    pool.guess(order[::-1], slots, -np.arange(40), ahead)
+    reader.mark_stream(capsule, KERNEL_STREAM)
+    reader.read_until_mark(capsule)
+    dropped = [np.frombuffer(b, np.int32) for b in reader.cancel_stale_bg(capsule, pool.layer, 1)]
+    if staging == (3, 2):
+        assert dropped[0].size > 30
+    for slot in slots:
+        reader.wait_slot_ready(capsule, int(slot), stream)
+    kept = np.setdiff1d(slots, np.concatenate(dropped))
+    pool.check(order[::-1][kept], kept)
+    pool.check(order[dropped[0]], dropped[0])  # still what they held
     reader.close_reader(capsule)
 
 
