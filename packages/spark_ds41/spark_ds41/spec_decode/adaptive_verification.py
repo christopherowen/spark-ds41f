@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Adaptive verification for DSpark speculative decoding."""
 
-import time
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
@@ -80,9 +79,12 @@ CALIBRATED_STALE_FIRST_DRAFT_SHRINK = 0.25
 CALIBRATED_STALE_FIRST_DRAFT_PRIOR = 0.60
 # A new request's confidences until its first real ones arrive.
 _CALIBRATED_INIT_PROBS: tuple[float, ...] = (0.68, 0.55, 0.50, 0.48, 0.46)
-_ONLINE_COST_DECAY = 0.97
-_ONLINE_COST_MIN_RC = 0.02
-_ONLINE_COST_MAX_RC = 0.50
+# One Spark whose experts come from the drive (``drive_row_cost_knee``). Its rows cost the
+# recipe's price each, and this share of it past the knee, where many rows share experts.
+DRIVE_WIDE_ROW_COST_SCALE = 0.7
+# There, what every row costs in a step that an answer's first token waits for. Experts read
+# for a draft that is right only save the next step the read, and here that is no help.
+DRIVE_FIRST_TOKEN_ROW_COST = 0.45
 
 
 def stop_token_row(sampling_params: Any) -> list[int]:
@@ -98,96 +100,6 @@ def stop_token_row(sampling_params: Any) -> list[int]:
         ids += sorted(int(i) for i in sampling_params.stop_token_ids_set if i not in ids)
     ids = ids[:STOP_COLUMNS]
     return ids + [-1] * (STOP_COLUMNS - len(ids))
-
-
-class OnlineStepCostModel:
-    """Exponentially decayed weighted least-squares fit of ``step_s = a + s * rows``
-    for single-rank expert-offload shapes, where NVMe miss latency dominates marginal
-    verification row cost and varies across prompts (e.g. code vs prose).
-
-    A concurrency-scaled prior of 2 pseudo-passes at ``x_bar +/- num_reqs``
-    passing through the observed mean ``(x_bar, y_bar)`` with relative slope
-    ``prior_row_cost`` keeps the fit well-conditioned before 2+
-    distinct row counts arrive without introducing off-center leverage or
-    fixed-intercept distortion at multi-request concurrencies (c2..c16).
-    """
-
-    def __init__(
-        self,
-        prior_row_cost: float,
-        *,
-        decay: float = _ONLINE_COST_DECAY,
-        prior_base_s: float = 0.10,
-        min_row_cost: float = _ONLINE_COST_MIN_RC,
-        max_row_cost: float = _ONLINE_COST_MAX_RC,
-    ) -> None:
-        self.prior_row_cost = max(min_row_cost, min(max_row_cost, float(prior_row_cost)))
-        self.decay = float(decay)
-        self.prior_base_s = float(prior_base_s)
-        self.min_row_cost = float(min_row_cost)
-        self.max_row_cost = float(max_row_cost)
-        # Per-concurrency running sufficient statistics: [w, wx, wxx, wy, wxy].
-        self._stats: dict[int, list[float]] = {}
-        self._last_t: float | None = None
-        self._last_reqs: int = 0
-        self._last_rows: int = 0
-        self._last_pure_decode: bool = False
-
-    def observe(
-        self,
-        *,
-        now_s: float,
-        num_reqs: int,
-        rows: int,
-        pure_decode: bool,
-    ) -> None:
-        if (
-            self._last_t is not None
-            and self._last_pure_decode
-            and self._last_reqs > 0
-            and self._last_rows > 0
-        ):
-            dt = float(now_s - self._last_t)
-            if 0.005 <= dt <= 1.5:
-                st = self._stats.get(self._last_reqs)
-                if st is None:
-                    st = [0.0, 0.0, 0.0, 0.0, 0.0]
-                    self._stats[self._last_reqs] = st
-                g = self.decay
-                x = float(self._last_rows)
-                st[0] = st[0] * g + 1.0
-                st[1] = st[1] * g + x
-                st[2] = st[2] * g + x * x
-                st[3] = st[3] * g + dt
-                st[4] = st[4] * g + x * dt
-        self._last_t = float(now_s)
-        self._last_reqs = int(num_reqs)
-        self._last_rows = int(rows)
-        self._last_pure_decode = bool(pure_decode)
-
-    def row_cost(self, num_reqs: int) -> float:
-        n = max(1, int(num_reqs))
-        st = self._stats.get(n)
-        if st is None or st[0] < 1.0:
-            return self.prior_row_cost
-        w = st[0]
-        x_bar = st[1] / w
-        y_bar = st[3] / w
-        s_xx = max(0.0, st[2] - w * x_bar * x_bar)
-        s_xy = st[4] - w * x_bar * y_bar
-        rc_init = self.prior_row_cost
-        a0 = y_bar / (1.0 + rc_init * x_bar) if y_bar > 0.0 else self.prior_base_s
-        s0 = a0 * rc_init
-        p_xx = 2.0 * (float(n) ** 2)
-        denom = s_xx + p_xx
-        if denom <= 1e-9:
-            return self.prior_row_cost
-        s = (s_xy + p_xx * s0) / denom
-        a = y_bar - s * x_bar
-        if a <= 0.005 or s <= 0.0:
-            return self.min_row_cost if s <= 0.0 else self.prior_row_cost
-        rc = s / a
-        return max(self.min_row_cost, min(self.max_row_cost, float(rc)))
 
 
 def _sloped(
@@ -248,7 +160,11 @@ class AdaptiveVerificationManager:
     calibrated_wide_row_cost_scale = CALIBRATED_WIDE_ROW_COST_SCALE
     c1_concave = False
     lite_dead_rows_tau: float | None = None
-    _online_cost: OnlineStepCostModel | None = None
+    # The rows from which a step is booked as a prompt where experts come from the drive;
+    # 0 where memory holds them all, or several ranks share them.
+    drive_row_cost_knee = 0
+    # Whether an answer's first token waits for the step being planned (drive only).
+    _first_token_waits = False
     _calibration: RequestCalibration | None = None
     # Each slot's stop tokens (``stop_token_row``).
     _stops: StagedWriteTensor | None = None
@@ -272,7 +188,7 @@ class AdaptiveVerificationManager:
         wide_row_cost_knee: int = WIDE_ROW_COST_KNEE,
         calibrated_wide_row_cost_scale: float = CALIBRATED_WIDE_ROW_COST_SCALE,
         c1_concave: bool = False,
-        online_row_cost: bool = False,
+        drive_row_cost_knee: int = 0,
         max_cudagraph_tokens: int = 0,
         copy_admitted_drafts_to_host: bool = False,
         lite_dead_rows_tau: float | None = None,
@@ -303,9 +219,7 @@ class AdaptiveVerificationManager:
         self.wide_row_cost_knee = int(wide_row_cost_knee)
         self.calibrated_wide_row_cost_scale = float(calibrated_wide_row_cost_scale)
         self.c1_concave = bool(c1_concave)
-        if online_row_cost and row_cost > 0.0:
-            self._online_cost = OnlineStepCostModel(row_cost)
-        self._pending_live_rows: tuple[int, int, np.ndarray, np.ndarray, float] | None = None
+        self.drive_row_cost_knee = int(drive_row_cost_knee)
         self.max_cudagraph_tokens = int(max_cudagraph_tokens)
         self.lite_dead_rows_tau = (
             None if lite_dead_rows_tau is None else float(lite_dead_rows_tau)
@@ -650,8 +564,8 @@ class AdaptiveVerificationManager:
         """The price of one of the step's first rows with ``num_reqs`` requests."""
         if not (self.row_cost > 0.0 and self._is_calibrated()):
             return self.row_cost
-        if self._online_cost is not None:
-            return self._online_cost.row_cost(max(1, int(num_reqs)))
+        if self.drive_row_cost_knee > 0:
+            return DRIVE_FIRST_TOKEN_ROW_COST if self._first_token_waits else self.row_cost
         if num_reqs <= 1:
             return self.row_cost * self.single_req_calibrated_row_cost_scale
         if num_reqs < SMALL_BATCH_COALESCE_REQS:
@@ -678,10 +592,13 @@ class AdaptiveVerificationManager:
             return 1.0 + self.row_cost * _sloped(rows, 1.0, (knee, scale))
 
         price = self._calibrated_row_cost(num_reqs=num_sampling_requests)
-        if self._online_cost is not None:
-            # Reads from the drive set the price, and a row reads experts of its own
-            # wherever it lies in the step.
-            return 1.0 + price * rows
+        if self.drive_row_cost_knee > 0:
+            # Reads from the drive set the price. A right draft's experts are read for the
+            # next step as well, so the price is that of a wrong draft's.
+            bends = [(self.drive_row_cost_knee, DRIVE_WIDE_ROW_COST_SCALE)]
+            return 1.0 + price * _sloped(
+                rows, 1.0, *([] if self._first_token_waits else bends)
+            )
         shared_bends = [(knee, self.calibrated_high_row_cost_scale)]
         if self.wide_row_cost_knee > knee:
             shared_bends.append(
@@ -718,12 +635,13 @@ class AdaptiveVerificationManager:
         spent on it could instead go to more steps, which return ``tokens_per_cost``.
         So it pays while ``survival >= tokens_per_cost * price``. A dead row keeps its
         place in the graph, so the price leaves out the rounding to whole waves and what
-        the other layers cost. A price fitted while serving is a live row's already.
+        the other layers cost. The price of a row read from the drive is a live row's already.
 
         One stream averages the rate over recent steps: cutting each step by its own
-        ratio keeps too much of a weak step and too little of a strong one.
+        ratio keeps too much of a weak step and too little of a strong one. A step that a
+        first token waits for has a price of its own, so it stays out of that average.
         """
-        if one_stream:
+        if one_stream and not self._first_token_waits:
             rate = self._one_stream_rate
             if rate is None:
                 rate = tokens_per_cost
@@ -735,30 +653,12 @@ class AdaptiveVerificationManager:
             whole_waves=False,
         )
         cutoff = tokens_per_cost * float(last - fewer)
-        if self._online_cost is None:
-            cutoff *= DEAD_ROW_SAVING
-        if one_stream or self._online_cost is not None:
+        if self.drive_row_cost_knee > 0:
+            return cutoff
+        cutoff *= DEAD_ROW_SAVING
+        if one_stream:
             return cutoff
         return min(cutoff, BATCH_CUTOFF_CAP)
-
-    def _live_rows(
-        self,
-        non_draft_rows: int,
-        draft_budget: int,
-        slots: np.ndarray,
-        drafts: np.ndarray,
-        cutoff: float,
-    ) -> int:
-        """The rows of the last step that were not dead: those are what it paid for.
-
-        The device verified the best ``draft_budget`` drafts by that step's confidences,
-        which are the snapshot now, and marked those below ``cutoff`` dead."""
-        width = int(drafts.max(initial=0))
-        confidences = self._stale_confidences[self._stale_idx].np[slots, :width]
-        survival = np.cumprod(confidences.astype(np.float64), axis=1)
-        survival = survival[np.arange(survival.shape[1])[None, :] < drafts[:, None]]
-        live = int(np.count_nonzero(survival >= cutoff))
-        return non_draft_rows + min(live, draft_budget)
 
     def get_num_tokens(
         self,
@@ -836,6 +736,17 @@ class AdaptiveVerificationManager:
             >= self.req_states.prefill_len.np[slots]
         )
         verifying_mask = scheduled_drafts > 0
+        if self.drive_row_cost_knee > 0:
+            # It checks that token before it is sent.
+            self._first_token_waits = bool(
+                np.any(
+                    verifying_mask
+                    & (
+                        self.req_states.num_computed_tokens_np[slots]
+                        == self.req_states.prefill_len.np[slots]
+                    )
+                )
+            )
         num_verification_reqs = int(np.count_nonzero(verifying_mask))
         lite_ids = getattr(self, "_lite_req_ids", None)
         lite_tau = float(self.lite_dead_rows_tau or 0.0)
@@ -1003,35 +914,7 @@ class AdaptiveVerificationManager:
             )
         else:
             self._batch_max_query_len = None
-        total_out_tokens = non_draft_total + draft_budget
-        online = self._online_cost
-        if online is not None:
-            pending = getattr(self, "_pending_live_rows", None)
-            if pending is not None and online._last_pure_decode:
-                online._last_rows = self._live_rows(*pending)
-
-            pure_decode = (
-                num_reqs > 0
-                and max_non_draft <= self.num_bonus_tokens
-                and int(num_sampling_requests) == num_reqs
-            )
-            if pure_decode and draft_budget > 0 and self._step_cutoff > 0.0:
-                self._pending_live_rows = (
-                    non_draft_total,
-                    draft_budget,
-                    slots.copy(),
-                    scheduled_drafts.copy(),
-                    self._step_cutoff,
-                )
-            else:
-                self._pending_live_rows = None
-            online.observe(
-                now_s=time.perf_counter(),
-                num_reqs=num_reqs,
-                rows=total_out_tokens,
-                pure_decode=pure_decode,
-            )
-        return total_out_tokens
+        return non_draft_total + draft_budget
 
     def refill_draft_budget(
         self,
@@ -1397,7 +1280,10 @@ def maybe_create_adaptive_verification_manager(
 
     parallel_cfg = getattr(vllm_config, "parallel_config", None)
     tp_size = int(getattr(parallel_cfg, "tensor_parallel_size", 1) or 1)
-    online_row_cost = get_expert_offload_config(vllm_config).enabled and tp_size == 1
+    offload = get_expert_offload_config(vllm_config)
+    drive_row_cost_knee = (
+        max(1, offload.prefill_protect_rows) if offload.enabled and tp_size == 1 else 0
+    )
     additional_config = get_additional_config(vllm_config)
     for unused in ("dead_rows_tau", "c1_dinkelbach"):
         if additional_config.get(unused) is not None:
@@ -1437,7 +1323,7 @@ def maybe_create_adaptive_verification_manager(
             adaptive_verification_wide_row_cost_scale
         ),
         c1_concave=c1_concave,
-        online_row_cost=online_row_cost,
+        drive_row_cost_knee=drive_row_cost_knee,
         max_cudagraph_tokens=int(
             getattr(
                 getattr(vllm_config, "compilation_config", None),
