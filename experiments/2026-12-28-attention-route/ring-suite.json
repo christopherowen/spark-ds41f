@@ -1,0 +1,50 @@
+{
+  "name": "ring-attention-route",
+  "version": 1,
+  "description": "The ring's decode for a change of the attention route: the model step (answers, and it warms the GPU) and the engine grid of `screen`, the closed loop of `single-stream`, and prefill at 32K, which the change should leave alone.",
+  "steps": [
+    {
+      "id": "model",
+      "command": "model",
+      "args": {
+        "limit": 128,
+        "concurrency": 16,
+        "max_tokens": 256,
+        "top": 20
+      }
+    },
+    {
+      "id": "grid",
+      "command": "engine",
+      "args": {
+        "replays": 100,
+        "settle": 1
+      }
+    },
+    {
+      "id": "c1",
+      "command": "run",
+      "args": {
+        "mode": "closed",
+        "concurrency": 1,
+        "warmup": 60,
+        "duration": 300,
+        "extra_body": {
+          "chat_template_kwargs": {
+            "thinking": false
+          }
+        }
+      }
+    },
+    {
+      "id": "prefill",
+      "command": "prefill",
+      "args": {
+        "sizes": [
+          32768
+        ],
+        "repeats": 3
+      }
+    }
+  ]
+}
