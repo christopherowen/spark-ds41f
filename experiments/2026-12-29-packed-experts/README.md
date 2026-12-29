@@ -58,6 +58,10 @@ Milliseconds per visit, layer 20. The outputs were equal in every visit.
 Against the fresh file packing saves about 6% from 3 missing experts on. It costs 0.3 ms with one
 and 0.2 to 0.3 ms with two.
 
+A step misses about 56 experts over 40 layers, 1.4 a layer on average, so the loss with one and two
+may outweigh the gain. That depends on how the misses are spread over the layers, which is still to
+be counted. An earlier replay that gave +4 to +4.7% did not know this loss.
+
 ### Earlier runs, against the prepared file (07:51 to 07:54)
 
 They overstate packing: about half of their gain is that the packed file was new. Plain → packed:
