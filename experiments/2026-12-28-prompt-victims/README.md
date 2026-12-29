@@ -34,7 +34,7 @@ prompts of up to that many rows, which choose as answers do.
 
 - **The routes are counted once** (`9286f43aeb3`). A layer with one request's rows went over them twice, 196,608 at 32K rows, while the GPU waited.
 - **0.002 instead of 0.012 for a use in decode** (`8262b18c686`). With 10,240 slots the counts of earlier answers outweighed what the prompt itself had used. The replays below
-  were made with 0.012; for one Spark 0.002 misses 0.05% more over all groups, and 13% less in the steps after a planned prompt on two Sparks.
+  were made with 0.012; for one Spark 0.002 misses 0.05% more over all groups, and 14% less in the 40 steps after a planned prompt on two Sparks.
 
 ## Replays
 
@@ -128,7 +128,7 @@ the layers between them have not run yet.
 ## Rule, written before the first boot
 
 One Spark, 5,640 slots, candidate-91 r12's image. Boots without, with, with, without; `without` is `5aff3c52cf7`, `with` holds this change and the two before it
-(`exp/2026-12-28-pair-counts-8192-rows`, `exp/2026-12-28-prompt-experts-weight`). `client.py` gives each boot the same 49 requests, about 13 minutes.
+(`exp/2026-12-28-pair-counts-8192-rows`, `exp/2026-12-28-prompt-experts-weight`). `client.py` gives each boot the same 50 requests, about 13 minutes.
 
 - **It has to act:** the drive reads less before the first token of the prompts of 1,500 to 4,000 tokens, in both boots with it than in both without.
 - **Keep it** if those first tokens come sooner, alone and beside two running answers, and all answers of single requests are the same.
