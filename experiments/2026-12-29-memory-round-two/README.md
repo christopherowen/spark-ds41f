@@ -13,7 +13,7 @@ changes for one visit to a node; each has its own branch and record.
 The first change is there for more slots: what such a step borrows need not lie free. So `new` has 58 slots more, 5,927 instead of 5,869 (`tp1-more.json`), and the memory left free at the
 tightest point should stay about the same.
 
-## Expected, written before the first boot (29 December, 03:36 UTC)
+## Expected, written before the first boot (29 December, 03:34 UTC)
 
 - **Decode:** 0.5 to 1.5% more with one and with four requests. 141 more slots gave 1.2 to 4.3% (`2026-12-28-one-spark-gains`); 58 are 41% of that. One pair of boots cannot show it: two
   boots of the same build have differed by up to 1%. Two pairs can only if all four boots fall in line.
