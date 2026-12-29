@@ -154,6 +154,7 @@ middle-prompts	47d55f1c274	-	Say that lent slots have no memory before it goes, 
 middle-prompts	50313204a4b	-	Lend slots to prompt steps of 1,024 to 4,095 rows
 middle-prompts	5743d5a626d	-	Give the tests' stand-in pool the layout of the real one
 middle-prompts	62d9b56f44f	-	Merge the memory of the start and candidate-91 r15 into the memory of middle prompts
+middle-prompts	8bc728a4808	-	The joined test takes the fixture under its new name
 middle-prompts	b1944063d79	-	Use the new name of the list reading in the pool's test
 middle-prompts	d2704b101b8	-	Merge exp/2026-12-29-slots-back-with-all-lists: other CPUs' lists come back when that gives more slots their memory
 middle-prompts	f23d2c129ac	-	Give back as many expert slots as fit, and look again soon
@@ -179,6 +180,7 @@ index-six-rows	8026238ef36	-	Score the index over all positions for one request'
 index-six-rows	cab67c5332f	-	Correct the record of the six-row index route: rows a request, not live rows, decide
 index-six-rows	cc29f6b46e5	older	Score all positions for whole requests up to 60 rows, and record the index timings
 index-six-rows	f09d2057f56	older	Score all positions only for one request's six rows
+own-use-counts	45858f182ce	-	Own use counts: halve them every 24 rows, and the unit tests' command
 own-use-counts	9a2e8cb8c25	-	Several requests: each one's own use counts choose the experts that leave memory
 eviction-rules	6c9a6a5e883	-	Keep the newer half of the slots below 30% instead of 25%, the same for two Sparks; record
 eviction-rules	7977e573cb9	-	Hold what running answers used last while a prompt runs beside them
@@ -206,6 +208,7 @@ read-ahead	61bdcb287e7	-	Read-ahead: the plan of its last test leaves a layer ou
 read-ahead	b416f866c0b	-	Read-ahead: its tests without the second kind of slots
 read-ahead	cc6e192e166	older	While the drive is still reading ahead, a layer's kernels start before its other reads are asked for
 read-ahead	dfcbe53620f	-	Read ahead with 96 MiB in flight, like a layer's own reads
+prompt-without-copy	bd785031b33	-	Prompt experts: the down kernel writes its rows in place, without a copy
 l2-reset	5911d4ddadf	-	Take the L2 cache's marks off inside the stream
 long-last-chunk	17b0233f1eb	-	Long last chunk: the test's scheduler gives two steps a pause
 long-last-chunk	19f558d5065	-	Long last chunk: pause after every layer while another request is there
