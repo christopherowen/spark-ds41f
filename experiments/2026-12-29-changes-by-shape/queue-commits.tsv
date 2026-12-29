@@ -234,6 +234,7 @@ read-ahead	62e0600e4c9	-	Test of a planned prompt: waits and reads each have the
 read-ahead	71a67cec136	-	Read ahead with 96 MiB in flight, like a layer's own reads
 read-ahead	c21e170eaec	-	Read a prompt's next layer's experts during its attention, and go on without the late ones
 read-ahead	cc6e192e166	-	While the drive is still reading ahead, a layer's kernels start before its other reads are asked for
+l2-reset	5911d4ddadf	-	Take the L2 cache's marks off inside the stream
 two-chunks	01d6fcc567e	-	Give a long last chunk's memory back to the experts after layer 20
 two-chunks	13fae9fdf88	-	Shrink the prompt buffers before the chunk that follows a long one
 two-chunks	17f6ca4d443	-	Test: wait for the GPU before memory goes
