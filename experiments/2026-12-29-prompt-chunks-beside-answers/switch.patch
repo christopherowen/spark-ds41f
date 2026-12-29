@@ -1,0 +1,38 @@
+diff --git a/packages/spark_ds41/spark_ds41/scheduler/mixin.py b/packages/spark_ds41/spark_ds41/scheduler/mixin.py
+index 1a9302922db..a1eeb962298 100644
+--- a/packages/spark_ds41/spark_ds41/scheduler/mixin.py
++++ b/packages/spark_ds41/spark_ds41/scheduler/mixin.py
+@@ -62,6 +62,15 @@ def concat_logprobs(first: "LogprobsLists", second: "LogprobsLists") -> "Logprob
+     )
+ 
+ 
++def _pauses() -> tuple[int, tuple[int, ...]]:
++    """Measurement only: /tmp/beside holds the longest chunk that pauses, in tokens, and the layers between two pauses."""
++    try:
++        longest, every = map(int, open("/tmp/beside").read().split())
++    except (OSError, ValueError):
++        longest, every = 8192, 3
++    return longest, (2, 5, 8, 11, 14, 17, 20) if every == 3 else tuple(range(every, 21, every))
++
++
+ class SparkSchedulerMixin:
+     # The rule for the drafter's depth, where it has more than one (Scheduler.__init__).
+     _draft_depth: DraftDepth | None = None
+@@ -291,7 +300,7 @@ class SparkSchedulerMixin:
+         boundaries = sorted(
+             {
+                 int(b)
+-                for b in getattr(cfg, "boundaries", ())
++                for b in _pauses()[1]
+                 if 0 < int(b) < final_end and (final_end - int(b)) > 1
+             }
+         )
+@@ -909,7 +918,7 @@ class SparkSchedulerMixin:
+ 
+     def _max_paused_tokens(self) -> int:
+         """The longest chunk that may pause between layers, or 0 for no limit."""
+-        return int(getattr(getattr(self, "_prefill_segments_cfg", None), "max_tokens", 0) or 0)
++        return _pauses()[0]
+ 
+     def _deep_chunk_threshold(
+         self,
