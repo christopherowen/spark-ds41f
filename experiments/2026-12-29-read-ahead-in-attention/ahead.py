@@ -1,17 +1,23 @@
-"""usage: ahead.py URL CONTAINER OUT.json SECONDS   In a checkout of the documents (docs/) and beside client.py. One engine with variants.patch.
+"""usage: ahead.py URL CONTAINER OUT.json SECONDS [PEER]   In a checkout of the documents (docs/) and beside client.py. One engine with variants.patch.
 
 The same prompts with 128 and no experts read ahead, each with the marks taken off in the stream and with the old reset of the L2 cache, and 128 with the limit
 of the L2 cache kept, in the order 1 2 3 4 5 5 4 3 2 1, so each variant has two rounds. A round: one chunk (27,600 tokens), two (41,400) and five (138,400), 48
 tokens each, then prose and code without a long prompt. A new round starts only if it fits into SECONDS. If there is time left, "128 any": the two long prompts once
-more, with any missing expert read ahead in every chunk and not in the first one only."""
+more, with any missing expert read ahead in every chunk and not in the first one only.
+
+With PEER, the ssh name of the second of two Sparks: one chunk of 8,000 and one of 14,000 tokens, 45,000 and 100,000, with 128, none, none and the old reset, and
+128 of any missing expert in every chunk, in the order 1 2 3 4 4 3 2 1 1 2 3 4, after one round that is not counted."""
 import glob, hashlib, json, subprocess, sys, time, urllib.request, uuid
 
-URL, CONTAINER, OUT, SECONDS = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
+URL, CONTAINER, OUT, SECONDS, PEER = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5] if len(sys.argv) > 5 else None
 began = time.time()
 MODEL = json.load(urllib.request.urlopen(URL + "/v1/models", timeout=30))["data"][0]["id"]
 source = "".join(open(p).read() for p in sorted(glob.glob("docs/*.md")))
 ASK = "Part 0. Say in a few sentences what this text is about.\n\n"
-PROMPTS = [("one chunk", ASK + source[:80_000], 48), ("two", ASK + source[:120_000], 48), ("five", ASK + source[:480_000], 48),
+LONG = dict(half=23_200, one=40_600, three=131_000, seven=345_000) if PEER else {"one chunk": 80_000, "two": 120_000, "five": 480_000}
+VARIANTS = ("128", "0", "0 reset", "128 any") if PEER else ("128", "0", "128 reset", "0 reset", "128 keep")
+VARIANTS += VARIANTS[::-1] + (VARIANTS if PEER else ())
+PROMPTS = [*((name, ASK + source[:size], 48) for name, size in LONG.items()),
            ("prose", "Explain how tides form and why some coasts have two high tides a day while others have one.", 96),
            ("code", "Write a Go HTTP middleware that rate-limits requests per client IP with a token bucket, with comments.", 96)]
 
@@ -33,22 +39,32 @@ def ask(text, n):
                 answer=hashlib.sha256(words.encode()).hexdigest()[:12])
 
 
+def switch(variant):
+    subprocess.run(["docker", "exec", "-u", "0", CONTAINER, "sh", "-c", f"echo '{variant}' > /tmp/ahead"], check=True)
+    if PEER:
+        subprocess.run(["ssh", "-n", "-o", "BatchMode=yes", PEER, f"docker exec -u 0 {CONTAINER} sh -c \"echo '{variant}' > /tmp/ahead\""], check=True)
+
+
 rounds, longest = [], 0
-for variant in ("128", "0", "128 reset", "0 reset", "128 keep", "128 keep", "0 reset", "128 reset", "0", "128"):
+if PEER:  # the first prompts of an engine fill its slots
+    switch("0")
+    print("not counted:", " | ".join(f"{name} {ask(text, n)['first']:.2f} s" for name, text, n in PROMPTS), flush=True)
+for variant in VARIANTS:
     if time.time() - began + longest > SECONDS:
         print("no time for another round"); break
-    subprocess.run(["docker", "exec", "-u", "0", CONTAINER, "sh", "-c", f"echo '{variant}' > /tmp/ahead"], check=True)
+    switch(variant)
     start = time.time()
     got = {name: ask(text, n) for name, text, n in PROMPTS}
     longest = max(longest, time.time() - start)
     rounds.append(dict(variant=variant, at=time.strftime("%T", time.gmtime(start)), **got))
     json.dump(rounds, open(OUT, "w"), indent=1)
     print(f"{variant:10}", " | ".join(f"{name} {g['prompt']}: {g['first']:.2f} s, {g['rate']:.1f}/s {g['answer'][:6]}" for name, g in got.items()), flush=True)
-if time.time() - began + 90 < SECONDS:
-    subprocess.run(["docker", "exec", "-u", "0", CONTAINER, "sh", "-c", "echo '128 any' > /tmp/ahead"], check=True)
+if not PEER and time.time() - began + 90 < SECONDS:
+    switch("128 any")
     got = {name: ask(text, n) for name, text, n in PROMPTS if name in ("two", "five")}
     rounds.append(dict(variant="128 any", at=time.strftime("%T", time.gmtime()), **got))
     json.dump(rounds, open(OUT, "w"), indent=1)
     print("128 any   ", " | ".join(f"{name} {g['prompt']}: {g['first']:.2f} s, {g['answer'][:6]}" for name, g in got.items()), flush=True)
 different = [name for name, _, _ in PROMPTS if len({r[name]["answer"] for r in rounds if name in r}) > 1]
 print("answers:", "all the same" if not different else f"DIFFERENT for {different}")
+switch("128")

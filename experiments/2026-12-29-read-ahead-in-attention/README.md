@@ -105,6 +105,9 @@ layers 20 to 39, which the last chunk needs. So "any missing expert" holds for a
 pool counts, the same on every shape. On one Spark it should change little, since what a layer misses there was used before. The first boot shows how much: `rare` in `variants.patch` counts the experts read ahead that
 only the first rule asks for, and how many of them are used. "any" in `/tmp/ahead` brings the first rule back for every chunk, and the boot ends with two long prompts that way.
 
+`two.sh` is the boot for it, on dgx1 and dgx2, in the r15-locked image (`two.json`, `two.lock.json`): one engine, prompts of 8,000, 14,000, 45,000 and 100,000 tokens, each three times with 128, with none, with none and the old reset, and
+with 128 of any missing expert in every chunk. The rule for it is the one above, with 8,000 tokens in place of 48K: the first token has to come sooner at 14,000, and none of the others later by more than the runs differ.
+
 ## Unit tests (dgx4, 2026-12-29, 01:35 to 01:52 UTC)
 
 - `runs/unit-ahead-old-reader.txt`: the test of a layer that takes over 100 and 300 queued reads, with the reader of 1ffdec0efaa: all six cases fail, as they have to.
