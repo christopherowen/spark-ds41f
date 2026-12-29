@@ -123,17 +123,38 @@ def busy_slots(rd, queue, nq, t, prot):
     prot[:] = 0
     for i in range(len(prot)): prot[i] = rd[i, 2] > t
 
+# par: worth, per_miss, per_layer, stop_from: from that layer on ``weigh_rows`` decides at every layer, after the routes are known, which rows still pay; rows_run: a stopped row only reads nothing more, its computing goes on
 # par: window, then the least chance and the most that wait of near, far and next names; the layer from which on names for the next step are offered; ms a layer for the guesses' kernels; ms a step for all else
-PAR = ("window", "near_low", "near_most", "far_low", "far_most", "next_low", "next_most", "next_from", "gpu", "extra")
+PAR = ("window", "near_low", "near_most", "far_low", "far_most", "next_low", "next_most", "next_from", "gpu", "extra", "worth", "per_miss", "per_layer", "stop_from", "rows_run")
 @J
-def step(pool, d, rd, queue, nq, routes, until, near_e, near_p, far_e, far_p, next_e, next_p, par, stat):
+def weigh_rows(e2s, l, routes, until, sight, worth, per_miss, per_layer):
+    """Ends the rows that no longer pay at layer l: of all prefixes of the rows the one with the largest sum of worth x chance - ms for the experts that only it misses here - ms for the layers to come. sight [row, 40]: the chance that a row counts, as seen at each layer."""
+    best = total = 0.0; keep = 0
+    for r in range(1, routes.shape[0]):
+        if until[r] <= l: break
+        own = 0
+        for k in range(6):
+            e = routes[r, k]
+            if e < 0 or e2s[l, e] >= 0: continue
+            new = True
+            for q in range(r):
+                for j in range(6): new = new and routes[q, j] != e
+            own += new
+        total += worth * sight[r, l] - per_miss * own - per_layer * (L - l)
+        if total > best: best = total; keep = r
+    for r in range(keep + 1, routes.shape[0]):
+        if until[r] > l: until[r] = l
+
+@J
+def step(pool, d, rd, queue, nq, routes, until, near_e, near_p, far_e, far_p, next_e, next_p, par, stat, sight):
     """routes [40, rows, 6]; row r runs in the layers below until[r]. near_e/p [D, 40, K]: experts of layer T named one (D = 0), two, ... layers before it. far_e/p [40, K]: named before the step.
     next_e/p [40, K]: for the next step, offered once their layer has run in this one. Returns the number of names still queued."""
-    window, near_low, near_most, far_low, far_most, next_low, next_most, next_from, gpu, extra = par; window = int(window)
+    window, near_low, near_most, far_low, far_most, next_low, next_most, next_from, gpu, extra, worth, per_miss, per_layer, stop_from, rows_run = par; window = int(window)
     e2s, esc, ol, oe = pool[:4]; t = d[CLOCK]; t0 = t; seen = np.zeros(E, np.uint8); miss = np.empty(routes.shape[1] * 6, np.int64); prot = np.zeros(len(ol), np.uint8)
     for l in range(L):
+        if worth > 0 and l >= stop_from: weigh_rows(e2s, l, routes[l], until, sight, worth, per_miss, per_layer)
         n = 0
-        for r in range(routes.shape[1]): n += until[r] > l
+        for r in range(routes.shape[1]): n += until[r] > l or rows_run > 0
         stat[6] += n; cpu = t + ASK; busy_slots(rd, queue, nq, t, prot)
         nm = layer_pool(pool, rd, l, routes[l], until, prot, seen, miss); waiting = nm; f13 = cpu; f2 = cpu; need13 = nm * N13; need2 = nm * N2; stat[1] += nm
         for e in range(E):  # named before

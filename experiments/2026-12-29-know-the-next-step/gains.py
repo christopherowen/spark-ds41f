@@ -2,6 +2,7 @@
   base     the engine: its confidence, the running look-ahead with its chances; the cut that is best
   chance   a) the fitted chances of a draft in place of the confidence, each at its own best cut
   stop     rows that stop after a layer when what the layer shows makes them unlikely
+  weigh    every layer weighs the rows anew: their chance as last seen against the experts that only they miss and the layers to come
   names    b) experts named before the step for its rows, and for the step after it
   evict    c) the same names, and the uses expected in the next tokens, in the choice of victims
   all      d) everything together, one after the other, each with the limits that were best before it"""
@@ -31,6 +32,12 @@ if __name__ == "__main__":
         for l in seen:
             if 0 < l < 39: verdict(t, best(t, f"after layer {l},"), b)
         for l in some: verdict(t, best(t, f"after layers {l},"), b)
+    if what == "weigh":
+        see = lambda t: tuple((l, C[f"layer {l}"]) for l in t); every = tuple(sorted(int(k.split()[1]) for k in C.files if k.startswith("layer") and len(k.split()) == 2 and int(k.split()[1]) <= 24)); say_ = {"nothing seen": (), "seen at 8, 16": (8, 16), f"seen at {len(every)} layers": every}
+        pol = {f"engine, cut {x}": Policy(c, x, near=NEAR1) for x in (.2, .25, .3)} | {f"{n}, start {x}, miss {m}, layer {y}": Policy(c, x, most=7 if x < .15 else 5, near=NEAR1, sight=see(t), worth=50., per_miss=m, per_layer=y) for n, t in say_.items() for x in (.08, .15, .22) for m in (.4, .8) for y in (.2, .3)}
+        t = compare(pol, "engine, cut 0.3", off=(0, 5)); b = best(t, "engine")
+        for n in say_: verdict(t, best(t, n), b, n)
+        n = best(t, f"seen at {len(every)}"); print("best:", n)
     if what == "names":
         pol = {"engine, cut 0.3": Policy(c, .3, near=NEAR1)}
         F_ = files(names_dir, "far+use"); N1 = tuple(x[None] for x in files(names_dir, "near1+far")); n2, n3 = files(names_dir, "near2+far"), files(names_dir, "near3+far"); N12 = tuple(np.stack([a[0], b]) for a, b in zip(N1, n2)); N123 = tuple(np.stack([a[0], b, d_]) for a, b, d_ in zip(N1, n2, n3))
