@@ -43,7 +43,7 @@ NEVER, SUMS = -(10 ** 9), ("step", "missing", "used guess, late", "used guess, i
 # own [seat, 40, 384]: each request's own uses, halved every own_par[1] rows; with own_par[0] > 0 its uses x its own pair weights x own_par[0], summed over the requests, count in the choice of victims like uses that were.
 # own_par[2]: the share of the pool's common score that stays
 # --- the rule of the stack (exp/2026-12-29-one-eviction-rule), with STACK=1: pairs are counted by row and request, what the latest step used goes last, the newer half stays only while a step uses less than
-# WINDOW_SHARE of the slots, and what OFTEN of the recent prompts used weighs at least FLOOR in an answer (``often``: that set, kept by walk.py). Without STACK the rule is r10's.
+# WINDOW_SHARE of the slots, and what OFTEN of the recent prompts used weighs at least FLOOR in an answer (``often``: 1, and 2 for the set that own_par[7] is for; kept by walk.py). Without STACK the rule is r10's.
 # WINDOW=2 HELD=0: as the proven branch has it before that rule: the newer half always stays, and nothing is held for the latest step (each with a NUMBA_CACHE_DIR of its own)
 STACK, SEATS, BACK = int(os.environ.get("STACK", 1)), 8, 12
 WINDOW_SHARE, HELD, FLOOR = float(os.environ.get("WINDOW", 0.3)), int(os.environ.get("HELD", 1)), np.float32(float(os.environ.get("FLOOR", 1 / 6)))
@@ -255,7 +255,9 @@ def layer_pool(pool, rd, l, routes, until, prot, seen, miss, ends, seats):
             lg[l, E] = own_par[4] * lg[l, E] + 1 - own_par[4]
             for e in range(E): lg[l, e] = own_par[4] * lg[l, e] + (1 - own_par[4]) * np.log2(float(gain[l, e])); gain[l, e] = np.float32(2.0 ** (lg[l, e] / lg[l, E]))
         for e in range(E):
-            if often[l, e]: gain[l, e] = max(gain[l, e], np.float32(own_par[10])); mine_[l, e] = max(mine_[l, e], np.float32(own_par[7]))
+            if often[l, e] & 1: gain[l, e] = max(gain[l, e], np.float32(own_par[10]))
+            if own_par[0] <= 0: mine_[l, e] = 0  # one request goes by the shared score
+            if often[l, e] & 2: mine_[l, e] = max(mine_[l, e], np.float32(own_par[7]))
             gain[l, e] = max(gain[l, e], np.float32(own_par[11]))
             if own_par[0] > 0 and common[l, e] > 0: mine_[l, e] = max(mine_[l, e], np.float32(own_par[7]) * common[l, e])
     elif nc: misc[2 + l] = pair_gain(gain[l], counts[l], uses[l], prev[l], misc[2 + l], cur[:nc])
