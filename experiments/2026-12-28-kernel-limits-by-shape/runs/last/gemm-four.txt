@@ -1,0 +1,79 @@
+2026-12-28 20:03:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 20:03:16  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 20:03:16  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 20:03:19  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+mxfp8_gemm_decode (8192, 1280) {'base': 'e189006f', 'new': '1223152e'} {'base': [{'registers': 59, 'by_threads': 16, 'by_registers': 8, 'shared': 0, 'stack': 0}], 'new': [{'registers': 98, 'by_threads': 16, 'by_registers': 4, 'shared': 0, 'stack': 0}]}
+kernel=gemm_decode size=1x8192x1280 tile=16 rows=6         control          same  cold    51.74 >    51.70 us   +0.1% [-0.8, +1.5]  served    50.97 >    50.90 us   +0.1% [-0.2, +0.4]  warm    45.64 >    45.59 us   -0.0% [-3.5, +0.3]
+kernel=gemm_decode size=1x8192x1280 tile=16 rows=6         new              same  cold    51.60 >    55.85 us   -7.7% [-7.8, -7.3]  served    50.94 >    52.54 us   -3.0% [-3.3, -2.7]  warm    45.54 >    47.38 us   -3.9% [-4.4, -3.5]
+kernel=gemm_decode size=1x8192x1280 tile=16 rows=12        control          same  cold    51.87 >    51.87 us   +0.1% [-0.3, +0.4]  served    51.40 >    51.39 us   +0.1% [-0.2, +0.2]  warm    45.52 >    45.52 us   -0.0% [-0.4, +0.5]
+kernel=gemm_decode size=1x8192x1280 tile=16 rows=12        new              same  cold    51.85 >    56.18 us   -7.7% [-8.0, -6.2]  served    51.44 >    52.98 us   -2.9% [-3.2, -2.4]  warm    45.51 >    47.66 us   -4.5% [-5.0, -4.3]
+kernel=gemm_decode size=1x8192x1280 tile=16 rows=16        control          same  cold    52.01 >    52.01 us   +0.1% [-0.3, +0.4]  served    51.53 >    51.60 us   -0.1% [-0.5, +0.1]  warm    45.53 >    45.54 us   -0.0% [-2.1, +0.5]
+kernel=gemm_decode size=1x8192x1280 tile=16 rows=16        new              same  cold    51.99 >    56.79 us   -8.4% [-8.8, -8.2]  served    51.54 >    53.34 us   -3.4% [-3.7, -3.0]  warm    45.49 >    47.79 us   -4.9% [-5.1, -4.3]
+2026-12-28 20:03:24  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 20:03:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 20:03:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 20:03:28  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+mxfp8_gemm_decode (8192, 1280) {'base': '7c2c6748', 'new': '39689318'} {'base': [{'registers': 95, 'by_threads': 16, 'by_registers': 5, 'shared': 0, 'stack': 0}], 'new': [{'registers': 172, 'by_threads': 16, 'by_registers': 2, 'shared': 0, 'stack': 0}]}
+kernel=gemm_decode size=1x8192x1280 tile=48 rows=36        control          same  cold    54.09 >    54.12 us   -0.1% [-1.6, +2.1]  served    52.92 >    52.91 us   -0.0% [-0.3, +0.5]  warm    45.88 >    45.96 us   -0.2% [-0.9, +0.3]
+kernel=gemm_decode size=1x8192x1280 tile=48 rows=36        new              same  cold    53.99 >    59.10 us   -8.7% [-9.0, -8.5]  served    52.90 >    54.52 us   -3.0% [-3.4, -2.6]  warm    45.96 >    48.07 us   -4.5% [-4.8, -4.1]
+kernel=gemm_decode size=1x8192x1280 tile=48 rows=48        control          same  cold    54.53 >    54.54 us   -0.1% [-0.2, +0.3]  served    53.54 >    53.57 us   -0.1% [-0.3, +0.3]  warm    45.91 >    45.91 us   +0.1% [-0.5, +0.4]
+kernel=gemm_decode size=1x8192x1280 tile=48 rows=48        new              same  cold    54.56 >    60.58 us  -10.0% [-10.2, -9.5]  served    53.64 >    55.47 us   -3.4% [-3.6, -2.7]  warm    45.88 >    48.52 us   -5.5% [-10.5, -4.9]
+2026-12-28 20:03:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 20:03:33  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 20:03:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 20:03:36  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+mxfp8_gemm_decode (5120, 2048) {'base': 'ca1ad978', 'new': '4aa44189'} {'base': [{'registers': 86, 'by_threads': 16, 'by_registers': 5, 'shared': 0, 'stack': 0}], 'new': [{'registers': 128, 'by_threads': 16, 'by_registers': 4, 'shared': 0, 'stack': 0}]}
+kernel=gemm_decode size=1x5120x2048 tile=32 rows=18        control          same  cold    51.83 >    51.81 us   +0.1% [-0.6, +2.6]  served    51.19 >    51.23 us   -0.1% [-2.2, +3.3]  warm    45.63 >    45.60 us   -0.0% [-0.4, +0.5]
+kernel=gemm_decode size=1x5120x2048 tile=32 rows=18        new              same  cold    51.78 >    55.43 us   -6.6% [-6.9, -6.2]  served    51.13 >    52.58 us   -2.8% [-3.3, -2.3]  warm    45.66 >    47.49 us   -3.9% [-4.3, -3.3]
+kernel=gemm_decode size=1x5120x2048 tile=32 rows=24        control          same  cold    52.33 >    52.30 us   +0.1% [-0.4, +0.3]  served    51.26 >    51.26 us   +0.0% [-0.3, +0.2]  warm    48.34 >    48.22 us   +0.1% [-5.7, +8.4]
+kernel=gemm_decode size=1x5120x2048 tile=32 rows=24        new              same  cold    53.33 >    57.58 us   -6.8% [-14.3, -6.2]  served    51.39 >    52.95 us   -2.9% [-3.5, -2.4]  warm    45.71 >    47.73 us   -4.4% [-4.6, -3.6]
+kernel=gemm_decode size=1x5120x2048 tile=32 rows=32        control          same  cold    52.66 >    52.66 us   +0.0% [-0.6, +0.5]  served    51.66 >    51.61 us   +0.1% [-0.2, +0.5]  warm    45.71 >    45.74 us   +0.0% [-0.4, +3.3]
+kernel=gemm_decode size=1x5120x2048 tile=32 rows=32        new              same  cold    52.70 >    56.74 us   -7.1% [-7.4, -6.6]  served    51.62 >    53.21 us   -3.0% [-3.4, -2.7]  warm    45.69 >    47.81 us   -4.6% [-4.8, -3.9]
+2026-12-28 20:03:40  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 20:03:42  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+Traceback (most recent call last):
+  File "/b/gemm_rows.py", line 100, in <module>
+    main()
+    ~~~~^^
+  File "/b/gemm_rows.py", line 64, in main
+    kernels = {"base": getattr(old, function)(*args, **options), "new": getattr(new, function)(*args, **options)}
+                                                                        ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/jit/__init__.py", line 827, in __call__
+    kernel = self.compile(*args, **kwargs)
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/jit/__init__.py", line 717, in compile
+    prim_func = self.get_tir(*args, **kwargs)
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/jit/__init__.py", line 620, in get_tir
+    tir = self.func(*args, **kwargs)
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py", line 1791, in __call__
+    return self.get_tir(*args, **kwargs)
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py", line 1780, in get_tir
+    template = self._build_tir_template(*args, **kwargs)
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py", line 1711, in _build_tir_template
+    return TirTemplate.from_lazy_style(self.orig_func.__name__, self.orig_func(*args, **kwargs))
+                                                                ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/w/packages/spark_ds41/spark_ds41/tilelang/gemm.py", line 690, in _mxfp8_gemm_decode
+            groups,
+               ^^^^
+    ...<16 lines>...
+        threads: int = 128,
+        ^
+  File "/w/packages/spark_ds41/spark_ds41/tilelang/gemm.py", line 436, in _mxfp8_gemm
+    C: T.Tensor((M, total_N), out_dtype),
+    ^^^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py", line 1872, in prim_func
+    return impl(func) if func is not None else impl
+           ~~~~^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py", line 1835, in impl
+    ir_gen = mutate(func)
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/language/eager/ast.py", line 892, in mutate
+    tree = utils.get_ast(func)
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/language/eager/utils.py", line 67, in get_ast
+    tree = ast.parse(source, filename=filename)
+  File "/usr/lib/python3.14/ast.py", line 46, in parse
+    return compile(source, filename, mode, flags,
+                   _feature_version=feature_version, optimize=optimize)
+  File "/w/packages/spark_ds41/spark_ds41/tilelang/gemm.py", line 436
+    C: T.Tensor((M, total_N), out_dtype),
+                                ^
+SyntaxError: invalid syntax
