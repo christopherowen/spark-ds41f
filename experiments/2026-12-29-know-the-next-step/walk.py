@@ -31,7 +31,7 @@ class Policy:
     need: [position, row, 40, 384] chances x 255 of every expert for every row; soon: [position, 40, 384] of its use in the next tokens; g_now, g_soon: how many past uses such a one is worth when a victim is chosen."""
     def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., **par):
         s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon
-        s.par = dict(window=8, near_low=.2, near_most=2, far_low=9., far_most=0, next_low=9., next_most=0, gpu=0., extra=0.) | par
+        s.par = dict(window=8, near_low=.2, near_most=2, far_low=9., far_most=0, next_low=9., next_most=0, next_from=0, gpu=0., extra=0.) | par
 def survival(lo, p, m): return np.cumprod(sig(lo[p, :m].astype(float)))
 
 def walk(pol, off=0, each=None):

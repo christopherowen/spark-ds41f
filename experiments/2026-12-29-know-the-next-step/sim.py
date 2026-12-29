@@ -123,13 +123,13 @@ def busy_slots(rd, queue, nq, t, prot):
     prot[:] = 0
     for i in range(len(prot)): prot[i] = rd[i, 2] > t
 
-# par: window, then the least chance and the most that wait of near, far and next names; ms a layer for the guesses' kernels; ms a step for all else
-PAR = ("window", "near_low", "near_most", "far_low", "far_most", "next_low", "next_most", "gpu", "extra")
+# par: window, then the least chance and the most that wait of near, far and next names; the layer from which on names for the next step are offered; ms a layer for the guesses' kernels; ms a step for all else
+PAR = ("window", "near_low", "near_most", "far_low", "far_most", "next_low", "next_most", "next_from", "gpu", "extra")
 @J
 def step(pool, d, rd, queue, nq, routes, until, near_e, near_p, far_e, far_p, next_e, next_p, par, stat):
     """routes [40, rows, 6]; row r runs in the layers below until[r]. near_e/p [D, 40, K]: experts of layer T named one (D = 0), two, ... layers before it. far_e/p [40, K]: named before the step.
     next_e/p [40, K]: for the next step, offered once their layer has run in this one. Returns the number of names still queued."""
-    window, near_low, near_most, far_low, far_most, next_low, next_most, gpu, extra = par; window = int(window)
+    window, near_low, near_most, far_low, far_most, next_low, next_most, next_from, gpu, extra = par; window = int(window)
     e2s, esc, ol, oe = pool[:4]; t = d[CLOCK]; t0 = t; seen = np.zeros(E, np.uint8); miss = np.empty(routes.shape[1] * 6, np.int64); prot = np.zeros(len(ol), np.uint8)
     for l in range(L):
         n = 0
@@ -169,7 +169,7 @@ def step(pool, d, rd, queue, nq, routes, until, near_e, near_p, far_e, far_p, ne
             for T in range(l + 1, L):
                 if nq >= far_most: break
                 nq = offer(pool, rd, queue, nq, l, T, far_e[T], far_p[T], far_low, far_most, FAR, prot, stat)
-        if next_low < 1:
+        if next_low < 1 and l >= next_from:
             for T in range(l + 1):
                 if nq >= next_most: break
                 nq = offer(pool, rd, queue, nq, l, T, next_e[T], next_p[T], next_low, next_most, NEXT, prot, stat)
