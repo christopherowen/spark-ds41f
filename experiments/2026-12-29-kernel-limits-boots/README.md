@@ -43,6 +43,18 @@ where they come from the drive, less. 4,000 tokens: level. Decode with one reque
     boots.sh OUT f56dd19caed 7754b6708a2 0310
     compare.py OUT/limits/speeds.json OUT/proven/speeds.json; compare.py OUT/limits/client.json OUT/proven/client.json
 
+## What is expected, written before the arm `limits` started
+
+`proven` in its first boot: 19.48 and 23.75 tokens a second with one request (prose, code), 29.21 and 29.31 with four. The recorded stack (`bc9c20312fd`) had 19.79 / 24.17 and 30.20 / 31.89. It has these kernels, but also
+pair counts by row for the eviction, the vocabulary in two halves, and products with the high-throughput setting, none of which is in `proven` or in `limits`.
+
+- **Reading A:** the 1 to 2% with one request are these kernels, and the gap with four requests is the eviction. Then `limits` has about 19.8 and 24.1 with one request, and moves much less with four.
+- **Reading B, from the kernels' own timings:** attention saves 0.6 ms of a step of about 114 ms, the small kernels 0.2 to 0.3 ms and the index scorer up to 0.5 ms, together about 1%. Then `limits` has about 19.65 and
+  23.95 with one request, and the rest of the gap is something else that only the stack has.
+- With four requests the reads decide: `proven` read 6 to 9% more from the drive after the first token than the stack (350 against 329 GB in the prose groups, 396 against 363 in the code groups). The kernels change no
+  read. So `limits` should gain about 1% there, and if it reads less, that comes from the order of events and not from the kernels.
+- If one request does not move by more than the spread within a boot, reading A is wrong.
+
 ## Results
 
 None yet.
