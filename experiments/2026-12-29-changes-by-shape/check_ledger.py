@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compare ledger.md with the branches on origin. Prints nothing when they agree.
 
-It names branches without a line or with two, lines whose branch is gone or whose tip has changed, and branches
+It names branches without a line or with two, or whose line says that nobody has read them yet, lines whose branch is
+gone or whose tip has changed, and branches
 called "in the candidate" that have code outside it. A commit whose patch is in the candidate under another id counts
 as in it. It also names branches with `class MappedTable` in their packages whose line does not carry MARK, and the
 reverse. Run it anywhere in a clone; it fetches the commits it needs and changes no branch.
@@ -55,6 +56,8 @@ def main() -> None:
         print(f"not on origin: {name}")
     for name in sorted(tips.keys() & lines.keys()):
         tip = lines[name][0]
+        if lines[name][1] == "not read yet":
+            print(f"not read yet: {name} {tips[name][:11]}")
         if tip and not tips[name].startswith(tip):
             print(f"tip changed: {name} {tip} -> {tips[name][:11]} ({lines[name][1]})")
 
