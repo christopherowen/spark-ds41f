@@ -78,6 +78,11 @@ import torch
 
 from . import pdl, prepare
 from .gemm import _AMAX_FLOOR, _FP8_MAX_INV, _reference_roundtrip
+from .throughput import (
+    MMA_THROUGHPUT_HEADER,
+    THROUGHPUT_SPARSE_MLA,
+    mma_throughput,
+)
 
 # Two conversions in TileLang's CUDA templates, and what replaces them.
 _FP4_TO_BF16 = (
@@ -564,6 +569,15 @@ def sparse_mla_fwd_v41(
         and threads == 256
         and not pad_heads
     )
+    throughput = use_smla4_qk or (
+        (heads, swa_width, idx_width, idx_page_size, schedule)
+        + (block_H, threads, compact_smem)
+        in THROUGHPUT_SPARSE_MLA
+        and swa_page_size == 128
+        and emit_mxfp8
+        and not apply_q_rope
+    )
+    split_sums = use_fast_extend and not use_smla4_qk
     use_compact_decode = (
         compact_smem
         and schedule == "decode"
@@ -1219,10 +1233,12 @@ def sparse_mla_fwd_v41(
             )
             slots = T.alloc_shared([slot_count], T.int32)
             if use_smla4_qk:
-                T.import_source(_SMLA_4W_QK_HEADER)
+                T.import_source(_SMLA_4W_QK_HEADER + MMA_THROUGHPUT_HEADER)
                 red_max_sh = T.alloc_shared([block_H, 20], accum_dtype)
                 red_sum_sh = T.alloc_shared([3, block_H], accum_dtype)
-            elif use_fast_extend:
+            elif throughput:
+                T.import_source(MMA_THROUGHPUT_HEADER)
+            if split_sums:
                 # Stride 20 (BI // 2 + 4): 8 rows x 4 cols per warp map to all 32
                 # distinct SMEM banks (0 bank conflicts vs stride 17's 2-way conflict).
                 red_max_sh = T.alloc_shared([block_H, 20], accum_dtype)
@@ -1253,6 +1269,8 @@ def sparse_mla_fwd_v41(
                 cs_shared[i] = CosSin[pos_ext, i]
 
             pdl.chain()
+            if throughput:
+                mma_throughput()
 
             if row_active(SwaLengths, IdxLengths, row):
                 # Resolve the row's slots once, so record copies never wait on index loads.
@@ -1593,6 +1611,9 @@ def sparse_mla_fwd_v41(
     ):
         with T.Kernel(segments, head_blocks, rows, threads=threads) as (seg, hb, row):
             pdl.chain()
+            if throughput:
+                T.import_source(MMA_THROUGHPUT_HEADER)
+                mma_throughput()
             h0 = hb * block_H
             if use_compact_decode:
                 # 50,176 B SMEM (Q 16 KiB + KV 32 KiB + P 1 KiB) -> 2 CTAs/SM on GB10.
@@ -2145,6 +2166,8 @@ def sparse_mla_fwd_v41(
 
         # Fold the segment partials in order from the sink; store WO-A's input.
         with T.Kernel(heads, rows, threads=128) as (hc, rc):
+            if throughput:
+                mma_throughput()
             o = T.alloc_fragment([D], accum_dtype)
             O_shared = T.alloc_shared([1, D], dtype)
             cs_shared = T.alloc_shared([ROPE_DIM], accum_dtype)
