@@ -48,6 +48,8 @@ STAYS = "Stays parked:"
 PLANNED = (  # the next rounds for the candidate, in order; a row that conflicts with one gets one warning
     "origin/exp/2026-12-29-round-four",
     "origin/exp/2026-12-29-prompt-plan-for-candidate-91",
+    "origin/exp/2026-12-29-copied-text-ahead-on-prompt-plan",
+    "origin/exp/2026-12-29-two-pass-head-on-round-five",
 )
 HANDED_OVER = datetime.timedelta(hours=12)  # a row handed over longer ago and not in the candidate gets a warning
 HERE = Path(__file__).resolve().parent
