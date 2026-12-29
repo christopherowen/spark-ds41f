@@ -84,7 +84,7 @@ The tile of WO-A's kernel by rows. All tiles add the same four parts in the same
 
 ## Test
 
-`test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x` compares the split path with the path of decode steps, bit by bit, for 2, 3, 4 and 8 Sparks. New are shares of 192 and 193 rows, the two sides of the new limit. **Not run yet.**
+`test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x` compares the split path with the path of decode steps, bit by bit, for 2, 3, 4 and 8 Sparks. New are shares of 192 and 193 rows, the two sides of the new limit. On dgx1, 06:16 to 06:17 UTC, commit `cad4e6c7c46`: 15 passed, none failed (83 other tests of the file left out).
 
 ## What it can bring
 
