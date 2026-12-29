@@ -1363,6 +1363,7 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
             and self.lm_head is not None
             and hasattr(self.lm_head, "tilelang_vocab_markov_refine")
             and hasattr(w2, "tilelang_vocab_markov_screen")
+            and not getattr(self.lm_head, "tilelang_head_halves", False)
             and getattr(self.lm_head, "tilelang_vocab_dtype", None)
             == getattr(w2, "tilelang_vocab_dtype", None)
         )
