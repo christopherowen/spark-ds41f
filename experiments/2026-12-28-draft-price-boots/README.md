@@ -154,6 +154,10 @@ the boots moved to dgx4, before any had run, the two held ones came last.)
 If `with` fails rule 3 and `held` passes 6 to 8, both go in together, the hold first. If rule 2 fails, the fixed price is dropped and the repair stays; the hold does not
 depend on it.
 
+**The price with the later eviction rules.** The rules of 29 December change what a row costs, so the price was tried again with all of them in place (replays, end of `replays.txt`). 0.2 of a
+step's fixed time stays right: 0.15 is level, 0.1 and 0.3 lose 0.2 to 1.1% in most groups, 0.25 loses 0.5 and 0.8% with one and two answers. The discount to 0.7 above 32 rows also stays: without
+it eight requests that partly copy gain 0.7%, but eight copies lose 5%.
+
 ## Cluster shapes
 
 | | One Spark | Two | Three and four |
