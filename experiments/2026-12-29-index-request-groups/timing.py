@@ -5,6 +5,7 @@
     twenty   layer 20's whole selection at its real width, 1,048,576 positions, which also publishes candidates
     losses   the scorer where four blocks lost in the first timing, and at two requests
     layers   the whole selection of layers 2, 8 and 14, and the route over all positions
+    copied   requests with more rows than six, as copied text has, where scoring all positions was slowest; and short prompt chunks, which use block maxima from 97 rows on
     build    only builds the kernels
     rest     one request, sixteen, copied text, and steps that mix them
 
@@ -131,7 +132,15 @@ def rest():
         score(step, contexts, ("cold",))
 
 
-STAGES = {"eight": eight, "one": one, "twenty": lambda: layer(1048576), "losses": losses, "layers": lambda: layer(524288), "rest": rest, "tune": tune, "build": lambda: None}
+def copied():
+    for step in ([(12, 12)], [(12, 12)] * 2, [(16, 16)], [(16, 16)] * 2, [(24, 24)], [(24, 24)] * 2, [(31, 31)], [(6, 6)] * 3 + [(24, 24)], [(97, 97)], [(128, 128)]):
+        for width in (524288, 1048576):
+            select(step, (4 * K, 32 * K, 128 * K, 256 * K), width)
+    for step in ([(97, 97)], [(128, 128)]):
+        score(step, (4 * K, 32 * K, 128 * K, 256 * K), ("cold", "served"))
+
+
+STAGES = {"eight": eight, "one": one, "twenty": lambda: layer(1048576), "losses": losses, "layers": lambda: layer(524288), "rest": rest, "copied": copied, "tune": tune, "build": lambda: None}
 
 
 def main():
