@@ -1,4 +1,4 @@
-# Round four: late slots, prompt scores in pieces, the index over all positions, taller expert tiles
+# Round four: late slots, prompt scores in pieces, the index over all positions, taller expert tiles, the price of an added draft
 
 Status: merged, tests and boot to come. Base: `84301477269` (`exp/2026-12-29-proven-next`, candidate-91 r18 with the shared window blocks, the prompt gaps and 5,869 slots). Branch: `exp/2026-12-29-round-four`, one merge each.
 
@@ -8,6 +8,7 @@ Status: merged, tests and boot to come. Base: `84301477269` (`exp/2026-12-29-pro
 | prompt scores in pieces of 256 rows | `exp/2026-12-29-prompt-scores-in-pieces`, `8a04d7281bc` | `sampling/prompt_logprob.py` | take one block of 126 MiB for prompts with scores of any length, instead of a new one for each longer prompt |
 | index over all positions in decode steps | `exp/2026-12-29-index-all-positions-alone-for-candidate-91`, `36c8a4c2eeb` | `tilelang/indexer.py` | save about 0.1 ms a step with one request, more with several and long texts |
 | taller expert tiles from fewer rows | `exp/2026-12-29-expert-tiles-one-spark-alone-for-candidate-91`, `05d7cdb0092` | `tilelang/moe.py` | save 3 to 19% of an expert layer at 96 to 192 rows |
+| the price of an added draft | `exp/2026-12-29-draft-price-on-proven-next`, `7bd0019407d` | `spec_decode/adaptive_verification.py`, `cluster_features.py`, two profiles | decode 1.1 to 1.4% faster with one request, 1.4 to 3.1% with four; two copying requests at once 1.1% slower |
 
 Each part changes another file of the package, and each merge adds and removes exactly the lines its branch does. Git reported no conflict.
 
@@ -20,7 +21,7 @@ Each part changes another file of the package, and each merge adds and removes e
 4. The recorded answers at temperature 0 again, and the three recorded next turns to the bit.
 5. Speeds beside the boot before.
 
-If the index or the tiles fail, they come out, and the prompt scores and the late slots go on alone: those two repair faults.
+If the index, the tiles or the draft price fail, they come out, and the prompt scores and the late slots go on alone: those two repair faults.
 
 ## Which shapes lose memory to prompt scores
 

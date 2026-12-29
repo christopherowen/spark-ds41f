@@ -31,8 +31,7 @@ If an answer differs, the parts come out in this order: window blocks, prompt ga
 
 `7.0.0-1027-nvidia-64k`, a screen connected, code `1e6f109fa1a` (`results/`). Its unit tests passed before the boot: the experts' list 440, the runner's list 2,765 (6 skipped).
 
-**Start.** Ready at the first try in 113 s, and in 60 s the second time. In the first start the index of prepared kernels was missing and all 633 were traced again, but the node's cache very probably still had most of their compiled programs from earlier builds: 378 took 35 s with four processes,
-and starts with a truly empty cache took 345 s on dgx4. So this is not the time, nor the lowest memory, of a site's first start. Lowest memory available 4.14 GiB, against 3.72 GiB with 5,640 slots in the build before.
+**Start.** Ready at the first try in 113 s, and in 60 s the second time. In the first start the index of prepared kernels was missing and all 633 were traced again, but the node's cache very probably still had most of their compiled programs from earlier builds: 378 took 35 s with four processes. So this is not the time, nor the lowest memory, of a site's first start. That was measured with the same code on dgx4 (`84301477269`): 423 s with a truly empty cache, 344 of them compiling, lowest memory available 4.54 GiB. An empty cache together with a connected screen, as on dgx1, was not tried. Lowest memory available 4.14 GiB, against 3.72 GiB with 5,640 slots in the build before.
 
 **Answers.** 36 of 36 and 19 of 19 as recorded. Three recorded next turns the same to the bit, also the turns after a start token. No error, no failed read.
 
