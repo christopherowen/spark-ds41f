@@ -1,28 +1,29 @@
 diff --git a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
-index f2f03859979..5c213aef389 100644
+index e2e739f..8956958 100644
 --- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py
 +++ b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
-@@ -2473,6 +2473,19 @@ READ_AHEAD_EXPERTS = 128
+@@ -2473,6 +2473,20 @@ READ_AHEAD_EXPERTS = 128
  # this or more: where the slots hold all that a prompt uses, only the rest is missing by then.
  READ_AHEAD_ANY_ROWS = 8192
  READ_AHEAD_MIN_CHANCE = 0.6
 +
 +
-+def _variant() -> tuple[int, bool, bool, bool]:
++def _variant() -> tuple[int, bool, bool, bool, bool]:
 +    """Measurement only: /tmp/ahead holds how many experts to read ahead, "reset" to reset the L2 cache at each
-+    attention, "keep" to leave the device limit of the L2 cache set between two steps, and "any" to read any
-+    missing expert in every large chunk, not only in a prompt's first."""
++    attention, "keep" to leave the device limit of the L2 cache set between two steps, "any" to read any
++    missing expert in every large chunk, not only in a prompt's first, and "small" to read ahead without a plan
++    from 1,024 rows on, not from 8,192."""
 +    try:
 +        words = open("/tmp/ahead").read().split()
 +    except OSError:
 +        words = [READ_AHEAD_EXPERTS]
-+    return int(words[0]), "reset" in words, "keep" in words, "any" in words
++    return int(words[0]), "reset" in words, "keep" in words, "any" in words, "small" in words
 +
 +
  # In a chunk of ``SPLIT_MIN_ROWS`` and more, a layer that misses more than ``WAIT_FOR_EXPERTS``
  # starts with the experts it has. One read takes 0.9 ms until the first kernel can use it.
  SPLIT_MIN_ROWS = 16384
-@@ -4081,7 +4094,7 @@ class GlobalExpertSlotPool:
+@@ -4084,7 +4098,7 @@ class GlobalExpertSlotPool:
              return 0
          use = self.prefill_use[view.view_id, : view.num_experts]
          missing = view.expert_to_slot_np < 0
@@ -31,7 +32,7 @@ index f2f03859979..5c213aef389 100644
              missing &= use >= -np.log(1.0 - READ_AHEAD_MIN_CHANCE)
          cold = np.flatnonzero(missing)
          cold = cold[np.lexsort((-view.expert_scores[cold], -use[cold]))]
-@@ -4116,8 +4129,44 @@ class GlobalExpertSlotPool:
+@@ -4119,8 +4133,44 @@ class GlobalExpertSlotPool:
          )
          self._ahead_view = view.view_id
          self.ahead_reads += len(experts)
@@ -76,7 +77,7 @@ index f2f03859979..5c213aef389 100644
      def read_ahead_until(self, tensor: torch.Tensor) -> None:
          """Go on with ``read_ahead``'s reads until the GPU has computed ``tensor``."""
          if self._ahead_view >= 0 and tensor.is_cuda:
-@@ -4174,10 +4223,12 @@ class GlobalExpertSlotPool:
+@@ -4177,10 +4227,12 @@ class GlobalExpertSlotPool:
          already-probationary overflow slots (zero eviction of active decode/tail slots).
          With a plan for the prompt, read ahead by the plan instead. A chunk of many ``rows``
          reads ahead as much as those slots hold."""
@@ -90,7 +91,16 @@ index f2f03859979..5c213aef389 100644
              )
          if self._reader is None or self._mod is None or self._w2_pending:
              return 0
-@@ -4197,7 +4248,7 @@ class GlobalExpertSlotPool:
+@@ -4192,7 +4244,7 @@ class GlobalExpertSlotPool:
+                 break
+         if next_v is None:
+             return 0
+-        if rows >= READ_AHEAD_ANY_ROWS and next_v.view_id < self.whole_layers:
++        if rows >= (1024 if _variant()[4] else READ_AHEAD_ANY_ROWS) and next_v.view_id < self.whole_layers:
+             # The experts of the waves before are done with, and first in line to go.
+             spare = self.slot_probationary | (self.slot_owner_layer < 0)
+             spare &= self.slot_ready_np != 0
+@@ -4200,7 +4252,7 @@ class GlobalExpertSlotPool:
                  spare[np.fromiter(protected_slots, dtype=np.intp)] = False
              return self.read_ahead(
                  next_v, rows,
@@ -99,7 +109,7 @@ index f2f03859979..5c213aef389 100644
                  protected_slots=protected_slots,
              )
          max_cap = min(16, max(4, int(self.lookahead_cap) * 4))
-@@ -5788,6 +5839,8 @@ class PooledLayerSlotView:
+@@ -5791,6 +5843,8 @@ class PooledLayerSlotView:
          t_sync0 = time.perf_counter_ns()
          p.read_ahead_until(topk_ids)
          topk_np = topk_ids.detach().cpu().numpy()
@@ -109,7 +119,7 @@ index f2f03859979..5c213aef389 100644
              p.host_sync_ns += time.perf_counter_ns() - t_sync0
          t_host0 = time.perf_counter_ns()
 diff --git a/packages/spark_ds41/spark_ds41/tilelang/mhc.py b/packages/spark_ds41/spark_ds41/tilelang/mhc.py
-index 21ca23b07f8..6153a1993c1 100644
+index 21ca23b..6153a19 100644
 --- a/packages/spark_ds41/spark_ds41/tilelang/mhc.py
 +++ b/packages/spark_ds41/spark_ds41/tilelang/mhc.py
 @@ -291,6 +291,23 @@ def _l2_persist_supported(dev_idx: int) -> bool:

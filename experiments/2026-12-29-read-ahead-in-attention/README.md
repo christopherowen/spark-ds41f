@@ -1,9 +1,10 @@
 # Reading the next layer's experts while the GPU computes its attention
 
 - **Date:** 2026-12-29
-- **Status:** all unit tests pass on this branch alone; an engine has not run yet. The cause of the late copies is found (`2026-12-29-l2-marks-in-stream`).
+- **Status:** works in the engine: first token 16% sooner at 41,400 tokens and 8% at 138,400, all answers the same ("Results"). A second pair of boots is to confirm it, then two Sparks.
 - **Branch:** `exp/2026-12-29-read-ahead-in-attention-for-candidate-91`. The change alone, on the common boot's tip and line 3 of the proven changes (84301477269), with the L2 marks taken off inside the stream, ends at cfe81d9cc81. After it the
-  branch contains rounds four and five (ccfd78ff9b5), where a plan for long prompts is the only way: one line met, `read_ahead` no longer asks whether there is a plan. That joined code is what the boots measure. The first version, on
+  branch contains rounds four and five (ccfd78ff9b5), where a plan for long prompts is the only way: one line met, `read_ahead` no longer asks whether there is a plan. The first boot measured that. Then it was merged with
+  rounds four to six (ac488f6223c) without a conflict; the second pair and the hand-over are of that. The first version, on
   `1ffdec0efaa` (`exp/2026-12-28-even-misses-r13`), is `exp/2026-12-29-read-ahead-in-attention`
 - **One variable:** how many of a prompt's next layer's missing experts the drive reads during that layer's attention, and what happens to those that are not there in time.
 
@@ -65,6 +66,40 @@ The runs without the change are `base-1` to `-3` and `even-1`, `-2` of `2026-12-
   experts it may read ahead and then rested.
 - **How many of the experts read ahead are used.** The change takes for granted that a full chunk uses nearly every expert of a layer. For each layer: read ahead, and of these used.
 
+## Results: the first boot, and one without the change (dgx4, 2026-12-29, 06:53 to 07:25 UTC)
+
+`runs/one-engine`: this branch with rounds four and five and `variants.patch`. `runs/without-1`: ccfd78ff9b5, the same without this change and without the patch. r12 image, 5,869 slots.
+
+| Recorded prompts, first token | Without | With | |
+|---|---:|---:|---:|
+| 1,400 to 2,900 tokens, six | 6.01 s | 6.01 s | - |
+| 41,400, two | 19.05, 18.61 s | 16.13, 15.43 s | -16% |
+| 138,400, two | 42.48, 42.25 s | 39.09, 39.03 s | -8% |
+
+- **Answers:** 14 of 14 as recorded in both boots, and in the one engine the same for all variants. No error, no slot without memory, lowest free memory 4.20 and 4.17 GiB.
+- **Decode after the long prompts:** 20.29, 18.75, 20.02 and 17.50 tok/s with it, 20.40, 18.94, 20.16 and 17.57 without: 0.4 to 1.0% less. The boot with it also ran the measurement patch, so the next pair runs without it.
+
+**One engine, each variant twice** (`ahead.txt`), first token in seconds:
+
+| | 30,200 tokens | 41,400 | 138,600 |
+|---|---:|---:|---:|
+| 128 ahead, marks taken off in the stream | 11.25, 11.28 | 16.49, 16.54 | 39.68, 39.74 |
+| none ahead, marks in the stream | 13.64, 13.81 | 20.03, 20.23 | 44.61, 44.52 |
+| 128 ahead, old reset | 13.12, 13.19 | 19.35, 19.49 | 43.08, 43.23 |
+| none ahead, old reset | 13.75, 13.87 | 20.17, 20.22 | 44.60, 44.59 |
+| 128 ahead, limit of the L2 cache left set | 11.29, 11.30 | 16.51, 16.54 | 39.89, 39.79 |
+| 128 ahead, any missing expert in every chunk | - | 16.53 | 39.93 |
+
+- **The two changes need each other.** With the old reset the drive brings 3.7 GB during a full chunk's attention, with the marks taken off in the stream 40 to 42. The marks alone change nothing.
+- "None ahead" is less than what runs without this change, which reads up to 16 ahead. The pair of boots is the comparison.
+- **Experts read ahead and used:** 2,431 of 2,432 in a first chunk, 99% in later full chunks, 98% in a last chunk of 8,666 rows. The old rule for later chunks ("any") adds up to 11 a chunk, of which 3 were used, and is no faster.
+- **The limit of 128 is reached** in 19 of 20 layers of nearly every full chunk. In a first chunk the drive then still rests 0.93 of the 3.8 s of attention, in later ones 1.2 to 1.5 s of about 5.
+- **The floor.** The seconds are from the routes of layer 0 to those of layer 19. A first chunk takes 7.5 s instead of 10.5, a later one 7.4 instead of 7.8 to 8.0, a last chunk of 8,666 rows 3.9 instead of 4.5. The probe counted 72% of a first chunk's 10.9 s
+  as GPU work, 7.85 s; that is more than some first chunks now take in all (7.1 s). So its count of GPU work was too high, and no share of the 10.3 s without GPU work is given here.
+- **`cudaDeviceSetLimit`:** the call at the end of a prompt step holds the CPU for 36 ms in the median, the one at the start for 0.02. Without them (limit left set) no prompt is faster, so nothing is changed there.
+- **Open: chunks of fewer than 8,192 rows without a plan read nothing ahead.** In the last chunk of 138,600 tokens, 7,502 rows, the drive rests 0.84 of the 0.86 s of attention and the chunk takes 4.5 s either way. Prompts of 1,400 to 2,900 tokens
+  leave 0.15 to 0.31 s. `SET=more boot.sh` tries it ("small"), and limits of 256 and 384.
+
 ## Tests
 
 - `test_what_is_read_ahead_takes_no_slot_that_is_still_in_use`: the running wave's slots and the next layer's own are left alone, the likeliest comes first, and nothing counts as in memory before it has arrived.
@@ -78,7 +113,7 @@ The runs without the change are `base-1` to `-3` and `even-1`, `-2` of `2026-12-
 | | |
 |---|---|
 | **Acts on** | shapes that read experts from the drive: one and two Sparks. With `exp/2026-12-29-prompt-plan-for-candidate-91` every long prompt has a plan there, without a setting |
-| **Measured on** | nothing yet |
+| **Measured on** | one Spark (dgx4), see "Results" |
 | **Two Sparks** | meant for them too, see below; one boot is needed. A rank reads half experts, so 128 are half as many bytes |
 | **Three and four Sparks** | nothing to read, no effect |
 | **To look at elsewhere** | 128 and 8,192 rows come from one Spark's drive (12.5 GB/s) and attention (182 ms for 32K rows) |
@@ -105,6 +140,9 @@ layers 20 to 39, which the last chunk needs. So "any missing expert" holds for a
 pool counts, the same on every shape. On one Spark it should change little, since what a layer misses there was used before. The first boot shows how much: `rare` in `variants.patch` counts the experts read ahead that
 only the first rule asks for, and how many of them are used. "any" in `/tmp/ahead` brings the first rule back for every chunk, and the boot ends with two long prompts that way.
 
+`two.sh` is the boot for it, on dgx1 and dgx2, in the r15-locked image (`two.json`, `two.lock.json`): one engine, prompts of 8,000, 14,000, 45,000 and 100,000 tokens, each three times with 128, with none, with none and the old reset, and
+with 128 of any missing expert in every chunk. The rule for it is the one above, with 8,000 tokens in place of 48K: the first token has to come sooner at 14,000, and none of the others later by more than the runs differ.
+
 ## Unit tests (dgx4, 2026-12-29, 01:35 to 01:52 UTC)
 
 - `runs/unit-ahead-old-reader.txt`: the test of a layer that takes over 100 and 300 queued reads, with the reader of 1ffdec0efaa: all six cases fail, as they have to.
@@ -126,3 +164,8 @@ with more missing experts too, since the GPU waits for them and the drive does n
 ## With the rule for the first chunk (dgx1, 2026-12-29, 05:45 to 05:50 UTC)
 
 `runs/unit-first-chunk.txt`: all 17 files of the experts' list on a112b6501d3, **449 passed, none failed**.
+
+## Joined with rounds four and five (dgx4, 2026-12-29, 06:48 to 06:53 UTC)
+
+`runs/unit-joined.txt`: the experts' list on 2227a7ab173, **450 passed, none failed**. The second group was stopped after a second because the boot had to start; its files passed on `exp/2026-12-29-long-last-chunk`, which contains
+this change (`runs/unit-joined.txt` there).
