@@ -23,15 +23,22 @@ No answer changes, only which experts stay in memory. No setting, nothing fitted
 
 | Group | Change |
 |---|---:|
-| One, two and four requests, prose or code | 0.0% |
+| Eight with code, six groups in three orders | +2.4 ±0.4%, **an upper value; about 1% is likely** |
 | Eight with prose | 0.0% |
-| Eight with code, six groups | +0.5 to +4.8%, mean +2.2 ±0.7% |
-| Two that copy (32 rows in every step) | +15% |
+| One, two and four requests, prose or code | 0.0% |
+| Two that copy (32 rows in every step) | +15.7 ±0.1%, replay only |
+| Four that copy | +0.7 ±0.1% |
 
-- **Rows and reads are those of the engine.** The six code groups check 18.9 rows and read 363 experts a step with the price of 0.20, and 17.3 and 330 with the former price, counted as `2026-12-29-gap-to-the-candidate` counts them. The engine had 18.9 and 363, and 17.3 and 330.
-- **The step time is not.** The engine's steps with 320 to 360 missing experts take 1.6 ms for each more, those with 200 to 230 take 1.4 and those with 45 to 77 take 1.2; the replay had 1.46 from 117 on. With a curve through these points the hold gives +3.0 ±0.9%.
-- **The gain depends on the questions.** One group of eight can show +0.5% or +4.8%, so the boots ask three.
-- Copied text read ahead (in round six) is not in the replay. It may take a part of the gain with two copies.
+The time of a step is that of 332 steps recorded in the engine (58 ms + 1.44 an expert read on demand + 0.77 an expert read ahead; `experiments/2026-12-29-draft-price-for-candidate-91`, section "Other prices").
+
+- **Why 2.4% is too high.** Most of it comes from steps that read 500 experts and more. In the engine 5 of 104 steps of eight code requests were that wide, in the replay 23%. At equal reads a step both evict about the same. With the engine's share of wide steps
+  about 1% is left.
+- **What the 15.7% rests on.** Two copies run in steps of exactly 32 rows, the widest that the rule for answers takes, and miss 644 experts a step without the hold and 553 with it. No boot has shown it. Copied text read ahead (in round six) is not in the
+  replay and may take a part of it.
+- **Four copies gain little,** because their steps of 33 rows and more go by the rule for prompts, which already keeps what the step before used. A replay that applies the rule for answers up to 64 rows shows +11.6% here; that is the limit of two Sparks, not of one.
+- **The gain depends on the questions,** so the boots ask three groups of eight.
+
+**What decides:** a recording in the engine first (`evictions/` on `exp/2026-12-29-hold-boots`), then the boots. The limits are written there.
 
 **A known price:** after a long prompt beside running answers the hold also keeps the prompt's last chunk. In replays of prompts of 30,000 and 120,000 tokens the next 24 decode steps missed 3% more experts.
 
