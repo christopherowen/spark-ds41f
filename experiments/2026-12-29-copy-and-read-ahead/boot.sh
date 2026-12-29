@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# boot.sh DIRECTORY END   One boot of one Spark, about 20 minutes: the change without the copy and the read-ahead, each alone and both together, in one engine.
+# boot.sh DIRECTORY END   One boot of one Spark, about 20 minutes: the change without the copy and the read-ahead, each alone and both together, and both with the smaller scratch, in one engine.
 #   END (HHMM, UTC): nothing runs after it.
 # Runs in a checkout of its own at ~/copy-and-read-ahead/repo, and only while the holder in ~/spark-hold.json names $HOLDER and no container runs. It touches no
 # container but its own and does not write the hold. Needs the r12 image, one Spark's packed Engram files and 30 GiB of free disk.

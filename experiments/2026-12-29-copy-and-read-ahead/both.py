@@ -1,8 +1,8 @@
 """usage: both.py URL CONTAINER OUT.json SECONDS   In a checkout of the documents (docs/). One engine with variants.patch and copied.patch.
 
-Four states: 128 or no experts read ahead, each with the rows of a wave written in place or through the old copy. The order is forwards, then backwards, so each state has two
-rounds. A round: one chunk (27,600 tokens), two (41,400) and five (138,400), 48 tokens each. The first round after the start is not counted. A new round starts only if it fits
-into SECONDS."""
+Five states: 128 or no experts read ahead, each with the rows of a wave written through the old copy or in place, and with 128 also "once": in place, and the scratch without
+the plan's output, so that fewer slots are lent. The order is forwards, then backwards, so each state has two rounds. A round: two chunks (41,400 tokens) and five (138,400),
+48 tokens each. The first round after the start is not counted. A new round starts only if it fits into SECONDS."""
 import glob, hashlib, json, subprocess, sys, time, urllib.request, uuid
 
 URL, CONTAINER, OUT, SECONDS = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
@@ -10,8 +10,8 @@ began = time.time()
 MODEL = json.load(urllib.request.urlopen(URL + "/v1/models", timeout=30))["data"][0]["id"]
 source = "".join(open(p).read() for p in sorted(glob.glob("docs/*.md")))
 ASK = "Part 0. Say in a few sentences what this text is about.\n\n"
-PROMPTS = [("one chunk", ASK + source[:80_000], 48), ("two", ASK + source[:120_000], 48), ("five", ASK + source[:480_000], 48)]
-STATES = [("0", "copied"), ("0", "in place"), ("128", "copied"), ("128", "in place")]
+PROMPTS = [("two", ASK + source[:120_000], 48), ("five", ASK + source[:480_000], 48)]
+STATES = [("0", "copied"), ("0", "in place"), ("128", "copied"), ("128", "in place"), ("128", "once")]
 
 
 def ask(text, n):
