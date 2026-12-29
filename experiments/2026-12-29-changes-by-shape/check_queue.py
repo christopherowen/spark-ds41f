@@ -65,7 +65,7 @@ STAYS = "Stays parked:"
 PLANNED = (  # the next rounds for the candidate, in order; a row that conflicts with one gets one warning
     "origin/exp/2026-12-29-rounds-four-to-six",
     "origin/exp/2026-12-29-read-ahead-in-attention-for-candidate-91",
-    "origin/exp/2026-12-29-slots-leave-room",
+    "origin/exp/2026-12-29-one-spark-memory",
     "origin/exp/2026-12-29-pair-counts-on-round-six",
     "origin/exp/2026-12-29-kernels-for-the-ring",
 )
