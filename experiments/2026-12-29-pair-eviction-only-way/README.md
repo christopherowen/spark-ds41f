@@ -48,7 +48,7 @@ Before a first token a missing expert costs about 0.8 ms on two Sparks, in answe
 
 - **None repairs the four prose questions.** What saves reads before the first token costs more in the same group's answers. The closest one (held from 50% on) closes less than half of the gap, adds 14% to the reads in that group's answers, and loses on one Spark.
 - **Without pair weights** the drive's time is 5.4% higher with one request and 8 to 9% higher with several. So the weights stay a gain, and the constants stay as they are.
-- **The repair is to read in the pause before a question** (`exp/2026-12-29-read-in-pauses` and its successors): in its replay the first step of four questions reads 14 to 32% fewer experts, 8 to 15% are needed. It acts only when there is a pause, and on two Sparks both nodes first have to agree on the reads.
+- **The repair is to read in the pause before a question** (`exp/2026-12-29-idle-reads-for-short-questions`): in its replay the first step of four questions reads 14 to 32% fewer experts, 8 to 15% are needed. It acts only when there is a pause, and on two Sparks both nodes first have to agree on the reads.
 
 These are counts of a replay times measured prices, not times of an engine.
 
