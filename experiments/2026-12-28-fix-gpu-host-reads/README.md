@@ -95,12 +95,11 @@ which is on the line below the package's. What it changes in `experiments/2026-1
 
 To do after the merge, all in the commit of the next build:
 
-1. The SparkNet label in the 12 profiles. Nothing else writes it, and with the old one every start of the new image is refused:
-   `sed -i s/d069462c32beb17aef9c4e9435336cd219b5f257/1a74aef1ff113c746332d0c2a9833f4f11a7f36d/ experiments/2026-12-27-candidate-91/tp*.json`
-2. The package's label in the lock and the profiles, as for every build. This branch adds a test to the package, so the label changes.
-3. The image under a new tag, and `container.image` in the profiles.
-4. If the SparkNet series changes again: `bin/spark --cluster-config experiments/2026-12-27-candidate-91/tp4.json build prepare --only sparknet --lock`. That command does not write `patch_count` in the
-   lock, `tree` in the manifest, and the number of patches in both texts. They are right on this branch.
+1. `bin/spark --cluster-config experiments/2026-12-27-candidate-91/tp4.json build prepare --only sparknet --lock` writes both labels, SparkNet's and the package's, into the lock and all 12 profiles. Run
+   on this branch on 29 December: it prepared the 17 patches to the tree `1a74aef1ff11` and changed nothing else. With the old SparkNet label every start of the new image would be refused.
+2. The image under a new tag, and `container.image` in the profiles.
+
+The command does not write `patch_count` in the lock, `tree` in the manifest, and the number of patches in both texts. They are right on this branch, and only another change of the series changes them.
 
 To take only 0015, stop at commit `e44b615f4cf`.
 
