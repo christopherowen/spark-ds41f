@@ -5,6 +5,9 @@ import json, sys
 runs, boots = sys.argv[1], sys.argv[2:]
 data = {b: json.load(open(f"{runs}/{b}/client.json"))["groups"] for b in boots}
 arm = {a: [b for b in boots if b.rsplit("-", 1)[0] == a] for a in ("without", "with")}
+if not arm["with"]:  # four boots: both changes together against the stack
+    arm["with"] = [b for b in boots if b.startswith("held-")]
+    print("no boots of `with`: rules 1 to 5 read `held` in its place")
 count = lambda g, kind: sum(v for k, v in g["counters"].items() if f"num_{kind}_total" in k)
 one = [i for i, g in enumerate(data[boots[0]]) if len(g["requests"]) == 1]
 named = lambda b, *names: [g for g in data[b] if g["name"] in names]
