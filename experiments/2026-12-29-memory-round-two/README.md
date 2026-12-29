@@ -36,9 +36,10 @@ when prompts follow one another.
 
 ## The visit
 
-`visit.sh` boots `old-1 new-1 new-2 old-2`, about 52 minutes, so that a stop half way leaves one pair; the first two are first starts with an empty kernel cache. After its own prompts each boot
+`visit.sh` boots `old-1 new-1 new-2 old-2`, about 67 minutes, so that a stop half way leaves one pair; the first two are first starts with an empty kernel cache. After its own prompts each boot
 runs the recorded prose and code prompts with one and four requests, for speed and for the answers, then `while_answering.py`,
-then `lengths.py` of `2026-12-29-window-blocks-and-freed-memory` (eight rising lengths and three prompts with scores). The first prompts are those of
+then `lengths.py` of `2026-12-29-window-blocks-and-freed-memory` (eight rising lengths and three prompts with scores). `old-2` also runs the prompts of `2026-12-29-index-and-tiles-boot`, 11 minutes, for the boot that
+follows on the same node. The first prompts are those of
 `2026-12-29-memory-of-middle-prompts/client.py`, the table is made by that folder's `table.py`.
 
 ## Cluster shapes
