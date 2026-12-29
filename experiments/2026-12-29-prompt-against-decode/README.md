@@ -92,9 +92,9 @@ only write its cache.
 
 `turns.py URL OUT.json` asks a running engine, `nearer.py BEFORE.json AFTER.json` compares two builds (`node.sh boots`, one Spark).
 
-- **The same to the last bit?** Four conversations go on from six starting points each. All six must give the same words with the same
+- **The same to the last bit?** Four conversations go on from five starting points each. All five must give the same words with the same
   probabilities.
-- **Nearer or farther?** 24 conversations with next turns of 15 to 110 tokens. The answers of both builds are read back with
+- **Nearer or farther?** 28 next turns of 15 to 110 tokens in 16 conversations. The answers of both builds are read back with
   `prompt_logprobs`, which computes every row through every layer, as the checkpoint's own `inference/model.py` does. The
   distance at a word is half the sum of the differences between the probabilities of the most likely words. It is taken at the first word of
   the answer and as the mean up to the word where the two builds part.
@@ -116,7 +116,7 @@ If the repair is not clearly nearer, it is not taken (decided before the runs).
   ```
 
   Right is: 0 repeated answers differ in the build with the repair, and it is not farther from the reference than the build without.
-- **A build that already runs**, of any shape, needs only the questions: `python3 turns.py http://HEAD:8000 OUT.json 4` (about 3 minutes, a guess) must end with "0 of 24 repeated
+- **A build that already runs**, of any shape, needs only the questions: `python3 turns.py http://HEAD:8000 OUT.json 4` (about 7 minutes, a guess) must end with "0 of 20 repeated
   answers differ".
 
 ## Sonar

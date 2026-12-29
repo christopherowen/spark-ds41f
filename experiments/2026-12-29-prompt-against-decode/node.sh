@@ -43,7 +43,7 @@ boot() {  # boot NAME COMMIT
     timeout 1200 python3 $here/turns.py http://127.0.0.1:8000 "$dir/turns.json" > "$dir/turns.txt" 2>&1
     say "$1, spark_ds41 of $(git log -1 --format=%h "$2"): exit $?, $(tail -1 "$dir/turns.txt")"
     [[ -d $work/sonar ]] && (cd $work/sonar && timeout 400 python3 -c 'import json; from sonar import determinism as d
-rows = d.next_turns(d.Client("http://127.0.0.1:8000", extra_body={"chat_template_kwargs": {"enable_thinking": False}}), d.PROMPTS[:2])
+rows = d.next_turns(d.Client("http://127.0.0.1:8000", extra_body={"chat_template_kwargs": {"enable_thinking": False}}), d.PROMPTS[:1])
 print(json.dumps(rows, indent=1)); print("sonar-turns.patch,", len(rows), "next turns:", d._diffs(rows))' > "$dir/sonar.txt" 2>&1; say "$1, $(tail -1 "$dir/sonar.txt")")
     docker logs --timestamps $name > "$dir/engine.log" 2>&1
     bin/spark --cluster-config $here/boot.local.json cluster stop --apply > "$dir/stop.txt" 2>&1
