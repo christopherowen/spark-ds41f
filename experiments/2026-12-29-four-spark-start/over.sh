@@ -9,5 +9,6 @@ take r15-locked /opt/sparknet roce | tar -x -C "$work"
 mkdir "$work/vllm-tree"; take r12 /opt/spark-ds41f/candidate/vllm vllm/tokenizers tests/tokenizers_ | tar -x -C "$work/vllm-tree"
 patch -s -p1 -d "$work/vllm-tree" < "$patch"
 mkdir "$work/tokenizers"; cp "$work/vllm-tree/vllm/tokenizers/"{hf,deepseek_v41}.py "$work/tokenizers/"
-(cd "$work" && find sparknet -name "*.pyc" -prune -o -type f -print >&2 | wc -l; ls roce >&2)
+# The digest that run.sh prints for the files in the running container.
+(cd "$work/sparknet" && find . -name "*.pyc" -prune -o -type f -print | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16 >&2; cd "$work/roce" && find . -type f | xargs sha256sum >&2)
 tar -c -C "$work" sparknet roce tokenizers
