@@ -55,6 +55,15 @@ pair counts by row for the eviction, the vocabulary in two halves, and products 
   read. So `limits` should gain about 1% there, and if it reads less, that comes from the order of events and not from the kernels.
 - If one request does not move by more than the spread within a boot, reading A is wrong.
 
+Added at 02:40 UTC, still before that arm: the vocabulary in two halves saves about 1.3 ms a step by its own record. It is neither in `proven` nor in `limits`. With reading B's 1.1 to 1.4 ms that makes 2.4 to 2.7 ms, and a step
+of these groups takes about 145 ms (prose, 2.8 tokens) to 165 ms (code, 3.9 tokens). So both together would be 1.5 to 1.9%, which is the gap with one request.
+
+## Next turns from memory and computed whole
+
+The same words, but other values: in both saved conversations all 48 logarithms of the chosen words differ, by up to 0.171 (8,000 tokens) and 0.123 (30,000). The cause is known and is not this branch, see
+`2026-12-29-prompt-against-decode`, first cause: a prompt computed whole runs layers 20 to 39 for its last 128 tokens only, as the model's own code does, while a turn from memory goes on from the rows of the turn before,
+which saw their whole window.
+
 ## Results
 
 None yet.
