@@ -1,6 +1,7 @@
-"""usage: requests.py URL SOURCE_DIR OUT.json SECONDS   A few requests at temperature 0 for a first start; begins no new group after SECONDS.
+"""usage: requests.py URL SOURCE_DIR OUT.json SECONDS   A few requests for a first start, at temperature 0 but for `sampled`; begins no new group after SECONDS.
 
 alone: two prose and two code questions, one at a time. four: the same four at once. again: alone once more.
+sampled: the same four with a temperature and a fixed seed, one at a time, twice, and once all four at once.
 8000: a prompt of about 8,000 tokens of source text, twice with a cache salt of its own, then once more from the saved prompt, then a next turn in the
 same conversation, with the saved conversation and without.
 scores: requests with prompt_logprobs, of about 200, 1,000 and 3,000 tokens, each twice.
@@ -25,7 +26,7 @@ def sha(text):
 
 
 def post(path, body):
-    request = urllib.request.Request(URL + path, json.dumps(dict(model=MODEL, temperature=0, **body)).encode(), {"Content-Type": "application/json"})
+    request = urllib.request.Request(URL + path, json.dumps({"model": MODEL, "temperature": 0, **body}).encode(), {"Content-Type": "application/json"})
     return urllib.request.urlopen(request, timeout=300)
 
 
@@ -108,6 +109,11 @@ four = group("four", [lambda q=q: chat(q) for q in QUESTIONS])
 if four:
     for i, one in enumerate(alone):
         same(f"question {i + 1} alone and beside three", one and one[0], four[i])
+SAMPLED = [dict(temperature=0.7, seed=11), dict(temperature=1.0, top_p=0.9, seed=12), dict(temperature=1.0, top_k=20, seed=13), dict(temperature=1.0, min_p=0.05, seed=14)]
+sampled = [[group("sampled", [lambda s=s, q=q: chat(q, **s)]) for s, q in zip(SAMPLED, QUESTIONS)] for _ in range(2)]
+for i, (first, second) in enumerate(zip(*sampled)):
+    same(f"sampled answer {i + 1} with its seed, twice", first and first[0], second and second[0])
+group("four sampled", [lambda s=s, q=q: chat(q, **s) for s, q in zip(SAMPLED, QUESTIONS)])
 salt = uuid.uuid4().hex
 long = [group("8000", [lambda s=s: chat(source(1000000, 8000), 64, s)]) for s in (None, salt, salt)]
 if all(long):

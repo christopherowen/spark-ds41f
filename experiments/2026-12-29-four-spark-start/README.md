@@ -2,7 +2,7 @@
 
 Status: prepared for 29 December, 07:33 to 07:55 UTC. Nothing has run yet. Tests only: nothing here goes into a candidate.
 
-- **Base commit:** `ccfd78ff9b5` (`exp/2026-12-29-rounds-four-and-five`): candidate-91 r18, the proven changes, round four, the locked host memory of SparkNet, and the plan for long prompts as the only way.
+- **Base commit:** `8705c124767` (`exp/2026-12-29-rounds-four-to-six`): candidate-91 r18, the proven changes, round four, the locked host memory of SparkNet, the plan for long prompts as the only way, and round six: the drafter's head in two passes and copied text read ahead. The last two act on one Spark only, but for one part of the head.
 - **Question:** does it start and serve on `tp4-ring`, and are the answers right? Nothing since r18 has run on three or four Sparks. What acts there:
 
 | Change | Where it acts | What tests it here |
@@ -11,10 +11,13 @@ Status: prepared for 29 December, 07:33 to 07:55 UTC. Nothing has run yet. Tests
 | Shared window blocks | layout of the KV memory, long prompts, a conversation's next turn | 8,000 tokens, its next turn with the saved conversation and without, 40,000 tokens if there is time |
 | Index over all positions | every decode step of up to 96 rows | every answer, compared with the recorded ones |
 | Prompt scores in pieces | requests with `prompt_logprobs` | 200, 1,000 and 3,000 tokens, each twice |
+| One candidate a row: a checked decode step asks each rank for its best token of a row instead of its best four (`runner/mixin.py`, `vocab_parallel_pairs_from_head`) | every checked decode step | every answer at temperature 0; four sampled ones with a fixed seed, twice |
 | Buffers for the sampling settings | penalties, bias, forbidden words, budget for thinking | one of each, twice, beside a plain question |
 
 - **Recorded answers to compare with:** `sonar determinism --wide` of candidate-91 on this ring (`2026-12-28-retire-nccl`, two boots, and the same digests since `2026-12-25-vllm-0.36.0`): without thinking `7b4a6554e315` with scores
   and `3a73fccb642e` for the text, with thinking `5ec5cb8ff2f4` and `8a1b3c577df0`. r18 itself has no recorded run on four Sparks.
+- **If it fails,** the place says what comes out: in the start, SparkNet's exchange region points to the locked memory and the size of the KV memory to the window blocks; in the first checked decode step, to the one candidate a row (then rounds four and five go on without round six) or to the index;
+  only in requests with `prompt_logprobs`, to the scores in pieces; only in requests with penalties and the like, to the settings buffers.
 
 ## How it is started
 
