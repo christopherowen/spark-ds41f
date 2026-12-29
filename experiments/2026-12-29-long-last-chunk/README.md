@@ -1,7 +1,7 @@
 # The last whole chunk of a prompt takes the rest along
 
 - **Date:** 2026-12-29
-- **Status:** written. The unit tests and an engine have not run yet.
+- **Status:** written. The tests of its own logic pass (`runs/unit-1.txt`: 100 in the image, 93 of the profiles). Those of the memory and the kernels are still open, and no engine has run.
 - **Branch:** `exp/2026-12-29-long-last-chunk`, on `092f5841d57` (`exp/2026-12-29-read-ahead-in-attention-for-candidate-91`: line 3 of the proven changes `84301477269`, the L2 marks taken off inside the stream, the read-ahead). The memory
   that comes and goes with a chunk is from `exp/2026-12-28-two-chunks-a-layer` (`ff50a822383`), where every chunk of a prompt was to be long. That version never ran.
 - **One variable:** where the last chunk of a prompt begins that is alone in the engine.

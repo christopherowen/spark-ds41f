@@ -1,0 +1,15 @@
+Unit tests of 9b2daf29d40 in the r12 image on dgx4, 2026-12-29 04:28 to 04:39 UTC, cores 0 to 4 beside other tests, 12 GiB.
+
+04:28:39 all 14 files of unit.txt in one run: stopped by hand at 04:32, no result. The kernels of a new checkout compile first, and a run reports only at its end.
+
+tests/test_cluster_features.py: 6 passed, 0 failed, 0 skipped
+tests/v1/core/test_long_chunks.py: 31 passed, 0 failed, 0 skipped
+tests/v1/core/test_prefill_layer_segments.py: 18 passed, 0 failed, 0 skipped
+tests/v1/core/test_shared_window.py: 45 passed, 0 failed, 0 skipped
+04:32:19 to 04:33:52: 100 passed in all.
+
+04:33:52 tests/test_prompt_memory.py and tests/kernels/moe/test_expert_pool_prefill_plan.py: cut at the agreed end, 04:38:55, no result.
+
+python3 -m unittest tests.test_recipe tests.test_topology tests.test_undefined_names: 93 passed.
+
+Not run yet: those two, tests/kernels/moe/test_prompt_victims.py, tests/test_deepseek_v41_engram_rows.py and the other scheduler tests of unit.txt.
