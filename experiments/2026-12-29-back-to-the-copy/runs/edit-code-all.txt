@@ -1,0 +1,94 @@
+   1 drafter  match   0 agree 8 offered  5 laid out  5 verified  5 right  5 | python\n"""Bisection
+   7 drafter  match   0 agree 8 offered  5 laid out  5 verified  5 right  5 |  algorithms."""\n\n\ndef insort
+  13 drafter  match  13 agree 8 offered  7 laid out  5 verified  7 right  7 | _right(a, x, start=0
+  21 drafter  match   0 agree 8 offered  7 laid out  7 verified  7 right  5 | , end=None, *, key
+  27 drafter  match   0 agree 8 offered  7 laid out 15 verified  7 right  6 | =None):\n    """Insert item x
+  34 drafter  match  11 agree 8 offered  7 laid out 15 verified  7 right  5 |  in list a, and keep
+  40 copy     match  17 agree 8 offered  8 laid out 15 verified  8 right  8 |  it sorted assuming a is sorted.\n\n    If
+  49 copy     match  26 agree 8 offered 15 laid out 15 verified 14 right 10 |  x is already in a, insert it to the right   << wrong:  left
+  60 copy     match  37 agree 8 offered  8 laid out 15 verified  8 right  8 |  of the rightmost x.\n\n    Optional args
+  69 copy     match  46 agree 8 offered 15 laid out 15 verified  7 right  7 |  start (default 0) and end
+  77 found    match   0 agree 8 offered 15 laid out 15 verified 10 right 10 |  (default len(a)) bound the\n    slice of
+  88 found    match  11 agree 8 offered 15 laid out 15 verified 12 right 12 |  a to be searched.\n\n    A custom key function can be supplied
+ 101 copy     match  24 agree 8 offered 15 laid out 15 verified 10 right  7 |  to customize the sort order.\n    """\n   << wrong:  """\n\n
+ 109 copy     match  32 agree 8 offered  8 laid out 15 verified  8 right  8 |     if key is None:\n        start =
+ 118 found    match   0 agree 8 offered 15 laid out 15 verified  9 right  9 |  bisect_right(a, x, start, end
+ 128 found    match   0 agree 8 offered 15 laid out 15 verified 13 right 13 | )\n    else:\n        start = bisect_right(a, key(x
+ 142 found    match   8 agree 8 offered 15 laid out 15 verified 15 right 12 | ), start, end, key=key)\n    a.insert(start   << wrong: (
+ 155 drafter  match   0 agree 0 offered  7 laid out 15 verified  7 right  7 | , x)\n\n\ndef bisect_right(a
+ 163 drafter  match   8 agree 8 offered  7 laid out  7 verified  7 right  4 | , x, start=
+ 168 found    match   0 agree 8 offered 15 laid out 15 verified 12 right 12 | 0, end=None, *, key=None):\n    """Return the
+ 181 drafter  match  10 agree 1 offered  5 laid out 15 verified  5 right  5 |  index where to insert item x
+ 187 copy     match  16 agree 8 offered  8 laid out  5 verified  5 right  5 |  in list a, assuming a
+ 193 copy     match  22 agree 8 offered 15 laid out 15 verified 15 right 15 |  is sorted.\n\n    The return value i is such that all e in a[:
+ 209 copy     match  38 agree 8 offered 15 laid out 15 verified 11 right  4 | i] have e <=   << wrong:  <
+ 214 copy     match  43 agree 8 offered  8 laid out 15 verified  8 right  8 |  x, and all e in\n    a
+ 223 copy     match  52 agree 8 offered 15 laid out 15 verified 14 right 14 | [i:] have e > x.  So if x already appears in the
+ 238 copy     match  67 agree 8 offered 15 laid out 15 verified 14 right 14 |  list, a.insert(i, x) will\n    insert just after the
+ 253 copy     match  82 agree 8 offered 15 laid out 15 verified 14 right 14 |  rightmost x already there.\n\n    Optional args start (default 0)
+ 268 found    match  10 agree 8 offered 15 laid out 15 verified 14 right 14 |  and end (default len(a)) bound the\n    slice of a to
+ 283 copy     match  25 agree 8 offered 15 laid out 15 verified 15 right 15 |  be searched.\n\n    A custom key function can be supplied to customize the sort order
+ 299 copy     match  41 agree 8 offered 15 laid out 15 verified 11 right  2 | .\n    """\n\n   << wrong:  """\n
+ 302 copy     match  32 agree 8 offered  8 laid out 15 verified  8 right  8 |     if start < 0:\n        raise
+ 311 drafter  match   0 agree 8 offered  5 laid out 15 verified  5 right  5 |  ValueError('start must be non
+ 317 found    match   0 agree 8 offered 15 laid out 15 verified 14 right 14 | -negative')\n    if end is None:\n        end = len(a)\n   
+ 332 found    match   0 agree 8 offered 15 laid out 15 verified 15 right 15 |  # Note, the comparison uses "<" to match the\n    # __lt
+ 348 copy     match  21 agree 8 offered 15 laid out 15 verified 15 right 15 | __() logic in list.sort() and in heapq.\n    if key is None
+ 364 copy     match  37 agree 8 offered 15 laid out 15 verified 11 right 11 | :\n        while start < end:\n            mid = (start
+ 376 found    match   0 agree 8 offered 15 laid out 15 verified 15 right  9 |  + end) // 2\n            if x   << wrong:  a
+ 386 drafter  match   8 agree 1 offered  7 laid out 15 verified  7 right  7 |  < a[mid]:\n                end = mid
+ 394 drafter  match   0 agree 4 offered  7 laid out  7 verified  7 right  1 | \n           
+ 396 drafter  match   0 agree 2 offered  5 laid out  7 verified  5 right  5 |  else:\n                start = mid
+ 402 drafter  match   0 agree 8 offered  5 laid out  5 verified  5 right  5 |  + 1\n    else
+ 408 drafter  match   8 agree 3 offered  7 laid out 15 verified  7 right  7 | :\n        while start < end:\n           
+ 416 found    match   8 agree 8 offered 15 laid out  7 verified  7 right  7 |  mid = (start + end) //
+ 424 copy     match  16 agree 8 offered 15 laid out 15 verified 15 right  7 |  2\n            if x < key   << wrong:  a
+ 432 drafter  match  10 agree 1 offered  7 laid out 15 verified  7 right  7 | (a[mid]):\n                end = mid\n
+ 440 drafter  match   0 agree 5 offered  7 laid out  7 verified  7 right  7 |             else:\n                start = mid +
+ 448 drafter  match  13 agree 8 offered  7 laid out 15 verified  7 right  7 |  1\n    return start\n\n\ndef
+ 456 drafter  match   0 agree 0 offered  7 laid out 15 verified  7 right  7 |  insort_left(a, x, start
+ 464 drafter  match   0 agree 1 offered  7 laid out  7 verified  7 right  5 | =0, end=None,
+ 470 drafter  match  11 agree 0 offered  7 laid out  7 verified  7 right  6 |  *, key=None):\n    """Insert
+ 477 copy     match  18 agree 8 offered  8 laid out  7 verified  7 right  7 |  item x in list a, and keep
+ 485 copy     match  26 agree 8 offered 15 laid out 15 verified 15 right 15 |  it sorted assuming a is sorted.\n\n    If x is already in a, insert
+ 501 copy     match  42 agree 8 offered 15 laid out 15 verified 12 right  3 |  it to the left   << wrong:  right
+ 505 drafter  match  37 agree 8 offered  5 laid out 15 verified  5 right  5 |  of the leftmost x.\n\n
+ 511 copy     match  43 agree 8 offered  8 laid out 15 verified  8 right  8 |     Optional args start (default 0)
+ 520 found    match  12 agree 8 offered 15 laid out 15 verified 13 right 13 |  and end (default len(a)) bound the\n    slice of a
+ 534 copy     match  26 agree 8 offered 15 laid out 15 verified 15 right 15 |  to be searched.\n\n    A custom key function can be supplied to customize the sort
+ 550 copy     match  42 agree 8 offered 15 laid out 15 verified 15 right 15 |  order.\n    """\n\n    if key is None:\n        start = bisect_left
+ 566 found    match   0 agree 8 offered 15 laid out 15 verified 15 right 15 | (a, x, start, end)\n    else:\n        start = bisect
+ 582 copy     match  16 agree 8 offered 15 laid out 15 verified  6 right  6 | _left(a, key(x), start
+ 589 found    match   0 agree 8 offered 15 laid out 15 verified 15 right 13 | , end, key=key)\n    a.insert(start, x)\n\n   << wrong: )\n\n\n
+ 603 drafter  match   0 agree 0 offered  7 laid out 15 verified  7 right  7 | def bisect_left(a, x,
+ 611 found    match  11 agree 8 offered 15 laid out  7 verified  7 right  7 |  start=0, end=None, *,
+ 619 found    match  13 agree 8 offered 15 laid out 15 verified 14 right 14 |  key=None):\n    """Return the index where to insert item x in list
+ 634 copy     match  27 agree 8 offered 15 laid out 15 verified 15 right 15 |  a, assuming a is sorted.\n\n    The return value i is such that all
+ 650 copy     match  43 agree 8 offered 15 laid out 15 verified 15 right  8 |  e in a[:i] have e <   << wrong:  <=
+ 659 copy     match  43 agree 8 offered 15 laid out 15 verified 15 right 15 |  x, and all e in\n    a[i:] have e >= x.
+ 675 copy     match  59 agree 8 offered 15 laid out 15 verified 15 right 15 |   So if x already appears in the list, a.insert(i, x)
+ 691 copy     match  75 agree 8 offered 15 laid out 15 verified 15 right 15 |  will\n    insert just before the leftmost x already there.\n\n    Optional args
+ 707 copy     match  91 agree 8 offered 15 laid out 15 verified 15 right 15 |  start (default 0) and end (default len(a)) bound the\n
+ 723 copy     match  24 agree 8 offered 15 laid out 15 verified 15 right 15 |     slice of a to be searched.\n\n    A custom key function can be supplied
+ 739 copy     match  40 agree 8 offered 15 laid out 15 verified 15 right  7 |  to customize the sort order.\n    """\n\n   << wrong:  """\n
+ 747 copy     match  48 agree 8 offered  8 laid out 15 verified  8 right  8 |     if start < 0:\n        raise
+ 756 copy     match  57 agree 8 offered 15 laid out 15 verified 15 right 15 |  ValueError('start must be non-negative')\n    if end is None:\n        end
+ 772 copy     match  73 agree 8 offered 15 laid out 15 verified 15 right 15 |  = len(a)\n    # Note, the comparison uses "<" to match the
+ 788 copy     match  89 agree 8 offered 15 laid out 15 verified 15 right 15 | \n    # __lt__() logic in list.sort() and in heapq.\n
+ 804 copy     match 105 agree 8 offered 15 laid out 15 verified 15 right 15 |     if key is None:\n        while start < end:\n            mid = (
+ 820 copy     match 121 agree 8 offered 15 laid out 15 verified 15 right 10 | start + end) // 2\n            if a   << wrong:  x
+ 831 drafter  match   8 agree 1 offered  7 laid out 15 verified  7 right  7 | [mid] < x:\n                start =
+ 839 found    match   0 agree 4 offered 15 laid out  7 verified  7 right  5 |  mid + 1\n              << wrong:    
+ 845 drafter  match   0 agree 2 offered  7 laid out 15 verified  7 right  7 |  else:\n                end = mid\n   
+ 853 drafter  match   0 agree 2 offered  7 laid out  7 verified  6 right  2 |  else:\n       
+ 856 found    match   0 agree 5 offered 15 laid out  7 verified  7 right  7 |  while start < end:\n            mid =
+ 864 found    match  13 agree 8 offered 15 laid out 15 verified 13 right 11 |  (start + end) // 2\n            if key   << wrong:  x
+ 876 drafter  match   8 agree 1 offered  7 laid out 15 verified  6 right  4 | (a[mid]) < x
+ 881 drafter  match  13 agree 1 offered  5 laid out  7 verified  5 right  4 | :\n                start = mid
+ 886 found    match   0 agree 5 offered 15 laid out  5 verified  5 right  5 |  + 1\n            else
+ 892 found    match  13 agree 3 offered 15 laid out 15 verified  9 right  5 | :\n                end = mid\n   << wrong:  +
+ 898 drafter  match  19 agree 8 offered  7 laid out 15 verified  6 right  6 |     return start\n```
+edit-code all: old place, drafter, words steps 92.3 | no copy: match shorter than 16 31%, full length 28%, cut by the budget 23%, cut by the rows laid out 8%, cut by its start of 8 6%, no copy: the drafter expects more 4%
+tokens written since the last changed spot when a step begins: steps, with a copied draft, drafts verified, tokens: 0-7: 46.0, 56%, 9.3, 8.9 | 8-15: 17.6, 41%, 8.5, 8.8 | 16-23: 6.1, 93%, 12.1, 12.7 | 24-31: 5.9, 94%, 13.0, 11.2 | 32-39: 8.8, 95%, 10.7, 9.6 | 40-47: 2.6, 96%, 12.0, 11.9 | 48+: 5.2, 99%, 14.1, 15.1
+a step, drafts verified at each position:  92 92 92 92 92 79 77 51 45 44 41 39 35 31 26
+and right: 90 88 86 84 81 68 63 46 39 36 33 30 26 23 18
