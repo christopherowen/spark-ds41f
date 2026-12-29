@@ -1,0 +1,64 @@
+prose, 40 steps, answers f4bef952c90c and f4bef952c90c
+
+| ms a step | line2-p1 | head-p1 | difference |
+|---|---:|---:|---:|
+| step | 102.7 | 102.1 | -0.6 |
+| a kernel runs | 84.0 | 83.8 | -0.2 |
+| no kernel runs | 18.7 | 18.3 | -0.4 |
+| MB read a step | 644.2 | 647.2 | +3.0 |
+
+| kernel | launches a step | line2-p1, ms a step | head-p1, ms a step | difference | sum so far |
+|---|---:|---:|---:|---:|---:|
+| `vocab_screen_greedy_partials` | 1.0 / 0.0 | 2.68 | 0.00 | -2.68 | -2.68 |
+| `vocab_drafter_mxfp4_lm_head` | 1.0 / 0.0 | 1.55 | 0.00 | -1.55 | -4.22 |
+| `vocab_first_half_partials` | 0.0 / 1.0 | 0.00 | 1.45 | +1.45 | -2.77 |
+| `vocab_first_half_scores` | 0.0 / 1.0 | 0.00 | 1.38 | +1.38 | -1.39 |
+| `moe_w13_fused_swiglu_1bit` | 26.9 / 27.2 | 14.31 | 14.99 | +0.69 | -0.71 |
+| `moe_w2_fused_combine_1bit` | 26.9 / 27.3 | 7.74 | 8.15 | +0.41 | -0.29 |
+| `gemm_mxfp8` | 218.0 / 218.1 | 22.38 | 22.67 | +0.29 | -0.00 |
+| `moe_grouped_fp8_fp4_gemm` | 64.4 / 63.0 | 18.81 | 18.54 | -0.27 | -0.27 |
+| `l2_prefetch` | 133.0 / 133.0 | 4.12 | 3.96 | -0.15 | -0.43 |
+| `vocab_second_half_columns` | 0.0 / 1.0 | 0.00 | 0.07 | +0.07 | -0.36 |
+| `vocab_drafter_mxfp8_markov_partials` | 5.0 / 5.0 | 0.68 | 0.73 | +0.05 | -0.31 |
+| `gemm_mxfp8_grouped_cast` | 43.0 / 43.0 | 3.96 | 4.00 | +0.04 | -0.27 |
+| `sparse_mla` | 43.0 / 43.0 | 2.76 | 2.72 | -0.03 | -0.30 |
+| `mhc_project_streams` | 86.0 / 86.0 | 1.40 | 1.42 | +0.03 | -0.27 |
+| `vocab_row_thresholds` | 1.0 / 1.0 | 0.03 | 0.01 | -0.02 | -0.30 |
+| `router_guess_shift` | 39.0 / 39.0 | 0.13 | 0.14 | +0.01 | -0.28 |
+| `mhc_project_streams_fused_norm` | 5.0 / 5.0 | 0.04 | 0.05 | +0.01 | -0.27 |
+| `router_lookahead_topk` | 39.0 / 39.0 | 0.26 | 0.27 | +0.01 | -0.26 |
+| `_ZN7cutlass7Kernel2I68cutlass_80_wmma_tensorop_bf16_s161616g` | 39.0 / 39.0 | 0.80 | 0.81 | +0.01 | -0.25 |
+| `engram_rows_step` | 2.0 / 2.0 | 0.04 | 0.05 | +0.01 | -0.24 |
+| `mhc_finalize` | 48.0 / 48.0 | 0.41 | 0.40 | -0.01 | -0.25 |
+| `norm_forward_and_per_token_cast` | 88.0 / 88.0 | 0.21 | 0.21 | -0.01 | -0.26 |
+| `indexer_mxfp4_quantize` | 4.0 / 4.0 | 0.02 | 0.02 | -0.00 | -0.26 |
+| `engram_post_gate` | 2.0 / 2.0 | 0.01 | 0.01 | +0.00 | -0.26 |
+| `gemm_packed_bf16_partials` | 43.0 / 43.0 | 0.03 | 0.03 | +0.00 | -0.25 |
+
+| idle before | launches a step | line2-p1, ms a step | head-p1, ms a step | difference | sum so far |
+|---|---:|---:|---:|---:|---:|
+| `moe_grouped_fp8_fp4_gemm` | 64.4 / 63.0 | 6.14 | 5.75 | -0.39 | -0.39 |
+| `moe_dispatch` | 59.1 / 58.8 | 10.74 | 10.49 | -0.25 | -0.63 |
+| `gemm_mxfp8` | 218.0 / 218.1 | 0.09 | 0.27 | +0.18 | -0.45 |
+| `moe_w13_fused_swiglu_1bit` | 26.9 / 27.2 | 0.30 | 0.48 | +0.18 | -0.28 |
+| `mhc_project_streams` | 86.0 / 86.0 | 0.14 | 0.06 | -0.08 | -0.36 |
+| `moe_combine` | 16.1 / 15.8 | 0.08 | 0.00 | -0.08 | -0.44 |
+| `sparse_mla` | 43.0 / 43.0 | 0.02 | 0.08 | +0.06 | -0.38 |
+| `_ZN7cutlass7Kernel2I68cutlass_80_wmma_tensorop_bf16_s161616g` | 39.0 / 39.0 | 0.67 | 0.64 | -0.03 | -0.41 |
+| `metadata_decode` | 15.0 / 15.0 | 0.02 | 0.01 | -0.01 | -0.41 |
+| `rope` | 86.0 / 86.0 | 0.09 | 0.08 | -0.00 | -0.42 |
+| `_ZN2at6native29vectorized_elementwise_kernelILi4ENS0_11FillF` | 1.0 / 1.0 | 0.02 | 0.02 | -0.00 | -0.42 |
+| `gemm_mxfp8_grouped_cast` | 43.0 / 43.0 | 0.13 | 0.13 | +0.00 | -0.42 |
+| `adaptive_offsets` | 1.0 / 1.0 | 0.02 | 0.01 | -0.00 | -0.42 |
+| `vocab_x_norm` | 1.0 / 1.0 | 0.00 | 0.00 | +0.00 | -0.42 |
+| `ced_requests` | 1.0 / 1.0 | 0.01 | 0.01 | +0.00 | -0.42 |
+| `context_inputs` | 1.0 / 1.0 | 0.01 | 0.02 | +0.00 | -0.41 |
+| `router_lookahead_topk` | 39.0 / 39.0 | 0.01 | 0.01 | -0.00 | -0.42 |
+| `vocab_direction_products` | 0.0 / 1.0 | 0.00 | 0.00 | +0.00 | -0.41 |
+| `vocab_first_half_partials` | 0.0 / 1.0 | 0.00 | 0.00 | +0.00 | -0.41 |
+| `indexer_score` | 7.0 / 7.0 | 0.01 | 0.01 | +0.00 | -0.41 |
+| `_ZN8cublasLt19splitKreduce_kernelILi32ELi16Ei13__nv_bfloat16` | 39.0 / 39.0 | 0.01 | 0.01 | +0.00 | -0.41 |
+| `indexer_topk_gather32` | 1.0 / 1.0 | 0.00 | 0.00 | -0.00 | -0.41 |
+| `_ZN2at6native29vectorized_elementwise_kernelILi2ENS0_11FillF` | 0.0 / 1.0 | 0.00 | 0.00 | +0.00 | -0.41 |
+| `copy_valid_routes` | 32.2 / 31.5 | 0.02 | 0.02 | -0.00 | -0.41 |
+| `metadata_pages` | 2.0 / 2.0 | 0.00 | 0.00 | +0.00 | -0.41 |

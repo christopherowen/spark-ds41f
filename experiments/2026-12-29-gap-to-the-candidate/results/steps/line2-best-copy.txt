@@ -1,0 +1,64 @@
+copy, 20 steps, answers c0b566bee663 and c0b566bee663
+
+| ms a step | line2-p1 | best-p1 | difference |
+|---|---:|---:|---:|
+| step | 305.1 | 288.6 | -16.5 |
+| a kernel runs | 213.2 | 215.7 | +2.4 |
+| no kernel runs | 91.9 | 72.9 | -18.9 |
+| MB read a step | 3372.3 | 3535.4 | +163.1 |
+
+| kernel | launches a step | line2-p1, ms a step | best-p1, ms a step | difference | sum so far |
+|---|---:|---:|---:|---:|---:|
+| `moe_grouped_fp8_fp4_gemm` | 151.0 / 141.4 | 155.56 | 145.55 | -10.01 | -10.01 |
+| `moe_w13_fused_swiglu_1bit` | 5.3 / 7.7 | 6.81 | 14.66 | +7.84 | -2.17 |
+| `moe_w2_fused_combine_1bit` | 5.2 / 7.7 | 3.40 | 7.55 | +4.14 | +1.98 |
+| `vocab_screen_greedy_partials` | 1.0 / 0.0 | 2.78 | 0.00 | -2.78 | -0.81 |
+| `vocab_first_half_scores` | 0.0 / 1.0 | 0.00 | 1.62 | +1.62 | +0.82 |
+| `vocab_first_half_partials` | 0.0 / 1.0 | 0.00 | 1.60 | +1.60 | +2.41 |
+| `vocab_drafter_mxfp4_lm_head` | 1.0 / 0.0 | 1.56 | 0.00 | -1.56 | +0.86 |
+| `gemm_mxfp8` | 218.0 / 218.0 | 23.32 | 24.83 | +1.51 | +2.37 |
+| `gemm_mxfp8_grouped_cast` | 43.0 / 43.0 | 4.23 | 4.45 | +0.22 | +2.59 |
+| `vocab_drafter_mxfp8_markov_partials` | 7.0 / 7.0 | 0.95 | 1.13 | +0.18 | +2.77 |
+| `norm_forward_and_per_token_cast` | 88.0 / 88.0 | 0.22 | 0.11 | -0.11 | +2.66 |
+| `indexer_score_blockmax` | 4.0 / 4.0 | 0.19 | 0.08 | -0.11 | +2.55 |
+| `mhc_finalize` | 48.0 / 48.0 | 0.49 | 0.40 | -0.09 | +2.47 |
+| `mhc_project_streams` | 86.0 / 86.0 | 1.55 | 1.63 | +0.08 | +2.55 |
+| `l2_prefetch` | 133.0 / 133.0 | 4.85 | 4.78 | -0.08 | +2.47 |
+| `vocab_row_thresholds` | 1.0 / 1.0 | 0.07 | 0.01 | -0.06 | +2.41 |
+| `_ZN7cutlass7Kernel2I68cutlass_80_wmma_tensorop_bf16_s161616g` | 39.0 / 39.0 | 0.88 | 0.94 | +0.05 | +2.47 |
+| `vocab_direction_products` | 0.0 / 1.0 | 0.00 | 0.04 | +0.04 | +2.50 |
+| `router_guess_shift` | 39.0 / 39.0 | 0.56 | 0.53 | -0.03 | +2.47 |
+| `vocab_second_half_columns` | 0.0 / 1.0 | 0.00 | 0.03 | +0.03 | +2.50 |
+| `sparse_mla` | 43.0 / 46.0 | 3.25 | 3.22 | -0.03 | +2.47 |
+| `copy_valid_routes` | 75.5 / 70.7 | 0.18 | 0.16 | -0.02 | +2.45 |
+| `router_partials_coop` | 40.0 / 40.0 | 0.09 | 0.07 | -0.02 | +2.43 |
+| `mhc_project_streams_fused_norm` | 5.0 / 5.0 | 0.04 | 0.06 | +0.02 | +2.45 |
+| `gemm_packed_bf16_partials` | 43.0 / 43.0 | 0.05 | 0.03 | -0.01 | +2.43 |
+
+| idle before | launches a step | line2-p1, ms a step | best-p1, ms a step | difference | sum so far |
+|---|---:|---:|---:|---:|---:|
+| `moe_grouped_fp8_fp4_gemm` | 151.0 / 141.4 | 49.26 | 37.56 | -11.69 | -11.69 |
+| `moe_dispatch` | 80.8 / 78.3 | 40.70 | 32.78 | -7.92 | -19.61 |
+| `_ZN7cutlass7Kernel2I68cutlass_80_wmma_tensorop_bf16_s161616g` | 39.0 / 39.0 | 1.35 | 1.83 | +0.48 | -19.14 |
+| `moe_w13_fused_swiglu_1bit` | 5.3 / 7.7 | 0.04 | 0.08 | +0.05 | -19.09 |
+| `metadata_decode` | 15.0 / 15.0 | 0.01 | 0.03 | +0.03 | -19.07 |
+| `indexer_score_blockmax` | 4.0 / 4.0 | 0.00 | 0.03 | +0.03 | -19.04 |
+| `context_inputs` | 1.0 / 1.0 | 0.02 | 0.04 | +0.02 | -19.02 |
+| `scatter_rows` | 1.0 / 1.0 | 0.00 | 0.02 | +0.02 | -19.00 |
+| `mhc_project_streams` | 86.0 / 86.0 | 0.06 | 0.07 | +0.01 | -18.99 |
+| `_ZN2at6native29vectorized_elementwise_kernelILi4ENS0_11FillF` | 1.0 / 1.0 | 0.01 | 0.02 | +0.01 | -18.98 |
+| `metadata_pages` | 2.0 / 2.0 | 0.00 | 0.01 | +0.01 | -18.98 |
+| `indexer_topk_gather32` | 4.0 / 4.0 | 0.00 | 0.01 | +0.01 | -18.97 |
+| `sparse_mla` | 43.0 / 46.0 | 0.02 | 0.02 | +0.01 | -18.97 |
+| `gemm_mxfp8_grouped_cast` | 43.0 / 43.0 | 0.15 | 0.14 | -0.00 | -18.97 |
+| `indexer_topk_merge` | 1.0 / 1.0 | 0.00 | 0.00 | +0.00 | -18.97 |
+| `mhc_post_collapse_norm` | 1.0 / 1.0 | 0.00 | 0.01 | +0.00 | -18.96 |
+| `per_token_cast` | 48.0 / 47.0 | 0.01 | 0.01 | +0.00 | -18.96 |
+| `ced_requests` | 1.0 / 1.0 | 0.01 | 0.02 | +0.00 | -18.95 |
+| `norm_forward_and_per_token_cast` | 88.0 / 88.0 | 0.00 | 0.01 | +0.00 | -18.95 |
+| `indexer_topk_segment` | 9.0 / 9.0 | 0.00 | 0.00 | +0.00 | -18.94 |
+| `vocab_x_norm` | 1.0 / 1.0 | 0.00 | 0.00 | +0.00 | -18.94 |
+| `rope` | 86.0 / 86.0 | 0.09 | 0.09 | +0.00 | -18.94 |
+| `adaptive_offsets` | 1.0 / 1.0 | 0.02 | 0.02 | -0.00 | -18.94 |
+| `metadata_builder` | 25.0 / 25.0 | 0.01 | 0.00 | -0.00 | -18.94 |
+| `gemm_mxfp8_rope_mxfp4` | 8.0 / 8.0 | 0.01 | 0.01 | +0.00 | -18.94 |

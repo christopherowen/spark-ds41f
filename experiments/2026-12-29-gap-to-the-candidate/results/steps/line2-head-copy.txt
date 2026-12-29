@@ -1,0 +1,64 @@
+copy, 20 steps, answers c0b566bee663 and c0b566bee663
+
+| ms a step | line2-p1 | head-p1 | difference |
+|---|---:|---:|---:|
+| step | 305.1 | 298.3 | -6.8 |
+| a kernel runs | 213.2 | 211.9 | -1.3 |
+| no kernel runs | 91.9 | 86.4 | -5.5 |
+| MB read a step | 3372.3 | 3276.5 | -95.8 |
+
+| kernel | launches a step | line2-p1, ms a step | head-p1, ms a step | difference | sum so far |
+|---|---:|---:|---:|---:|---:|
+| `vocab_screen_greedy_partials` | 1.0 / 0.0 | 2.78 | 0.00 | -2.78 | -2.78 |
+| `vocab_drafter_mxfp4_lm_head` | 1.0 / 0.0 | 1.56 | 0.00 | -1.56 | -4.34 |
+| `vocab_first_half_partials` | 0.0 / 1.0 | 0.00 | 1.48 | +1.48 | -2.86 |
+| `vocab_first_half_scores` | 0.0 / 1.0 | 0.00 | 1.41 | +1.41 | -1.46 |
+| `moe_grouped_fp8_fp4_gemm` | 151.0 / 149.6 | 155.56 | 154.28 | -1.28 | -2.74 |
+| `moe_w13_fused_swiglu_1bit` | 5.3 / 5.7 | 6.81 | 7.69 | +0.88 | -1.86 |
+| `moe_w2_fused_combine_1bit` | 5.2 / 5.7 | 3.40 | 3.78 | +0.38 | -1.48 |
+| `gemm_mxfp8` | 218.0 / 218.2 | 23.32 | 23.62 | +0.31 | -1.17 |
+| `l2_prefetch` | 133.0 / 133.2 | 4.85 | 4.58 | -0.28 | -1.45 |
+| `vocab_drafter_mxfp8_markov_partials` | 7.0 / 7.0 | 0.95 | 1.02 | +0.07 | -1.38 |
+| `vocab_row_thresholds` | 1.0 / 1.0 | 0.07 | 0.01 | -0.06 | -1.44 |
+| `sparse_mla` | 43.0 / 43.0 | 3.25 | 3.19 | -0.05 | -1.49 |
+| `mhc_project_streams` | 86.0 / 86.1 | 1.55 | 1.60 | +0.05 | -1.44 |
+| `vocab_direction_products` | 0.0 / 1.0 | 0.00 | 0.03 | +0.03 | -1.41 |
+| `vocab_second_half_columns` | 0.0 / 1.0 | 0.00 | 0.03 | +0.03 | -1.38 |
+| `mhc_finalize` | 48.0 / 48.0 | 0.49 | 0.47 | -0.02 | -1.40 |
+| `engram_rows_step` | 2.0 / 2.0 | 0.03 | 0.05 | +0.01 | -1.39 |
+| `mhc_finalize_sinkhorn` | 38.0 / 38.1 | 0.11 | 0.10 | -0.01 | -1.40 |
+| `mhc_project_streams_fused_norm` | 5.0 / 5.1 | 0.04 | 0.05 | +0.01 | -1.39 |
+| `moe_dispatch` | 80.8 / 80.5 | 0.30 | 0.31 | +0.01 | -1.38 |
+| `norm_forward_and_per_token_cast` | 88.0 / 88.1 | 0.22 | 0.21 | -0.01 | -1.39 |
+| `_ZN7cutlass7Kernel2I68cutlass_80_wmma_tensorop_bf16_s161616g` | 39.0 / 39.0 | 0.88 | 0.89 | +0.01 | -1.38 |
+| `indexer_score` | 4.0 / 4.0 | 0.02 | 0.03 | +0.01 | -1.38 |
+| `gemm_packed_bf16_partials` | 43.0 / 43.0 | 0.05 | 0.05 | +0.01 | -1.37 |
+| `router_partials_coop` | 40.0 / 40.0 | 0.09 | 0.10 | +0.01 | -1.36 |
+
+| idle before | launches a step | line2-p1, ms a step | head-p1, ms a step | difference | sum so far |
+|---|---:|---:|---:|---:|---:|
+| `moe_dispatch` | 80.8 / 80.5 | 40.70 | 37.61 | -3.09 | -3.09 |
+| `moe_grouped_fp8_fp4_gemm` | 151.0 / 149.6 | 49.26 | 46.69 | -2.57 | -5.66 |
+| `_ZN7cutlass7Kernel2I68cutlass_80_wmma_tensorop_bf16_s161616g` | 39.0 / 39.0 | 1.35 | 1.45 | +0.10 | -5.57 |
+| `vocab_x_norm` | 1.0 / 1.0 | 0.00 | 0.02 | +0.02 | -5.55 |
+| `indexer_score_blockmax` | 4.0 / 4.0 | 0.00 | 0.02 | +0.01 | -5.54 |
+| `sparse_mla` | 43.0 / 43.0 | 0.02 | 0.03 | +0.01 | -5.53 |
+| `metadata_decode` | 15.0 / 15.0 | 0.01 | 0.01 | +0.01 | -5.52 |
+| `context_inputs` | 1.0 / 1.0 | 0.02 | 0.03 | +0.01 | -5.51 |
+| `gemm_mxfp8_grouped_cast` | 43.0 / 43.0 | 0.15 | 0.15 | +0.01 | -5.50 |
+| `vocab_direction_products` | 0.0 / 1.0 | 0.00 | 0.01 | +0.01 | -5.50 |
+| `l2_prefetch` | 133.0 / 133.2 | 0.02 | 0.02 | -0.01 | -5.50 |
+| `moe_w13_fused_swiglu_1bit` | 5.3 / 5.7 | 0.04 | 0.04 | +0.00 | -5.50 |
+| `metadata_pages` | 2.0 / 2.0 | 0.00 | 0.00 | +0.00 | -5.49 |
+| `vocab_first_half_partials` | 0.0 / 1.0 | 0.00 | 0.00 | +0.00 | -5.49 |
+| `_ZN2at6native29vectorized_elementwise_kernelILi4ENS0_11FillF` | 1.0 / 1.0 | 0.01 | 0.02 | +0.00 | -5.49 |
+| `mhc_project_streams` | 86.0 / 86.1 | 0.06 | 0.06 | +0.00 | -5.49 |
+| `indexer_score` | 4.0 / 4.0 | 0.01 | 0.01 | +0.00 | -5.48 |
+| `adaptive_offsets` | 1.0 / 1.0 | 0.02 | 0.02 | -0.00 | -5.49 |
+| `metadata_builder` | 25.0 / 25.0 | 0.01 | 0.00 | -0.00 | -5.49 |
+| `per_token_cast` | 48.0 / 47.0 | 0.01 | 0.01 | +0.00 | -5.49 |
+| `ced_requests` | 1.0 / 1.0 | 0.01 | 0.01 | +0.00 | -5.49 |
+| `metadata_mask_lengths` | 1.0 / 1.0 | 0.00 | 0.00 | +0.00 | -5.48 |
+| `rope` | 86.0 / 86.1 | 0.09 | 0.09 | -0.00 | -5.49 |
+| `gather_lookback` | 1.0 / 1.0 | 0.00 | 0.01 | +0.00 | -5.48 |
+| `_ZN2at6native29vectorized_elementwise_kernelILi2ENS0_11FillF` | 0.0 / 1.0 | 0.00 | 0.00 | +0.00 | -5.48 |

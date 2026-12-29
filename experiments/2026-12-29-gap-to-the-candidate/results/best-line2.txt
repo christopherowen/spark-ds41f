@@ -1,0 +1,73 @@
+  best-1 445c3f4be One Spark test build 2: without the idle landing, with reads after moves | {'global_slots': 5904, 'prefill_memory_slots': 563} {'kv_cache_memory_bytes': 1148313600}
+  best-2 445c3f4be One Spark test build 2: without the idle landing, with reads after moves | {'global_slots': 5904, 'prefill_memory_slots': 563} {'kv_cache_memory_bytes': 1148313600}
+  line2-1 5476c4f67 Merge the proven branch 537981faad1: its table | the profile's own slots the profile's own KV size
+  line2-2 5476c4f67 Merge the proven branch 537981faad1: its table | the profile's own slots the profile's own KV size
+{'best': [('2026-12-29T03:41:49Z', 'deepseek-v4.1-flash', 'db943119'), ('2026-12-29T04:31:20Z', 'deepseek-v4.1-flash', 'db943119')], 'line2': [('2026-12-29T04:06:43Z', 'deepseek-v4.1-flash', 'db943119'), ('2026-12-29T04:54:20Z', 'deepseek-v4.1-flash', 'db943119')]}
+
+| | best, each start | line2, each start | best | line2 | line2 ahead by | spread of the starts, best / line2 | |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **Decode, tokens a second** |
+| one request, prose | 20.00 / 19.97 | 19.54 / 19.52 | 19.98 | 19.53 | -2.3% | 0.2% / 0.1% | clear |
+| one request, code | 25.56 / 25.54 | 24.86 / 24.81 | 25.55 | 24.83 | -2.8% | 0.1% / 0.2% | clear |
+| one request, all 16 | 22.44 / 22.41 | 21.88 / 21.85 | 22.43 | 21.87 | -2.5% | 0.1% / 0.1% | clear |
+| four at once, prose | 30.37 / 30.36 | 29.31 / 29.46 | 30.36 | 29.38 | -3.2% | 0.0% / 0.5% | clear |
+| four at once, code | 34.08 / 34.25 | 32.74 / 32.85 | 34.16 | 32.80 | -4.0% | 0.5% / 0.3% | clear |
+| eight at once, prose | 32.16 / 32.14 | 30.72 / 30.76 | 32.15 | 30.74 | -4.4% | 0.1% / 0.1% | clear |
+| eight at once, code | 32.52 / 32.70 | 31.42 / 31.50 | 32.61 | 31.46 | -3.5% | 0.6% / 0.3% | clear |
+| after prompts of 2,000 | 20.86 / 20.71 | 19.92 / 20.12 | 20.78 | 20.02 | -3.7% | 0.7% / 1.0% | clear |
+| after 8,000 | 19.65 / 19.90 | 19.48 / 19.29 | 19.78 | 19.38 | -2.0% | 1.3% / 1.0% | clear |
+| after 32,000 | 19.51 / 19.33 | 18.99 / 18.87 | 19.42 | 18.93 | -2.5% | 0.9% / 0.6% | clear |
+| after 120,000 | 18.79 / 18.52 | 18.25 / 18.30 | 18.65 | 18.27 | -2.0% | 1.4% / 0.3% | clear |
+| chat turns | 22.06 / 22.01 | 21.49 / 21.44 | 22.03 | 21.46 | -2.6% | 0.2% / 0.2% | clear |
+| copying prose | 39.22 / 39.23 | 37.57 / 37.52 | 39.23 | 37.54 | -4.3% | 0.0% / 0.1% | clear |
+| copying code | 48.31 / 48.37 | 46.15 / 46.02 | 48.34 | 46.09 | -4.7% | 0.1% / 0.3% | clear |
+| editing code | 36.73 / 36.72 | 35.64 / 35.55 | 36.73 | 35.59 | -3.1% | 0.0% / 0.2% | clear |
+| editing prose | 35.38 / 34.76 | 34.45 / 34.41 | 35.07 | 34.43 | -1.8% | 1.8% / 0.1% | clear |
+| first six after the start | 21.64 / 21.58 | 21.10 / 21.11 | 21.61 | 21.10 | -2.4% | 0.3% / 0.1% | clear |
+| **Each stream's own speed** |
+| four-prose | 7.99 / 8.08 | 7.76 / 7.75 | 8.04 | 7.76 | -3.5% | 1.1% / 0.1% | clear |
+| four-code | 9.50 / 9.45 | 9.15 / 9.21 | 9.47 | 9.18 | -3.1% | 0.5% / 0.6% | clear |
+| eight-prose | 4.17 / 4.17 | 4.02 / 3.99 | 4.17 | 4.00 | -4.0% | 0.2% / 0.6% | clear |
+| eight-code | 4.46 / 4.48 | 4.24 / 4.33 | 4.47 | 4.29 | -4.1% | 0.4% / 2.0% | clear |
+| **First token, seconds** |
+| one request, prose | 1.28 / 1.28 | 1.31 / 1.31 | 1.28 | 1.31 | -2.0% | 0.2% / 0.0% | clear |
+| one request, code | 1.15 / 1.15 | 1.17 / 1.17 | 1.15 | 1.17 | -2.0% | 0.2% / 0.2% | clear |
+| four at once, mean | 2.94 / 2.92 | 2.94 / 2.94 | 2.93 | 2.94 | -0.1% | 0.7% / 0.0% | not clear |
+| eight at once, mean | 4.10 / 4.09 | 4.12 / 4.14 | 4.09 | 4.13 | -0.9% | 0.3% / 0.5% | clear |
+| prompt of 2,000 | 7.78 / 7.75 | 7.90 / 7.91 | 7.77 | 7.91 | -1.8% | 0.5% / 0.2% | clear |
+| 8,000 | 9.73 / 9.69 | 9.86 / 9.88 | 9.71 | 9.87 | -1.6% | 0.3% / 0.2% | clear |
+| 32,000 | 13.73 / 13.70 | 13.81 / 13.78 | 13.71 | 13.80 | -0.6% | 0.2% / 0.2% | clear |
+| 120,000 | 36.89 / 36.74 | 37.31 / 37.31 | 36.82 | 37.31 | -1.3% | 0.4% / 0.0% | clear |
+| next turn, short chat | 0.68 / 0.67 | 0.70 / 0.70 | 0.68 | 0.70 | -3.4% | 0.4% / 0.6% | clear |
+| next turn, after 8,000 tokens | 0.65 / 0.65 | 0.66 / 0.66 | 0.65 | 0.66 | -1.6% | 0.5% / 0.6% | clear |
+| next turn that adds 1,700 tokens | 7.01 / 7.01 | 7.15 / 7.16 | 7.01 | 7.16 | -2.1% | 0.0% / 0.2% | clear |
+| the turn after it | 1.13 / 1.14 | 1.18 / 1.19 | 1.14 | 1.18 | -4.1% | 0.9% / 0.6% | clear |
+| **Prompt speed, tokens a second (prompt / first token)** |
+| long-2k | 255 / 256 | 251 / 251 | 255 | 251 | -1.8% | 0.5% / 0.2% | clear |
+| long-8k | 821 / 823 | 809 / 808 | 822 | 809 | -1.6% | 0.3% / 0.2% | clear |
+| long-32k | 2330 / 2335 | 2316 / 2321 | 2333 | 2318 | -0.6% | 0.2% / 0.2% | clear |
+| long-120k | 3252 / 3266 | 3216 / 3216 | 3259 | 3216 | -1.3% | 0.4% / 0.0% | clear |
+
+Drive, GB: before the first token + while decoding; lowest free memory, GiB
+best {'warm': '11+101', 'one-prose': '15+88', 'one-code': '13+93', 'four-prose': '35+324', 'four-code': '33+334', 'eight-prose': '50+713', 'eight-code': '45+738', 'long-2k': '91+53', 'long-8k': '105+52', 'long-32k': '119+50', 'long-120k': '294+54', 'chatA': '9+41', 'chatB': '42+95', 'chatC': '60+62', 'copy-prose': '66+236', 'copy-code': '66+228', 'edit-code': '57+258', 'edit-prose': '65+235'} free 3.34
+best {'warm': '11+101', 'one-prose': '15+88', 'one-code': '13+93', 'four-prose': '34+324', 'four-code': '33+332', 'eight-prose': '50+716', 'eight-code': '44+736', 'long-2k': '90+54', 'long-8k': '104+51', 'long-32k': '119+50', 'long-120k': '294+54', 'chatA': '9+41', 'chatB': '42+94', 'chatC': '60+62', 'copy-prose': '66+236', 'copy-code': '66+228', 'edit-code': '57+258', 'edit-prose': '64+238'} free 3.36
+line2 {'warm': '11+104', 'one-prose': '15+91', 'one-code': '14+96', 'four-prose': '33+339', 'four-code': '33+346', 'eight-prose': '50+752', 'eight-code': '45+770', 'long-2k': '92+55', 'long-8k': '107+52', 'long-32k': '120+52', 'long-120k': '300+56', 'chatA': '9+42', 'chatB': '42+98', 'chatC': '61+65', 'copy-prose': '68+238', 'copy-code': '68+224', 'edit-code': '59+255', 'edit-prose': '66+236'} free 3.89
+line2 {'warm': '11+104', 'one-prose': '15+91', 'one-code': '13+96', 'four-prose': '34+337', 'four-code': '33+344', 'eight-prose': '51+750', 'eight-code': '45+766', 'long-2k': '93+55', 'long-8k': '106+53', 'long-32k': '120+52', 'long-120k': '300+56', 'chatA': '9+43', 'chatB': '42+98', 'chatC': '61+65', 'copy-prose': '68+239', 'copy-code': '68+224', 'edit-code': '58+256', 'edit-prose': '67+236'} free 3.89
+
+Drafts (the engine's counters): accepted / verified, tokens a step
+best {'one-prose': '0.74 of 1362, 1.96', 'one-code': '0.87 of 1691, 3.48', 'four-prose': '0.90 of 718, 5.36', 'four-code': '0.97 of 1324, 9.06', 'eight-prose': '0.94 of 548, 9.85', 'eight-code': '0.97 of 1260, 15.75'}
+best {'one-prose': '0.74 of 1361, 1.96', 'one-code': '0.87 of 1698, 3.48', 'four-prose': '0.89 of 749, 5.33', 'four-code': '0.98 of 1303, 9.02', 'eight-prose': '0.95 of 557, 10.09', 'eight-code': '0.98 of 1236, 16.13'}
+line2 {'one-prose': '0.74 of 1362, 1.96', 'one-code': '0.87 of 1692, 3.45', 'four-prose': '0.88 of 725, 5.26', 'four-code': '0.98 of 1277, 8.64', 'eight-prose': '0.95 of 539, 9.80', 'eight-code': '0.99 of 1198, 15.88'}
+line2 {'one-prose': '0.74 of 1355, 1.96', 'one-code': '0.87 of 1691, 3.45', 'four-prose': '0.90 of 704, 5.33', 'four-code': '0.97 of 1320, 8.75', 'eight-prose': '0.95 of 560, 9.94', 'eight-code': '0.98 of 1259, 16.00'}
+
+Start and end tokens inside the answers that go on past their end (each start token costs one step more)
+best 1: start tokens 0; by group start tokens, answers with an end inside, answers: {'warm': [0, 0, 6], 'one-prose': [0, 0, 8], 'one-code': [0, 0, 8], 'four-prose': [0, 0, 8], 'four-code': [0, 0, 8], 'eight-prose': [0, 0, 8], 'eight-code': [0, 0, 8], 'long-2k': [0, 0, 4], 'long-8k': [0, 0, 3], 'long-32k': [0, 0, 3], 'long-120k': [0, 0, 2]}
+best 2: start tokens 0; by group start tokens, answers with an end inside, answers: {'warm': [0, 0, 6], 'one-prose': [0, 0, 8], 'one-code': [0, 0, 8], 'four-prose': [0, 0, 8], 'four-code': [0, 0, 8], 'eight-prose': [0, 0, 8], 'eight-code': [0, 0, 8], 'long-2k': [0, 0, 4], 'long-8k': [0, 0, 3], 'long-32k': [0, 0, 3], 'long-120k': [0, 0, 2]}
+line2 1: start tokens 0; by group start tokens, answers with an end inside, answers: {'warm': [0, 0, 6], 'one-prose': [0, 0, 8], 'one-code': [0, 0, 8], 'four-prose': [0, 0, 8], 'four-code': [0, 0, 8], 'eight-prose': [0, 0, 8], 'eight-code': [0, 0, 8], 'long-2k': [0, 0, 4], 'long-8k': [0, 0, 3], 'long-32k': [0, 0, 3], 'long-120k': [0, 0, 2]}
+line2 2: start tokens 0; by group start tokens, answers with an end inside, answers: {'warm': [0, 0, 6], 'one-prose': [0, 0, 8], 'one-code': [0, 0, 8], 'four-prose': [0, 0, 8], 'four-code': [0, 0, 8], 'eight-prose': [0, 0, 8], 'eight-code': [0, 0, 8], 'long-2k': [0, 0, 4], 'long-8k': [0, 0, 3], 'long-32k': [0, 0, 3], 'long-120k': [0, 0, 2]}
+
+Answers
+best 1: 79 answers, 79 the same as in start 1, errors [], very repetitive [('copy-code', 0.22), ('edit-code', 0.21)], odd letters [], code word found 12 of 12, longest pause 1.16 s, tokens [177, 111, 152, 210, 320, 252, 203, 219, 141, 761, 906, 904, 761], prompt tokens 411950, taken from the cache [0, 198, 326, 0, 7978, 8312, 0, 3934, 5744]
+best 2: 79 answers, 79 the same as in start 1, errors [], very repetitive [('copy-code', 0.22), ('edit-code', 0.21)], odd letters [], code word found 12 of 12, longest pause 1.30 s, tokens [177, 111, 152, 210, 320, 252, 203, 219, 141, 761, 906, 904, 761], prompt tokens 411950, taken from the cache [0, 198, 326, 0, 7978, 8312, 0, 3934, 5744]
+line2 1: 79 answers, 79 the same as in start 1, errors [], very repetitive [('copy-code', 0.22), ('edit-code', 0.21)], odd letters [], code word found 12 of 12, longest pause 1.23 s, tokens [177, 111, 152, 210, 320, 252, 203, 219, 141, 761, 906, 904, 761], prompt tokens 411950, taken from the cache [0, 198, 326, 0, 7978, 8312, 0, 3934, 5744]
+line2 2: 79 answers, 79 the same as in start 1, errors [], very repetitive [('copy-code', 0.22), ('edit-code', 0.21)], odd letters [], code word found 12 of 12, longest pause 1.21 s, tokens [177, 111, 152, 210, 320, 252, 203, 219, 141, 761, 906, 904, 761], prompt tokens 411950, taken from the cache [0, 198, 326, 0, 7978, 8312, 0, 3934, 5744]
