@@ -342,6 +342,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
         pool = GlobalExpertSlotPool(
             meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
             prefill_scratch_in_slots=lend, prefill_memory_slots=away,
+            allocate_on_init=False, defer_allocation=True,
         )
         try:
             views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
@@ -403,6 +404,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                     for a in pool._mapped_arrays
                 )
                 with monkeypatch.context() as patch:
+                    patch.setattr(pool, "_processes_grow_to", 0)
                     patch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
                     patch.setattr(
                         cache, "_mem_available_bytes", lambda: pool.memory_to_leave + half
