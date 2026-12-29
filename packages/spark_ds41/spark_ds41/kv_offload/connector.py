@@ -13,6 +13,7 @@ changes to core vLLM:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from vllm.distributed.kv_transfer.kv_connector.v1 import KVConnectorRole
@@ -23,7 +24,12 @@ from vllm.distributed.kv_transfer.kv_connector.v1.offloading_connector import (
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
     from vllm.distributed.kv_transfer.kv_connector.v1.base import KVConnectorMetadata
+    from vllm.distributed.kv_transfer.kv_connector.v1.offloading.common import (
+        OffloadingWorkerMetadata,
+    )
     from vllm.v1.kv_cache_interface import KVCacheConfig
+
+    from spark_ds41.kv_offload.ends import EndsOnDrive
 
 _SPEC_NAME = "SparkNVMeOffloadingSpec"
 _SPEC_MODULE = "spark_ds41.kv_offload.spec"
@@ -52,6 +58,10 @@ class SparkNVMeKVConnector(OffloadingConnector):
     # encoder sliding-window groups keep their loaded boundary block without a
     # post-load rewind past their retained tail.
     pre_capped_for_prefix_replay: bool = True
+
+    # Saved ends on the drive (scheduler role), once the table of ends asks for them.
+    _ends: EndsOnDrive | None = None
+    _ends_waiting: Callable[[str], bool] | None = None
 
     def __init__(
         self,
@@ -83,6 +93,57 @@ class SparkNVMeKVConnector(OffloadingConnector):
         # The step's metadata until its saves are queued (worker role).
         self._unsaved_metadata: KVConnectorMetadata | None = None
 
+    def keep_ends(self, waiting: Callable[[str], bool]) -> EndsOnDrive | None:
+        """Give the scheduler's table of saved ends a place on the drive. ``waiting``
+        tells whether a request's end is being read, until when it is not admitted."""
+        if self.connector_scheduler is None:
+            return None
+        from spark_ds41.kv_offload.ends import EndsOnDrive
+
+        self._ends = EndsOnDrive(self.connector_scheduler)
+        self._ends_waiting = waiting
+        return self._ends
+
+    def get_num_new_matched_tokens(
+        self, request: Any, num_computed_tokens: int
+    ) -> tuple[int | None, bool]:
+        if self._ends_waiting is not None and self._ends_waiting(request.request_id):
+            return None, False
+        return super().get_num_new_matched_tokens(request, num_computed_tokens)
+
+    def build_connector_meta(self, scheduler_output: Any) -> KVConnectorMetadata:
+        meta = super().build_connector_meta(scheduler_output)
+        if self._ends is not None:
+            meta.ends = self._ends.take()
+        return meta
+
+    def has_pending_push_work(self) -> bool:
+        return super().has_pending_push_work() or (
+            self._ends is not None and self._ends.pending
+        )
+
+    def update_connector_output(self, connector_output: Any) -> None:
+        super().update_connector_output(connector_output)
+        meta = connector_output.kv_connector_worker_meta
+        if self._ends is not None and getattr(meta, "ends", None):
+            self._ends.answers(meta.ends)
+
+    def reset_cache(self) -> bool | None:
+        done = super().reset_cache()
+        if self._ends is not None:
+            self._ends.reset()
+        return done
+
+    def build_connector_worker_meta(self) -> OffloadingWorkerMetadata | None:
+        meta = super().build_connector_worker_meta()
+        worker = getattr(self.connector_worker, "worker", None)
+        done = worker.take_end_results() if worker is not None else {}
+        if meta is None and not done:
+            return None
+        from spark_ds41.kv_offload.ends import WorkerMetadata
+
+        return WorkerMetadata.of(meta, {job: (1, ok) for job, ok in done.items()})
+
     def _max_loadable_tokens(
         self, request: Any, num_computed_tokens: int
     ) -> int | None:
@@ -110,6 +171,12 @@ class SparkNVMeKVConnector(OffloadingConnector):
     def handle_preemptions(self, kv_connector_metadata: KVConnectorMetadata) -> None:
         super().handle_preemptions(kv_connector_metadata)
         self._unsaved_metadata = kv_connector_metadata
+        ends = getattr(kv_connector_metadata, "ends", None)
+        if ends:
+            # Nothing of this step has written a block yet, and the blocks of the ends
+            # were written by steps before it.
+            assert self.connector_worker is not None
+            self.connector_worker.worker.begin_end_transfers(ends)
 
     def wait_for_save(self) -> None:
         super().wait_for_save()

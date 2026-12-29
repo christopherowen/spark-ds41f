@@ -525,13 +525,24 @@ def vocab_embedding(
     )
 
 
+def _packs(weight: torch.Tensor) -> bool:
+    """Whether a table is packed to 12 bits after loading."""
+    return (
+        weight.dtype == torch.bfloat16
+        and weight.ndim == 2
+        and weight.numel() > 0
+        and weight.shape[1] % _GROUP == 0
+    )
+
+
 class TileLangEmbeddingMethod(UnquantizedEmbeddingMethod):
     """The unquantized embedding's sharded weights and ties, with the tensor-parallel
     lookup in TileLang (``VocabParallelEmbedding``'s fused path).
 
     After loading, BF16 tables whose width is divisible by 128 are packed in-place
     into TileLang's exact 12-bit representation (75% of BF16 bytes) and decoded
-    on the fly during lookup.
+    on the fly during lookup. Such a table has a storage of its own, so the last
+    quarter goes back to the free memory.
     """
 
     def create_weights(
@@ -565,6 +576,8 @@ class TileLangEmbeddingMethod(UnquantizedEmbeddingMethod):
             data if data is not None else torch.empty(*shape, dtype=params_dtype),
             requires_grad=False,
         )
+        if data is None and weight.is_cuda and _packs(weight):
+            weight._direct_own_storage = True
         set_weight_attrs(weight, {"input_dim": 1, "output_dim": 0})
         layer.register_parameter("weight", weight)
         set_weight_attrs(weight, extra_weight_attrs)
@@ -574,25 +587,20 @@ class TileLangEmbeddingMethod(UnquantizedEmbeddingMethod):
         if getattr(layer, "_already_called_process_weights_after_loading", False):
             return
         weight = getattr(layer, "weight", None)
-        if (
-            weight is None
-            or not weight.is_cuda
-            or weight.dtype != torch.bfloat16
-            or weight.ndim != 2
-            or weight.shape[0] == 0
-            or weight.shape[1] == 0
-            or weight.shape[1] % _GROUP != 0
-        ):
+        if weight is None or not weight.is_cuda or not _packs(weight):
             return
         from .vocab import pack_bf16_weight
 
-        data = weight.data
-        in_features = int(data.shape[1])
+        in_features = int(weight.shape[1])
+        unpacked_nbytes = weight.data.nbytes
         from spark_ds41.worker import display_carveout
+        from spark_ds41.worker.mem_utils import fit_storage
 
-        packed = pack_bf16_weight(data, in_place=True)
-        del data
-        replace_parameter(layer, "weight", display_carveout.compact(packed.values))
+        packed = pack_bf16_weight(weight.data, in_place=True)
+        del weight
+        values = display_carveout.compact(packed.values)
+        replace_parameter(layer, "weight", fit_storage(values, unpacked_nbytes))
+        del values
         replace_parameter(layer, "weight_exception_rows", packed.exception_rows)
         replace_parameter(layer, "weight_exception_entries", packed.exception_entries)
         replace_parameter(layer, "weight_row_offsets", packed.row_offsets)

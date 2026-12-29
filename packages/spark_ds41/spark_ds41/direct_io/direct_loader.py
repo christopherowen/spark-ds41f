@@ -810,7 +810,9 @@ def bind_weight_arena(
     Parameters on ``FusedMoEMethodBase`` modules (which ``process_weights_after_loading``
     replaces layer by layer via ``replace_parameter``) keep individual storages so their
     pre-tile weights can be freed during post-processing, but are re-allocated largest
-    first under the same Order-13 buddy sponge. Display carve-out tensors and file-backed
+    first under the same Order-13 buddy sponge. So do vocabulary tables marked
+    ``_direct_own_storage``: they are packed after loading, and the arena would keep
+    the bytes packing frees. Display carve-out tensors and file-backed
     ``load_view`` parameters are left untouched.
     """
     from vllm.model_executor.layers.fused_moe.fused_moe_method_base import (
@@ -896,11 +898,11 @@ def bind_weight_arena(
             shape = tuple(data.shape)
             nbytes = data.numel() * data.element_size()
             ptr = -id(param)
-            is_deferred_carveout = getattr(param, "_display_carveout_deferred", False)
+            keeps_own_storage = getattr(param, "_direct_own_storage", False)
             is_offload_arena = getattr(param, "_direct_offload_arena", False)
             if is_offload_arena:
                 target = offload_groups
-            elif id(param) in deferred_moe_param_ids or is_deferred_carveout:
+            elif id(param) in deferred_moe_param_ids or keeps_own_storage:
                 target = moe_groups
             else:
                 target = arena_groups
@@ -926,11 +928,11 @@ def bind_weight_arena(
         if nbytes == 0:
             continue
         ptr = storage.data_ptr()
-        is_deferred_carveout = getattr(param, "_display_carveout_deferred", False)
+        keeps_own_storage = getattr(param, "_direct_own_storage", False)
         is_offload_arena = getattr(param, "_direct_offload_arena", False)
         if is_offload_arena:
             target = offload_groups
-        elif ptr in moe_storage_ptrs or is_deferred_carveout:
+        elif ptr in moe_storage_ptrs or keeps_own_storage:
             target = moe_groups
         else:
             target = arena_groups

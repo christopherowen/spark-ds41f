@@ -1,0 +1,51 @@
+test_exact_names_only (test_oneshot_cpu.DeviceSettingTest.test_exact_names_only) ... ok
+test_nccl_variables_are_not_read (test_oneshot_cpu.DeviceSettingTest.test_nccl_variables_are_not_read) ... ok
+test_collective_stage_rows_and_block_cap (test_oneshot_cpu.FailStopTest.test_collective_stage_rows_and_block_cap) ... ok
+test_failure_report_puts_the_kernel_record_before_the_relay (test_oneshot_cpu.FailStopTest.test_failure_report_puts_the_kernel_record_before_the_relay) ... ok
+test_one_control_record_layout_everywhere (test_oneshot_cpu.FailStopTest.test_one_control_record_layout_everywhere)
+The timeout and waited words sit at the same place for the runtime, the ... ok
+test_the_poll_count_setting_is_refused_not_ignored (test_oneshot_cpu.FailStopTest.test_the_poll_count_setting_is_refused_not_ignored) ... ok
+test_the_wait_records_then_fences_then_traps (test_oneshot_cpu.FailStopTest.test_the_wait_records_then_fences_then_traps)
+The record (peer, HCA, time waited) before the failed sequence the proxy and ... ok
+test_timeout_is_milliseconds_within_the_record (test_oneshot_cpu.FailStopTest.test_timeout_is_milliseconds_within_the_record) ... ok
+test_device_header_defines_every_function_the_kernels_call (test_oneshot_cpu.KernelFamilyTest.test_device_header_defines_every_function_the_kernels_call) ... ok
+test_runtime_routes_launchers_to_the_tilelang_kernels (test_oneshot_cpu.KernelFamilyTest.test_runtime_routes_launchers_to_the_tilelang_kernels) ... ok
+test_the_family_switch_is_refused (test_oneshot_cpu.KernelFamilyTest.test_the_family_switch_is_refused)
+One kernel family since 0.4.0: the retired switch is an error, not a no-op. ... ok
+test_tilelang_kernels_declare_full_residency (test_oneshot_cpu.KernelFamilyTest.test_tilelang_kernels_declare_full_residency) ... ok
+test_tilelang_kernels_emit_pdl_sync_and_trigger (test_oneshot_cpu.KernelFamilyTest.test_tilelang_kernels_emit_pdl_sync_and_trigger) ... ok
+test_tilelang_modules_import_without_a_gpu_stack (test_oneshot_cpu.KernelFamilyTest.test_tilelang_modules_import_without_a_gpu_stack) ... ok
+test_default_grid_is_resident_on_a_gb10 (test_oneshot_cpu.LaunchGeometryTest.test_default_grid_is_resident_on_a_gb10) ... ok
+test_one_pack_per_thread_up_to_the_grid_limit (test_oneshot_cpu.LaunchGeometryTest.test_one_pack_per_thread_up_to_the_grid_limit) ... ok
+test_launchers_wait_on_the_relay_flags (test_oneshot_cpu.LauncherGeometryTest.test_launchers_wait_on_the_relay_flags)
+Compile the generated header's own flag selection for every rank and lane geometry ... ok
+test_runtime_launcher_keys_carry_the_relay_mode (test_oneshot_cpu.LauncherGeometryTest.test_runtime_launcher_keys_carry_the_relay_mode) ... ok
+test_explicit_pp_peer_routes_and_switched_fallback (test_oneshot_cpu.P2PTopologyResolverTest.test_explicit_pp_peer_routes_and_switched_fallback) ... ok
+test_invalid_pp_routes_rejected (test_oneshot_cpu.P2PTopologyResolverTest.test_invalid_pp_routes_rejected) ... ok
+test_peer_slot_indexing (test_oneshot_cpu.P2PTopologyResolverTest.test_peer_slot_indexing) ... ok
+test_proxy_abi_is_the_qualified_one (test_oneshot_cpu.ProxySimulatorTest.test_proxy_abi_is_the_qualified_one) ... ok
+test_simulated_collectives_pass_under_sanitizers (test_oneshot_cpu.ProxySimulatorTest.test_simulated_collectives_pass_under_sanitizers) ... FAIL
+test_device_and_proxy_agree (test_oneshot_cpu.SlicedDoorbellTest.test_device_and_proxy_agree) ... ok
+test_slice_words_fit_the_control_record (test_oneshot_cpu.SlicedDoorbellTest.test_slice_words_fit_the_control_record) ... ok
+test_chain3_routes_middle_rank0_to_both_ends (test_oneshot_cpu.TopologyResolverTest.test_chain3_routes_middle_rank0_to_both_ends) ... ok
+test_direct_clique_and_mesh_routes (test_oneshot_cpu.TopologyResolverTest.test_direct_clique_and_mesh_routes) ... ok
+test_invalid_geometry_rejected (test_oneshot_cpu.TopologyResolverTest.test_invalid_geometry_rejected) ... ok
+test_peer_map_environment (test_oneshot_cpu.TopologyResolverTest.test_peer_map_environment) ... ok
+test_ring4_routes_only_neighbours (test_oneshot_cpu.TopologyResolverTest.test_ring4_routes_only_neighbours) ... ok
+test_subnet_map_gives_every_opened_hca_its_network (test_oneshot_cpu.TopologyResolverTest.test_subnet_map_gives_every_opened_hca_its_network) ... ok
+
+======================================================================
+FAIL: test_simulated_collectives_pass_under_sanitizers (test_oneshot_cpu.ProxySimulatorTest.test_simulated_collectives_pass_under_sanitizers)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/s/tests/test_oneshot_cpu.py", line 46, in test_simulated_collectives_pass_under_sanitizers
+    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: -6 != 0 : [sparknet-mesh rank=0] op=1 seq=1 failed: roce_mesh_exchange_alltoall invalid bounds
+simulate: /tmp/s/tests/oneshot_sim/simulate.c:673: placement: Assertion `roce_stat(ranks[0], 5) == 1 && roce_stat(ranks[0], 6) == 1' failed.
+
+
+----------------------------------------------------------------------
+Ran 31 tests in 269.626s
+
+FAILED (failures=1)
