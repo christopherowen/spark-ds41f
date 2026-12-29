@@ -41,9 +41,11 @@ with explicit ``T.fma``. Neither kernel uses atomics on
 results, so a token's output does not depend on the rest of the batch.
 """
 
+from collections.abc import Callable
 import ctypes
 from functools import cache
 import math
+from typing import NamedTuple
 
 import tilelang
 import tilelang.language as T
@@ -7871,6 +7873,13 @@ def _slot_pool_ticket_buffers(
     return kept
 
 
+class StartedExperts(NamedTuple):
+    """The second half of a small step whose first half is launched (``start``)."""
+
+    finish: Callable  # (shared, direct_roce): every expert had a slot; writes the output
+    routed: Callable  # (): the rows of the routes that had one, as ``run_routed`` returns them
+
+
 class MoeExpertsV41Plan:
     """Routed MXFP4 experts, MXFP8 activations: dispatch, two grouped GEMMs, combine.
 
@@ -9077,36 +9086,13 @@ class MoeExpertsV41Plan:
         True, the combine skips adding ``shared`` and rounds routed outputs straight
         to BF16 so routed and shared partials reduce symmetrically.
         """
-        if scale_codes_1bit is not None:
-            sc13, sc2 = scale_codes_1bit
-        else:
-            sc13 = getattr(weights[0], "scale_codes_1bit", None)
-            sc2 = getattr(weights[1], "scale_codes_1bit", None)
-            if sc13 is None and sc2 is None and self.narrow_codes:
-                _, _, c13, c13_2, n13, b13 = weights[0]
-                _, _, c2, c2_2, n2, b2 = weights[1]
-                if (
-                    c13_2 is not None
-                    and n13 is not None
-                    and c2_2 is not None
-                    and n2 is not None
-                ):
-                    sc13 = (c13, c13_2, n13, b13)
-                    sc2 = (c2, c2_2, n2, b2)
         rows = topk_ids.shape[0]
-        if (
-            self.has_decode_1bit
-            and out is not None
-            and out.dtype == torch.bfloat16
-            and wait_w2 is None
-            and sc13 is not None
-            and sc2 is not None
-            and (
-                self.tile_height(rows) == self.decode_block_M
-                or rows <= DECODE_1BIT_MAX_ROWS
-            )
-            and hasattr(self, "decode_w13_1bit")
-        ):
+        codes = (
+            self._codes_1bit(rows, weights, out, scale_codes_1bit)
+            if wait_w2 is None
+            else None
+        )
+        if codes is not None:
             if not skip_shared and shared is None and out.dtype != self.out_dtype:
                 raise AssertionError(
                     "only a shared input folds a wider combine into BF16"
@@ -9116,7 +9102,7 @@ class MoeExpertsV41Plan:
                 topk_ids,
                 topk_weights,
                 weights,
-                (sc13, sc2),
+                codes,
                 out,
                 workspace=workspace,
                 shared=None if skip_shared else shared,
@@ -9220,6 +9206,112 @@ class MoeExpertsV41Plan:
 
         return combine
 
+    def _codes_1bit(self, rows: int, weights, out, scale_codes_1bit=None):
+        """The scale codes of ``_run_decode_1bit``, or None if the call takes other kernels."""
+        if scale_codes_1bit is not None:
+            sc13, sc2 = scale_codes_1bit
+        else:
+            sc13 = getattr(weights[0], "scale_codes_1bit", None)
+            sc2 = getattr(weights[1], "scale_codes_1bit", None)
+            if sc13 is None and sc2 is None and self.narrow_codes:
+                _, _, c13, c13_2, n13, b13 = weights[0]
+                _, _, c2, c2_2, n2, b2 = weights[1]
+                if (
+                    c13_2 is not None
+                    and n13 is not None
+                    and c2_2 is not None
+                    and n2 is not None
+                ):
+                    sc13 = (c13, c13_2, n13, b13)
+                    sc2 = (c2, c2_2, n2, b2)
+        if (
+            self.has_decode_1bit
+            and out is not None
+            and out.dtype == torch.bfloat16
+            and sc13 is not None
+            and sc2 is not None
+            and (
+                self.tile_height(rows) == self.decode_block_M
+                or rows <= DECODE_1BIT_MAX_ROWS
+            )
+            and hasattr(self, "decode_w13_1bit")
+        ):
+            return sc13, sc2
+        return None
+
+    def start(
+        self,
+        x: MXFP8Rows,
+        topk_ids,
+        topk_weights,
+        weights,
+        out,
+        workspace,
+        *,
+        expert_to_slot,
+        after_dispatch=None,
+    ) -> "StartedExperts | None":
+        """Launch the dispatch and the first half (gate/up, SwiGLU) of a small step, before
+        the host knows its routes. ``after_dispatch`` is called between the two.
+
+        ``expert_to_slot`` is read when the dispatch runs; routes to experts without a slot
+        are left out. The caller goes on with ``finish`` if every expert had one, or with
+        ``routed`` for those that had. ``workspace`` has the size of ``workspace_specs``.
+        Returns None, with nothing launched, for a call that cannot be split."""
+        rows = topk_ids.shape[0]
+        if rows == 0 or self.tile_height(rows) != self.decode_block_M:
+            return None
+        codes = self._codes_1bit(rows, weights, out)
+        if codes is None:
+            first = self._routed_first(
+                x,
+                topk_ids,
+                topk_weights,
+                weights,
+                workspace,
+                expert_to_slot=expert_to_slot,
+                rank_by_expert=not self._dispatch_for(
+                    rows, topk_ids.dtype
+                ).sort_descending,
+                after_dispatch=after_dispatch,
+            )
+
+            def finish(shared, direct_roce):
+                dispatch, layout, y = first()
+                roce = {} if direct_roce is None else {"direct_roce": direct_roce}
+                return dispatch.combine(y, layout, out, shared=shared, **roce)
+
+            return StartedExperts(finish, first)
+        if rows == 2 and self.has_mega_decode_1bit and hasattr(self, "decode_mega_1bit"):
+            return None  # one kernel computes both halves
+        dispatch, layout, hq, h_words, finish = self._run_decode_1bit(
+            x,
+            topk_ids,
+            topk_weights,
+            weights,
+            codes,
+            out,
+            workspace=workspace,
+            expert_to_slot=expert_to_slot,
+            after_dispatch=after_dispatch,
+            first_half_only=True,
+        )
+
+        def routed():
+            y = carve(workspace, self.workspace_specs(rows, topk_ids.dtype))[-1]
+            y = y.view(-1)[: hq.shape[0] * self.hidden].view(-1, self.hidden)
+            self._kernels_for(rows)[2](
+                hq,
+                h_words,
+                *self._present_weight(weights[1], hq.device),
+                layout["order"],
+                layout["tile_expert"],
+                y,
+            )
+            return dispatch, layout, y
+
+        return StartedExperts(finish, routed)
+
     def _run_decode_1bit(
         self,
         x: MXFP8Rows,
@@ -9233,7 +9325,12 @@ class MoeExpertsV41Plan:
         shared=None,
         direct_roce=None,
         expert_to_slot=None,
+        after_dispatch=None,
+        first_half_only: bool = False,
     ):
+        """Both halves of a small step. With ``first_half_only`` the second is left to
+        ``start``: returns the dispatch, its layout, the first half's rows and scales, and
+        the function that launches the rest."""
         rows = topk_ids.shape[0]
         if rows == 0:
             if callable(shared):
@@ -9271,6 +9368,8 @@ class MoeExpertsV41Plan:
                 rank_by_expert=not dispatch.sort_descending,
             )
         )
+        if after_dispatch is not None:
+            after_dispatch()
         order = layout["order"]
         tile_expert = layout["tile_expert"]
         route_pos = layout["route_pos"]
@@ -9299,6 +9398,7 @@ class MoeExpertsV41Plan:
             rows == 2
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
+            and not first_half_only
         ):
             if callable(shared):
                 shared = shared()
@@ -9417,33 +9517,61 @@ class MoeExpertsV41Plan:
             hq,
             h_sf,
         )
-        if callable(shared):
-            shared = shared()
-        has_sh = 1 if shared is not None else 0
-        sh_buf = shared[:rows] if shared is not None else out[:rows]
-        w2_tail_args = (bt2,) if bt2 is not None else ()
-        if direct_roce is not None:
-            from .roce_direct import staging_spec
 
-            spec = staging_spec(direct_roce)
-            bound_spec = getattr(self, "_decode_roce_spec", None)
-            if bound_spec == spec and hasattr(self, "decode_w2_1bit_roce"):
-                w2_kernel = self.decode_w2_1bit_roce
-            elif spec.part_tiles and spec == getattr(
-                self, "_decode_roce_two_step_spec", None
-            ):
-                w2_kernel = self.decode_w2_1bit_roce_two_step
-            else:
-                w2_kernel = _roce_w2_1bit_kernel(
-                    self.hidden,
-                    self.intermediate,
-                    spec,
-                    self.topk,
-                    self.decode_block_M,
-                    self.block_N,
-                    slot_map=self.slot_map,
+        def second_half(shared, direct_roce):
+            if callable(shared):
+                shared = shared()
+            has_sh = 1 if shared is not None else 0
+            sh_buf = shared[:rows] if shared is not None else out[:rows]
+            w2_tail_args = (bt2,) if bt2 is not None else ()
+            if direct_roce is not None:
+                from .roce_direct import staging_spec
+
+                spec = staging_spec(direct_roce)
+                bound_spec = getattr(self, "_decode_roce_spec", None)
+                if bound_spec == spec and hasattr(self, "decode_w2_1bit_roce"):
+                    w2_kernel = self.decode_w2_1bit_roce
+                elif spec.part_tiles and spec == getattr(
+                    self, "_decode_roce_two_step_spec", None
+                ):
+                    w2_kernel = self.decode_w2_1bit_roce_two_step
+                else:
+                    w2_kernel = _roce_w2_1bit_kernel(
+                        self.hidden,
+                        self.intermediate,
+                        spec,
+                        self.topk,
+                        self.decode_block_M,
+                        self.block_N,
+                        slot_map=self.slot_map,
+                    )
+                w2_kernel(
+                    hq,
+                    h_words,
+                    b2,
+                    *w2_tail_args,
+                    sfb2_1,
+                    exc_ptr2,
+                    exc_data2,
+                    base2_1,
+                    order,
+                    tile_expert,
+                    route_pos,
+                    scratch,
+                    done_cnt,
+                    sh_buf,
+                    has_sh,
+                    direct_roce.counters,
+                    int(direct_roce.region_base),
+                    int(direct_roce.send_off),
+                    int(direct_roce.ctrl_off),
+                    int(direct_roce.slot_bytes),
+                    int(direct_roce.stage_idx),
+                    int(direct_roce.rung_idx),
+                    int(direct_roce.slice_idx) if spec.sliced else 0,
                 )
-            w2_kernel(
+                return out
+            self.decode_w2_1bit(
                 hq,
                 h_words,
                 b2,
@@ -9458,36 +9586,14 @@ class MoeExpertsV41Plan:
                 scratch,
                 done_cnt,
                 sh_buf,
+                out,
                 has_sh,
-                direct_roce.counters,
-                int(direct_roce.region_base),
-                int(direct_roce.send_off),
-                int(direct_roce.ctrl_off),
-                int(direct_roce.slot_bytes),
-                int(direct_roce.stage_idx),
-                int(direct_roce.rung_idx),
-                int(direct_roce.slice_idx) if spec.sliced else 0,
             )
             return out
-        self.decode_w2_1bit(
-            hq,
-            h_words,
-            b2,
-            *w2_tail_args,
-            sfb2_1,
-            exc_ptr2,
-            exc_data2,
-            base2_1,
-            order,
-            tile_expert,
-            route_pos,
-            scratch,
-            done_cnt,
-            sh_buf,
-            out,
-            has_sh,
-        )
-        return out
+
+        if first_half_only:
+            return dispatch, layout, hq, h_words, second_half
+        return second_half(shared, direct_roce)
 
     def _present_weight(self, w_tuple, device: torch.device):
         if (
@@ -10089,6 +10195,30 @@ class MoeExpertsV41Plan:
         Returns ``(dispatch, layout, y)`` where ``y`` holds the BF16 per-route
         down-projection rows addressed by ``layout["route_pos"]``.
         """
+        return self._routed_first(
+            x,
+            topk_ids,
+            topk_weights,
+            weights,
+            workspace,
+            expert_to_slot=expert_to_slot,
+            rank_by_expert=rank_by_expert,
+        )(wait_w2)
+
+    def _routed_first(
+        self,
+        x: MXFP8Rows,
+        topk_ids,
+        topk_weights,
+        weights,
+        workspace,
+        *,
+        expert_to_slot,
+        rank_by_expert: bool,
+        after_dispatch=None,
+    ):
+        """Launch ``run_routed`` up to the down projection, which the returned function
+        launches."""
         rows = topk_ids.shape[0]
         if self._uses_column_strips(rows):
             raise ValueError(
@@ -10124,6 +10254,8 @@ class MoeExpertsV41Plan:
                 rank_by_expert=rank_by_expert,
             )
         )
+        if after_dispatch is not None:
+            after_dispatch()
         order, tile_expert = layout["order"], layout["tile_expert"]
         # The gather reads the live rows only; padding rows past them are not read.
         x_words = x.scales.view(torch.uint32)
@@ -10151,10 +10283,14 @@ class MoeExpertsV41Plan:
             y = flat_hy[: y_rows * self.hidden].view(y_rows, self.hidden)
             gate_up_kernel(x.values, x_words, *gu_args, order, tile_expert, h)
             swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
-        if wait_w2 is not None:
-            wait_w2()
-        down_kernel(hq, h_words, *dn_args, order, tile_expert, y)
-        return dispatch, layout, y
+
+        def second_half(wait_w2=None):
+            if wait_w2 is not None:
+                wait_w2()
+            down_kernel(hq, h_words, *dn_args, order, tile_expert, y)
+            return dispatch, layout, y
+
+        return second_half
 
     def run_banded(
         self,
