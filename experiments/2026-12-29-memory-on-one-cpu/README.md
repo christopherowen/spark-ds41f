@@ -151,6 +151,7 @@ dgx1, 29 December, 02:09 to 02:30 UTC, 5,640 slots, a screen connected. "Without
 | without | empty, 633 kernels | **stopped by the guard at 2.98 GiB, graph 32 of 52** | 2.98 GiB | | 90.5 s |
 | without, again | filled | stopped at 2.99 GiB, last group of graphs | about 4.1 GiB | 2.99 GiB | |
 | with | empty, 633 kernels | ready after 115 s | about 5.2 GiB | 3.72 GiB | 52.2 s |
+| with, again | filled | ready | | 3.75 GiB | |
 
 The figures with "about" are read from samples every half second and the counter of the graphs, plus or minus 0.2 GiB. The lists gave back 1.22 GiB from 8 CPUs, 1.33 from 5, 0.24
 from 1, 1.28 from 5 and 0.03 from 1.
