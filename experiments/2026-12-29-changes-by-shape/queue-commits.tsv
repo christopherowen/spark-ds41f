@@ -120,6 +120,7 @@ hold-last-step	d62773ca095	-	Hold of the step before: a layer's first run holds 
 idle-thread-error	9e62dfee5ad	-	Log an error once when the thread that reads in idle times ends
 pair-eviction-two	8fadd7c299a	older	Evict by expert pairs wherever experts live in slots, without a setting
 pair-counts-after-launch	0ff5431ae5a	-	Count the pairs of a step behind the layer's launch
+pair-counts-after-launch	9a99713388c	-	Merge exp/2026-12-29-pair-counts-after-launch (7e24ce8cc8f): count the pairs behind the launch, with round six's copied text
 pair-counts-after-launch	a1ae6fab348	older	Time from a layer's routes to its first kernel, for the boots only
 pair-counts-after-launch	d15a2567887	-	Expert reader: version 15, update_pair_gain has one argument more
 prompt-plan-two	263b46c2805	-	Plan the slots of every long prompt, without a setting (79fbd19cd5a on round four)
@@ -158,10 +159,10 @@ two-pass-head	dd4cd81f26d	older	Decode 16 columns a load again, and test the fir
 two-pass-head	e1e52baa460	older	Read both halves at once for wide and best-four steps; study where the directions can come from
 two-pass-head	ea85557d792	older	Test both ways of reading the halves
 two-pass-head	f889e1f5cdc	older	Two passes up to 32 rows, and for the best four when only what is near the best counts
-prefetch-pace	72b0786df80	-	Send the L2 prefetch's requests on one schedule for all blocks
-prefetch-pace	7d7e7764ec4	-	Test that a decode window's lines arrive in the L2
-prefetch-pace	b3203447970	-	Ask for prefetched weights at 220 GB/s
-prefetch-pace	e27c08b524f	-	Test of the arriving lines: empty the L2 with reads, not writes
+prefetch-pace	72b0786df80	older	Send the L2 prefetch's requests on one schedule for all blocks
+prefetch-pace	7d7e7764ec4	older	Test that a decode window's lines arrive in the L2
+prefetch-pace	b3203447970	older	Ask for prefetched weights at 220 GB/s
+prefetch-pace	e27c08b524f	older	Test of the arriving lines: empty the L2 with reads, not writes
 prefetch-pace	f673afb8e80	-	Ask for prefetched weights no faster than the memory gives them
 copy-kernel	a8d5d630029	-	Take the copy kernel out again: not measured, and slots that the drive writes may not need it
 copy-kernel	fc0faffed7c	-	Copy experts to their slots with a kernel instead of the copy engine
