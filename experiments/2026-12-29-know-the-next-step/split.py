@@ -1,5 +1,6 @@
 """usage: split.py RUN...    Whose rows are whose in the steps of a recorded boot. RUN/steps.pkl has every step's routes, and before it each request's text and drafts, but not how many of its drafts a request got.
 A request has at least as many rows as tokens it then got. What is open beyond that is settled by the routes of layers 0 to 2, which hang mostly on the row's own token: of all splits that fit, the one whose rows look most like their tokens' other rows.
+The rows stand in the order of the record before the step, not by seat: a row then looks like its token (0.479, against 0.480 with one request), by seat it does not (0.247).
 Writes RUN/rows.pkl: mix.pkl's groups and steps, a step with ``seats`` and ``rows``, the rows of each, or None where nothing is known; and prints how sure the splits are."""
 import itertools, json, pickle, sys
 import numpy as np
@@ -43,7 +44,7 @@ if __name__ == "__main__":
         def fits(st):
             n = rows_of(st); b, a = texts(st["before"]), texts(st.get("after"))
             if n is None or len(n) > 64 or not b or any(l not in st["ids"] or st["ids"][l].ndim != 2 for l in range(LOOK)): return None
-            seats = sorted(b); got = [len(a[s][0]) - len(b[s][0]) if s in a and len(a[s][0]) > len(b[s][0]) else 1 for s in seats]; return seats, [np.concatenate((b[s][0][-1:], b[s][1])) for s in seats], got, len(n)
+            seats = list(b); got = [len(a[s][0]) - len(b[s][0]) if s in a and len(a[s][0]) > len(b[s][0]) else 1 for s in seats]; return seats, [np.concatenate((b[s][0][-1:], b[s][1])) for s in seats], got, len(n)
         for rounds in range(2):
             for g in G:
                 for i, st in enumerate(g["steps"]):
