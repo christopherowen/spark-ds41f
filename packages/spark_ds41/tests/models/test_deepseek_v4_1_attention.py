@@ -2514,7 +2514,8 @@ def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(
     ws = torch.empty(128 * 1024 * 1024, dtype=torch.uint8, device="cuda")
     monkeypatch.setattr(tl_wo, "current_preallocated_workspace", lambda: ws)
 
-    for tokens in (2, 205, 206, 207, 2048):
+    # The last two are shares of 192 and 193 rows, the ends of the 64- and 128-row tiles.
+    for tokens in (2, 205, 206, 207, 2048, 192 * world_size, 193 * world_size):
         padded = sp_prefill.SPRows(tokens, world_size, 0).padded_rows
         local = padded // world_size
         o_full = (

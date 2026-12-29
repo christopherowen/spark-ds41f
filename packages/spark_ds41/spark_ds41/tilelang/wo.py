@@ -129,6 +129,10 @@ from .linear import (
 # - 33..128 rows use in-kernel shard accumulation with block_K=128 (16..28 us);
 # - >128 rows use warp-specialized prefill 128x64x128 (2.58 ms at 4048x8G).
 _WO_A_SHARDS = 4
+# Rows of one Spark's share of a split prompt up to which WO-A takes 64-row tiles, 1.4 to 4.7%
+# faster than 128-row ones. Three rows of tiles are 192 blocks, four full rounds on 48 SMs;
+# with a fourth row they are 4 to 5% slower (experiments/2026-12-29-output-projection-tiles).
+_SP_WO_A_SMALL_ROWS = 3 * 64
 _WO_A_TILES = {
     16: dict(split=True, block_M=16, block_K=256),
     32: dict(split=True, block_M=32, block_K=256),
@@ -924,7 +928,10 @@ class TileLangWOProjection:
                 a_sf = a_sf_u8.view(torch.uint32)
             wo_a_kernel = (
                 self.sp_full_a_kernel_small
-                if (real <= 128 and self.sp_full_a_kernel_small is not None)
+                if (
+                    real <= _SP_WO_A_SMALL_ROWS
+                    and self.sp_full_a_kernel_small is not None
+                )
                 else self.sp_full_a_kernel
             )
             wo_a_kernel(
