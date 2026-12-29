@@ -1,0 +1,27 @@
+.................................                                        [100%]
+=============================== warnings summary ===============================
+tests/v1/core/test_ends_on_drive.py: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+tests/v1/core/test_ends_on_drive.py::test_blocks_come_back_as_they_were
+  /usr/local/lib/python3.14/dist-packages/_pytest/unraisableexception.py:63: PytestUnraisableExceptionWarning: Error executing debugger script /c/x.py: None
+  
+  Traceback (most recent call last):
+    File "/opt/spark-ds41f/candidate/spark_ds41/tests/v1/core/test_ends_on_drive.py", line 430, in step
+      self.answer(self.workers)
+      ~~~~~~~~~~~^^^^^^^^^^^^^^
+    File "<string>", line 4
+      f.write("== %s
+              ^
+  SyntaxError: unterminated string literal (detected at line 4)
+  
+  
+    warnings.warn(pytest.PytestUnraisableExceptionWarning(msg))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+235.85s call     tests/v1/core/test_ends_on_drive.py::test_blocks_come_back_as_they_were
+2.28s call     tests/v1/core/test_ends_on_drive.py::test_random_conversations_read_only_their_own_history[DriveEngine]
+1.95s call     tests/v1/core/test_ends_on_drive.py::test_random_conversations_read_only_their_own_history[SharedDriveEngine]
+33 passed, 15 warnings in 243.61s (0:04:03)
