@@ -80,4 +80,5 @@ reads help from there: better choice of what stays, or fewer wrong names. If it 
 
     experiments/2026-12-29-proven-for-candidate-91/unit.sh OUTDIR COMMIT $(cat experiments/2026-12-28-copied-text-ahead/tests.txt)
 
-Not run yet on this branch.
+Run on dgx1 on 29 December, 02:50 to 02:59 UTC. `b639f27c13c`: 209 passed, 1 failed (`runs/unit-1.txt`): the test that the model names the rows of a prompt step built a pool without the new attribute `copied`.
+`e3510ed5b65` corrects that test; its file and the three others that this change touches: 52 passed (`runs/unit-2.txt`). The engine's code is the same in both.
