@@ -17,16 +17,31 @@ They are booted together, because each alone is within the spread of two boots a
 
 ## Run
 
-On dgx4, directly after the six boots of `2026-12-28-draft-price-boots` and under the same hold. The script waits for their end, and starts nothing if one of their tests or boots failed:
+One turn on dgx4 serves this record and `2026-12-28-draft-price-boots`: eight boots, `without-1 held-1 with-1 whole-1 whole-2 with-2 held-2 without-2`, the same read backwards. The two `held` boots are
+**shared**: that record compares `without`, `with` and `held`, this one `held` and `whole`. All eight are in both records.
 
-    B=origin/exp/2026-12-29-eviction-boots; git show $B:experiments/2026-12-29-eviction-boots/start-dgx4.sh | ssh dgx4 'cat > ~/one-spark-work/eviction-start.sh'
-    ssh dgx4 "nohup bash ~/one-spark-work/eviction-start.sh $(git rev-parse $B) > ~/eviction-turn.txt 2>&1 < /dev/null &"
+    B=origin/exp/2026-12-29-eviction-boots; git show ${B}:experiments/2026-12-29-eviction-boots/start-eight.sh | ssh dgx4 'cat > ~/one-spark-work/start-eight.sh'
+    ssh dgx4 "bash ~/one-spark-work/start-eight.sh $(git rev-parse $B)"
 
-`turn.sh` runs the unit tests first; if one fails, nothing boots. Then `held-1 whole-1 whole-2 held-2`, about 21 minutes each, 90 minutes in all, over by 07:30 UTC. Elsewhere `turn.sh OUTDIR HOLDER`
-does the same on any node with 64 KiB pages, the image `spark-ds41f:exp-candidate-91-r12`, one Spark's Engram rows and this checkout in `~/projects/draft-price`.
+`start-eight.sh` needs the hold "one-spark work: draft-price", no running container and 178 minutes before 05:45 UTC. The results are in `~/draft-price-out-dgx4`. `eight.sh` then
 
-The client is the one of the draft price boots, with two groups after it, so that everything before stays comparable: `copy-eight`, and `beside`, a prompt of about 26,000 tokens that comes while two
-answers run, twice.
+1. proves the code of each arm (`prove.py`): its package is unpacked where the profile mounts it, and the check of `exp/2026-12-29-start-checks-package` has to find the git tree of the arm's commit there;
+2. runs the unit tests of both packages, that of `held` and that of `whole`; if one fails, nothing boots;
+3. boots. `arm.sh` writes the arm's commit and package tree into the boot's `summary.txt`, and compares the tree with what the running engine has. If a boot fails, the rest does not follow;
+4. decides on a third `held`, and compares.
+
+`held` and `whole` run this folder's client: the one of the draft price boots and two groups after it, so that everything before stays comparable: `copy-eight`, and `beside`, a prompt of about 26,000 tokens
+that comes while two answers run, twice. The first comparison leaves these two groups out.
+
+### When the shared arm gets a third boot
+
+Both comparisons lean on `held`, so its two boots have to be sound. The rule was written before the first boot; `third.py` applies it. `held-3` runs at the end if
+
+- the two `held` boots differ by more than the pair of every other arm, in the mean of the groups or in the group that differs most (groups of 200 tokens and more);
+- the drive throttled during one of them (a thermal management count rose), or another container ran or started beside its client;
+- the memory guard ended one of them. That is the one failure after which the other boots go on; a second one stops the turn.
+
+It has to fit before 05:45 UTC with 25 minutes. All three then count in both comparisons; none is left out.
 
 ## What the boots should show, set before they run
 
