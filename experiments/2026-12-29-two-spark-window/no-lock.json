@@ -1,0 +1,16 @@
+{
+  "notes": "As base, but with SparkNet as candidate-91 has it (14 patches, no locked host memory): the r12 image, which differs from base's only in SparkNet and in the package that every arm mounts itself.",
+  "extends": {
+    "config": "experiments/2026-12-29-two-spark-window/base.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-29-two-spark-window/no-lock.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-candidate-91-r12",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "b5f4d98f11700a98ce3287dffe555a24a4287c893696b30d379add7b9f6ea7c4",
+        "local.spark-ds41f.sparknet.tree": "d069462c32beb17aef9c4e9435336cd219b5f257"
+      }
+    }
+  }
+}

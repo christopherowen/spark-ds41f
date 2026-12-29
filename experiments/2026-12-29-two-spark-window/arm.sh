@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One boot of both nodes, on dgx1 in the checkout: arm.sh NAME-NUMBER COMMIT OUTDIR   (NAME: base, proven, all, no-pairs, no-plan, chunk16k or chunk32k, the profile of that name)
+# One boot of both nodes, on dgx1 in the checkout: arm.sh NAME-NUMBER COMMIT OUTDIR   (NAME: base, proven, all, no-pairs, no-plan, no-lock, chunk16k or chunk32k, the profile of that name)
 # CLIENT_GROUPS is client.py's fourth argument.
 # Puts that commit's spark_ds41 over the image's on both nodes, starts the engine, runs client.py, keeps both logs and stops the engine.
 set -uo pipefail
@@ -50,7 +50,7 @@ print("".join(f"{k}{str(x[k]).lower()} " for k in ("pair_eviction", "prefill_nex
         [[ $r == "$chunk" ]] || { echo "$node takes steps of '$r' rows, not '$chunk'"; code=1; }
         [[ $t == "$wanted" ]] || { echo "$node has the settings '$t', not '$wanted'"; code=1; }
         locks="sudo -n python3 $here/locked.py $own"
-        if [[ $node == head ]]; then l=$(bash -c "$locks" 2>&1); else l=$(far "$locks" 2>&1); fi || { echo "$node: no locked host memory"; code=1; }
+        if [[ $node == head ]]; then l=$(bash -c "$locks" 2>&1); else l=$(far "$locks" 2>&1); fi || [[ $name == no-lock-* ]] || { echo "$node: no locked host memory"; code=1; }
         echo "$node: $l" | tail -1 >> "$out/summary.txt"
     done
 fi

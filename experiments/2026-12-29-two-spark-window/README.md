@@ -51,6 +51,10 @@ held everything ever used, so the slots filled at the start counted like the exp
 (`d62773ca095`) is merged. The order stays, but with `BOOTS_FIRST=1` `base` and `proven` boot before the tests, and the tests of the repaired package run before `all-1`. dgx2's kernel tests are left out then: they ran on `42837ecbaf6`, and
 only the expert slots have changed since.
 
+**Added at 04:14 UTC: one boot without the locked host memory, `no-lock-1`.** It is `base` with SparkNet as candidate-91 has it, 14 patches instead of 17: the image of r12, whose labels differ from the test image's only in SparkNet and in the package
+that every arm mounts itself. It answers whether the lock costs speed (the two `base` boots differ by 0.1 to 0.7% in decode, so one boot shows 1%) and whether the answers are those without it. The containers may not swap, so memory that is
+not locked is safe there. It runs after the series, before the 32K chunks, by `arm.sh no-lock-1 5a3b86bea1e ~/two-spark-out`; a second one follows if the first shows a cost.
+
 ## What is measured
 
 `client.py`, about ten minutes a boot, everything at temperature 0 and without saved prompts:
