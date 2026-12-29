@@ -1,6 +1,6 @@
 diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py w/packages/spark_ds41/spark_ds41/expert_slots/cache.py
 --- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-28 14:06:43
-+++ w/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-29 01:04:24
++++ w/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-29 02:38:07
 @@ -54,6 +54,7 @@
  import torch
  import torch.nn.functional as F
@@ -21,24 +21,25 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py w/
              )
          if rows > 1 and not self.nowait_decode:
              p._record_step_heat_snapshot(self.view_id, topk_np)
-+        route_log.layer(p, self, topk_np, uniq[self.expert_to_slot_np[uniq] < 0], lookahead_hidden)
++        route_log.layer(p, self, topk_np, uniq[self.expert_to_slot_np[uniq] < 0], lookahead_hidden, topk_weights)
          p.update_pair_gain(self.view_id, uniq)
          return self._run_resident_first_decode(
              plan,
-@@ -6583,6 +6586,9 @@
+@@ -6583,6 +6586,10 @@
                  hit_bytes,
              ) = split_res
              live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
 +        route_log.layer(
-+            p, self, stage_host.numpy()[:n_elem].reshape(rows, topk), np.frombuffer(miss_bytes, dtype=np.int32), lookahead_hidden
++            p, self, stage_host.numpy()[:n_elem].reshape(rows, topk), np.frombuffer(miss_bytes, dtype=np.int32), lookahead_hidden,
++            topk_weights,
 +        )
          if p.pair_gain is not None:
              p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
          if p.counts_prompt:
 diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/spark_ds41/spark_ds41/route_log.py
 --- a/packages/spark_ds41/spark_ds41/route_log.py	1970-01-01 01:00:00
-+++ w/packages/spark_ds41/spark_ds41/route_log.py	2026-12-29 01:04:24
-@@ -0,0 +1,173 @@
++++ w/packages/spark_ds41/spark_ds41/route_log.py	2026-12-29 02:38:07
+@@ -0,0 +1,184 @@
 +"""Measurement only: one record per decode step with its drafts, confidences and expert routes.
 +
 +/cache/route-log/mode names the recording and how it drafts: "natural" leaves the engine as it is, "all" keeps
@@ -51,6 +52,9 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/
 +step's first token, from the step before.
 +The router inputs of a step, [main layer, INPUTS rows, width] as the bits of BF16, are record number `inputs` of
 +/cache/route-log/<mode>.inputs, whose shape is in the header's `inputs_shape`; rows that did not run are 0.
++In "all" every step also takes the weight of one of its six experts from row DROPPED in one main layer, the header's `drop`:
++(layer, place, expert), expert -1 if nothing was taken. That row is a draft that "all" never keeps, so no answer
++changes; its routes in the next layer show how well attention does without that expert.
 +In "all" the drafter always runs its longest block, and a draft is alive down to a survival of FLOOR.
 +"""
 +import os
@@ -65,6 +69,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/
 +STATES = 7  # drafts whose states are kept
 +INPUTS = 8  # rows whose router inputs are kept
 +FLOOR = 0.01
++DROPPED = 6  # row whose expert is dropped
 +try:
 +    MODE = open(f"{DIR}/mode").read().strip()
 +except OSError:
@@ -77,6 +82,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/
 +_inputs = _inputs_host = _inputs_file = None
 +_inputs_count = 0
 +spent_ns = 0
++_steps = 0
 +
 +
 +def prepare(rows, width, device) -> None:
@@ -177,9 +183,9 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/
 +    return _inputs_count - 1
 +
 +
-+def layer(pool, view, routes, missing, x) -> None:
++def layer(pool, view, routes, missing, x, weights=None) -> None:
 +    """A main layer of a decode step, once its routes are on the CPU and before it takes slots."""
-+    global _step, _staged
++    global _step, _staged, _steps
 +    if not MODE:
 +        return
 +    t0 = time.perf_counter_ns()
@@ -195,12 +201,18 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/
 +        if _staged:
 +            _step.update(ids=_ids.numpy().copy(), conf=_conf.numpy().copy(), misc=_misc.numpy().copy(), state=_state.numpy().copy(),
 +                         target=None if _target_host is None else _target_host.numpy().copy())
++        _step["drop"] = [_steps % (len(main) - 1), _steps // (len(main) - 1) % 6, -1] if ALL and _staged else [-1, -1, -1]
++        _steps += _staged
 +        _staged = False
 +        plan.clear()
 +    if _step is not None:
 +        _step["routes"].append(np.array(routes, dtype=np.int16))
 +        _step["missing"].append(np.array(missing, dtype=np.int16))
-+        _keep_inputs(main.index(view.view_id), len(main), x)
++        index, (at, place, _) = main.index(view.view_id), _step["drop"]
++        _keep_inputs(index, len(main), x)
++        if index == at and weights is not None and weights.dim() == 2 and len(routes) > DROPPED and routes[DROPPED][place] >= 0:
++            weights[DROPPED, place] = 0
++            _step["drop"][2] = int(routes[DROPPED][place])
 +        if view.view_id == main[-1]:
 +            _step.update(inputs=_write_inputs(), inputs_shape=tuple(_inputs.shape))
 +            _write(("step", _step["t"], _step))
@@ -214,7 +226,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/
 +        _file.flush()
 diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/runner/mixin.py w/packages/spark_ds41/spark_ds41/runner/mixin.py
 --- a/packages/spark_ds41/spark_ds41/runner/mixin.py	2026-12-28 14:06:43
-+++ w/packages/spark_ds41/spark_ds41/runner/mixin.py	2026-12-29 01:00:29
++++ w/packages/spark_ds41/spark_ds41/runner/mixin.py	2026-12-29 02:37:44
 @@ -4234,6 +4234,9 @@
              sample_hidden_states = tilelang_inputs.gather_hidden_rows(
                  hidden_states, input_batch.logits_indices
@@ -227,7 +239,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/runner/mixin.py w/packag
                  self._sink_flags(input_batch, sample_hidden_states)
 diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py w/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py
 --- a/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py	2026-12-28 14:06:43
-+++ w/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py	2026-12-29 01:00:29
++++ w/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py	2026-12-29 02:37:44
 @@ -2528,6 +2528,9 @@
              0 if stops is None else 1,
          ]
@@ -240,7 +252,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs
  def expand_idx_mapping(
 diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/scheduler/draft_depth.py w/packages/spark_ds41/spark_ds41/scheduler/draft_depth.py
 --- a/packages/spark_ds41/spark_ds41/scheduler/draft_depth.py	2026-12-28 14:06:43
-+++ w/packages/spark_ds41/spark_ds41/scheduler/draft_depth.py	2026-12-29 01:00:29
++++ w/packages/spark_ds41/spark_ds41/scheduler/draft_depth.py	2026-12-29 02:37:44
 @@ -13,6 +13,8 @@
  
  from collections.abc import Iterable
@@ -261,7 +273,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/scheduler/draft_depth.py
          )
 diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py w/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py
 --- a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-28 14:06:43
-+++ w/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-29 01:00:29
++++ w/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-29 02:37:44
 @@ -16,6 +16,7 @@
  from vllm.utils.torch_utils import async_tensor_h2d
  from vllm.v1.attention.backend import AttentionCGSupport
@@ -297,7 +309,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_ver
              "requests at row cost %.3g",
 diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/spec_decode/dspark.py w/packages/spark_ds41/spark_ds41/spec_decode/dspark.py
 --- a/packages/spark_ds41/spark_ds41/spec_decode/dspark.py	2026-12-28 14:06:43
-+++ w/packages/spark_ds41/spark_ds41/spec_decode/dspark.py	2026-12-29 01:00:29
++++ w/packages/spark_ds41/spark_ds41/spec_decode/dspark.py	2026-12-29 02:37:44
 @@ -36,6 +36,7 @@
      tensor_model_parallel_all_gather,
  )

@@ -1,5 +1,5 @@
 """usage: unpack.py RECORDING.pkl RECORDING.inputs CLIENT.json MODEL_DIR|- OUT_DIR    The recording as arrays, one row for each recorded position:
-    steps.npz     ask, at, n, ids[8], conf[7], routes[40, 8, 6], missing[40], input (its record in the inputs file), t; prompt_I, pre_J, names, texts
+    steps.npz     ask, at, n, ids[8], conf[7], routes[40, 8, 6], missing[40], input (its record in the inputs file), t, drop (layer, place, expert: taken from row 6); prompt_I, pre_J, names, texts
     state.npy     the drafter's states that produced the drafts, [position, 7, width], the bits of BF16
     target.npy    the model's last state that produced the position's token, [position, width]
     own.npy       with MODEL_DIR: of the drafter for each draft: log of its highest chance, gap to the second, entropy, rank and log chance of the draft
@@ -12,7 +12,7 @@ rec, inputs, client, model, out = sys.argv[1:6]
 ROWS, DRAFTS = 8, 7
 os.makedirs(out, exist_ok=True)
 asked = json.load(open(client))["requests"]; starts = np.array([a["started"] for a in asked]); ends = starts + [a["ttft"] + (a["out"] - 1) / a["tps"] + .3 for a in asked]
-S = {k: [] for k in ("ask", "t", "at", "n", "ids", "conf", "routes", "missing", "input", "state", "target", "cutoff", "price")}; P, prompt, odd, four = [], {}, [], []
+S = {k: [] for k in ("ask", "t", "at", "n", "ids", "conf", "routes", "missing", "input", "state", "target", "cutoff", "price", "drop")}; P, prompt, odd, four = [], {}, [], []
 shape = None
 with open(rec, "rb") as f:
     while True:
@@ -29,7 +29,7 @@ with open(rec, "rb") as f:
         m = min(n, ROWS); r = np.full((len(s["routes"]), ROWS, 6), -1, np.int16); r[:, :m] = np.stack([x[:m, :6] for x in s["routes"]])
         ids = np.full(ROWS, -1, np.int64); ids[:m] = s["ids"][:m]
         for k, v in dict(ask=i, t=s["t"], at=seq - n, n=n, ids=ids, conf=s["conf"][:DRAFTS].astype(np.float32), routes=r, missing=[len(x) for x in s["missing"]], input=s["inputs"],
-                         state=s["state"], target=s["target"][0], cutoff=s["plan"].get("cutoff", np.nan), price=s["plan"].get("price", np.nan)).items(): S[k].append(v)
+                         state=s["state"], target=s["target"][0], cutoff=s["plan"].get("cutoff", np.nan), price=s["plan"].get("price", np.nan), drop=s.get("drop", (-1, -1, -1))).items(): S[k].append(v)
 S = {k: np.array(v) for k, v in S.items()}
 print(len(S["ask"]), "positions of", len(set(S["ask"])), "answers;", {k: v.shape for k, v in S.items()}, "inputs", shape, flush=True); print("steps without drafts, (answer, rows):", odd[:20], len(odd))
 np.save(f"{out}/state.npy", S["state"]); np.save(f"{out}/target.npy", S["target"])
