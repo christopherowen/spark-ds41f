@@ -71,19 +71,31 @@ First token, seconds, every boot of each:
 | 1,849 to 29,833 | 10.5 to 15.9 | the same | the same | -0.4 to +0.2% | |
 | 48,105 | 22.47, 22.50, 22.50 | 22.51, 22.44 | 22.34, 22.32 | -0.6% | -0.7% |
 | 100,360 | 37.77, 37.64, 37.78 | 35.54, 35.59 | 35.31, 35.30 | -0.7% | -6.4% |
-| 108,287 | 38.83, 38.82, 38.88 | 37.10, 37.05 | 36.83, 36.76 | -0.8% | -5.2% |
-| 349,550 | 106.10, 105.71, 106.30 | 97.27, 97.43 | 96.72, 96.35 | -0.8% | -8.8% |
+| 108,287 | 38.83, 38.82, 38.88 | 37.10, 37.05 | 36.83, 36.76 | -0.8% | -5.3% |
+| 349,550 | 106.10, 105.71, 106.30 | 97.27, 97.43 | 96.72, 96.35 | -0.8% | -9.0% |
 
-- **Decode with four code requests** was lower in both boots with the change (32.5 and 32.1 tok/s against 33.2 and 32.8). No line of the change runs in a decode step: with the pool's fast route they
-  leave the function before it. The boots differ in what was drafted: 90 ms went by per GB read in all six, and gaps-2 had the fewest drafts accepted (586 against 596 to 636). One Spark settles in
-  one of two states, about 1,555 or 1,700 drafted tokens in the eight requests one at a time; gaps-1 and base-2 were in the first, the others in the second. gaps-1 against base-2: -0.6%.
-- **Four prompts of 10K at once** depend on how the scheduler groups them, which changes from boot to boot: the last of them had its first token after 36.2 s when taken as 3 and 1 (five boots), after 51.7 s
-  as 2, 1 and 1 (gaps-1), and after 65.1 s one by one (base-3). Beside running answers a chunk is limited to 8,192 tokens (`prefill_layer_segments.max_tokens`), and on one Spark a pass over
-  2K tokens takes 10.5 s, over 30K tokens 15.7. That grouping is a lever of its own.
+- **Decode with four code requests is lower in both boots with the change, and only partly explained.** 32.5 and 32.1 tok/s, against 32.8, 32.7 and 32.8 (base) and 33.2 and 32.8 (even): -1.3% against base,
+  -2.0% against even.
+
+  | | base-1 | base-2 | base-3 | even-1 | even-2 | gaps-1 | gaps-2 |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | tok/s | 32.77 | 32.70 | 32.81 | 33.19 | 32.80 | 32.51 | 32.13 |
+  | drafted | 644 | 682 | 641 | 609 | 654 | 651 | 618 |
+  | accepted | 612 | 636 | 619 | 596 | 619 | 617 | 586 |
+  | GB read after the first token | 348 | 355 | 350 | 345 | 350 | 356 | 353 |
+
+  gaps-2 had the fewest drafts accepted, gaps-1 read the most. A GB read took the same time in all, so a step did not get slower, and no line of the change runs in a decode step: with the pool's fast route
+  they leave the function before it. Open is whether the prompts before it leave the pool in another state or the boots just differ. The size of the draft budget, which settles in one of two states from
+  boot to boot (about 1,555 or 1,700 drafted tokens in the eight requests one at a time), does not explain it: base has both and decodes equally fast. The group has to be repeated within a boot of each.
+- **Four prompts of 10K at once** changed from boot to boot, with and without the change: the last first token came after 36.2 s in five boots, 51.7 s in gaps-1 and 65.1 s in base-3. The first tokens and the
+  reads (388, 575 and 734 GB) say that the scheduler took them as 3 and 1, as 2, 1 and 1, and one by one. Base-3 was disturbed then (below), so its 65.1 s may have to do with that. Beside running answers a
+  chunk is limited to 8,192 tokens (`prefill_layer_segments.max_tokens`), and on one Spark a pass over 2K tokens takes 10.5 s, over 30K tokens 15.7. That grouping is a lever of its own.
 - **Few rows:** the new count and comparison together take the CPU no longer than the old ones from 9 rows on (`runs/host-routes-few-rows.txt`).
 - **Disturbed:** base-1 shared the node with a `du` of somebody else's for part of its time. Its first tokens are those of base-2; its decode in the first ten minutes was 2 to 6% slower. So base-3 was run.
-  Beside base-3 a container ran for the first 22 s of its start, and from 23:55:20 to 23:56:52 UTC a file search over the whole drive. Into that fall the four prompts of 10K and the first prose and
-  code request; the code request decoded 1.6% slower than in the other boots. No number above comes from there.
+  Beside base-3 a container ran for the first 22 s of its start. From 23:55:20 to 23:56:52 UTC a file search ran over the whole drive: into that fall the end of the three prompts of 40K, the four of 10K, the
+  first prose and code request and most of the second prose request. A search of some seconds ran a minute or two earlier, exact time unknown: it can have touched the last seconds of the 350K prompt or the
+  three of 40K. Those groups of base-3 do not count. The gains stand without them: base-1 and base-2 alone give the same (-8.8% instead of -9.0% at 350K tokens). The prompts of 2K to 108K tokens and the
+  groups with four requests ran undisturbed.
 
 ## Where a chunk's time goes
 
@@ -106,6 +118,6 @@ GPU time of a chunk of 32,768 tokens, seconds, one boot with marks each, two pro
 - **Acts on:** step 1 on every shape whose experts go through slots, one and two Sparks, in every prompt step. Steps 2 and 3 only while a long prompt's plan runs (`prefill_next_use`) and a rank has 16,384 rows
   and more: one Spark today. Three and four Sparks hold all experts and never reach the code.
 - **Measured on:** one Spark, 64 KiB pages.
-- **To test on two Sparks:** step 1 alone should save about 2 ms a layer, 80 ms a pass, with 16,384 rows a rank, on a pass whose layers do not wait for the drive. Steps 2 and 3 need the prompt plan of
-  `2026-12-28-two-spark-prompt-plan`, and with it all experts of the 20 layers stay, so from the second chunk on no layer misses more than 8 and they rest. What is left to them is the first chunk. Compare
-  prompts of 16K, 64K and 128K tokens, two boots each.
+- **To test on two Sparks:** step 1 acts there today, in prompt steps of any size. By the times of `runs/host-routes.txt` it saves up to 1.7 ms of CPU time a layer with 16,384 rows, about 35 ms in a chunk of
+  20 layers that takes about 2.6 s, and less where a layer waits for the drive anyway. That is calculated, not measured. Steps 2 and 3 need the prompt plan of `2026-12-28-two-spark-prompt-plan` and a chunk of
+  at least 16,384 rows, which is the full chunk there. With the plan all experts of the 20 layers should stay, so they would act in the first chunk only. Compare prompts of 16K, 64K and 128K tokens, two boots each.
