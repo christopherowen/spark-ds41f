@@ -83,14 +83,15 @@ def test_a_dropped_buffer_frees_its_memory():
 
 
 def _pool_with_a_tail(nbytes: int):
-    """A slot pool that has only the memory of its last slots."""
+    """A pool of two slots of ``nbytes``. The last one may lend its memory."""
+    torch.cuda.init()
     pool = object.__new__(cache.GlobalExpertSlotPool)
     pool.device = torch.device("cuda:0")
     pool.lent_slots, pool.memory_slots, pool.total_slots, pool.mapped_slots = 0, 1, 2, 2
     pool._memory_was_short = pool._lent_to_step = False
     pool._slot_parts = [1, 2]
     pool._empty_slots = pool._open_slots = lambda first, end: None
-    pool._mapped_arrays = [cache._MappedDeviceArray(nbytes + cache.MAP_GRANULE, 1, 0)]
+    pool._mapped_arrays = [cache._MappedDeviceArray(2 * nbytes, nbytes, 0)]
     pool._mapped_arrays[0].map_tail()
     return pool
 
@@ -268,6 +269,7 @@ def test_a_step_below_the_body_after_a_long_prompt_uses_slots_memory(rows):
     pool.prepare_memory(4096, prompt_under_way=False)
     assert pool.mapped_slots == slots - lent and pool.emptied[-1] == (slots - lent, lends)
     assert prompt_memory.mapped_tail_bytes() > 0
+    torch.cuda.synchronize()  # the buffer is filled again
     del buffer
 
 
