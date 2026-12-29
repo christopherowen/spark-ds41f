@@ -4,6 +4,7 @@ import ctypes
 import functools
 import os
 import time
+import traceback
 
 import pytest
 import torch
@@ -31,23 +32,52 @@ def free() -> int:
 
 def compares_free_memory(test):
     """For a test that reads ``free()`` before and after: that is the memory of the whole node,
-    so another container breaks the comparison. If the test fails while the free memory also
-    moves by itself, it is skipped and says so. Then run this file alone on the node."""
+    so another container breaks the comparison. If the test fails and that memory then also moves
+    without it, the test is skipped with what failed and by how much the memory moved: run this
+    file alone on the node. If the memory stands still, the test fails."""
 
     @functools.wraps(test)
     def run(*args, **kwargs):
         try:
             test(*args, **kwargs)
-        except AssertionError:
+        except AssertionError as error:
+            failed = traceback.extract_tb(error.__traceback__)[-1].line
             seen = []
             for _ in range(40):
                 seen.append(free())
                 time.sleep(0.05)
             if (moved := max(seen) - min(seen)) < 8 << 20:
                 raise
-            pytest.skip(f"free memory moved by {moved >> 20} MiB in 2 s without this test; run it alone")
+            pytest.skip(
+                f"NOT CHECKED, run this file alone: '{failed}' failed, and the node's free memory "
+                f"moved by {moved >> 20} MiB in 2 s without this test"
+            )
 
     return run
+
+
+def test_a_real_loss_is_never_skipped(monkeypatch):
+    """Only memory that moves without the test excuses it."""
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    now = [8 << 30]
+
+    @compares_free_memory
+    def loses(mib):
+        assert mib == 0
+
+    monkeypatch.setitem(globals(), "free", lambda: now[0])
+    loses(0)
+    with pytest.raises(AssertionError):
+        loses(1000)
+
+    def moving():
+        now[0] -= 1 << 20
+        return now[0]
+
+    monkeypatch.setitem(globals(), "free", moving)
+    loses(0)
+    with pytest.raises(pytest.skip.Exception, match="'assert mib == 0' failed.* 39 MiB"):
+        loses(1000)
 
 
 @compares_free_memory
