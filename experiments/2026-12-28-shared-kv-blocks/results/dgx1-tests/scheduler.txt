@@ -1,0 +1,23 @@
+........................................................................ [ 27%]
+........................................................................ [ 54%]
+........................................................................ [ 82%]
+...............................................                          [100%]
+=============================== warnings summary ===============================
+../../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+tests/v1/core/test_scheduler_ds41_seams.py: 12 warnings
+  /usr/local/lib/python3.14/dist-packages/transformers/configuration_utils.py:732: FutureWarning: `rope_scaling` is deprecated and will be removed in a future version. Set `rope_parameters` instead, with `rope_type` and `rope_theta` included.
+    warnings.warn(
+
+tests/v1/core/test_sink_draft_zero.py::test_corrupt_prefill_drops_only_its_prompt_scores[scores-False]
+  /opt/spark-ds41f/candidate/vllm/vllm/v1/serial_utils.py:415: UserWarning: The given buffer is not writable, and PyTorch does not support non-writable tensors. This means you can write to the underlying (supposedly non-writable) buffer using the tensor. You may want to copy the buffer to protect its data or make it writable before converting it to a tensor. This type of warning will be suppressed for the rest of this program. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/utils/tensor_new.cpp:1568.)
+    arr = torch.frombuffer(buffer, dtype=torch.uint8)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+6.00s call     tests/v1/core/test_scheduler_ds41_seams.py::test_throttle_prefills_admits_work_when_decode_is_temporarily_ineligible
+5.11s call     tests/v1/core/test_copy_drafts_scheduler.py::test_dspark_greedy_adaptive_verification_copies
+5.00s call     tests/v1/core/test_aligned_prefill_chunks.py::test_no_partial_chunk_when_the_budget_is_short
+263 passed, 27 warnings in 24.68s

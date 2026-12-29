@@ -1,0 +1,137 @@
+FF.........................F............................................ [ 43%]
+........................................................................ [ 87%]
+.......s............                                                     [100%]
+=================================== FAILURES ===================================
+________________ test_what_is_read_after_the_moves_stays[True] _________________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_what_is_read_after_the_mo0')
+full = True
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+    @pytest.mark.parametrize("full", [True, False])
+    def test_what_is_read_after_the_moves_stays(tmp_path: Path, full: bool):
+        """The moves wait on the main stream behind other work; the copies of what the drive reads
+        have a stream of their own, and one may go to a slot that a move is still to fill."""
+        from spark_ds41.tilelang import linear, moe
+    
+        topk, hidden, inter = 4, 1024, 512
+        ref_plan = moe.MoeExpertsV41Plan(EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False)
+        plan = moe.MoeExpertsV41Plan(
+            EXPERTS, topk, hidden, inter, num_slots=SLOTS, narrow_codes=False, slot_map=True
+        )
+        ref_plan.declare_kernels()
+        plan.declare_kernels()
+        meta, refs, packs = ExpertPackMeta.from_plan(plan), [], []
+        for layer in range(2):
+            raw = _make_random_weights(EXPERTS, hidden, inter, seed=9500 + layer)
+            refs.append(ref_plan.prepare_weights(*raw))
+            packs.append(
+                pack_layer_experts(tmp_path / f"l{layer}.bin", meta, *plan.prepare_weights(*raw))
+            )
+>       pool = GlobalExpertSlotPool(
+            meta, total_slots=SLOTS, slot_memory="device", prefill_scratch_in_slots=True
+        )
+E       TypeError: GlobalExpertSlotPool.__init__() got an unexpected keyword argument 'slot_memory'
+
+tests/kernels/moe/test_expert_pool_moves.py:41: TypeError
+----------------------------- Captured stdout call -----------------------------
+2026-12-29 02:07:23  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-29 02:07:23  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-29 02:07:23  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-29 02:07:25  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+------------------------------ Captured log call -------------------------------
+WARNING  tilelang.cache.kernel_cache:kernel_cache.py:536 Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+WARNING  tilelang.cache.kernel_cache:kernel_cache.py:536 Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+WARNING  tilelang.cache.kernel_cache:kernel_cache.py:536 Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+WARNING  tilelang.cache.kernel_cache:kernel_cache.py:536 Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+________________ test_what_is_read_after_the_moves_stays[False] ________________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_what_is_read_after_the_mo1')
+full = False
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+    @pytest.mark.parametrize("full", [True, False])
+    def test_what_is_read_after_the_moves_stays(tmp_path: Path, full: bool):
+        """The moves wait on the main stream behind other work; the copies of what the drive reads
+        have a stream of their own, and one may go to a slot that a move is still to fill."""
+        from spark_ds41.tilelang import linear, moe
+    
+        topk, hidden, inter = 4, 1024, 512
+        ref_plan = moe.MoeExpertsV41Plan(EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False)
+        plan = moe.MoeExpertsV41Plan(
+            EXPERTS, topk, hidden, inter, num_slots=SLOTS, narrow_codes=False, slot_map=True
+        )
+        ref_plan.declare_kernels()
+        plan.declare_kernels()
+        meta, refs, packs = ExpertPackMeta.from_plan(plan), [], []
+        for layer in range(2):
+            raw = _make_random_weights(EXPERTS, hidden, inter, seed=9500 + layer)
+            refs.append(ref_plan.prepare_weights(*raw))
+            packs.append(
+                pack_layer_experts(tmp_path / f"l{layer}.bin", meta, *plan.prepare_weights(*raw))
+            )
+>       pool = GlobalExpertSlotPool(
+            meta, total_slots=SLOTS, slot_memory="device", prefill_scratch_in_slots=True
+        )
+E       TypeError: GlobalExpertSlotPool.__init__() got an unexpected keyword argument 'slot_memory'
+
+tests/kernels/moe/test_expert_pool_moves.py:41: TypeError
+___________ test_a_read_without_room_waits_for_its_slot[into-slots] ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xebf9bfe29b00>
+disk = PosixPath('/cache/reader-failures-v5tplde7'), pieces = 0
+
+    @pytest.mark.parametrize("pieces", [0, 2], ids=["into-slots", "short-staging"])
+    def test_a_read_without_room_waits_for_its_slot(monkeypatch, disk, pieces):
+        from spark_ds41.expert_slots import _native
+    
+        reader = _load(_native, monkeypatch, disk)
+        monkeypatch.setattr(_Pool, "tiles", (2 << 20) + 8192)
+>       pool = _Pool(reader, disk, 4, 2, pieces, 2, stream=0)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_native_reader_failures.py:452: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <tests.test_native_reader_failures._Pool object at 0xebf77e609440>
+reader = <module '_expert_slots_reader' from '/cache/reader-failures-v5tplde7/build/vllm/expert_slots/43c85e39782b65acb5100189/_expert_slots_reader.cpython-314-aarch64-linux-gnu.so'>
+disk = PosixPath('/cache/reader-failures-v5tplde7'), experts = 4, slots = 2
+pieces = 0, metas = 2, stream = 0
+
+    def __init__(self, reader, disk, experts, slots, pieces, metas, stream):
+        self.reader, self.experts, self.slots, self.stream = reader, experts, slots, stream
+        self.rng = np.random.default_rng(1)
+        self.pack = self.rng.integers(
+            0, 256, (experts, 2 * (self.tiles + self.meta)), dtype=np.uint8
+        )
+        path = disk / "layer.pack"
+        path.write_bytes(bytes(4096) + self.pack.tobytes())
+        self.held = {
+            role + name: _aligned(slots * size).reshape(slots, size)
+            for role in ("w13", "w2")
+            for name, size in (("_tiles", self.tiles), ("_codes", self.codes), ("_base", self.base))
+        }
+        self.ready = np.ones(slots, dtype=np.uint8)
+        self.staging = _aligned(metas * 2 * self.meta), _aligned(pieces << 20)
+>       self.capsule = reader.open_pool_reader(
+            slots, *self._role("w13"), *self._role("w2"), self.staging[0].ctypes.data,
+            self.ready.ctypes.data, metas, self.staging[1].ctypes.data, pieces,
+            COPY_STREAM if stream else 0,
+        )
+E       ValueError: tile staging is 1 to 65535 pieces
+
+tests/test_native_reader_failures.py:186: ValueError
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_expert_idle_reads.py: 3 warnings
+tests/kernels/moe/test_expert_pool_prefill_plan.py: 6 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/kernels/moe/test_expert_pool_moves.py::test_what_is_read_after_the_moves_stays[True]
+FAILED tests/kernels/moe/test_expert_pool_moves.py::test_what_is_read_after_the_moves_stays[False]
+FAILED tests/test_native_reader_failures.py::test_a_read_without_room_waits_for_its_slot[into-slots]
+3 failed, 160 passed, 1 skipped, 23 warnings in 115.08s (0:01:55)
+exit 1

@@ -94,6 +94,18 @@ tokens; startup line 4,009,281 tokens, 3.82x). The budgets served through spark-
 | `tp4-ring` | 8,192 | 11 (11.49) | 16 x 749,568 tokens | 8,580,566 tokens (8.18x) |
 | `tp3-triangle` | 4,096 | 5 (5.35) | 8 x 697,600 tokens | 4,765,898 tokens (4.55x) |
 
+In a build with `spark_ds41/model/shared_window.py` the window groups take turns with one
+set of blocks for the chunk that is being read: a row of a window cache is read by its own layer while the chunk runs
+through it, and later only near the chunk's end, the prompt's end and the prefix cache's
+retention points. The prompt being filled then holds
+352 window blocks for 4,320 on `tp4-ring`, 719 for 3,600 on `tp3-triangle` and 531 for 3,840
+on `tp2-direct`, and one Spark runs the full context in 5,040 blocks for 12,076.
+`scripts/kv_capacity.py --shared-windows` prints the figures for any recipe. A pool that
+small keeps fewer ended conversations, so with KV offload the last blocks of every finished
+request's prompt and answer, about 7 MB, also go to the drive, and its next turn reads them
+back (`spark_ds41/kv_offload/ends.py`,
+[experiment](../experiments/2026-12-28-shared-kv-blocks/README.md)).
+
 The startup line ("GPU KV cache size", "Maximum concurrency") through spark-ds41f-1025
 charges every request the prompt's two chunks, as if every request prefilled at once, so a
 larger prefill budget lowered it (the ring's 8.18 at 8,192 became 6.21 at 16,384) although
