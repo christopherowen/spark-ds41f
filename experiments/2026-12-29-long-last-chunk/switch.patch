@@ -1,31 +1,19 @@
-diff --git a/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py b/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py
-index 5c25d694156..0536833f64d 100644
---- a/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py
-+++ b/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py
-@@ -30,6 +30,14 @@ if TYPE_CHECKING:
- _SPARE_BLOCKS = 256
- 
- 
-+def _switched_on() -> bool:
-+    """Measurement only: /tmp/long with "off" in it leaves every chunk as it was."""
-+    try:
-+        return "off" not in open("/tmp/long").read()
-+    except OSError:
-+        return True
+diff --git a/packages/spark_ds41/spark_ds41/model/model_state.py b/packages/spark_ds41/spark_ds41/model/model_state.py
+index 88fabdf230d..ef9bae06773 100644
+--- a/packages/spark_ds41/spark_ds41/model/model_state.py
++++ b/packages/spark_ds41/spark_ds41/model/model_state.py
+@@ -324,7 +324,10 @@ class DeepseekV41ModelState(DefaultModelState):
+         sizes = get_chunk_sizes(getattr(self, "vllm_config", None))
+         if not sizes.long:
+             return None
+-        return sizes.next_chunk(done, left, alone=len(self.__dict__.get("_live_requests", ())) == 1)
++        from spark_ds41.scheduler.long_chunks import _switched_on  # measurement only
 +
-+
- class LongChunks:
-     """When a prompt's last chunk takes the rest along, and what others may do beside it."""
++        alone = len(self.__dict__.get("_live_requests", ())) == 1
++        return sizes.next_chunk(done, left, alone=alone and _switched_on())
  
-@@ -53,7 +61,7 @@ class LongChunks:
-             self.running = None
-         if len(scheduler.requests) == 1:
-             (request,) = scheduler.requests.values()
--            if self._may_run_long(request):
-+            if _switched_on() and self._may_run_long(request):
-                 self.longest = self._room(scheduler, self.sizes.long)
-                 left = request.num_tokens - request.num_computed_tokens
-                 if (
+     def _prefetch_chunk0_engram(
+         self, tokens: np.ndarray, num_computed_tokens: int
 diff --git a/packages/spark_ds41/spark_ds41/prompt_memory.py b/packages/spark_ds41/spark_ds41/prompt_memory.py
 index 7705c348bf3..0c599185e55 100644
 --- a/packages/spark_ds41/spark_ds41/prompt_memory.py
@@ -78,3 +66,31 @@ index 7705c348bf3..0c599185e55 100644
      for trimmer in _trimmers:
          if (call := trimmer()) is not None:
              call()
+diff --git a/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py b/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py
+index e18122b8425..b0ff7bda7ae 100644
+--- a/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py
++++ b/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py
+@@ -30,6 +30,14 @@ if TYPE_CHECKING:
+ _SPARE_BLOCKS = 256
+ 
+ 
++def _switched_on() -> bool:
++    """Measurement only: /tmp/long with "off" in it leaves every chunk as it was."""
++    try:
++        return "off" not in open("/tmp/long").read()
++    except OSError:
++        return True
++
++
+ class LongChunks:
+     """When a prompt's last chunk takes the rest along, and what others may do beside it."""
+ 
+@@ -53,7 +61,7 @@ class LongChunks:
+             self.running = None
+         if len(scheduler.requests) == 1:
+             (request,) = scheduler.requests.values()
+-            if self._may_run_long(request):
++            if _switched_on() and self._may_run_long(request):
+                 self.longest = self._room(scheduler, self.sizes.long)
+                 left = request.num_tokens - request.num_computed_tokens
+                 if (
