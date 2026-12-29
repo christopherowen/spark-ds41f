@@ -1,0 +1,141 @@
+Replays (simulations) with 5,640 slots of the two recordings of 2026-12-28-long-copies. Missing experts of a request's first step / of a later step.
+"T:1/K" is the change: an expert that a share T of the recent prompts used has a weight of at least 1/K. 0.75:1/32 ran in with-1 and with-2, 0.75:1/12 is 51e9076626d.
+
+1. In the order of the boots on dgx2: the warm-up, then sixteen single requests, prose and code in turn (the recorded eight twice).
+
+Recording rec-base
+old counts                                   warm 804/56.9 prose1 1009/35.4 code1 934/58.9 prose2 934/31.0 code2 851/53.6 | first 18127 steps 84950 sum 103077
+by row                                       warm 884/54.7 prose1 1162/31.2 code1 1184/54.4 prose2 1155/26.5 code2 1193/47.9 | first 22310 steps 76782 sum 99092
+0.75:1/32                                    warm 702/55.6 prose1 897/33.0 code1 925/56.8 prose2 947/28.0 code2 932/50.2 | first 17611 steps 80125 sum 97736
+0.75:1/16                                    warm 702/55.6 prose1 817/33.5 code1 836/57.7 prose2 833/28.5 code2 824/51.4 | first 16047 steps 81317 sum 97364
+0.75:1/8                                     warm 702/55.6 prose1 794/33.6 code1 806/58.1 prose2 776/28.8 code2 796/51.7 | first 15495 steps 81728 sum 97223
+0.4:1/32                                     warm 686/56.0 prose1 870/33.6 code1 866/57.7 prose2 922/28.5 code2 861/51.1 | first 16816 steps 81380 sum 98196
+0.3:1/32                                     warm 664/56.5 prose1 880/33.8 code1 850/58.2 prose2 931/28.7 code2 855/51.7 | first 16724 steps 82063 sum 98787
+0.4:1/16                                     warm 672/56.2 prose1 776/34.4 code1 769/58.9 prose2 818/29.6 code2 732/52.9 | first 15068 steps 83280 sum 98348
+0.4:1/64 0.75:1/16                           warm 683/55.9 prose1 796/33.9 code1 791/58.3 prose2 820/29.0 code2 752/52.2 | first 15365 steps 82261 sum 97626
+0.3:1/64 0.75:1/16                           warm 662/56.3 prose1 791/34.2 code1 767/58.6 prose2 826/29.3 code2 746/52.5 | first 15167 steps 82875 sum 98042
+0.4:1/32 0.75:1/16                           warm 677/56.0 prose1 785/34.1 code1 780/58.5 prose2 822/29.3 code2 738/52.5 | first 15206 steps 82699 sum 97905
+0.3:1/32 0.75:1/16                           warm 655/56.5 prose1 793/34.5 code1 752/59.1 prose2 829/29.6 code2 747/53.0 | first 15106 steps 83517 sum 98623
+0.2:1/64 0.75:1/16                           warm 664/56.9 prose1 788/34.9 code1 767/59.1 prose2 850/29.8 code2 776/53.4 | first 15378 steps 84108 sum 99486
+0.4:1/32 0.75:1/8                            warm 677/56.0 prose1 747/34.3 code1 738/59.1 prose2 719/29.6 code2 688/53.2 | first 14275 steps 83337 sum 97612
+0.4:1/64 0.75:1/32                           warm 683/55.9 prose1 876/33.4 code1 873/57.4 prose2 926/28.3 code2 872/50.8 | first 16923 steps 80979 sum 97902
+0.3:1/128 0.75:1/16                          warm 679/56.1 prose1 801/34.1 code1 792/58.3 prose2 823/29.1 code2 768/52.1 | first 15451 steps 82441 sum 97892
+0.75:1/24                                    warm 702/55.6 prose1 857/33.2 code1 887/57.2 prose2 907/28.3 code2 879/50.7 | first 16925 steps 80657 sum 97582
+0.75:1/20                                    warm 702/55.6 prose1 834/33.4 code1 864/57.4 prose2 875/28.4 code2 849/51.0 | first 16493 steps 80973 sum 97466
+0.75:1/16                                    warm 702/55.6 prose1 817/33.5 code1 836/57.7 prose2 833/28.5 code2 824/51.4 | first 16047 steps 81317 sum 97364
+0.75:1/14                                    warm 702/55.6 prose1 806/33.5 code1 826/57.9 prose2 815/28.6 code2 813/51.5 | first 15843 steps 81462 sum 97305
+0.75:1/12                                    warm 702/55.6 prose1 797/33.6 code1 815/58.0 prose2 800/28.7 code2 804/51.6 | first 15671 steps 81569 sum 97240
+0.75:1/10                                    warm 702/55.6 prose1 794/33.6 code1 809/58.0 prose2 784/28.7 code2 798/51.7 | first 15548 steps 81660 sum 97208
+0.75:1/8                                     warm 702/55.6 prose1 794/33.6 code1 806/58.1 prose2 776/28.8 code2 796/51.7 | first 15495 steps 81728 sum 97223
+0.75:1/6                                     warm 702/55.6 prose1 794/33.6 code1 803/58.1 prose2 774/28.8 code2 794/51.7 | first 15469 steps 81750 sum 97219
+0.75:1/4                                     warm 702/55.6 prose1 794/33.6 code1 803/58.1 prose2 774/28.8 code2 792/51.7 | first 15461 steps 81754 sum 97215
+
+Recording rec-a2
+old counts                                   warm 792/55.5 prose1 1022/34.7 code1 936/59.2 prose2 935/31.6 code2 854/54.9 | first 18159 steps 84799 sum 102958
+by row                                       warm 872/53.2 prose1 1164/30.4 code1 1189/54.7 prose2 1151/27.0 code2 1192/49.0 | first 22270 steps 76444 sum 98714
+0.75:1/32                                    warm 700/54.1 prose1 896/32.0 code1 928/57.1 prose2 963/28.5 code2 926/51.2 | first 17650 steps 79711 sum 97361
+0.75:1/16                                    warm 700/54.1 prose1 818/32.6 code1 844/57.9 prose2 844/29.1 code2 822/52.5 | first 16114 steps 80887 sum 97001
+0.75:1/8                                     warm 700/54.1 prose1 798/32.7 code1 811/58.3 prose2 777/29.4 code2 796/52.8 | first 15522 steps 81295 sum 96817
+0.4:1/32                                     warm 688/54.5 prose1 872/32.7 code1 875/58.0 prose2 934/29.1 code2 852/52.4 | first 16885 steps 81067 sum 97952
+0.3:1/32                                     warm 668/54.9 prose1 882/33.0 code1 857/58.5 prose2 940/29.3 code2 847/52.8 | first 16777 steps 81700 sum 98477
+0.4:1/16                                     warm 672/54.7 prose1 778/33.5 code1 775/59.2 prose2 827/30.1 code2 730/54.1 | first 15134 steps 82900 sum 98034
+0.4:1/64 0.75:1/16                           warm 682/54.4 prose1 793/33.0 code1 800/58.5 prose2 835/29.6 code2 750/53.3 | first 15444 steps 81927 sum 97371
+0.3:1/64 0.75:1/16                           warm 664/54.8 prose1 796/33.3 code1 776/58.9 prose2 838/29.9 code2 738/53.8 | first 15244 steps 82563 sum 97807
+0.4:1/32 0.75:1/16                           warm 676/54.5 prose1 788/33.2 code1 787/58.8 prose2 834/29.8 code2 735/53.6 | first 15280 steps 82332 sum 97612
+0.3:1/32 0.75:1/16                           warm 655/54.9 prose1 792/33.6 code1 757/59.4 prose2 836/30.2 code2 740/54.2 | first 15122 steps 83179 sum 98301
+0.2:1/64 0.75:1/16                           warm 666/55.3 prose1 790/33.9 code1 772/59.5 prose2 860/30.4 code2 768/54.5 | first 15422 steps 83744 sum 99166
+0.4:1/32 0.75:1/8                            warm 676/54.5 prose1 750/33.4 code1 745/59.3 prose2 730/30.2 code2 687/54.3 | first 14351 steps 82957 sum 97308
+0.4:1/64 0.75:1/32                           warm 682/54.4 prose1 877/32.5 code1 880/57.7 prose2 941/28.9 code2 866/52.0 | first 16984 steps 80661 sum 97645
+0.3:1/128 0.75:1/16                          warm 679/54.6 prose1 802/33.2 code1 799/58.5 prose2 834/29.7 code2 764/53.3 | first 15508 steps 82097 sum 97605
+0.75:1/24                                    warm 700/54.1 prose1 856/32.3 code1 891/57.4 prose2 919/28.8 code2 883/51.7 | first 16991 steps 80266 sum 97257
+0.75:1/20                                    warm 700/54.1 prose1 836/32.5 code1 869/57.7 prose2 887/28.9 code2 853/52.1 | first 16580 steps 80584 sum 97164
+0.75:1/16                                    warm 700/54.1 prose1 818/32.6 code1 844/57.9 prose2 844/29.1 code2 822/52.5 | first 16114 steps 80887 sum 97001
+0.75:1/14                                    warm 700/54.1 prose1 807/32.6 code1 831/58.0 prose2 828/29.2 code2 811/52.6 | first 15905 steps 81028 sum 96933
+0.75:1/12                                    warm 700/54.1 prose1 800/32.7 code1 821/58.1 prose2 811/29.2 code2 804/52.7 | first 15738 steps 81147 sum 96885
+0.75:1/10                                    warm 700/54.1 prose1 798/32.7 code1 814/58.2 prose2 789/29.3 code2 800/52.8 | first 15603 steps 81236 sum 96839
+0.75:1/8                                     warm 700/54.1 prose1 798/32.7 code1 811/58.3 prose2 777/29.4 code2 796/52.8 | first 15522 steps 81295 sum 96817
+0.75:1/6                                     warm 700/54.1 prose1 798/32.7 code1 809/58.3 prose2 774/29.4 code2 794/52.8 | first 15497 steps 81323 sum 96820
+0.75:1/4                                     warm 700/54.1 prose1 798/32.7 code1 809/58.3 prose2 775/29.4 code2 793/52.9 | first 15493 steps 81328 sum 96821
+
+2. The whole recordings: prose< and code< before the copying, prose> and code> after it, fours: four at once.
+
+Recording rec-base
+today                              warm 804/56.9 prose< 1009/35.4 code< 934/58.9 prose> 1188/30.4 code> 1150/52.6 fours 2772/108.5 | first 93576 steps 371911 sum 465487
+by row                             warm 884/54.7 prose< 1162/31.2 code< 1184/54.4 prose> 1154/28.7 code> 1188/49.7 fours 2699/102.9 | first 95222 steps 338539 sum 433761
+share 0.75 >= 1/32                 warm 702/55.6 prose< 897/33.0 code< 925/56.8 prose> 1103/29.4 code> 1035/50.5 fours 2681/102.9 | first 91517 steps 340957 sum 432474
+share 0.75 >= 1/24                 warm 702/55.6 prose< 857/33.2 code< 887/57.2 prose> 1078/29.6 code> 998/50.8 fours 2680/103.0 | first 90944 steps 341523 sum 432467
+share 0.75 >= 1/16                 warm 702/55.6 prose< 817/33.5 code< 836/57.7 prose> 1048/30.0 code> 944/51.4 fours 2679/103.1 | first 90287 steps 342442 sum 432729
+share 0.75 >= 1/12                 warm 702/55.6 prose< 797/33.6 code< 815/58.0 prose> 1017/30.3 code> 898/51.9 fours 2676/103.4 | first 89827 steps 343202 sum 433029
+share 0.75 >= 1/8                  warm 702/55.6 prose< 794/33.6 code< 806/58.1 prose> 967/30.6 code> 850/52.7 fours 2674/104.1 | first 89388 steps 344520 sum 433908
+share 0.5 >= 1/32                  warm 684/55.7 prose< 888/33.3 code< 897/57.3 prose> 1097/30.3 code> 979/50.7 fours 2674/103.0 | first 90955 steps 341979 sum 432934
+share 0.5 >= 1/16                  warm 681/55.8 prose< 797/34.0 code< 806/58.4 prose> 1041/31.1 code> 878/51.9 fours 2668/103.6 | first 89613 steps 344317 sum 433930
+share 0.6 >= 1/16                  warm 691/55.8 prose< 804/33.7 code< 817/58.1 prose> 1039/30.4 code> 904/51.8 fours 2670/103.3 | first 89871 steps 343339 sum 433210
+share 0.9 >= 1/16                  warm 702/55.6 prose< 832/33.3 code< 856/57.4 prose> 1068/29.7 code> 984/50.9 fours 2682/103.1 | first 90677 steps 341845 sum 432522
+
+Recording rec-a2
+today                              warm 792/55.5 prose< 1022/34.7 code< 936/59.2 prose> 1188/30.9 code> 1151/54.0 fours 2777/114.0 | first 93753 steps 377462 sum 471215
+by row                             warm 872/53.2 prose< 1164/30.4 code< 1189/54.7 prose> 1144/29.4 code> 1176/51.0 fours 2707/106.7 | first 95281 steps 339025 sum 434306
+share 0.75 >= 1/32                 warm 700/54.1 prose< 896/32.0 code< 928/57.1 prose> 1098/30.0 code> 1033/51.8 fours 2690/106.7 | first 91578 steps 341405 sum 432983
+share 0.75 >= 1/24                 warm 700/54.1 prose< 856/32.3 code< 891/57.4 prose> 1076/30.3 code> 994/52.1 fours 2689/106.7 | first 91007 steps 341963 sum 432970
+share 0.75 >= 1/16                 warm 700/54.1 prose< 818/32.6 code< 844/57.9 prose> 1038/30.6 code> 933/52.6 fours 2688/106.8 | first 90300 steps 342772 sum 433072
+share 0.75 >= 1/12                 warm 700/54.1 prose< 800/32.7 code< 821/58.1 prose> 1008/30.9 code> 888/53.1 fours 2684/107.0 | first 89823 steps 343460 sum 433283
+share 0.75 >= 1/8                  warm 700/54.1 prose< 798/32.7 code< 811/58.3 prose> 953/31.1 code> 837/53.9 fours 2680/107.7 | first 89348 steps 344780 sum 434128
+share 0.5 >= 1/32                  warm 685/54.4 prose< 887/32.4 code< 900/57.6 prose> 1090/30.9 code> 969/52.0 fours 2684/106.9 | first 90994 steps 342492 sum 433486
+share 0.5 >= 1/16                  warm 681/54.5 prose< 797/33.1 code< 813/58.6 prose> 1033/31.8 code> 866/53.2 fours 2677/107.4 | first 89620 steps 344885 sum 434505
+share 0.6 >= 1/16                  warm 690/54.3 prose< 802/32.9 code< 825/58.3 prose> 1030/31.0 code> 888/53.0 fours 2679/107.0 | first 89883 steps 343765 sum 433648
+share 0.9 >= 1/16                  warm 700/54.1 prose< 836/32.4 code< 864/57.6 prose> 1064/30.3 code> 978/52.1 fours 2692/106.8 | first 90731 steps 342202 sum 432933
+
+3. What the slots hold at the start of the last four code requests of 1. The five numbers: experts; needed by this prompt; used in three or more
+steps of the prose answer just before; not there but in the code answer before that; in neither. First with 1/32, then with 1/12.
+
+['runs/rec-base', '32'] mean of 4 prompts
+only with the old counts | experts, needed by this prompt, used >=3 steps by the answer before, only by the one before that, by neither
+   in prompts of both kinds       [83. 80.  1. 10. 72.]
+   in code prompts only           [92. 74.  6. 67. 20.]
+   in the other's prompts only    [46.  4. 10.  7. 29.]
+   in neither's                   [166.  11.  38.  63.  65.]
+only with the counts by row | experts, needed by this prompt, used >=3 steps by the answer before, only by the one before that, by neither
+   in prompts of both kinds       [72. 72.  0. 20. 52.]
+   in code prompts only           [10.  7.  0.  7.  2.]
+   in the other's prompts only    [8. 0. 2. 1. 6.]
+   in neither's                   [298.   8.  71.  74. 153.]
+layers 0-9,10-19,20-29,30-39: needed and only there with old [30. 26. 43. 68.] with new [25. 33. 17. 12.]
+
+['runs/rec-a2', '32'] mean of 4 prompts
+only with the old counts | experts, needed by this prompt, used >=3 steps by the answer before, only by the one before that, by neither
+   in prompts of both kinds       [76. 72.  2. 10. 63.]
+   in code prompts only           [94. 74.  6. 69. 20.]
+   in the other's prompts only    [48.  3. 11.  7. 30.]
+   in neither's                   [168.  12.  35.  64.  69.]
+only with the counts by row | experts, needed by this prompt, used >=3 steps by the answer before, only by the one before that, by neither
+   in prompts of both kinds       [76. 75.  0. 20. 54.]
+   in code prompts only           [9. 5. 1. 6. 2.]
+   in the other's prompts only    [8. 0. 1. 1. 6.]
+   in neither's                   [293.   8.  68.  70. 155.]
+layers 0-9,10-19,20-29,30-39: needed and only there with old [26. 24. 46. 65.] with new [26. 33. 18. 12.]
+
+['runs/rec-base', '12'] mean of 4 prompts
+only with the old counts | experts, needed by this prompt, used >=3 steps by the answer before, only by the one before that, by neither
+   in prompts of both kinds       [24. 20.  2. 10. 11.]
+   in code prompts only           [105.  84.   7.  75.  23.]
+   in the other's prompts only    [54.  4. 13.  9. 32.]
+   in neither's                   [220.  14.  54.  76.  90.]
+only with the counts by row | experts, needed by this prompt, used >=3 steps by the answer before, only by the one before that, by neither
+   in prompts of both kinds       [159. 158.   0.  20. 140.]
+   in code prompts only           [6. 4. 0. 4. 2.]
+   in the other's prompts only    [7. 0. 1. 1. 4.]
+   in neither's                   [232.   6.  56.  58. 118.]
+layers 0-9,10-19,20-29,30-39: needed and only there with old [24. 17. 32. 48.] with new [37. 76. 34. 20.]
+
+['runs/rec-a2', '12'] mean of 4 prompts
+only with the old counts | experts, needed by this prompt, used >=3 steps by the answer before, only by the one before that, by neither
+   in prompts of both kinds       [24. 20.  2. 11. 10.]
+   in code prompts only           [106.  83.   8.  76.  23.]
+   in the other's prompts only    [55.  4. 14.  8. 32.]
+   in neither's                   [222.  15.  52.  80.  91.]
+only with the counts by row | experts, needed by this prompt, used >=3 steps by the answer before, only by the one before that, by neither
+   in prompts of both kinds       [164. 162.   0.  20. 144.]
+   in code prompts only           [6. 4. 1. 4. 2.]
+   in the other's prompts only    [6. 0. 1. 1. 4.]
+   in neither's                   [231.   6.  56.  56. 120.]
+layers 0-9,10-19,20-29,30-39: needed and only there with old [22. 18. 35. 47.] with new [40. 77. 35. 20.]
