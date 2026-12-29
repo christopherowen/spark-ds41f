@@ -200,8 +200,8 @@ index-request-groups	f483644369e	-	Join the scorer's two C++ parts, a kernel imp
 index-request-groups	feeb1978e81	-	Index scorer: group size by the work, and an even split of a text
 index-six-rows	8026238ef36	-	Score the index over all positions for one request's six rows
 index-six-rows	cab67c5332f	-	Correct the record of the six-row index route: rows a request, not live rows, decide
-index-six-rows	cc29f6b46e5	-	Score all positions for whole requests up to 60 rows, and record the index timings
-index-six-rows	f09d2057f56	-	Score all positions only for one request's six rows
+index-six-rows	cc29f6b46e5	older	Score all positions for whole requests up to 60 rows, and record the index timings
+index-six-rows	f09d2057f56	older	Score all positions only for one request's six rows
 eviction-rules	6c9a6a5e883	-	Keep the newer half of the slots below 30% instead of 25%, the same for two Sparks; record
 eviction-rules	7977e573cb9	-	Hold what running answers used last while a prompt runs beside them
 eviction-rules	cc15e2b1063	-	Average the pair weights of a step's requests by their rows
@@ -211,11 +211,10 @@ copies-apart	144b9460a3f	-	Count the rows of copied text apart from the rest
 reads-beside-steps	0c244dc7016	-	Read likely experts for the steps to come while nothing else waits for the drive
 reads-beside-steps	df987c886f5	-	Named experts do not push out what prompts use often
 reads-beside-steps	e377bf09193	-	Count the named experts that were read and used
-copied-text-ahead	1bfe5ebf7b7	-	Price drafts in steps with long copies by a fit of their own
-copied-text-ahead	4aa3d14f09b	-	Copied text: keep routes by slices
-copied-text-ahead	4e1dc16ef97	-	Copied text: read only the names that prove right
-copied-text-ahead	7716b217f37	-	Copied text: a test with names that are seldom right
-copied-text-ahead	933baa606a0	-	Move the reading ahead of copied text to a branch of its own
+copied-text-ahead	4aa3d14f09b	older	Copied text: keep routes by slices
+copied-text-ahead	4e1dc16ef97	older	Copied text: read only the names that prove right
+copied-text-ahead	7716b217f37	older	Copied text: a test with names that are seldom right
+copied-text-ahead	933baa606a0	older	Move the reading ahead of copied text to a branch of its own
 copied-text-ahead	fb42429453e	-	Name the experts of copied text from where it was first, and read them ahead
 read-ahead	62e0600e4c9	-	Test of a planned prompt: waits and reads each have their limit
 read-ahead	71a67cec136	-	Read ahead with 96 MiB in flight, like a layer's own reads
@@ -258,6 +257,7 @@ attention-kernel-pairs	3764fa45d8a	-	Pass the scanning kernel of an attention pa
 attention-kernel-pairs	fbef59fc571	-	Launch a pair of attention kernels where the live rows decide which is faster, instead of several segments a block
 second-half-test	74b9fd73223	-	Test that no kernel reads the second half of a missing expert before its wait
 second-half-test	a5f6c038630	-	Move uint16 weights as int16, which roll can
+learned-draft-price	1bfe5ebf7b7	-	Price drafts in steps with long copies by a fit of their own
 learned-draft-price	5bf38fdb312	-	Start the price of a copied row at its own measured value
 learned-draft-price	63408c3302a	-	Price of a copied row: keep the price only, without a boot
 learned-draft-price	74e492ddfc0	-	Price a verified draft by its row and the reads that are lost
