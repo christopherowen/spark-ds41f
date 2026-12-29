@@ -167,3 +167,6 @@ A third ticket kernel drops the lines only in the last piece, where no other pie
 | One Spark | all of it |
 | Two Sparks | the copy, in layers that miss experts; other sizes of the projections, not looked at here |
 | Three, four and more Sparks | not the copy: all experts are in memory and no layer runs in waves |
+
+`slot.sh HH:MM` runs the outstanding unit tests and this check on one empty node, `hold.sh` sets, refreshes and drops that node's hold. Neither has run yet. How to use them, and what follows from the result: `HANDOFF.md` in
+`experiments/2026-12-29-kernels-for-the-ring` on `exp/2026-12-29-kernels-for-the-ring`.
