@@ -27,8 +27,8 @@ There taller tiles save no reads.
 
 ### A decode step without a graph
 
-Decode steps also run without a recorded graph: in the first steps after a start, before the graphs exist; in the run just before each graph is recorded; when no graph fits, for example with more rows or adapters than were recorded;
-and when graphs are switched off. Their context says `NONE`, so from 129 rows on they would take a prompt's tiles. That may cost 2 to 3% of their experts' time. It must not change an answer: the same tokens can go once through a graph and
+Decode steps can also run without a recorded graph: when no graph fits, for example with more rows or adapters than were recorded, and when graphs are switched off. During a start the runs that measure memory and the run
+before each recording have none either, but those answer nobody. The context then says `NONE`, so from 129 rows on such a step would take a prompt's tiles. That may cost 2 to 3% of its experts' time. It must not change an answer: the same tokens can go once through a graph and
 once without. So the timing runs both kinds of tiles on the same decode rows, dead rows included, and compares the output bit by bit, and the change gets a unit test that does the same at 129, 192, 384 and 409 rows.
 
 Steps of up to 128 rows are the same with and without a graph.
