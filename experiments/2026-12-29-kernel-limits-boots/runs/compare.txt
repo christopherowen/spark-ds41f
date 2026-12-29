@@ -1,0 +1,30 @@
+== client.json
+answers: 31 the same, 0 not
+
+                                                    n      with   without  gain %    +- spread %
+first token, ms one-prose                           1    1320.9    1313.2    -0.6   nan      nan
+decode, tok/s   one-prose                           1      21.3      21.1    +1.0   nan      nan
+first token, ms one-code                            1    1234.8    1245.8    +0.9   nan      nan
+decode, tok/s   one-code                            1      25.9      25.0    +3.5   nan      nan
+first token, ms 130 tokens                          4    4778.7    4791.3    +0.2   0.2     17.4
+first token, ms 500 tokens                          4    6497.5    6488.4    -0.1   0.4      6.7
+first token, ms 1000 tokens                         4    7691.4    7719.5    +0.4   0.2      8.3
+first token, ms 2000 tokens                         4    8550.1    8565.1    +0.2   0.1      6.8
+first token, ms 4000 tokens                         4    9575.9    9574.9    -0.0   0.1      1.1
+first token, ms first turns                         3    6046.5    6064.7    +0.2   0.1      5.0
+first token, ms turn 2, 511 new tokens              2    6446.4    6442.5    -0.1   0.2      1.0
+first token, ms turn 3, 23 new tokens               2     934.3     934.8    -0.1   0.8     36.7
+first token, ms turn 2, 1004 new tokens             1    8598.0    8629.1    +0.4   nan      nan
+first token, ms turn 3, 254 new tokens              1    5847.8    5845.8    -0.0   nan      nan
+== speeds.json
+answers: 32 the same, 0 not
+
+                                                    n      with   without  gain %    +- spread %
+first token, ms straight-prose                      8    1799.7    1814.6    +0.9   0.3      nan
+decode, tok/s   straight-prose                      8      19.6      19.5    +0.5   0.3      nan
+first token, ms straight-code                       8    1563.7    1558.9    -0.3   0.4      nan
+decode, tok/s   straight-code                       8      23.7      23.8    -0.1   0.4      nan
+first token, ms four-prose                          2    3256.0    3271.2    +0.9   1.9      nan
+decode, tok/s   four-prose                          2      29.1      29.2    -0.3   0.5      nan
+first token, ms four-code                           2    3325.3    3308.3    -0.3   1.6      nan
+decode, tok/s   four-code                           2      29.4      29.3    +0.2   0.2      nan

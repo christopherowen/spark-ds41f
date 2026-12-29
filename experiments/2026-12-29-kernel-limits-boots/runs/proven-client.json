@@ -1,0 +1,1297 @@
+{
+ "url": "http://127.0.0.1:8000",
+ "pause_before_a_group": 3.0,
+ "model": "deepseek-v4.1-flash",
+ "started": "2026-12-29T02:33:30Z",
+ "prompts_sha": "bf82f6a40446bf579cf12eb0d1b8ce64a0061ff8b2e4e17e1916603251212fe2",
+ "groups": [
+  {
+   "name": "warm",
+   "wall": 1798511613.457201,
+   "ended": 1798511627.7954183,
+   "tokens": 256,
+   "whole": true,
+   "gpu": "53, 2496, 3003, 25.75",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 95.0,
+    "vllm:spec_decode_num_draft_tokens_total": 180.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 130.0,
+    "vllm:spec_decode_num_verified_tokens_total": 180.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 130.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 180.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 180.0,
+    "vllm:iteration_tokens_total_count": 126.0
+   },
+   "requests": [
+    {
+     "t0": 105946.867378546,
+     "first": 105947.730319607,
+     "last": 105960.946054335,
+     "prompt": 11,
+     "out": 256,
+     "cached": 0,
+     "finish": "length",
+     "start": "Here",
+     "text": "Here is a summary of the plot of William Shakespeare's *Hamlet*:\n\n**Act I: The Ghost's Revelation**\nThe play opens on the battlements of Elsinore Castle in Denmark, where the ghost of the recently deceased King Hamlet appears to the night watch. Prince Hamlet, the king's son, is deeply mourning his father's death and is disgusted that his mother, Queen Gertrude, has already married his uncle, Claudius, who has taken the throne. The ghost appears to Hamlet and reveals a terrible secret: Claudius murdered him by pouring poison in his ear. The ghost demands that Hamlet avenge his death, but spare Gertrude. Hamlet vows to do so, but decides he must first confirm the ghost's story.\n\n**Act II: The Antic Disposition**\nHamlet begins to act strangely, adopting an \"antic disposition\" (feigning madness) to investigate the murder without raising suspicion. Claudius, worried by Hamlet's behavior, sends two of Hamlet's old friends, Rosencrantz and Guildenstern, to spy on him. Meanwhile, Polonius, the king's advisor, believes Hamlet's madness is caused by his love for Polonius's daughter, Ophelia, and arranges for them to meet so",
+     "pause": 0.34430799398978706,
+     "pieces": 126,
+     "error": null,
+     "sha": "59efbf830b1b"
+    }
+   ],
+   "gb_first": 9.908948992,
+   "gb_decode": 99.103019008,
+   "free_gib": 3.7493896484375,
+   "tps": 19.29518148239757
+  },
+  {
+   "name": "warm",
+   "wall": 1798511630.8025155,
+   "ended": 1798511641.8740177,
+   "tokens": 256,
+   "whole": true,
+   "gpu": "53, 2489, 3003, 28.07",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 62.0,
+    "vllm:spec_decode_num_draft_tokens_total": 214.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 189.0,
+    "vllm:spec_decode_num_verified_tokens_total": 214.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 189.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 214.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 214.0,
+    "vllm:iteration_tokens_total_count": 67.0
+   },
+   "requests": [
+    {
+     "t0": 105964.212579724,
+     "first": 105965.040655517,
+     "last": 105975.026146829,
+     "prompt": 15,
+     "out": 256,
+     "cached": 0,
+     "finish": "length",
+     "start": "#",
+     "text": "# Photo Renamer by Date\n\nHere's a Python script that renames photos based on their EXIF date (with fallback to file modification time):\n\n```python\n#!/usr/bin/env python3\n\"\"\"\nrename_photos.py - Rename photos by their capture date.\n\nUsage:\n    python rename_photos.py /path/to/photos\n    python rename_photos.py /path/to/photos --dry-run\n    python rename_photos.py /path/to/photos --recursive\n    python rename_photos.py /path/to/photos --pattern \"{date}_{time}_{n}\"\n\"\"\"\n\nimport argparse\nimport os\nimport sys\nfrom datetime import datetime\nfrom pathlib import Path\n\ntry:\n    from PIL import Image\n    from PIL.ExifTags import TAGS\nexcept ImportError:\n    print(\"Error: Pillow is required. Install with: pip install Pillow\", file=sys.stderr)\n    sys.exit(1)\n\n\n# Common photo extensions\nPHOTO_EXTENSIONS = {\n    \".jpg\", \".jpeg\", \".png\", \".tif\", \".tiff\",\n    \".heic\", \".heif\", \".webp\", \".bmp\", \".gif\",\n}\n\n# EXIF tags that may contain the capture",
+     "pause": 0.28100575899588875,
+     "pieces": 67,
+     "error": null,
+     "sha": "064db38a0f83"
+    }
+   ],
+   "gb_first": 9.369063424,
+   "gb_decode": 97.287954432,
+   "free_gib": 3.7398681640625,
+   "tps": 25.53705091042906
+  },
+  {
+   "name": "eight-prose",
+   "wall": 1798511644.880908,
+   "ended": 1798511658.5270188,
+   "tokens": 256,
+   "whole": true,
+   "gpu": "52, 2489, 3003, 26.35",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 85.0,
+    "vllm:spec_decode_num_draft_tokens_total": 183.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 135.0,
+    "vllm:spec_decode_num_verified_tokens_total": 183.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 135.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 183.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 183.0,
+    "vllm:iteration_tokens_total_count": 122.0
+   },
+   "requests": [
+    {
+     "t0": 105978.290764488,
+     "first": 105979.603969332,
+     "last": 105991.679151021,
+     "prompt": 23,
+     "out": 256,
+     "cached": 0,
+     "finish": "length",
+     "start": "#",
+     "text": "# How Tides Form\n\n## The Gravitational Mechanism\n\nTides arise from the **gravitational pull of the Moon and Sun** combined with the **rotation of the Earth-Moon system**.\n\n**The Moon's role (dominant):**\n- The Moon pulls hardest on the side of Earth facing it, drawing water toward it \u2192 a **tidal bulge** on the near side.\n- On the opposite side of Earth, the Moon's pull is weakest. Because the Earth-Moon system orbits a common center of mass (the barycenter), the far side experiences a **centrifugal effect** that creates a second bulge there.\n- Result: **two tidal bulges** on opposite sides of Earth at any moment.\n\n**The Sun's role (secondary):**\n- The Sun exerts about **46% of the Moon's tidal force** (tidal force scales with mass/distance\u00b3).\n- When Sun and Moon align (new/full moon), their effects add \u2192 **spring tides** (larger range).\n- When they're at right angles (quarter moons), they partially cancel \u2192 **neap tides** (smaller range).\n\n## The Tidal Day\n\nAs Earth rotates through these two bulges, most locations pass through **two high tides and two",
+     "pause": 0.20853944300324656,
+     "pieces": 122,
+     "error": null,
+     "sha": "f4bef952c90c"
+    }
+   ],
+   "gb_first": 14.992945152,
+   "gb_decode": 79.368761344,
+   "free_gib": 3.725830078125,
+   "tps": 21.117694670578643
+  },
+  {
+   "name": "eight-code",
+   "wall": 1798511661.5340014,
+   "ended": 1798511673.2510095,
+   "tokens": 256,
+   "whole": true,
+   "gpu": "52, 2509, 3003, 29.84",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 63.0,
+    "vllm:spec_decode_num_draft_tokens_total": 218.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 187.0,
+    "vllm:spec_decode_num_verified_tokens_total": 218.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 187.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 218.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 218.0,
+    "vllm:iteration_tokens_total_count": 71.0
+   },
+   "requests": [
+    {
+     "t0": 105994.944327368,
+     "first": 105996.190170241,
+     "last": 106006.403057465,
+     "prompt": 26,
+     "out": 256,
+     "cached": 0,
+     "finish": "length",
+     "start": "#",
+     "text": "# LRU Cache Implementation\n\nHere's a complete, production-quality LRU cache implementation using only the Python standard library.\n\n## Implementation\n\n```python\n\"\"\"LRU cache implementation using only the standard library.\"\"\"\n\nfrom __future__ import annotations\n\nfrom collections import OrderedDict\nfrom threading import RLock\nfrom typing import Generic, Iterator, Optional, TypeVar\n\nK = TypeVar(\"K\")\nV = TypeVar(\"V\")\n\n\nclass LRUCache(Generic[K, V]):\n    \"\"\"A thread-safe Least Recently Used (LRU) cache.\n\n    Uses an OrderedDict to maintain insertion/access order. On access,\n    the key is moved to the end (most-recently-used). When the cache\n    exceeds ``capacity``, the least-recently-used entry (at the front)\n    is evicted.\n\n    Args:\n        capacity: Maximum number of entries. Must be >= 1.\n    \"\"\"\n\n    def __init__(self, capacity: int) -> None:\n        if capacity < 1:\n            raise ValueError(\"capacity must be >= 1\")\n        self._capacity = capacity\n        self._data: \"OrderedDict[K, V]\" = OrderedDict()\n        self._lock = RLock()\n        self._",
+     "pause": 0.2727201590023469,
+     "pieces": 71,
+     "error": null,
+     "sha": "1239721d69ed"
+    }
+   ],
+   "gb_first": 14.644088832,
+   "gb_decode": 97.553719296,
+   "free_gib": 3.7535400390625,
+   "tps": 24.968453524168833
+  },
+  {
+   "name": "long-0k",
+   "wall": 1798511676.2570133,
+   "ended": 1798511688.9193466,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "49, 2424, 3003, 16.42",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 42.0,
+    "vllm:spec_decode_num_draft_tokens_total": 96.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 77.0,
+    "vllm:spec_decode_num_verified_tokens_total": 96.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 77.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 96.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 96.0,
+    "vllm:iteration_tokens_total_count": 53.0
+   },
+   "requests": [
+    {
+     "t0": 106009.666585521,
+     "first": 106015.29278181,
+     "last": 106022.071333224,
+     "prompt": 132,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text reports benchmark results comparing a model's performance across two hardware topologies, showing throughput improvements of roughly 12\u201313% on one and 22\u201326% on the other for decode and prefill workloads, including a 1M-token prefill case. It also notes that all 256 greedy responses match those of spark-ds41f-1022 on both topologies.# 1. Reasoning\n\nWe need answer in two sentences what text about. Need concise. Mention benchmark table comparing throughput gains across topologies, decode/prefill incl 1M, and identical greedy responses. Ensure two sentences",
+     "pause": 0.28925359999993816,
+     "pieces": 52,
+     "error": null,
+     "sha": "5784bbacf6bc"
+    }
+   ],
+   "gb_first": 67.305029632,
+   "gb_decode": 62.793125888,
+   "free_gib": 3.7684326171875,
+   "tps": 18.73556638336382
+  },
+  {
+   "name": "long-0k",
+   "wall": 1798511691.9265602,
+   "ended": 1798511706.302041,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "49, 2424, 3003, 18.42",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 44.0,
+    "vllm:spec_decode_num_draft_tokens_total": 86.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 66.0,
+    "vllm:spec_decode_num_verified_tokens_total": 86.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 66.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 86.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 86.0,
+    "vllm:iteration_tokens_total_count": 62.0
+   },
+   "requests": [
+    {
+     "t0": 106025.336786116,
+     "first": 106032.084603839,
+     "last": 106039.454615596,
+     "prompt": 515,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text reports benchmark results comparing the \"spark-ds41f-1022\" configuration against \"r6x\" for serving DeepSeek-V4.1-Flash-1017 across different topologies and node counts. It shows throughput gains on some setups (e.g., +12.89% and +25.50% on certain decode/prefill workloads) while finding essentially no difference on four-node TP4, with identical greedy outputs and zero teacher-forced KL.# 2 sentences.|t|>|t|# 2 sentences. |t|>|t|...",
+     "pause": 0.3873641249956563,
+     "pieces": 61,
+     "error": null,
+     "sha": "f25345d1e906"
+    }
+   ],
+   "gb_first": 80.20074496,
+   "gb_decode": 65.181089792,
+   "free_gib": 3.6905517578125,
+   "tps": 17.23199422028441
+  },
+  {
+   "name": "long-1k",
+   "wall": 1798511709.3092382,
+   "ended": 1798511724.5262232,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "49, 2431, 3003, 20.43",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 47.0,
+    "vllm:spec_decode_num_draft_tokens_total": 99.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 72.0,
+    "vllm:spec_decode_num_verified_tokens_total": 99.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 72.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 99.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 99.0,
+    "vllm:iteration_tokens_total_count": 58.0
+   },
+   "requests": [
+    {
+     "t0": 106042.719351814,
+     "first": 106050.786541928,
+     "last": 106057.67793484,
+     "prompt": 1003,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text reports benchmark comparisons of DeepSeek-V4.1-Flash serving configurations (spark-ds41f-1022, r6x, r6v) across TP4 and TP3 node topologies, measuring decode step time, throughput, prefill speed, and time to first token. It documents that the newer images match or slightly improve on prior versions while producing identical greedy responses.# 1M context prefill and decode benchmarks for DeepSeek-V4.1-Flash-1017 on 3 nodes (TP3) comparing r6x and spark-ds41f-1022",
+     "pause": 0.252902168998844,
+     "pieces": 58,
+     "error": null,
+     "sha": "7daeb44c0b38"
+    }
+   ],
+   "gb_first": 96.52248576,
+   "gb_decode": 58.962497536,
+   "free_gib": 3.525390625,
+   "tps": 18.42878524293777
+  },
+  {
+   "name": "long-2k",
+   "wall": 1798511727.532998,
+   "ended": 1798511742.7480376,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "51, 2424, 3003, 22.14",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 42.0,
+    "vllm:spec_decode_num_draft_tokens_total": 107.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 80.0,
+    "vllm:spec_decode_num_verified_tokens_total": 107.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 80.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 107.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 107.0,
+    "vllm:iteration_tokens_total_count": 52.0
+   },
+   "requests": [
+    {
+     "t0": 106060.942582081,
+     "first": 106069.705455236,
+     "last": 106075.900348049,
+     "prompt": 2004,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text reports benchmark comparisons of DeepSeek-V4.1-Flash serving configurations (spark-ds41f-1022, r6x, r6v, r6n) across TP3/TP4 topologies and context lengths up to 1M, measuring prefill throughput, decode speed, and time to first token. It documents that newer builds match or slightly improve on prior ones while producing identical greedy responses, with details on test suites, KV pool capacity, and memory guards.@@ ... @@\nIn two sentences, what is this text about?# In two sentences, what is this",
+     "pause": 0.3153696499939542,
+     "pieces": 52,
+     "error": null,
+     "sha": "0e109194ced1"
+    }
+   ],
+   "gb_first": 102.71916032,
+   "gb_decode": 52.881133568,
+   "free_gib": 3.28070068359375,
+   "tps": 20.500758259042083
+  },
+  {
+   "name": "long-4k",
+   "wall": 1798511745.7554889,
+   "ended": 1798511762.9980044,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "52, 2424, 3003, 24.81",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 52.0,
+    "vllm:spec_decode_num_draft_tokens_total": 106.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 63.0,
+    "vllm:spec_decode_num_verified_tokens_total": 106.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 63.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 106.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 106.0,
+    "vllm:iteration_tokens_total_count": 66.0
+   },
+   "requests": [
+    {
+     "t0": 106079.165809531,
+     "first": 106088.785051223,
+     "last": 106096.150110843,
+     "prompt": 4003,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text is a technical changelog and benchmark report documenting performance comparisons between successive builds (such as r6x, r6v, r6n, and spark-ds41f-1022) of a DeepSeek-V4.1-Flash inference system across different node configurations (TP3/TP4) and workloads like prefill and decode. It presents measured throughput, latency, and output-consistency results to justify which builds were promoted, noting that most changes are judged against statistical confidence intervals and repeat runs.# \u200b\u200bthe text is about: \u200b\u200bthe text is about:",
+     "pause": 0.31513595300202724,
+     "pieces": 64,
+     "error": null,
+     "sha": "aa62d0505c08"
+    }
+   ],
+   "gb_first": 111.557484544,
+   "gb_decode": 59.26576128,
+   "free_gib": 2.99542236328125,
+   "tps": 17.24358071119206
+  },
+  {
+   "name": "long-1k",
+   "wall": 1798511766.0049958,
+   "ended": 1798511781.5910633,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "50, 2437, 3003, 19.77",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 48.0,
+    "vllm:spec_decode_num_draft_tokens_total": 106.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 68.0,
+    "vllm:spec_decode_num_verified_tokens_total": 106.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 68.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 106.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 106.0,
+    "vllm:iteration_tokens_total_count": 60.0
+   },
+   "requests": [
+    {
+     "t0": 106099.414896373,
+     "first": 106107.442477146,
+     "last": 106114.743342162,
+     "prompt": 1004,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text is a chronological changelog of technical references and repositories added to a tracking document, mostly covering GPU/NPU inference optimizations for large language models (such as GLM-5.3 and DeepSeek-V4.1) on hardware like DGX Sparks and GB10s. Each entry summarizes a project's relevant techniques\u2014such as quantization, tensor parallelism, kernel libraries, and collectives\u2014along with notes on what does or doesn't apply to the tracked model.@@|2026-10-05 | Reed...@@I should note that the text appears to be cut off mid-entry at the",
+     "pause": 0.26133472900255583,
+     "pieces": 59,
+     "error": null,
+     "sha": "c28315c14594"
+    }
+   ],
+   "gb_first": 95.206965248,
+   "gb_decode": 64.870506496,
+   "free_gib": 3.0008544921875,
+   "tps": 17.395199023930868
+  },
+  {
+   "name": "long-2k",
+   "wall": 1798511784.5983531,
+   "ended": 1798511800.1839502,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "53, 2424, 3003, 22.36",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 43.0,
+    "vllm:spec_decode_num_draft_tokens_total": 85.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 68.0,
+    "vllm:spec_decode_num_verified_tokens_total": 85.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 68.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 85.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 85.0,
+    "vllm:iteration_tokens_total_count": 61.0
+   },
+   "requests": [
+    {
+     "t0": 106118.007896795,
+     "first": 106126.951725116,
+     "last": 106133.335653177,
+     "prompt": 2004,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text is a chronological changelog of research and engineering references added to a project tracking DeepSeek V4.1 and related LLM inference work, covering repositories, papers, and community reports on topics like quantization, tensor parallelism, kernel optimization, and speculative decoding. Each entry records a date, source, and brief note on what was added and its relevance or adoption boundaries.# 1. Reasoning\n\nThe user wants a two-sentence summary of the provided text. The text is a table-like changelog with dates, sources (GitHub repos, arXiv papers, forum posts), and descriptions of what was added",
+     "pause": 0.21705594001105055,
+     "pieces": 61,
+     "error": null,
+     "sha": "6c83c75a5e6c"
+    }
+   ],
+   "gb_first": 105.38600448,
+   "gb_decode": 49.718808576,
+   "free_gib": 3.2706298828125,
+   "tps": 19.89370788432106
+  },
+  {
+   "name": "long-4k",
+   "wall": 1798511803.1905172,
+   "ended": 1798511819.965704,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "58, 2431, 3003, 25.26",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 49.0,
+    "vllm:spec_decode_num_draft_tokens_total": 94.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 69.0,
+    "vllm:spec_decode_num_verified_tokens_total": 94.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 69.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 94.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 94.0,
+    "vllm:iteration_tokens_total_count": 63.0
+   },
+   "requests": [
+    {
+     "t0": 106136.60014762,
+     "first": 106146.237724476,
+     "last": 106153.118312872,
+     "prompt": 4004,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text is a chronological changelog of research and repository updates related to running DeepSeek V4.1 (DS4.1) on NVIDIA DGX Spark/GB10 hardware, tracking which external projects, papers, and kernels were added as references or excluded from a pinned inference stack. Each entry records a date, source, and brief assessment of what technique or design idea it contributes\u2014such as quantization schemes, speculative decoding, sparse attention, and collective communication\u2014along with adoption boundaries.# \u6458\u8981\n\n\u8fd9\u662f\u4e00\u4efd\u6309\u65f6\u95f4\u987a\u5e8f\u8bb0\u5f55\u7684\u7814\u7a76\u4e0e\u4ee3\u7801\u4ed3\u5e93\u66f4\u65b0\u65e5\u5fd7\uff0c\u5185\u5bb9\u56f4\u7ed5\u5728 NVIDIA DGX Spark/GB",
+     "pause": 0.22622509399661794,
+     "pieces": 63,
+     "error": null,
+     "sha": "c1559d42ebe4"
+    }
+   ],
+   "gb_first": 111.31891712,
+   "gb_decode": 55.020904448,
+   "free_gib": 2.981201171875,
+   "tps": 18.457723771677387
+  },
+  {
+   "name": "long-0k",
+   "wall": 1798511822.972983,
+   "ended": 1798511834.5348957,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "50, 2431, 3003, 17.22",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 40.0,
+    "vllm:spec_decode_num_draft_tokens_total": 98.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 72.0,
+    "vllm:spec_decode_num_verified_tokens_total": 98.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 72.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 98.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 98.0,
+    "vllm:iteration_tokens_total_count": 57.0
+   },
+   "requests": [
+    {
+     "t0": 106156.383121187,
+     "first": 106161.202369804,
+     "last": 106167.687031835,
+     "prompt": 132,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text is a changelog entry documenting updates to a repository or resource list, including notes about Huawei NPUs, the addition of the PTX Gym evaluation environment for kernel-candidate gates, and a reference to a GLM-5.3 EXL3 build. It appears to be a truncated log of dated additions and methodology references.@@ the text is about a changelog documenting updates to a repository or resource list, including notes on Huawei NPUs, the PTX Gym evaluation environment, and a GLM-5.3 EXL3 build reference.~~It~~~~is~~ ~~a~~",
+     "pause": 0.26355265399615746,
+     "pieces": 57,
+     "error": null,
+     "sha": "79a2ef326a4d"
+    }
+   ],
+   "gb_first": 56.491945984,
+   "gb_decode": 55.054413824,
+   "free_gib": 2.98150634765625,
+   "tps": 19.584675252605496
+  },
+  {
+   "name": "long-0k",
+   "wall": 1798511837.5445423,
+   "ended": 1798511851.3147528,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "50, 2424, 3003, 18.76",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 48.0,
+    "vllm:spec_decode_num_draft_tokens_total": 101.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 71.0,
+    "vllm:spec_decode_num_verified_tokens_total": 101.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 71.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 101.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 101.0,
+    "vllm:iteration_tokens_total_count": 57.0
+   },
+   "requests": [
+    {
+     "t0": 106170.954994187,
+     "first": 106177.476570528,
+     "last": 106184.466124414,
+     "prompt": 516,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text is a changelog of updates to a curated list of resources, tools, and repositories related to running large language models (such as GLM-5.3) on hardware like Huawei NPUs and DGX Sparks. Each entry records a date, a project or paper identifier, and a brief description of what was added or changed, such as kernel libraries, quantization recipes, and collective communication techniques.@@## 2026-10-02 | arXiv 2610.xxxxx | Added a reference for ... (truncated)\n\nWait, the user's text ends with \"| 2026-10-",
+     "pause": 0.2871000110026216,
+     "pieces": 57,
+     "error": null,
+     "sha": "e38bb31f9e95"
+    }
+   ],
+   "gb_first": 78.495653888,
+   "gb_decode": 61.752328192,
+   "free_gib": 2.99798583984375,
+   "tps": 18.16997222875388
+  },
+  {
+   "name": "long-4k",
+   "wall": 1798511854.3237143,
+   "ended": 1798511871.294794,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "56, 2431, 3003, 24.97",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 51.0,
+    "vllm:spec_decode_num_draft_tokens_total": 105.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 63.0,
+    "vllm:spec_decode_num_verified_tokens_total": 105.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 63.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 105.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 105.0,
+    "vllm:iteration_tokens_total_count": 66.0
+   },
+   "requests": [
+    {
+     "t0": 106187.733876479,
+     "first": 106197.314561183,
+     "last": 106204.4461792,
+     "prompt": 4003,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text is a technical changelog and benchmark report documenting performance comparisons between successive builds (such as r6x, r6v, r6n, and spark-ds41f-1022) of a DeepSeek-V4.1-Flash inference system across different node configurations (TP3/TP4) and workloads like prefill and decode. It presents measured throughput, latency, and output-consistency results to justify which builds were promoted, noting that most changes are judged against statistical confidence intervals and repeat runs.# \u200b\u200bthe text is about: \u200b\u200bthe text is about:",
+     "pause": 0.27794309800083283,
+     "pieces": 65,
+     "error": null,
+     "sha": "aa62d0505c08"
+    }
+   ],
+   "gb_first": 110.168915968,
+   "gb_decode": 58.487533568,
+   "free_gib": 2.98553466796875,
+   "tps": 17.80802052175728
+  },
+  {
+   "name": "long-0k",
+   "wall": 1798511874.3038557,
+   "ended": 1798511885.0456333,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "50, 2431, 3003, 17.56",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 42.0,
+    "vllm:spec_decode_num_draft_tokens_total": 99.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 78.0,
+    "vllm:spec_decode_num_verified_tokens_total": 99.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 78.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 99.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 99.0,
+    "vllm:iteration_tokens_total_count": 52.0
+   },
+   "requests": [
+    {
+     "t0": 106207.71428504,
+     "first": 106211.919631589,
+     "last": 106218.19702453,
+     "prompt": 132,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text reports benchmark results comparing a model's performance across two hardware topologies, showing throughput improvements of roughly 12\u201313% on one and 22\u201326% on the other for decode and prefill workloads, including a 1M-token prefill case. It also notes that all 256 greedy responses match those of spark-ds41f-1022 on both topologies.# 1. Reasoning\n\nWe need answer in two sentences what text about. Need concise. Mention benchmark table comparing throughput gains across topologies, decode/prefill incl 1M, and identical greedy responses. Ensure two sentences",
+     "pause": 0.24062393700296525,
+     "pieces": 51,
+     "error": null,
+     "sha": "5784bbacf6bc"
+    }
+   ],
+   "gb_first": 48.918523904,
+   "gb_decode": 56.422998016,
+   "free_gib": 2.98321533203125,
+   "tps": 20.231328705018733
+  },
+  {
+   "name": "long-0k",
+   "wall": 1798511888.0536382,
+   "ended": 1798511900.976303,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "50, 2431, 3003, 19.71",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 42.0,
+    "vllm:spec_decode_num_draft_tokens_total": 94.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 70.0,
+    "vllm:spec_decode_num_verified_tokens_total": 94.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 70.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 94.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 94.0,
+    "vllm:iteration_tokens_total_count": 58.0
+   },
+   "requests": [
+    {
+     "t0": 106221.464052432,
+     "first": 106227.49878988,
+     "last": 106234.127640476,
+     "prompt": 515,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text reports benchmark results comparing the \"spark-ds41f-1022\" configuration against \"r6x\" for serving DeepSeek-V4.1-Flash-1017 across different topologies and node counts. It shows throughput gains on some setups (e.g., +12.89% and +25.50% on certain decode/prefill workloads) while finding essentially no difference on four-node TP4, with identical greedy outputs and zero teacher-forced KL.# 2 sentences.|t|>|t|# 2 sentences. |t|>|t|...",
+     "pause": 0.3484218259982299,
+     "pieces": 57,
+     "error": null,
+     "sha": "f25345d1e906"
+    }
+   ],
+   "gb_first": 72.358825984,
+   "gb_decode": 57.407234048,
+   "free_gib": 2.9635009765625,
+   "tps": 19.158675876131845
+  },
+  {
+   "name": "long-1k",
+   "wall": 1798511903.985157,
+   "ended": 1798511918.2991924,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "50, 2450, 3003, 22.04",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 51.0,
+    "vllm:spec_decode_num_draft_tokens_total": 116.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 74.0,
+    "vllm:spec_decode_num_verified_tokens_total": 116.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 74.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 116.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 116.0,
+    "vllm:iteration_tokens_total_count": 56.0
+   },
+   "requests": [
+    {
+     "t0": 106237.394865131,
+     "first": 106244.800334909,
+     "last": 106251.450111546,
+     "prompt": 1003,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text reports benchmark comparisons of DeepSeek-V4.1-Flash serving configurations (spark-ds41f-1022, r6x, r6v) across TP4 and TP3 node topologies, measuring decode step time, throughput, prefill speed, and time to first token. It documents that the newer images match or slightly improve on prior versions while producing identical greedy responses.# 1M context prefill and decode benchmarks for DeepSeek-V4.1-Flash-1017 on 3 nodes (TP3) comparing r6x and spark-ds41f-1022",
+     "pause": 0.36832293699262664,
+     "pieces": 55,
+     "error": null,
+     "sha": "7daeb44c0b38"
+    }
+   ],
+   "gb_first": 88.430579712,
+   "gb_decode": 57.167704064,
+   "free_gib": 2.96484375,
+   "tps": 19.098385845524025
+  },
+  {
+   "name": "long-2k",
+   "wall": 1798511921.307466,
+   "ended": 1798511935.5787654,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "51, 2424, 3003, 22.58",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 44.0,
+    "vllm:spec_decode_num_draft_tokens_total": 115.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 80.0,
+    "vllm:spec_decode_num_verified_tokens_total": 115.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 80.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 115.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 115.0,
+    "vllm:iteration_tokens_total_count": 52.0
+   },
+   "requests": [
+    {
+     "t0": 106254.717830698,
+     "first": 106262.662699519,
+     "last": 106268.730034581,
+     "prompt": 2004,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text reports benchmark comparisons of DeepSeek-V4.1-Flash serving configurations (spark-ds41f-1022, r6x, r6v, r6n) across TP3/TP4 topologies and context lengths up to 1M, measuring prefill throughput, decode speed, and time to first token. It documents that newer builds match or slightly improve on prior ones while producing identical greedy responses, with details on test suites, KV pool capacity, and memory guards.@@ ... @@\nIn two sentences, what is this text about?# In two sentences, what is this",
+     "pause": 0.26744344500184525,
+     "pieces": 52,
+     "error": null,
+     "sha": "0e109194ced1"
+    }
+   ],
+   "gb_first": 93.262000128,
+   "gb_decode": 50.43884032,
+   "free_gib": 3.24151611328125,
+   "tps": 20.931759776263714
+  },
+  {
+   "name": "long-0k",
+   "wall": 1798511938.5877445,
+   "ended": 1798511952.4092638,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "50, 2424, 3003, 18.98",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 47.0,
+    "vllm:spec_decode_num_draft_tokens_total": 101.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 71.0,
+    "vllm:spec_decode_num_verified_tokens_total": 101.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 71.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 101.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 101.0,
+    "vllm:iteration_tokens_total_count": 57.0
+   },
+   "requests": [
+    {
+     "t0": 106271.998134006,
+     "first": 106278.647568641,
+     "last": 106285.56192659,
+     "prompt": 516,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text is a changelog of updates to a curated list of resources, tools, and repositories related to running large language models (such as GLM-5.3) on hardware like Huawei NPUs and DGX Sparks. Each entry records a date, a project or paper identifier, and a brief description of what was added or changed, such as kernel libraries, quantization recipes, and collective communication techniques.@@## 2026-10-02 | arXiv 2610.xxxxx | Added a reference for ... (truncated)\n\nWait, the user's text ends with \"| 2026-10-",
+     "pause": 0.24763649501255713,
+     "pieces": 57,
+     "error": null,
+     "sha": "e38bb31f9e95"
+    }
+   ],
+   "gb_first": 80.11388928,
+   "gb_decode": 60.71906304,
+   "free_gib": 3.23681640625,
+   "tps": 18.367576705843327
+  },
+  {
+   "name": "long-1k",
+   "wall": 1798511955.418242,
+   "ended": 1798511970.319464,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "51, 2437, 3003, 21.06",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 52.0,
+    "vllm:spec_decode_num_draft_tokens_total": 100.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 63.0,
+    "vllm:spec_decode_num_verified_tokens_total": 100.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 63.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 100.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 100.0,
+    "vllm:iteration_tokens_total_count": 65.0
+   },
+   "requests": [
+    {
+     "t0": 106288.828289675,
+     "first": 106296.205877303,
+     "last": 106303.470410073,
+     "prompt": 1004,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text is a chronological changelog of technical references and repositories added to a tracking document, mostly covering GPU/NPU inference optimizations for large language models (such as GLM-5.3 and DeepSeek-V4.1) on hardware like DGX Sparks and GB10s. Each entry summarizes a project's relevant techniques\u2014such as quantization, tensor parallelism, kernel libraries, and collectives\u2014along with notes on what does or doesn't apply to the tracked model.@@|2026-10-05 | Reed...@@I should note that the text appears to be cut off mid-entry at the",
+     "pause": 0.23780890798661858,
+     "pieces": 64,
+     "error": null,
+     "sha": "c28315c14594"
+    }
+   ],
+   "gb_first": 88.546828288,
+   "gb_decode": 60.307038208,
+   "free_gib": 3.199462890625,
+   "tps": 17.482197963845213
+  },
+  {
+   "name": "long-2k",
+   "wall": 1798511973.328744,
+   "ended": 1798511988.4746542,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "52, 2424, 3003, 22.35",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 44.0,
+    "vllm:spec_decode_num_draft_tokens_total": 96.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 69.0,
+    "vllm:spec_decode_num_verified_tokens_total": 96.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 69.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 96.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 96.0,
+    "vllm:iteration_tokens_total_count": 60.0
+   },
+   "requests": [
+    {
+     "t0": 106306.739062842,
+     "first": 106315.347868628,
+     "last": 106321.625270176,
+     "prompt": 2004,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text is a chronological changelog of research and engineering references added to a project tracking DeepSeek V4.1 and related LLM inference work, covering repositories, papers, and community reports on topics like quantization, tensor parallelism, kernel optimization, and speculative decoding. Each entry records a date, source, and brief note on what was added and its relevance or adoption boundaries.# 1. Reasoning\n\nThe user wants a two-sentence summary of the provided text. The text is a table-like changelog with dates, sources (GitHub repos, arXiv papers, forum posts), and descriptions of what was added",
+     "pause": 0.1985239040077431,
+     "pieces": 60,
+     "error": null,
+     "sha": "6c83c75a5e6c"
+    }
+   ],
+   "gb_first": 101.094703104,
+   "gb_decode": 50.470916096,
+   "free_gib": 3.2371826171875,
+   "tps": 20.231300965692682
+  },
+  {
+   "name": "long-4k",
+   "wall": 1798511991.484127,
+   "ended": 1798512007.9668982,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "59, 2431, 3003, 25.78",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 51.0,
+    "vllm:spec_decode_num_draft_tokens_total": 99.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 70.0,
+    "vllm:spec_decode_num_verified_tokens_total": 99.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 70.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 99.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 99.0,
+    "vllm:iteration_tokens_total_count": 62.0
+   },
+   "requests": [
+    {
+     "t0": 106324.894501172,
+     "first": 106334.356643664,
+     "last": 106341.119323623,
+     "prompt": 4004,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text is a chronological changelog of research and repository updates related to running DeepSeek V4.1 (DS4.1) on NVIDIA DGX Spark/GB10 hardware, tracking which external projects, papers, and kernels were added as references or excluded from a pinned inference stack. Each entry records a date, source, and brief assessment of what technique or design idea it contributes\u2014such as quantization schemes, speculative decoding, sparse attention, and collective communication\u2014along with adoption boundaries.# \u6458\u8981\n\n\u8fd9\u662f\u4e00\u4efd\u6309\u65f6\u95f4\u987a\u5e8f\u8bb0\u5f55\u7684\u7814\u7a76\u4e0e\u4ee3\u7801\u4ed3\u5e93\u66f4\u65b0\u65e5\u5fd7\uff0c\u5185\u5bb9\u56f4\u7ed5\u5728 NVIDIA DGX Spark/GB",
+     "pause": 0.2489668970083585,
+     "pieces": 62,
+     "error": null,
+     "sha": "c1559d42ebe4"
+    }
+   ],
+   "gb_first": 109.280305152,
+   "gb_decode": 53.3388288,
+   "free_gib": 2.95916748046875,
+   "tps": 18.77953722042566
+  },
+  {
+   "name": "long-0k",
+   "wall": 1798512010.974035,
+   "ended": 1798512022.030085,
+   "tokens": 128,
+   "whole": true,
+   "gpu": "50, 2424, 3003, 17.80",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 40.0,
+    "vllm:spec_decode_num_draft_tokens_total": 99.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 73.0,
+    "vllm:spec_decode_num_verified_tokens_total": 99.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 73.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 99.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 99.0,
+    "vllm:iteration_tokens_total_count": 56.0
+   },
+   "requests": [
+    {
+     "t0": 106344.383686401,
+     "first": 106348.897924252,
+     "last": 106355.181983813,
+     "prompt": 132,
+     "out": 128,
+     "cached": 0,
+     "finish": "length",
+     "start": "This",
+     "text": "This text is a changelog entry documenting updates to a repository or resource list, including notes about Huawei NPUs, the addition of the PTX Gym evaluation environment for kernel-candidate gates, and a reference to a GLM-5.3 EXL3 build. It appears to be a truncated log of dated additions and methodology references.@@ the text is about a changelog documenting updates to a repository or resource list, including notes on Huawei NPUs, the PTX Gym evaluation environment, and a GLM-5.3 EXL3 build reference.~~It~~~~is~~ ~~a~~",
+     "pause": 0.24649239600694273,
+     "pieces": 56,
+     "error": null,
+     "sha": "79a2ef326a4d"
+    }
+   ],
+   "gb_first": 52.8999424,
+   "gb_decode": 51.319730176,
+   "free_gib": 2.9632568359375,
+   "tps": 20.209865735219864
+  },
+  {
+   "name": "chatA-1",
+   "wall": 1798512025.0375247,
+   "ended": 1798512037.8223715,
+   "tokens": 320,
+   "whole": false,
+   "gpu": "50, 2424, 3003, 21.31",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 26.0,
+    "vllm:spec_decode_num_draft_tokens_total": 62.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 44.0,
+    "vllm:spec_decode_num_verified_tokens_total": 62.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 44.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 62.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 62.0,
+    "vllm:iteration_tokens_total_count": 40.0
+   },
+   "requests": [
+    {
+     "t0": 106358.447467105,
+     "first": 106366.743073405,
+     "last": 106370.814803951,
+     "prompt": 1504,
+     "out": 84,
+     "cached": 0,
+     "finish": "stop",
+     "start": "This",
+     "text": "This text documents the release history and performance benchmarks for the spark-ds41f model deployment, covering the transition from spark-ds41f-1025 to spark-ds41f-1030 across different hardware configurations (tp4-ring and tp3-triangle). It details qualification results, decode/prefill performance improvements, and technical changes including TileLang kernel updates, vLLM patches, and configuration adjustments.",
+     "pause": 0.2289463470078772,
+     "pieces": 39,
+     "error": null,
+     "sha": "ac2780604572"
+    }
+   ],
+   "gb_first": 97.867354112,
+   "gb_decode": 30.767955968,
+   "free_gib": 3.3612060546875,
+   "tps": 20.384453013859112
+  },
+  {
+   "name": "chatA-2",
+   "wall": 1798512040.8295934,
+   "ended": 1798512051.9937813,
+   "tokens": 320,
+   "whole": false,
+   "gpu": "52, 2424, 3003, 18.92",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 31.0,
+    "vllm:spec_decode_num_draft_tokens_total": 67.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 53.0,
+    "vllm:spec_decode_num_verified_tokens_total": 67.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 53.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 67.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 67.0,
+    "vllm:iteration_tokens_total_count": 39.0
+   },
+   "requests": [
+    {
+     "t0": 106374.239467359,
+     "first": 106380.656605561,
+     "last": 106385.144809681,
+     "prompt": 2097,
+     "out": 92,
+     "cached": 1586,
+     "finish": "stop",
+     "start": "This",
+     "text": "This text is a configuration reference table for the spark-ds41f deployment, specifying host settings (DGX Spark OS, kernel, driver, CPU pinning, malloc settings), tensor parallel rank configurations and transports (tp1 through tp8 with ring/switched/direct variants), and maximum model lengths and sequence limits per configuration. It also notes a technical detail about prompt replay behavior (0526-0527) and sparse MLA execution in mixed steps.",
+     "pause": 0.26181661800364964,
+     "pieces": 39,
+     "error": null,
+     "sha": "f765023e49f1"
+    }
+   ],
+   "gb_first": 76.740231168,
+   "gb_decode": 37.513957376,
+   "free_gib": 3.36578369140625,
+   "tps": 20.275370185242153
+  },
+  {
+   "name": "chatA-3",
+   "wall": 1798512055.0014675,
+   "ended": 1798512062.3155413,
+   "tokens": 320,
+   "whole": false,
+   "gpu": "53, 2515, 3003, 31.78",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 41.0,
+    "vllm:spec_decode_num_draft_tokens_total": 80.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 55.0,
+    "vllm:spec_decode_num_verified_tokens_total": 80.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 55.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 80.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 80.0,
+    "vllm:iteration_tokens_total_count": 58.0
+   },
+   "requests": [
+    {
+     "t0": 106388.411583167,
+     "first": 106389.521282241,
+     "last": 106395.466171883,
+     "prompt": 2211,
+     "out": 113,
+     "cached": 2188,
+     "finish": "stop",
+     "start": "The",
+     "text": "The first text is harder to follow. It's a dense narrative of release history, benchmark percentages, and patch numbers woven into long sentences with nested parentheticals and cross-references\u2014readers must track which candidate, image, and hardware shape each claim applies to. The second text, though also technical, is a structured table with clear field labels (Hosts, Tensor parallel ranks, Maximum model length), so each fact sits in a predictable slot. The first demands reconstructing context across sentences; the second lets you scan directly to the row you need.",
+     "pause": 0.19767047800996806,
+     "pieces": 58,
+     "error": null,
+     "sha": "28ecc606eefc"
+    }
+   ],
+   "gb_first": 12.84960256,
+   "gb_decode": 44.096253952,
+   "free_gib": 3.36328125,
+   "tps": 18.839710531983105
+  },
+  {
+   "name": "chatB-1",
+   "wall": 1798512065.3229868,
+   "ended": 1798512075.27999,
+   "tokens": 320,
+   "whole": false,
+   "gpu": "52, 2502, 3003, 29.86",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 71.0,
+    "vllm:spec_decode_num_draft_tokens_total": 139.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 93.0,
+    "vllm:spec_decode_num_verified_tokens_total": 139.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 93.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 139.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 139.0,
+    "vllm:iteration_tokens_total_count": 84.0
+   },
+   "requests": [
+    {
+     "t0": 106398.732467225,
+     "first": 106399.901950782,
+     "last": 106408.431445294,
+     "prompt": 22,
+     "out": 177,
+     "cached": 0,
+     "finish": "stop",
+     "start": "A",
+     "text": "A virus and a bacterium differ fundamentally in structure, size, and how they function. Bacteria are living, single-celled organisms with their own cellular machinery, including a cell wall, ribosomes, and DNA. They can reproduce independently, metabolize nutrients, and are visible under a light microscope. Many bacteria are harmless or beneficial, while some cause disease treatable with antibiotics.\n\nViruses are far smaller and are not considered fully living. They consist essentially of genetic material (DNA or RNA) wrapped in a protein coat, with no cells, ribosomes, or metabolism of their own. A virus cannot reproduce without invading a host cell and hijacking its machinery to make copies of itself. Antibiotics do not work against viruses; viral infections require vaccines or antiviral drugs. In short, bacteria are self-sufficient cells, while viruses are infectious particles that depend entirely on host cells to replicate.",
+     "pause": 0.2422533960052533,
+     "pieces": 84,
+     "error": null,
+     "sha": "87979552a4b5"
+    }
+   ],
+   "gb_first": 13.873446912,
+   "gb_decode": 59.094335488,
+   "free_gib": 3.33660888671875,
+   "tps": 20.634282577057267
+  },
+  {
+   "name": "chatB-2",
+   "wall": 1798512078.2879074,
+   "ended": 1798512091.7425807,
+   "tokens": 320,
+   "whole": false,
+   "gpu": "51, 2431, 3003, 20.58",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 32.0,
+    "vllm:spec_decode_num_draft_tokens_total": 76.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 52.0,
+    "vllm:spec_decode_num_verified_tokens_total": 76.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 52.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 76.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 76.0,
+    "vllm:iteration_tokens_total_count": 41.0
+   },
+   "requests": [
+    {
+     "t0": 106411.698251596,
+     "first": 106420.327352364,
+     "last": 106424.892805242,
+     "prompt": 1202,
+     "out": 93,
+     "cached": 198,
+     "finish": "stop",
+     "start": "This",
+     "text": "This text is a technical review table comparing several external inference runtimes and kernel projects (such as pico-dgx-ds4, QuixiInfer, SGLang, and NVIDIA/AMD megakernel plugins) against a pinned stack, noting which mechanisms to reproduce as experiments while avoiding importing their code. It focuses on fusion boundaries, expert placement, collectives, and hardware-specific constraints for DeepSeek V4.1-style serving.",
+     "pause": 0.19848048000130802,
+     "pieces": 41,
+     "error": null,
+     "sha": "e4bd5997f00b"
+    }
+   ],
+   "gb_first": 102.667534336,
+   "gb_decode": 36.695826432,
+   "free_gib": 3.3594970703125,
+   "tps": 20.151341489764775
+  },
+  {
+   "name": "chatB-3",
+   "wall": 1798512094.7535422,
+   "ended": 1798512105.2428966,
+   "tokens": 320,
+   "whole": false,
+   "gpu": "50, 2424, 3003, 17.99",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 28.0,
+    "vllm:spec_decode_num_draft_tokens_total": 72.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 59.0,
+    "vllm:spec_decode_num_verified_tokens_total": 72.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 59.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 72.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 72.0,
+    "vllm:iteration_tokens_total_count": 36.0
+   },
+   "requests": [
+    {
+     "t0": 106428.163457279,
+     "first": 106434.009277833,
+     "last": 106438.394637466,
+     "prompt": 1548,
+     "out": 95,
+     "cached": 1294,
+     "finish": "stop",
+     "start": "This",
+     "text": "This text continues the technical review table, describing an EXL3 expert quantization project (AGPLv3, MiaAI-derived) whose display KV approach was measured slower than dma-buf import, so read-once weights are kept there instead. It also introduces blake-snc/sm121-kernels, a dual-licensed library of hand-written PTX kernels for SM121 covering flash attention, GEMM/GEMV variants, and grouped MoE.",
+     "pause": 0.23277593801321927,
+     "pieces": 36,
+     "error": null,
+     "sha": "7df3495eeb5c"
+    }
+   ],
+   "gb_first": 69.917384704,
+   "gb_decode": 40.142934016,
+   "free_gib": 3.3646240234375,
+   "tps": 21.43495810300864
+  },
+  {
+   "name": "chatC-1",
+   "wall": 1798512108.252137,
+   "ended": 1798512121.2851906,
+   "tokens": 320,
+   "whole": false,
+   "gpu": "51, 2424, 3003, 21.27",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 28.0,
+    "vllm:spec_decode_num_draft_tokens_total": 56.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 45.0,
+    "vllm:spec_decode_num_verified_tokens_total": 56.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 45.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 56.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 56.0,
+    "vllm:iteration_tokens_total_count": 39.0
+   },
+   "requests": [
+    {
+     "t0": 106441.661951146,
+     "first": 106450.391051436,
+     "last": 106454.437228605,
+     "prompt": 1504,
+     "out": 84,
+     "cached": 0,
+     "finish": "stop",
+     "start": "This",
+     "text": "This text documents the release history and performance benchmarks for the spark-ds41f model deployment, covering the transition from spark-ds41f-1025 to spark-ds41f-1030 across different hardware configurations (tp4-ring and tp3-triangle). It details qualification results, decode/prefill performance improvements, and technical changes including TileLang kernel updates, vLLM patches, and configuration adjustments.",
+     "pause": 0.19196681899484247,
+     "pieces": 39,
+     "error": null,
+     "sha": "ac2780604572"
+    }
+   ],
+   "gb_first": 103.273975808,
+   "gb_decode": 29.567893504,
+   "free_gib": 3.34808349609375,
+   "tps": 20.513189742618806
+  },
+  {
+   "name": "chatC-2",
+   "wall": 1798512124.2934506,
+   "ended": 1798512135.4626832,
+   "tokens": 320,
+   "whole": false,
+   "gpu": "50, 2424, 3003, 18.84",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 31.0,
+    "vllm:spec_decode_num_draft_tokens_total": 67.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 53.0,
+    "vllm:spec_decode_num_verified_tokens_total": 67.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 53.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 67.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 67.0,
+    "vllm:iteration_tokens_total_count": 39.0
+   },
+   "requests": [
+    {
+     "t0": 106457.703277656,
+     "first": 106464.171072421,
+     "last": 106468.61394431,
+     "prompt": 2097,
+     "out": 92,
+     "cached": 1586,
+     "finish": "stop",
+     "start": "This",
+     "text": "This text is a configuration reference table for the spark-ds41f deployment, specifying host settings (DGX Spark OS, kernel, driver, CPU pinning, malloc settings), tensor parallel rank configurations and transports (tp1 through tp8 with ring/switched/direct variants), and maximum model lengths and sequence limits per configuration. It also notes a technical detail about prompt replay behavior (0526-0527) and sparse MLA execution in mixed steps.",
+     "pause": 0.2668477319966769,
+     "pieces": 39,
+     "error": null,
+     "sha": "f765023e49f1"
+    }
+   ],
+   "gb_first": 77.769039872,
+   "gb_decode": 36.852441088,
+   "free_gib": 3.3511962890625,
+   "tps": 20.482247130589915
+  },
+  {
+   "name": "chatC-3",
+   "wall": 1798512138.4725075,
+   "ended": 1798512145.4436944,
+   "tokens": 320,
+   "whole": false,
+   "gpu": "52, 2509, 3003, 31.59",
+   "counters": {
+    "vllm:spec_decode_num_drafts_total": 38.0,
+    "vllm:spec_decode_num_draft_tokens_total": 70.0,
+    "vllm:spec_decode_num_accepted_tokens_total": 54.0,
+    "vllm:spec_decode_num_verified_tokens_total": 70.0,
+    "vllm:spec_decode_num_accepted_tokens_per_pos_total": 54.0,
+    "vllm:spec_decode_num_verified_tokens_per_pos_total": 70.0,
+    "vllm:spec_decode_num_draft_tokens_per_pos_total": 70.0,
+    "vllm:iteration_tokens_total_count": 59.0
+   },
+   "requests": [
+    {
+     "t0": 106471.882978584,
+     "first": 106472.642847797,
+     "last": 106478.595464382,
+     "prompt": 2211,
+     "out": 113,
+     "cached": 2188,
+     "finish": "stop",
+     "start": "The",
+     "text": "The first text is harder to follow. It's a dense narrative of release history, benchmark percentages, and patch numbers woven into long sentences with nested parentheticals and cross-references\u2014readers must track which candidate, image, and hardware shape each claim applies to. The second text, though also technical, is a structured table with clear field labels (Hosts, Tensor parallel ranks, Maximum model length), so each fact sits in a predictable slot. The first demands reconstructing context across sentences; the second lets you scan directly to the row you need.",
+     "pause": 0.2058433589991182,
+     "pieces": 59,
+     "error": null,
+     "sha": "28ecc606eefc"
+    }
+   ],
+   "gb_first": 7.958740992,
+   "gb_decode": 43.8893568,
+   "free_gib": 3.36126708984375,
+   "tps": 18.81525517405123
+  }
+ ],
+ "ended": "2026-12-29T02:42:25Z"
+}

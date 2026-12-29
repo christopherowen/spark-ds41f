@@ -1,0 +1,69 @@
+02:19:22 dgx2, 7.0.0-1027-nvidia-64k, 7e45d86fb Kernel limits in an engine: the proven branch's own checks first, 630G of disk free, drive temperature : 45 °C (318 K) Temperature Sensor 1 : 46 °C (319 K) Temperature Sensor 2 : 45 °C (318 K) Thermal Management T1 Trans Count : 0
+02:19:22 package of f56dd19ca Test a read without room only with staging, reads into slots are gone
+02:21:51 proven: start 1 failed, lowest memory 3.04 GiB at 02:21:47: ERROR: dgx2 rank=0: spark-ds41f-limits stopped before readiness after 130s (false exit=137 oom=false). Check the rank report and the spark-memguard journal.
+02:22:57 proven ready after 2 start(s), 215 s, lowest memory in this start 3.90 GiB at 02:22:57, free now 3.89 GiB. code: spark_ds41 bdab6a2be94a mounted from ~/kernel-limits-boots/arm/spark_ds41, as in commit 84eb7189082d
+02:26:06 proven: next turns, exit 0
+    known 0: first answer the same; next turn the same to the bit, cached 264 (then 264)
+    known 2: first answer the same; next turn the same to the bit, cached 314 (then 314)
+    known 3: first answer the same; next turn the same to the bit, cached 338 (then 338)
+    start tokens at words [61] of the first answer
+    start: first answer ended after 63 words, cached 286 of 365: the first of its kind
+    start: first answer ended after 64 words, cached 288 of 365: the same to the bit
+    start: first answer ended after 94 words, cached 318 of 365: the same to the bit
+    saved: 8,000 tokens, first answer again the same; next turn whole 13.03 s, from memory 2.98 s (cached 8,064); one against the other: the same words, probabilities differ by up to 0.17
+    saved: 30,000 tokens, first answer again the same; next turn whole 16.73 s, from memory 2.78 s (cached 30,064); one against the other: the same words, probabilities differ by up to 0.12
+    ok
+02:33:30 proven: one and four requests, exit 0
+02:33:30 proven: answers against the recorded ones: 36 of 36 answers the same, different: none; lite: 0 of 0 the same
+    warm             21.43   1.14 s |  21.37   1.15 s |  21.62   1.37 s
+    straight-prose   19.79   1.59 s |  19.90   1.59 s |  19.48   1.81 s
+    straight-code    24.17   1.46 s |  24.08   1.46 s |  23.75   1.56 s
+    lite             33.71   1.15 s |  34.15   1.15 s |                
+    four-prose       30.20   3.37 s |  30.34   3.40 s |  29.21   3.27 s
+    four-code        31.89   3.21 s |  32.01   3.20 s |  29.31   3.31 s
+    mid              20.12   7.61 s |  20.17   7.62 s |                
+    long             20.23  19.04 s |  19.98  19.02 s |                
+    longer           19.50  45.12 s |  19.66  45.10 s |                
+02:42:25 proven: first tokens, exit 0: ok
+02:42:28 proven: the engine still runs: 1, lowest memory while serving 2.96 GiB at 02:40:24
+02:42:33 proven: slots without memory 0, io_uring_submit failed 0, errors 0, drive temperature : 54 °C (327 K) Temperature Sensor 1 : 55 °C (328 K) Temperature Sensor 2 : 54 °C (327 K) Thermal Management T1 Trans Count : 0
+02:43:40 proven-again ready after 1 start(s), 67 s, lowest memory in this start 4.02 GiB at 02:43:40, free now 4.03 GiB. code: spark_ds41 bdab6a2be94a mounted from ~/kernel-limits-boots/arm/spark_ds41, as in commit 84eb7189082d
+02:44:29 proven-again: next turns, exit 0
+    back from the drive: 7,936 of 8,078 tokens cached, 9.24 s against 13.03 s whole; against the turn before the restart, computed whole: the same to the bit; from memory: the same words, probabilities differ by up to 0.17
+      computed whole again after the restart: the same to the bit, cached 0
+    back from the drive: 29,696 of 30,078 tokens cached, 9.04 s against 16.73 s whole; against the turn before the restart, computed whole: the same to the bit; from memory: the same words, probabilities differ by up to 0.12
+      computed whole again after the restart: the same to the bit, cached 0
+    ok
+02:44:29 proven-again: the engine still runs: 1, lowest memory while serving 3.78 GiB at 02:44:28
+02:44:33 proven-again: slots without memory 0, io_uring_submit failed 0, errors 0, drive temperature : 55 °C (328 K) Temperature Sensor 1 : 55 °C (328 K) Temperature Sensor 2 : 55 °C (328 K) Thermal Management T1 Trans Count : 0
+02:44:33 PROVEN DONE
+02:44:33 package of 7754b6708 Merge exp/2026-12-29-attention-limits-for-candidate-91 for the boots
+02:47:07 limits: start 1 failed, lowest memory 2.91 GiB at 02:47:03: ERROR: dgx2 rank=0: spark-ds41f-limits stopped before readiness after 136s (false exit=137 oom=false). Check the rank report and the spark-memguard journal.
+02:48:13 limits ready after 2 start(s), 220 s, lowest memory in this start 3.40 GiB at 02:48:12, free now 3.40 GiB. code: spark_ds41 c746606851c2 mounted from ~/kernel-limits-boots/arm/spark_ds41, as in commit 7e45d86fb587
+02:51:21 limits: next turns, exit 0
+    known 0: first answer the same; next turn the same to the bit, cached 264 (then 264)
+    known 2: first answer the same; next turn the same to the bit, cached 312 (then 314)
+    known 3: first answer the same; next turn the same to the bit, cached 338 (then 338)
+    start tokens at words [61] of the first answer
+    start: first answer ended after 63 words, cached 286 of 365: the first of its kind
+    start: first answer ended after 64 words, cached 288 of 365: the same to the bit
+    start: first answer ended after 94 words, cached 318 of 365: the same to the bit
+    saved: 8,000 tokens, first answer again the same; next turn whole 13.07 s, from memory 2.96 s (cached 8,064); one against the other: the same words, probabilities differ by up to 0.17
+    saved: 30,000 tokens, first answer again the same; next turn whole 16.73 s, from memory 2.67 s (cached 30,064); one against the other: the same words, probabilities differ by up to 0.12
+    ok
+02:58:44 limits: one and four requests, exit 0
+02:58:44 limits: answers against the recorded ones: 36 of 36 answers the same, different: none; lite: 0 of 0 the same
+    warm             21.43   1.14 s |  21.37   1.15 s |  21.62   1.37 s |  21.56   1.36 s
+    straight-prose   19.79   1.59 s |  19.90   1.59 s |  19.48   1.81 s |  19.58   1.80 s
+    straight-code    24.17   1.46 s |  24.08   1.46 s |  23.75   1.56 s |  23.73   1.56 s
+    lite             33.71   1.15 s |  34.15   1.15 s |                 |                
+    four-prose       30.20   3.37 s |  30.34   3.40 s |  29.21   3.27 s |  29.12   3.26 s
+    four-code        31.89   3.21 s |  32.01   3.20 s |  29.31   3.31 s |  29.38   3.33 s
+    mid              20.12   7.61 s |  20.17   7.62 s |                 |                
+    long             20.23  19.04 s |  19.98  19.02 s |                 |                
+    longer           19.50  45.12 s |  19.66  45.10 s |                 |                
+03:07:38 limits: first tokens, exit 0: ok
+03:07:38 limits: the engine still runs: 1, lowest memory while serving 2.95 GiB at 03:05:34
+03:07:42 limits: slots without memory 0, io_uring_submit failed 0, errors 0, drive temperature : 55 °C (328 K) Temperature Sensor 1 : 56 °C (329 K) Temperature Sensor 2 : 55 °C (328 K) Thermal Management T1 Trans Count : 0
+03:07:42 lowest memory available 2.91 GiB at 02:47:03
+03:07:42 DONE
