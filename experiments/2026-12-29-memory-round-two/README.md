@@ -52,6 +52,12 @@ joined rule the slots that fit must be back after four small steps, and the rest
 - `old-2` and `old-3` run the prose and code prompts and `while_answering.py`; `new-2` runs everything.
 - What `old` leaves with these prompts was measured in the common boot (`2026-12-29-window-blocks-and-freed-memory`): 3.44 GiB with ordinary prompts, 2.91 after those with scores, 2.47 after a full context, which this visit does not run.
 
+**The code of the boots on dgx3** (decided at 06:19 UTC, before the first one): `new` is round seven (`exp/2026-12-29-round-seven`), `old` is what it stands on, rounds four to six (`8705c124767`), instead of
+round two on `84301477269`. So the lowest memory after prompts with scores is that of the code that would go out. Both arms then have the scores in pieces, and `old` may leave more than the 2.91 GiB
+above. Both start with the kernels that rounds four to six have compiled on that node, so none of these is a first start:
+
+    SEED=~/projects/spark-ds41f/cache/spark-ds41f/jit/tilelang bash visit.sh HOLDER 0728
+
 ## Results
 
 **Unit tests** (dgx4, 29 December, 04:28 to 04:42 UTC, r12 image; engine code of `d2704b101b8`):
