@@ -79,6 +79,16 @@ If that branch is ever merged again, the two commits that took it out have to be
 | the finalize kernel | prompts of 128 to 207 rows | 1 to 11%, at most 0.15 ms of the first token |
 | the others | their own records | |
 
+## Cluster shapes
+
+| Shape | What acts | Shown by |
+|---|---|---|
+| One Spark | 1, 2, 6, 8 of the first table | the boot of `one-spark.sh` |
+| Two Sparks | 1, 2, 3, 5, 6, 8 | kernel times only; its next boot in the candidate shows whether the tiles of 3 hold in the engine |
+| Three Sparks, cables or a switch | 1, 2, 4 to 8 | kernel times only. The bands start at 205 rows there |
+| Four Sparks in the ring | 1, 2, 4 to 8; the bands from 409 rows | `ring.sh` |
+| Four on a switch, five to eight | what four have, at the rows of a smaller share | nothing: the limits follow the share of a Spark, and no kernel was timed for these shares |
+
 ## Left to do
 
 1. One boot on one Spark, `one-spark.sh`: start, recorded answers compared byte for byte, speed with one and four requests against rounds four to six. On one Spark this branch changes the kernel limits, the attention limits, the directive and the finalize kernel.
