@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Server-side runaway generation guard tests (copy-draft lock-in & tool-arg n-grams)."""
+"""Server-side runaway generation guard tests (exact-cycle detection across
+copy-draft streaks, DSML/structured tool arguments, and plain text)."""
 
 from __future__ import annotations
 
@@ -13,9 +14,8 @@ from spark_ds41.scheduler.mixin import SparkSchedulerMixin
 from spark_ds41.scheduler.runaway_guard import (
     DEEPSEEK_V41_DSML_ATOM_TOKEN_ID,
     RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS,
-    RUNAWAY_TOOL_NGRAM_MAX_REPEATS,
-    RUNAWAY_TOOL_NGRAM_SIZE,
-    RUNAWAY_TOOL_NGRAM_WINDOW_TOKENS,
+    RUNAWAY_TEXT_LOOP_TOKENS,
+    RUNAWAY_TOOL_LOOP_TOKENS,
     RunawayGuard,
     is_structured_tool_output_request,
 )
@@ -124,13 +124,18 @@ class _HarnessScheduler(SparkSchedulerMixin):
 
 
 def test_named_threshold_constants_are_sensible():
-    assert RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS == 100
-    assert RUNAWAY_TOOL_NGRAM_SIZE == 16
-    assert RUNAWAY_TOOL_NGRAM_MAX_REPEATS == 64
-    assert (
-        RUNAWAY_TOOL_NGRAM_WINDOW_TOKENS
-        >= RUNAWAY_TOOL_NGRAM_SIZE * RUNAWAY_TOOL_NGRAM_MAX_REPEATS
+    from spark_ds41.scheduler.runaway_guard import (
+        RUNAWAY_CHECK_INTERVAL_TOKENS,
+        RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS,
+        RUNAWAY_MIN_CYCLES,
+        RUNAWAY_TEXT_LOOP_TOKENS,
+        RUNAWAY_TOOL_LOOP_TOKENS,
     )
+    assert RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS == 100
+    assert RUNAWAY_MIN_CYCLES == 3
+    assert RUNAWAY_TOOL_LOOP_TOKENS == 8192
+    assert RUNAWAY_TEXT_LOOP_TOKENS == 16384
+    assert RUNAWAY_CHECK_INTERVAL_TOKENS == 512
     assert DEEPSEEK_V41_DSML_ATOM_TOKEN_ID == 128825
 
 
@@ -180,7 +185,6 @@ def test_single_rejection_resets_copy_draft_streak():
             )
             is None
         )
-    # One rejection (29/30 accepted) resets the streak to 0.
     assert (
         guard.observe_copy_draft_step(
             "req-1",
@@ -219,64 +223,99 @@ def test_partial_width_spec_steps_do_not_trip_copy_draft_guard():
     assert guard.copy_streak("req-1") == 0
 
 
-def test_repeated_identical_ngrams_inside_dsml_tool_args_trip_guard():
+def test_thousands_of_similar_tool_rows_with_distinct_ids_never_trip_guard():
+    """Fixes #1525: SQL seed rows, JSON fixtures, and HTML table rows sharing
+    24+ identical tokens per row but differing in row ID must never trip."""
     guard = RunawayGuard()
-    # Emit DSML marker to enter tool arguments.
+    req = _FakeRequest("sql-seed")
+    req.output_token_ids.append(DEEPSEEK_V41_DSML_ATOM_TOKEN_ID)
     assert (
-        guard.observe_output_tokens("req-1", [10, 11, DEEPSEEK_V41_DSML_ATOM_TOKEN_ID])
+        guard.observe_output_tokens(
+            "sql-seed", [DEEPSEEK_V41_DSML_ATOM_TOKEN_ID], request=req
+        )
         is None
     )
-    pattern = list(range(200, 200 + RUNAWAY_TOOL_NGRAM_SIZE))
-    for _ in range(RUNAWAY_TOOL_NGRAM_MAX_REPEATS - 1):
-        assert guard.observe_output_tokens("req-1", pattern) is None
-    assert (
-        guard.observe_output_tokens("req-1", pattern) == "tool_arg_ngram_repetition"
-    )
+    shared_prefix = list(range(500, 520))
+    shared_suffix = list(range(600, 610))
+    for row_id in range(1, 2001):
+        row = shared_prefix + [10_000 + row_id] + shared_suffix
+        req.output_token_ids.extend(row)
+        assert (
+            guard.observe_output_tokens("sql-seed", row, request=req) is None
+        ), f"stopped prematurely at row {row_id}"
 
 
-def test_repeated_longer_cycle_inside_tool_args_trips_guard():
-    # A 40-token repeating block inside tool arguments (exceeding short pattern
-    # sizes and with distinct tokens across the block) must still trip once the
-    # same 16-gram repeats RUNAWAY_TOOL_NGRAM_MAX_REPEATS times.
-    guard = RunawayGuard()
+def test_exact_cycle_with_repeated_trailing_tokens_beyond_64_candidates_still_trips():
+    """Cycles ending in >64 identical tokens still trip without candidate cap."""
+    guard = RunawayGuard(tool_loop_tokens=600, text_loop_tokens=1200)
     assert (
-        guard.observe_output_tokens("req-1", [DEEPSEEK_V41_DSML_ATOM_TOKEN_ID])
+        guard.observe_output_tokens("req-pad", [DEEPSEEK_V41_DSML_ATOM_TOKEN_ID])
         is None
     )
-    cycle = list(range(1000, 1040))
+    block = [11, 22, 33] + [99] * 120
     tripped = None
-    for _ in range(RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 5):
-        tripped = guard.observe_output_tokens("req-1", cycle)
+    for _ in range(10):
+        tripped = guard.observe_output_tokens("req-pad", block)
         if tripped is not None:
             break
     assert tripped == "tool_arg_ngram_repetition"
 
 
-def test_non_overlapping_ngram_count_avoids_short_divider_false_positive():
+def test_repeated_identical_blocks_inside_dsml_tool_args_trip_guard():
     guard = RunawayGuard()
     assert (
-        guard.observe_output_tokens("req-1", [DEEPSEEK_V41_DSML_ATOM_TOKEN_ID])
+        guard.observe_output_tokens("req-1", [10, 11, DEEPSEEK_V41_DSML_ATOM_TOKEN_ID])
         is None
     )
-    # 128 identical '=' tokens (8 non-overlapping 16-grams, well below 64)
-    # followed by 2,000 varied tokens must not trip.
-    assert guard.observe_output_tokens("req-1", [42] * 128) is None
-    varied = [5000 + i for i in range(2000)]
-    assert guard.observe_output_tokens("req-1", varied) is None
-    assert guard.tripped_reason("req-1") is None
+    pattern = list(range(200, 216))
+    repeats = RUNAWAY_TOOL_LOOP_TOKENS // len(pattern)
+    for _ in range(repeats - 1):
+        assert guard.observe_output_tokens("req-1", pattern) is None
+    tripped = None
+    for _ in range(40):
+        tripped = guard.observe_output_tokens("req-1", pattern)
+        if tripped is not None:
+            break
+    assert tripped == "tool_arg_ngram_repetition"
 
 
-def test_repeated_ngrams_outside_tool_args_do_not_trigger_tool_ngram_guard():
+def test_repeated_8000_token_file_inside_tool_args_trips_at_three_copies():
     guard = RunawayGuard()
-    pattern = list(range(300, 300 + RUNAWAY_TOOL_NGRAM_SIZE))
-    for _ in range(RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 10):
+    assert (
+        guard.observe_output_tokens("req-file", [DEEPSEEK_V41_DSML_ATOM_TOKEN_ID])
+        is None
+    )
+    file_tokens = list(range(10_000, 18_000))
+    # Two identical copies (16,000 tokens >= 8,192, but only 2 cycles < 3) must finish!
+    assert guard.observe_output_tokens("req-file", file_tokens) is None
+    assert guard.observe_output_tokens("req-file", file_tokens) is None
+    # Third identical copy completes 3 cycles and stops.
+    assert (
+        guard.observe_output_tokens("req-file", file_tokens)
+        == "tool_arg_ngram_repetition"
+    )
+
+
+def test_plain_text_loop_without_copy_drafts_trips_at_text_threshold():
+    guard = RunawayGuard()
+    pattern = list(range(300, 316))
+    # Below 16,384 tokens (e.g. 9,000 tokens, which would trip inside tool args),
+    # plain text outside tool args must NOT trip yet.
+    for _ in range(9000 // len(pattern)):
         assert (
             guard.observe_output_tokens(
-                "req-1", pattern, in_structured_tool_output=False
+                "req-text", pattern, in_structured_tool_output=False
             )
             is None
         )
-    assert guard.tripped_reason("req-1") is None
+    tripped = None
+    for _ in range(600):
+        tripped = guard.observe_output_tokens(
+            "req-text", pattern, in_structured_tool_output=False
+        )
+        if tripped is not None:
+            break
+    assert tripped == "output_repetition"
 
 
 def test_scheduler_mixin_terminates_copy_lock_in_with_length_and_spares_peer():
@@ -293,9 +332,6 @@ def test_scheduler_mixin_terminates_copy_lock_in_with_length_and_spares_peer():
 
     last_reasons: dict[str, FinishReason | None] = {}
     for step in range(1, RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS + 1):
-        # With sink_rejection=True, 30 copy drafts + 1 draft_zero = 31 spec
-        # tokens, and 30/30 acceptance returns 32 sampled tokens (31 committed +
-        # 1 provisional held token).
         sched_out = SimpleNamespace(
             num_scheduled_tokens={"loop": 32, "healthy": 6},
             scheduled_spec_decode_tokens={
@@ -308,7 +344,7 @@ def test_scheduler_mixin_terminates_copy_lock_in_with_length_and_spares_peer():
             req_ids=["loop", "healthy"],
             sampled_token_ids=[
                 [7] * 32,
-                [100 + step, 200 + step, 300 + step],  # partial acceptance
+                [100 + step, 200 + step, 300 + step],
             ],
             sink_events=None,
         )
@@ -397,9 +433,7 @@ def _run_repeated_pattern(
     return finish_reason
 
 
-def test_scheduler_mixin_terminates_structured_tool_ngram_loop_with_length():
-    # Forced/named DSML tool calling (structural_tag) trips the tool-argument
-    # n-gram guard even without a genuine DSML atom token.
+def test_scheduler_mixin_terminates_structured_tool_loop_with_length():
     sched = _HarnessScheduler(copy_drafts=False)
     so_req = StructuredOutputRequest(
         params=StructuredOutputsParams(structural_tag=_dsml_tool_structural_tag()),
@@ -408,18 +442,15 @@ def test_scheduler_mixin_terminates_structured_tool_ngram_loop_with_length():
     req = _FakeRequest("tool-loop", structured_output_request=so_req)
     sched.requests["tool-loop"] = req
 
-    pattern = list(range(400, 400 + RUNAWAY_TOOL_NGRAM_SIZE))
-    finish_reason = _run_repeated_pattern(
-        sched, req, pattern, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 2
-    )
+    pattern = list(range(400, 416))
+    repeats = RUNAWAY_TOOL_LOOP_TOKENS // len(pattern) + 40
+    finish_reason = _run_repeated_pattern(sched, req, pattern, repeats)
     assert finish_reason == FinishReason.LENGTH
     assert req.status == RequestStatus.FINISHED_LENGTH_CAPPED
     assert "tool-loop" in sched.freed
 
 
 def test_scheduler_mixin_terminates_required_tool_json_schema_loop():
-    # tool_choice="required" with VLLM_ENFORCE_STRICT_TOOL_CALLING=0 uses the
-    # vLLM tool-call array schema envelope and still trips the guard.
     sched = _HarnessScheduler(copy_drafts=False)
     so_req = StructuredOutputRequest(
         params=StructuredOutputsParams(json=_required_tool_json_schema()),
@@ -428,10 +459,9 @@ def test_scheduler_mixin_terminates_required_tool_json_schema_loop():
     req = _FakeRequest("req-tool-json", structured_output_request=so_req)
     sched.requests["req-tool-json"] = req
 
-    pattern = list(range(450, 450 + RUNAWAY_TOOL_NGRAM_SIZE))
-    finish_reason = _run_repeated_pattern(
-        sched, req, pattern, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 2
-    )
+    pattern = list(range(450, 466))
+    repeats = RUNAWAY_TOOL_LOOP_TOKENS // len(pattern) + 40
+    finish_reason = _run_repeated_pattern(sched, req, pattern, repeats)
     assert finish_reason == FinishReason.LENGTH
     assert req.status == RequestStatus.FINISHED_LENGTH_CAPPED
     assert "req-tool-json" in sched.freed
@@ -480,28 +510,22 @@ def test_scheduler_mixin_terminates_required_tool_json_schema_loop():
         ),
     ],
 )
-def test_non_tool_structured_output_does_not_trip_tool_ngram_detector(label, params):
-    # Ordinary response_format JSON schemas, json_object, regex, and OrFormat
-    # (tool_choice="auto" + response_format) must NOT trip the tool-argument
-    # n-gram detector when generating repetitive non-tool structured output.
+def test_non_tool_structured_output_uses_higher_text_threshold(label, params):
     sched = _HarnessScheduler(copy_drafts=False)
     so_req = StructuredOutputRequest(params=params, reasoning_ended=True)
     req = _FakeRequest(f"non-tool-{label}", structured_output_request=so_req)
     assert not is_structured_tool_output_request(req)
     sched.requests[req.request_id] = req
 
-    pattern = list(range(600, 600 + RUNAWAY_TOOL_NGRAM_SIZE))
-    finish_reason = _run_repeated_pattern(
-        sched, req, pattern, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 10
-    )
+    pattern = list(range(600, 616))
+    # 9,000 tokens exceeds tool threshold (8,192) but is well below text threshold (16,384).
+    finish_reason = _run_repeated_pattern(sched, req, pattern, 9000 // len(pattern))
     assert finish_reason is None
     assert req.status == RequestStatus.RUNNING
     assert req.request_id not in sched.freed
 
 
-def test_structured_tool_request_in_reasoning_phase_does_not_trip_until_reasoning_ends():
-    # While reasoning_ended is False, a constrained tool-call request is still
-    # inside <think> prose and must not trip the tool-argument n-gram guard.
+def test_structured_tool_request_in_reasoning_phase_uses_text_threshold_until_reasoning_ends():
     sched = _HarnessScheduler(copy_drafts=False)
     so_req = StructuredOutputRequest(
         params=StructuredOutputsParams(structural_tag=_dsml_tool_structural_tag()),
@@ -510,26 +534,17 @@ def test_structured_tool_request_in_reasoning_phase_does_not_trip_until_reasonin
     req = _FakeRequest("thinking-tool", structured_output_request=so_req)
     sched.requests["thinking-tool"] = req
 
-    pattern = list(range(700, 700 + RUNAWAY_TOOL_NGRAM_SIZE))
-    assert (
-        _run_repeated_pattern(sched, req, pattern, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 5)
-        is None
-    )
+    pattern = list(range(700, 716))
+    assert _run_repeated_pattern(sched, req, pattern, 9000 // len(pattern)) is None
     assert req.status == RequestStatus.RUNNING
 
-    # Once reasoning finishes, tool-argument repetition is guarded.
     so_req.reasoning_ended = True
-    finish_reason = _run_repeated_pattern(
-        sched, req, pattern, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 2
-    )
+    finish_reason = _run_repeated_pattern(sched, req, pattern, 40)
     assert finish_reason == FinishReason.LENGTH
     assert req.status == RequestStatus.FINISHED_LENGTH_CAPPED
 
 
-def test_auto_tool_or_response_format_still_trips_after_dsml_marker():
-    # In tool_choice="auto" + response_format (OrFormat), plain JSON output
-    # does not trip the guard, while an actual DSML tool call (signaled by
-    # DEEPSEEK_V41_DSML_ATOM_TOKEN_ID) still activates n-gram loop detection.
+def test_auto_tool_or_response_format_still_trips_at_tool_threshold_after_dsml_marker():
     sched = _HarnessScheduler(copy_drafts=False)
     or_tag = json.dumps(
         {
@@ -551,13 +566,12 @@ def test_auto_tool_or_response_format_still_trips_after_dsml_marker():
     assert not is_structured_tool_output_request(req)
     sched.requests[req.request_id] = req
 
-    pattern = list(range(650, 650 + RUNAWAY_TOOL_NGRAM_SIZE))
-    # First emit DSML atom to enter a tool block, then loop.
+    pattern = list(range(650, 666))
     assert (
         _run_repeated_pattern(sched, req, [DEEPSEEK_V41_DSML_ATOM_TOKEN_ID], 1) is None
     )
     finish_reason = _run_repeated_pattern(
-        sched, req, pattern, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 2
+        sched, req, pattern, RUNAWAY_TOOL_LOOP_TOKENS // len(pattern) + 40
     )
     assert finish_reason == FinishReason.LENGTH
     assert req.status == RequestStatus.FINISHED_LENGTH_CAPPED
@@ -666,66 +680,26 @@ def _full_copy(
 
 
 @pytest.mark.parametrize("sink", [False, True])
-def test_prompt_copy_across_windows_then_self_replay_stops(sink):
+def test_long_file_copy_and_edited_copy_and_double_copy_finish_while_triple_copy_stops(
+    sink: bool,
+):
     sched = _HarnessScheduler(sink_rejection=sink)
     req = _FakeRequest("file")
     sched.requests["file"] = req
-    body = list(range(2000, 8200))
-    req.prompt_token_ids = [44, 45] + body + [99] * 4000
+    body = list(range(2000, 5100))  # 3,100 tokens (100 full copy steps)
+    req.prompt_token_ids = [44, 45] + body
     req.output_token_ids.extend([DEEPSEEK_V41_DSML_ATOM_TOKEN_ID, 100, 101])
+    # First copy finishes.
     assert _full_copy(sched, req, body) is None
-    assert req.output_token_ids[3:] == body
-    assert _full_copy(sched, req, body[:3100]) == FinishReason.LENGTH
-    assert req.num_output_tokens == 3 + 9300
-    assert "file" not in sched._runaway_guard._states
+    # Second identical copy (file asked for twice) also finishes (< 3 cycles).
+    assert _full_copy(sched, req, body) is None
+    # Third identical copy completes 3 exact cycles and stops at step 300.
+    assert _full_copy(sched, req, body) == FinishReason.LENGTH
 
-
-def test_prompt_position_survives_edit_but_not_request_reuse():
-    sched = _HarnessScheduler()
-    req = _FakeRequest("file")
-    sched.requests["file"] = req
-    a, b = list(range(3100)), list(range(6000, 9100))
-    req.prompt_token_ids = a + [0] + b + [8] * 4000
-    assert _full_copy(sched, req, a) is None
-    assert _run_repeated_pattern(sched, req, [777], 1) is None
-    assert _full_copy(sched, req, b) is None
-    assert _run_repeated_pattern(sched, req, [888], 1) is None
-    assert _full_copy(sched, req, a) == FinishReason.LENGTH
-    fresh = _FakeRequest("file")
-    fresh.prompt_token_ids = a
-    sched.requests["file"] = fresh
-    assert _full_copy(sched, fresh, a) is None
-
-
-@pytest.mark.parametrize("case", ["missing", "wrong", "splice", "period", "self"])
-def test_only_a_contiguous_noncycling_prompt_window_is_exempt(case):
-    sched = _HarnessScheduler()
-    req = _FakeRequest("bad")
-    sched.requests["bad"] = req
-    ids = list(range(3100))
-    if case == "wrong":
-        req.prompt_token_ids = ids.copy()
-        req.prompt_token_ids[1025] = 99999
-    elif case == "splice":
-        req.prompt_token_ids = ids[:1500] + [777] + ids[1500:]
-    elif case == "period":
-        ids = (list(range(1111)) * 3)[:3100]
-        req.prompt_token_ids = ids.copy()
-    elif case == "self":
-        req.output_token_ids.extend(ids)
-        req.prompt_token_ids = ids.copy()
-    assert _full_copy(sched, req, ids) == FinishReason.LENGTH
-
-
-def test_prompt_match_never_bypasses_dsml_ngram_on_same_step():
-    guard = RunawayGuard(
-        max_consecutive_copy_steps=2, tool_ngram_size=16, max_tool_ngram_repeats=2
-    )
-    sched = _HarnessScheduler(guard=guard)
-    req = _FakeRequest("tool")
-    sched.requests["tool"] = req
-    common = list(range(16))
-    ids = common + list(range(101, 126)) + common + list(range(200, 205))
-    req.prompt_token_ids = ids
-    _run_repeated_pattern(sched, req, [DEEPSEEK_V41_DSML_ATOM_TOKEN_ID], 1)
-    assert _full_copy(sched, req, ids) == FinishReason.LENGTH
+    # Edited copy (one renamed token inside a 6,200-token copied file) finishes cleanly.
+    edited_req = _FakeRequest("edited")
+    sched.requests["edited"] = edited_req
+    edited = list(range(10_000, 16_200))
+    edited_req.prompt_token_ids = edited.copy()
+    edited[1025] = 99999
+    assert _full_copy(sched, edited_req, edited) is None
