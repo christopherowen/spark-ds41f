@@ -1,8 +1,8 @@
 # Memory as contiguous as possible
 
-**Status (29 December, 02:50 UTC): one change is ready for its boot, two are parked, and one question is answered.** Nothing here shows a speed gain yet.
+**Status (29 December, 08:00 UTC): nothing from here goes into the candidate.** One change was booted and does not do what it was meant to, two ideas are parked, and one question is answered.
 
-- **Ready for a boot:** the expert slots are allocated while the loader still holds the small free pieces (`exp/2026-12-29-slots-before-scraps`, 504e5f5dfac on candidate-91 r16). Its test file passes. It has not started an engine: its boot is on `dgx4` after about 06:05 UTC.
+- **Booted, not to be merged:** allocating the expert slots while the loader still holds the "small" free pieces (`exp/2026-12-29-slots-before-scraps`, 504e5f5dfac). It is safe and changes no answer and no speed, but the loader does not hold the small pieces at that moment. The slots still took 3.9 GiB of them.
 - **Answered:** free blocks of 512 MiB cannot be brought back before a start on a node that has been in use. Small kernel objects lie in all of them, and at most a fifth of the slab memory can be dropped.
 - **Parked:** keeping the handles of the lent slot memory, and a pool that takes the large blocks there are. No code, no measured gain.
 
@@ -56,46 +56,52 @@ The driver (source of 580.196.07) takes system memory one 64 KiB page at a time 
 
 **Proposal**
 1. Leave the reset as it is, and stop trying to win back 512 MiB blocks.
-2. Keep the pieces below 2 MiB out of the slots: the change below.
+2. Do not merge the change below: it does not keep the pieces below 2 MiB out of the slots.
 3. The pool of three and four Sparks needs 64 free blocks of 512 MiB and skips without a log line. On nodes like these it is off, and the arena behind the sponge does the work. Whether to remove the pool, so that all shapes start one way, can be decided when three or four Sparks are booted anyway: no extra boot for it.
 
-## Change: slots before the small free pieces
+## Change: slots before the small free pieces (not to be merged)
 
-The loader soaks up the small free pieces ("sponge") so that the weights lie in larger blocks. Until now it released them just before the expert slots were allocated, 10.6 GiB in `dgx1`'s start of 01:32 UTC (5.6 for the target, 5.0 for the drafter), so the slots could take them. Now they are released after the slots have their memory, and go to the lent slots, the KV cache and the graphs. If less than 8 GiB would stay available meanwhile, the largest pieces are released before, as far as needed. The start says it in one line: `Allocated the expert slots, … GiB, while the loader held … GiB of small free pieces`.
+**Idea.** The loader takes free pieces out of the way ("sponge") so that the weights lie in larger blocks, and releases them just before the expert slots are allocated. The change releases them after the slots have their memory, so that the slots come from the larger blocks. If less than 8 GiB would stay available meanwhile, part of them is released before. It acts on one and two Sparks, only during the start.
 
-It acts on one and two Sparks, only during the start.
+**Boot.** `slots-first-1` on `dgx4`, 07:40 to 07:47 UTC, `boot.sh` on `exp/2026-12-29-slots-before-scraps-boot`: r16 with the freed memory plus this change, 5,781 slots of which 563 are lent. Its counterpart `freed-1` is the same without the change, on the same node at 02:18 UTC (`../2026-12-29-memory-of-many-lengths/`). One boot each.
+
+| | without (`freed-1`) | with (`slots-first-1`) |
+|---|---:|---:|
+| start | 123 s | 122 s |
+| lowest `MemAvailable` during the start | 3.60 GiB | 3.75 GiB |
+| lowest with the same 11 prompts | 3.81 GiB | 3.71 GiB |
+| answers as recorded | 11 of 11 | 11 of 11 |
+| decode of the four short prompts, tokens/s | 16.49, 21.78, 17.92, 25.06 | 16.55, 21.79, 17.95, 25.08 |
+| first token of the two prompts of 138,000 tokens | 47.4 and 46.3 s | 47.5 and 46.2 s |
+
+Decode differs by 0.2% and the first token by 0.3% at most, in both directions: no difference that two single boots could show. While the slots were allocated, `MemAvailable` fell to 11.7 GiB, so the 8 GiB rule did not act.
+
+**What the slots really got**, by the free lists four times a second (`runs/slots-first-1/slots-got.txt`, `free-blocks.jsonl.gz`):
+
+| Free GiB in pieces of | below 2 MiB | 2 to 16 MiB | 32 to 256 MiB | 512 MiB |
+|---|---:|---:|---:|---:|
+| 2.5 s before the slots were ready | 4.2 | 40.7 | 52.0 | 0 |
+| slots ready | 0.35 | 4.4 | 5.2 | 0 |
+| after the held 4.75 GiB were released | 0.8 | 7.9 | 5.8 | 0 |
+
+- **The slots took 3.9 GiB of pieces below 2 MiB**, about 4.5% of their 86.9 GiB. The change was meant to prevent exactly that.
+- **The loader held 4.75 GiB, but mostly in pieces of 2 to 16 MiB:** that size grew by 3.5 GiB on the release, the pieces below 2 MiB by 0.5 GiB. So the new line in the log, "4.8 GiB of small free pieces", is wrong.
+- **Only the drafter's pieces are still held at that point.** The loader had taken 4.0 GiB for the target and 4.75 GiB for the drafter. The first part, also mostly pieces of 2 to 16 MiB, was free again 13.5 s before the slots were ready. So the "10.6 GiB" and "8.75 GiB" of the reports before the boot were too much.
+- **Why.** On these nodes the loader's limit is 128 MiB: it takes whatever comes first below that size until larger blocks would be touched. It does not look for pieces below 2 MiB. By the free lists, those appear while the drafter's pieces are taken: from 1.1 to 5.1 GiB within a second. What puts them there is not known.
+
+**What it would take.** Hold the pieces below 2 MiB themselves, right before the slots. That needs the cause of the last point first, and nothing shows a gain: the slots take 4.5% of their memory from such pieces, and what they cost there was never measured. Proposal: leave it.
 
 | Check | Result |
 |---|---|
-| `tests/v1/worker/test_contiguous_cuda_pool.py`, r12 image, `dgx2`, 01:56 UTC | 27 passed in 10 s; other containers ran beside it (`runs/unit-slots-before-scraps/`) |
-| Merges with candidate-91 r16, the proven branch and the other memory branches | clean |
-| One Spark: start, lowest memory during the start | not run |
-| Two Sparks | not run |
-
-**One Spark.** `boot.sh` on `exp/2026-12-29-slots-before-scraps-boot` is one boot of about 11 minutes (estimated) on `dgx4`. It is r16 with the freed memory plus this change, 5,781 slots of which 563 are lent. Its counterpart is `freed-1` of `../2026-12-29-memory-of-many-lengths/`: the same without this change. From `~/one-spark-gains/repo` on the node, at that branch:
-
-```
-experiments/2026-12-29-contiguous-memory/boot.sh HOLDER
-```
-
-`freed-1` ran at 02:18 UTC (copied from `dgx4:~/many-lengths/out`, `runs/freed-1/`). It started in 123 s, its answers are the recorded ones (11 of 11), and the loader had soaked up 8.75 GiB (4.0 and 4.75), all released before the slots.
-
-| `freed-1` | MemAvailable |
-|---|---:|
-| right after the slots were allocated (02:19:16) | 15.9 GiB |
-| lowest during the start (02:20:19, a minute after the slots) | 3.60 GiB, with 1.63 GiB more on the CPUs' lists |
-| lowest while serving | 3.03 GiB |
-
-So with the change about 7.1 GiB would be left during the slots if all pieces were held, and the 8 GiB rule releases about 0.9 GiB of them early (calculated). The start's lowest point comes later, when all pieces are released in both builds, so it should stay near 3.6 GiB (expected, not measured). That is only 0.6 GiB above the guard's line, with or without the change.
-
-It passes if the start succeeds, the lowest `MemAvailable` during the start stays above the guard's 3 GiB, the answers are the recorded ones, and the new line shows that the pieces were held.
-
-**Two Sparks.** No boot of its own: take `3e4970b73d0..504e5f5dfac` into the package of the next `tp2-direct` boot (`../2026-12-27-candidate-91/tp2-direct.json`). To look at on both nodes: the start succeeds, the lowest `MemAvailable` during it, the new line, and the usual answers and speeds. The slots there are plain `cudaMalloc`, so the partial release is the part to watch.
+| `tests/v1/worker/test_contiguous_cuda_pool.py`, r12 image, `dgx2`, 01:56 UTC | 27 passed in 10 s; other containers ran beside it (`runs/unit-slots-before-scraps/`). They check the order of the calls, not which pieces are held |
+| Two Sparks | not run, and no longer needed |
 
 ## Mistakes and side effects
 
 - 01:48:05 to 01:49:45 UTC: a `du` over `~/spark-lab` on `dgx1` ran beside a timed boot. That boot does not count.
 - 01:51:36 UTC: the third page-flag reading on `dgx3` fell into the start of another boot (0.3 s on one CPU). The reader was stopped on all nodes at 01:52:36.
+- 07:43:28 to 07:43:34 UTC: another script ran a `git fetch` on `dgx4` beside `slots-first-1`, and renamed the hold for half a minute. No container started.
+- `boot.txt` has a traceback of `same.py` after the boot: the many-lengths client writes another format. The comparison of the answers uses `freed.json` and ran.
 - The first version of the change conflicted with three other memory branches over one constant. It was moved.
 
 ## Files
