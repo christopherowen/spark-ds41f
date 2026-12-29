@@ -106,6 +106,8 @@ if __name__ == "__main__":
         if part == "idle":  # reads in the pause before every question: today's list and one by the rate in the rows of recent prompts
             now = dict(near=NEAR1); pol |= {"today's list in the pause": Policy(c, .3, idle=(0, .5, 16, .25), **now)} | {f"rate, {r} rows, from {lo}, {m} a layer, keep {k}": Policy(c, .3, idle=(r, lo, m, k), **now) for r, lo, m, k in ((20, .3, 64, .2), (20, .3, 16, .2), (20, .5, 64, .3), (20, .2, 64, .15), (40, .3, 64, .2), (10, .3, 64, .2))}
             pol |= {f"share, from {lo}, {m} a layer, keep {k}": Policy(c, .3, idle=(0, lo, m, k), **now) for lo, m, k in ((.5, 64, .25), (.3, 64, .2), (.3, 64, .3))}
+        if part == "idlemean":  # the same with the mean of the chance and the share
+            now = dict(near=NEAR1); pol |= {"today's list in the pause": Policy(c, .3, idle=(0, .5, 16, .25), **now)} | {f"mean of both, {r} rows, from {lo}, {m} a layer, keep {k}": Policy(c, .3, idle=(r, lo, m, k, 1), **now) for r, lo, m, k in ((20, .3, 64, .2), (20, .2, 64, .15), (20, .4, 64, .25), (20, .3, 32, .2))}
         if part == "layers":  # more slots for the layers whose experts come back soon after they left
             pol |= {f"{a} for each back within {n} steps": Policy(c, .3, near=NEAR1, layers=(a, n)) for n in (2, 4, 8, 16) for a in (.02, .05, .15)}
         if part == "past":  # what past answers used, for the victims: all alike, by likeness, and this answer's own shares as an oracle

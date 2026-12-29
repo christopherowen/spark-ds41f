@@ -40,9 +40,10 @@ class Prompts:
         used = np.zeros(E); used[ids[ids >= 0]] = 1; s.asked += used.sum(); s.use[l] += (used - s.use[l]) / 8; s.steps[l] += 1
         if s.steps[l] >= 2: share = s.use[l] / (1 - (7 / 8) ** s.steps[l]); s.share[l] = share; s.pool[16][l] = (share >= s.hold) + 2 * ((1 - np.exp(-s.hold_rows * s.rate[l]) if s.hold_rows else share) >= s.hold_own); s.pool[26][l] = np.where(share >= s.common[0], s.common[1], 0)
     def read_idle(s):
-        """The engine's reads in a pause before a question that finds no answer running. idle: (rows, least, most a layer, keep): an expert's chance is the share of the recent prompts that used it (rows 0) or 1 - exp(-rows x its rate in their rows);
+        """The engine's reads in a pause before a question that finds no answer running. idle: (rows, least, most a layer, keep): an expert's chance is the share of the recent prompts that used it (rows 0) or 1 - exp(-rows x its rate in their rows), with a fifth value the mean of both;
         read from ``least`` on, the likeliest ``most`` of each layer, in the place of what decode misses least, but never of an expert whose chance is ``keep`` or more. The pause is long enough for all of them."""
-        rows, least, most, keep = s.idle; pool = s.pool; chance = 1 - np.exp(-rows * s.rate) if rows else s.share
+        rows, least, most, keep, *mean = s.idle; pool = s.pool; chance = 1 - np.exp(-rows * s.rate) if rows else s.share
+        if mean: chance = (chance + s.share) / 2
         if len(s.gaps) < 3: return
         e2s, esc, ol, oe, ss, lc = pool[:6]; kept = np.zeros(len(ol), np.uint8); a, b = np.nonzero((e2s >= 0) & (chance >= keep)); kept[e2s[a, b]] = 1
         for l in range(L):
