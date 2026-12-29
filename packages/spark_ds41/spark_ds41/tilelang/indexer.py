@@ -80,7 +80,7 @@ _PURE_SCORE_PASS_CONFIGS = {
 }
 
 # The words a block keeps in shared memory while it finds its request's rows, and the most rows a launch may have.
-_REQUEST_SHARE_WORDS, _REQUEST_SHARE_ROWS = 144, _BLOCKMAX_SMALL_MAX_ROWS
+_REQUEST_SHARE_WORDS, _REQUEST_SHARE_ROWS = 276, _BLOCKMAX_SMALL_MAX_ROWS
 _REQUEST_SHARE_HEADER = r"""
 #ifndef DSV41_INDEXER_REQUEST_SHARE_H
 #define DSV41_INDEXER_REQUEST_SHARE_H
@@ -100,6 +100,8 @@ static __device__ __forceinline__ int tl_request_share(
   const int* pages = reinterpret_cast<const int*>(page_table_);
   uint32_t* live = reinterpret_cast<uint32_t*>(shared);  // one bit a row: is it live, does a request begin there, does a group begin there
   uint32_t *request = live + 4, *starts = live + 8, *tiles = live + 12, *work = live + 16;
+  int* extents = reinterpret_cast<int*>(live + 144);  // the rows' lengths, which the scorer reads from here
+  uint32_t* weights = live + 272;
   const int r = threadIdx.x, word = r >> 5;
   const int limit = min(max(reinterpret_cast<const int*>(active_)[0], 0), width);
   int here = 0, above = 0;
@@ -122,6 +124,7 @@ static __device__ __forceinline__ int tl_request_share(
     request[word] = request_bits;
     tiles[word] = row_tiles;
   }
+  extents[r] = here;
   __syncthreads();
 
   row_tiles = tiles[0] + tiles[1] + tiles[2] + tiles[3];
@@ -139,30 +142,42 @@ static __device__ __forceinline__ int tl_request_share(
       }
     }
   }
-  uint32_t start_bits = __ballot_sync(0xffffffffu, n > 0);
-  if ((r & 31) == 0) starts[word] = start_bits;
-  work[r] = ((uint32_t)(((here + 63) >> 6) * (n + 2)) << 4) | (uint32_t)n;
+  // A group's work is kept at its first row; the sums of 32 rows let a block skip to the word that holds its group.
+  uint32_t weight = (uint32_t)(((here + 63) >> 6) * (n + 2)) * (n > 0);
+  uint32_t start_bits = __ballot_sync(0xffffffffu, n > 0), word_weight = __reduce_add_sync(0xffffffffu, weight);
+  if ((r & 31) == 0) {
+    starts[word] = start_bits;
+    weights[word] = word_weight;
+  }
+  work[r] = weight << 4 | (uint32_t)n;
   __syncthreads();
 
-  uint32_t total = 0;
-  int groups = 0, pick = 0;
-  for (int w = 0; w < 4; ++w)
-    for (uint32_t m = starts[w]; m != 0; m &= m - 1) {
-      total += work[w * 32 + __ffs(m) - 1] >> 4;
-      ++groups;
-    }
+  const uint32_t total = weights[0] + weights[1] + weights[2] + weights[3];
+  const int groups = __popc(starts[0]) + __popc(starts[1]) + __popc(starts[2]) + __popc(starts[3]);
+  int pick = 0;
   if (groups > 0) {
-    uint32_t before = 0;
     int lead = (int)__clz(total), shift = lead < 10 ? 10 - lead : 0;  // blocks are below 2^10: the products stay below 2^32
-    int begin = 0, g = 0;
-    for (int w = 0; w < 4; ++w)
-      for (uint32_t m = starts[w]; m != 0; m &= m - 1) {
-        int row = w * 32 + __ffs(m) - 1;
-        before += work[row] >> 4;
-        int end = ++g + (int)((before >> shift) * (uint32_t)(blocks - groups) / (total >> shift));
-        if (block >= begin && block < end) pick = row | (int)(work[row] & 15u) << 7 | (block - begin) << 10 | (end - begin) << 20;
-        begin = end;
+    const uint32_t all = total >> shift, spare = (uint32_t)(blocks - groups);
+    // The first g groups, with `done` of the work, have g + floor(done * spare / all) blocks.
+    auto beyond = [&](int g, uint32_t done) { return block >= g && (done >> shift) * spare < (uint32_t)(block - g + 1) * all; };
+    auto blocks_of = [&](int g, uint32_t done) { return g + (int)((done >> shift) * spare / all); };
+    int g = 0, w = 0;
+    uint32_t done = 0;
+    while (w < 3 && beyond(g + __popc(starts[w]), done + weights[w])) {
+      g += __popc(starts[w]);
+      done += weights[w++];
+    }
+    for (uint32_t m = starts[w]; m != 0; m &= m - 1) {
+      int row = w * 32 + __ffs(m) - 1;
+      uint32_t with = done + (work[row] >> 4);
+      if (!beyond(g + 1, with)) {
+        int begin = blocks_of(g, done);
+        pick = row | (int)(work[row] & 15u) << 7 | (block - begin) << 10 | (blocks_of(g + 1, with) - begin) << 20;
+        break;
       }
+      done = with;
+      ++g;
+    }
   }
   __syncthreads();
   return pick;
@@ -2352,7 +2367,7 @@ def indexer_score_blockmax_v41(
     min_chunk_t: int = 1,
     min_blocks: int = 0,
     request_blocks: int = 0,
-    request_spread: int = 2,
+    request_spread: int = 4,
 ):
     """Dense prefill score kernel emitting both ``Scores`` and 32-position ``BlockMax``.
 
@@ -2424,6 +2439,16 @@ def indexer_score_blockmax_v41(
     def in_group(found, r, rr):
         """Whether row ``rr``, the group's ``r``-th, belongs to this block's group."""
         return r < ((found >> 7) & 7) if request_blocks else rr < rows
+
+    def extent_of(Lengths, shared, act, rr):
+        if request_blocks:
+            return shared[R + 144 + rr]
+        return T.min(T.min(T.max(Lengths[rr], 0), act), width)
+
+    def beside_live(found, r):
+        """Whether the other row of row ``r``'s pair may be live, so that the pair's
+        queries need a value. By request a group's rows are its first ones."""
+        return (r >> 1) * 2 < ((found >> 7) & 7) if request_blocks else True
 
     def chunks_of(total_tiles, share, shares, rounds, chunk_n):
         """How many chunks of the group's text this block takes."""
@@ -2689,7 +2714,7 @@ def indexer_score_blockmax_v41(
                 rr = row0 + r
                 e = T.alloc_var(T.int32, init=0)
                 if in_group(found, r, rr):
-                    e = T.min(T.min(T.max(Lengths[rr], 0), act), width)
+                    e = extent_of(Lengths, exts_s, act, rr)
                 if e > 0:
                     min_ext = T.min(min_ext, e)
                     live = live | (1 << r)
@@ -2745,7 +2770,7 @@ def indexer_score_blockmax_v41(
                                 & qs_u
                                 & T.uint32(0x80808080)
                             )
-                    else:
+                    elif beside_live(found, r):
                         T.copy(
                             Q[row0, :, :],
                             Q_s[rp_l, sub_l * 32 : (sub_l + 1) * 32, :],

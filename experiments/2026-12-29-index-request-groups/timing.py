@@ -25,7 +25,7 @@ from vllm.config import VllmConfig, set_current_vllm_config
 K = 1024
 VARIANTS = {"five": dict(row_group=4, min_blocks=5), "four": dict(row_group=4), "six": dict(row_group=6), "six96": dict(row_group=6, max_ctas=96),
             "requests": dict(row_group=6, request_blocks=192)}
-TRIED = {f"b{blocks}s{spread}": dict(row_group=6, request_blocks=blocks, request_spread=spread) for blocks in (192, 288, 384) for spread in (1, 2, 4)}
+TRIED = {f"b{blocks}s{spread}": dict(row_group=6, request_blocks=blocks, request_spread=spread) for blocks in (192, 240) for spread in (2, 4)}
 gen, start = torch.Generator(device=DEVICE).manual_seed(29), time.time()
 
 
@@ -53,7 +53,8 @@ def plans(width):
     return made
 
 
-def score(step, contexts, states=("cold", "warm"), width=524288):
+def score(step, contexts, states=("cold", "served", "warm"), width=524288):
+    """`served`: what the kernels before the scorer write or read is in the cache again (queries, weights, page table, lengths), the keys are not."""
     kernels, size, total = scorers(width), new.page_bytes(PAGE), sum(rows for rows, _ in step)
     for context in contexts:
         args = inputs(step, context, width, gen)
@@ -61,7 +62,10 @@ def score(step, contexts, states=("cold", "warm"), width=524288):
         sets = copies((args[0].view(torch.int8), args[1].view(torch.uint32).reshape(total, -1), args[2], args[3].view(torch.int8)[:, :size],
                        args[3].view(torch.uint32)[:, : size // 4], *args[4:], *out), most=16, room=4 << 30)
         run = lambda kernel: lambda i: kernel(*sets[i])
-        compare({k: run(v) for k, v in kernels.items()}, "old", lambda i: sets[i][-2:], count=len(sets), states=states,
+        near = [0, 1, 2, 5, 6]
+        served = lambda i: [sets[i][k].view(torch.int32).add_(0) for k in near]
+        compare({k: run(v) for k, v in kernels.items()}, "old", lambda i: sets[i][-2:], count=len(sets), states=states, served=served,
+                each=2 * total * context + sum(sets[0][k].numel() * sets[0][k].element_size() for k in near),
                 note=dict(what="score", width=width, step=name(step), rows=total, context=context), same=live_only(args[5], width // 32))
 
 
@@ -106,7 +110,7 @@ def tune():
     scorers.cache_clear()
     contexts = (1 * K, 4 * K, 16 * K, 32 * K, 128 * K)
     for step in (whole(8), whole(2), whole(8, 2), whole(2, 2), whole(4), [(24, 24)] * 2, [(6, 6)] * 7 + [(16, 16)], whole(16), whole(1)):
-        score(step, contexts, ("cold",))
+        score(step, contexts, ("cold", "served"))
 
 
 def rest():
