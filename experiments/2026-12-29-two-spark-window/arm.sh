@@ -27,7 +27,9 @@ far "$guard" > "$out/peer.guard" 2>&1 & far_guard=$!
 bin/spark --cluster-config $profile cluster start --apply --change-shape --unqualified-shape --empty-kv-cache > "$out/start.txt" 2>&1; code=$?
 echo "start exit $code $(date -u +%T)" | tee -a "$out/summary.txt"
 if [[ $code == 0 ]]; then
-    grep -q watching "$out/head.guard" && grep -q watching "$out/peer.guard" || { echo "a node has no memory guard"; code=1; }
+    guarded() { grep -q watching "$out/head.guard" && grep -q watching "$out/peer.guard"; }
+    for _ in $(seq 20); do guarded && break; sleep 1; done
+    guarded || { echo "a node has no memory guard"; code=1; }
     # The arm has to act on both nodes: the package's files and the two settings, as the engine got them.
     files="spec_decode/adaptive_verification.py expert_slots/cache.py expert_slots/_reader.c tilelang/moe.py model/model_state.py"
     want=$(for f in $files; do git show "$commit:packages/spark_ds41/spark_ds41/$f" | sha256sum | cut -c1-16; done | tr '\n' ' ')
