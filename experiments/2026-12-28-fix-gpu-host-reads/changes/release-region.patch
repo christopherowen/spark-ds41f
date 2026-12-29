@@ -1,0 +1,88 @@
+From 333e18f7f20e51d5a6f338dcde21ea42eea34ea5 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 23:51:41 +0100
+Subject: [PATCH 1/2] Release the DirectMesh region when its setup fails
+
+---
+ sparknet/oneshot/mesh.py  |  2 +-
+ tests/test_direct_mesh.py | 35 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/sparknet/oneshot/mesh.py b/sparknet/oneshot/mesh.py
+index 98107f0..01001d0 100644
+--- a/sparknet/oneshot/mesh.py
++++ b/sparknet/oneshot/mesh.py
+@@ -247,6 +247,7 @@ class DirectMesh:
+         self._dev_ptr = ctypes.c_uint64(0)
+         self._mmap_bytes = 0
+         self._libc = _load_libc()
++        self._closed = False  # from here on ``close`` releases what a failed setup took
+ 
+         # Resolve fabric configuration identically to RoceAllReduce.
+         topo = os.environ.get("SPARKNET_ROCE_TOPOLOGY", "").strip().lower()
+@@ -411,7 +412,6 @@ class DirectMesh:
+         self._ex_base = self._ag_end
+         self._ex_bytes = self.usable_bytes - self._ex_base
+         self._ex_parity = 0
+-        self._closed = False
+ 
+     def view(
+         self, offset: int, shape: tuple[int, ...], dtype: torch.dtype
+diff --git a/tests/test_direct_mesh.py b/tests/test_direct_mesh.py
+index 388f58e..032a950 100644
+--- a/tests/test_direct_mesh.py
++++ b/tests/test_direct_mesh.py
+@@ -2,9 +2,12 @@
+ 
+ from __future__ import annotations
+ 
++import contextlib
+ import importlib.util
++import sys
+ import unittest
+ from pathlib import Path
++from unittest import mock
+ 
+ _HAS_TORCH = importlib.util.find_spec("torch") is not None
+ 
+@@ -64,5 +67,37 @@ class DirectMeshExportTest(unittest.TestCase):
+             self.assertIn(sym, hdr)
+ 
+ 
++@unittest.skipUnless(_HAS_TORCH and sys.platform == "linux", "needs torch and Linux")
++class DirectMeshFailedSetupTest(unittest.TestCase):
++    def test_a_failed_setup_releases_the_slab(self) -> None:
++        from sparknet.oneshot import mesh
++
++        lib = mock.MagicMock()
++        lib.roce_mesh_worker_ctrl_bytes.return_value = 65536
++        lib.roce_mesh_blob_bytes.return_value = 64
++        lib.roce_mesh_create.return_value = None
++        cudart = mock.MagicMock()
++        cudart.cudaHostRegister.return_value = 0
++        cudart.cudaHostGetDevicePointer.return_value = 0
++        with (
++            mock.patch.multiple(
++                mesh,
++                _load_proxy_library=lambda: lib,
++                _bind_mesh_symbols=lambda _lib: None,
++                _load_cuda_libs=lambda: (mock.MagicMock(), cudart),
++                _resolve_hca_topology=lambda **_: (("hca",), ((), ("hca",)), 1),
++                _subnets_from_env=lambda: None,
++                _gid_networks=lambda *_: ((0, 0),),
++            ),
++            mock.patch.object(mesh.dist, "get_world_size", lambda _group: 2),
++            mock.patch.object(mesh.dist, "get_rank", lambda _group: 0),
++            mock.patch.object(mesh.torch.cuda, "device", lambda _d: contextlib.nullcontext()),
++            mock.patch.object(mesh.torch, "as_tensor", lambda *_, **__: None),
++            self.assertRaisesRegex(RuntimeError, "roce_mesh_create failed"),
++        ):
++            mesh.DirectMesh(mock.sentinel.group, slab_bytes=1 << 20, device=mesh.torch.device("cuda", 0))
++        cudart.cudaHostUnregister.assert_called_once()
++
++
+ if __name__ == "__main__":
+     unittest.main()
+-- 
+2.54.0 (Apple Git-157)
+

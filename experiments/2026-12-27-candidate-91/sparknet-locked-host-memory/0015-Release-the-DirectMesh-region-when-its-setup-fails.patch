@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 23:51:41 +0100
+Subject: [PATCH 15/16] Release the DirectMesh region when its setup fails
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4) plus 0001-0014.
+Rationale:
+DirectMesh marked itself open only at the end of its setup, so close() did
+nothing when a step before that failed, and the registered region (192 to
+800 MB by shape) stayed taken for the life of the process. It is marked open
+before the region is taken.
+Quality: no change to a setup that succeeds.
+Tests: tests/test_direct_mesh.py, a setup whose roce_mesh_create fails.
+Upstream status: candidate for upstream dgx-spark-networking.
+---
+ sparknet/oneshot/mesh.py  |  2 +-
+ tests/test_direct_mesh.py | 34 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/sparknet/oneshot/mesh.py b/sparknet/oneshot/mesh.py
+index fdcbe47..d3be5f6 100644
+--- a/sparknet/oneshot/mesh.py
++++ b/sparknet/oneshot/mesh.py
+@@ -294,6 +294,7 @@ class DirectMesh:
+         self._dev_ptr = ctypes.c_uint64(0)
+         self._mmap_bytes = 0
+         self._libc = _load_libc()
++        self._closed = False  # from here on ``close`` releases what a failed setup took
+ 
+         # Resolve fabric configuration identically to RoceAllReduce.
+         topo = os.environ.get("SPARKNET_ROCE_TOPOLOGY", "").strip().lower()
+@@ -473,7 +474,6 @@ class DirectMesh:
+         self._ex_bytes = self.usable_bytes - self._ex_base
+         self._ex_parity = 0
+         self._ex_slot = 0
+-        self._closed = False
+ 
+     def view(
+         self, offset: int, shape: tuple[int, ...], dtype: torch.dtype
+diff --git a/tests/test_direct_mesh.py b/tests/test_direct_mesh.py
+index 7628c78..f54352a 100644
+--- a/tests/test_direct_mesh.py
++++ b/tests/test_direct_mesh.py
+@@ -2,9 +2,12 @@
+ 
+ from __future__ import annotations
+ 
++import contextlib
+ import importlib.util
++import sys
+ import unittest
+ from pathlib import Path
++from unittest import mock
+ 
+ _HAS_TORCH = importlib.util.find_spec("torch") is not None
+ 
+@@ -174,5 +177,36 @@ class DirectMeshExportTest(unittest.TestCase):
+         self.assertEqual(sn_dist.register_sparknet_backend(), "cpu:gloo,cuda:sparknet")
+ 
+ 
++@unittest.skipUnless(_HAS_TORCH and sys.platform == "linux", "needs torch and Linux")
++class DirectMeshFailedSetupTest(unittest.TestCase):
++    def test_a_failed_setup_releases_the_slab(self) -> None:
++        from sparknet.oneshot import mesh
++
++        lib = mock.MagicMock()
++        lib.roce_mesh_worker_ctrl_bytes.return_value = 65536
++        lib.roce_mesh_blob_bytes.return_value = 64
++        lib.roce_mesh_create.return_value = None
++        cudart = mock.MagicMock()
++        cudart.cudaHostRegister.return_value = 0
++        cudart.cudaHostGetDevicePointer.return_value = 0
++        with (
++            mock.patch.multiple(
++                mesh,
++                _load_proxy_library=lambda: lib,
++                _bind_mesh_symbols=lambda _lib: None,
++                _load_cuda_libs=lambda: (mock.MagicMock(), cudart),
++                _resolve_hca_topology=lambda **_: (("hca",), ((), ("hca",)), 1),
++                _subnets_from_env=lambda: None,
++            ),
++            mock.patch.object(mesh.dist, "get_world_size", lambda _group: 2),
++            mock.patch.object(mesh.dist, "get_rank", lambda _group: 0),
++            mock.patch.object(mesh.torch.cuda, "device", lambda _d: contextlib.nullcontext()),
++            mock.patch.object(mesh.torch, "as_tensor", lambda *_, **__: None),
++            self.assertRaisesRegex(RuntimeError, "roce_mesh_create failed"),
++        ):
++            mesh.DirectMesh(mock.sentinel.group, slab_bytes=1 << 20, device=mesh.torch.device("cuda", 0))
++        cudart.cudaHostUnregister.assert_called_once()
++
++
+ if __name__ == "__main__":
+     unittest.main()
+-- 
+2.43.0
+

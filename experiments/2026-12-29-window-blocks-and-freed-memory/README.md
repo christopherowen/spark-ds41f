@@ -31,8 +31,7 @@ If an answer differs, the parts come out in this order: window blocks, prompt ga
 
 `7.0.0-1027-nvidia-64k`, a screen connected, code `1e6f109fa1a` (`results/`). Its unit tests passed before the boot: the experts' list 440, the runner's list 2,765 (6 skipped).
 
-**Start.** Ready at the first try in 113 s, and in 60 s the second time. In the first start the index of prepared kernels was missing and all 633 were traced again, but the node's cache very probably still had most of their compiled programs from earlier builds: 378 took 35 s with four processes,
-and starts with a truly empty cache took 345 s on dgx4. So this is not the time, nor the lowest memory, of a site's first start. Lowest memory available 4.14 GiB, against 3.72 GiB with 5,640 slots in the build before.
+**Start.** Ready at the first try in 113 s, and in 60 s the second time. In the first start the index of prepared kernels was missing and all 633 were traced again, but the node's cache very probably still had most of their compiled programs from earlier builds: 378 took 35 s with four processes. So this is not the time, nor the lowest memory, of a site's first start. That was measured with the same code on dgx4 (`84301477269`): 423 s with a truly empty cache, 344 of them compiling, lowest memory available 4.54 GiB. An empty cache together with a connected screen, as on dgx1, was not tried. Lowest memory available 4.14 GiB, against 3.72 GiB with 5,640 slots in the build before.
 
 **Answers.** 36 of 36 and 19 of 19 as recorded. Three recorded next turns the same to the bit, also the turns after a start token. No error, no failed read.
 
@@ -74,7 +73,7 @@ One start is no interval: the two starts of the build before differ by up to 2.3
 | the prompt of nearly the full context after those | 3.00 |
 | short and middle prompts after all of these | 2.47 |
 
-The lowest value is below the 2.71 GiB asked for, and 0.47 GiB above the memory guard's limit. It came after the prompt of nearly the full context. With all slots back, 2.96 GiB were available then, against 3.97 before it. 0.44 GiB of that are position tables that only a full context needs; **where the other 0.6 GiB go is open.**
+The lowest value is below the 2.71 GiB asked for, and 0.47 GiB above the memory guard's limit. It came after the prompt of nearly the full context. With all slots back, 2.96 GiB were available then, against 3.97 before it. 0.44 GiB of that are position tables that only a full context needs; **where the other 0.6 GiB go is open.** They went within seven seconds, 03:24:47 to 03:24:54, while the server answered the `/tokenize` calls for the long text; the tokenizer alone keeps 0.18 GiB of it (`2026-12-29-round-four`).
 (A first version of this record named the 0.77 GiB that PyTorch keeps for three prompts with scores. That does not hold: the engine empties PyTorch's cache when the lent slots take their memory back, and at 03:23:23, before the full prompt, the level was up to 3.97 again.)
 The 88 slots do not cause it by the calculation: they take what the smaller KV memory gives.
 
