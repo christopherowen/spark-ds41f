@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 241 in all. **As of 04:14 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 241 in all. **As of 04:16 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -11,8 +11,8 @@ Whoever pushes to a branch changes its line, or the script names it.
 | State | Branches |
 |---|---:|
 | 1. In the candidate | 52 |
-| 2. Proven, on its way | 3 |
-| 3. Open | 79 |
+| 2. Proven, on its way | 4 |
+| 3. Open | 78 |
 | 4. Replaced | 35 |
 | 5. Did not work, or not taken | 20 |
 | 6. Combined, for tests only | 40 |
@@ -251,9 +251,10 @@ On `exp/2026-12-29-proven-for-candidate-91`, not in the candidate yet. "No engin
 
 | Branch | Tip | State | What is known | Next step | When |
 |---|---|---|---|---|---|
+| `2026-12-29-locked-host-memory-r16` | `cedd9e64de1` | proven | `cedd9e64de1`. The host memory that SparkNet's kernels read is locked. For two and more Sparks; it needs a new image. Two boots on two Sparks on r15: no error in 218 requests, 109 of 109 answers the same in both. | Its hand-over on the proven branch. Beside it one boot on two Sparks without it (`no-lock-1`, about 05:25 UTC), then the ring, prompts above 2,048 tokens | 29 December, about 04:45 UTC; the ring has no time |
 | `2026-12-29-proven-additions` | `f5168850641` | proven | Small things for the proven branch: the test of the second half of a missing expert, the memory writeup, the end of the record of the guesses | Its tests, then onto the proven branch | No time agreed |
 | `2026-12-29-proven-for-candidate-91` | `84301477269` | proven | **Handed over for the third time on 29 December at 03:45 UTC, as `84301477269`:** r18 and the shared window blocks, the pool of KV values removed, the prompt gaps, the settings buffers, the reader's repair, repairs of tests, documents; the profile of one Spark has 5,869 slots. Its code booted on dgx1 as `1e6f109fa1a`, two starts, 55 of 55 recorded answers. The first two hand-overs, `537981faad1` and `5476c4f6747`, are r18 | To arrive in the candidate, with `84301477269` | Handed over at 03:45 UTC on 29 December |
-| `2026-12-29-proven-next` | `84301477269` | proven | The branch on which the rounds are joined. `84301477269` of it is handed over; the next is `2026-12-29-round-four` | `2026-12-29-round-four` comes on it | 29 December, by 07:30 UTC |
+| `2026-12-29-proven-next` | `09ae09fccde` | proven | The branch on which the rounds are joined. `84301477269` of it is handed over. Since then it has the locked host memory (`bf17800f62f`), hand-over at about 04:45 UTC. `2026-12-29-round-four` comes after it and conflicts with it only in the README | `2026-12-29-round-four` comes on it | 29 December, by 07:30 UTC |
 
 ## 3. Open
 
@@ -289,7 +290,7 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-copy-length` | `23ceb0d4cad` | open | How long a copy may be (D3). Replays: with pair counts by row the length of a copy no longer costs later work. Client, step log and scripts are ready, no engine has run | Boots with 15, 20, 24 and 30, and one without copying | No time. It is not in the order of dgx4 to 07:20 UTC |
 | `2026-12-29-counts-of-copies` | `144b9460a3f` | open | `144b9460a3f`. The rows of copied text are counted apart. Replay: 3.1 to 3.6% fewer misses after copying. | Unit tests, then an arm of the boots of `2026-12-29-copy-length` | With those boots |
 | `2026-12-29-dead-expert-rows` | `2da93e19f1c` | open | What padding rows cost in the expert kernels: with four Sparks 130.9 us for one row alone, 148.5 with five padding rows beside it, up to 0.7 ms a step by calculation. A kernel change is written (`fe0b7f3c7d3`, `b3978749a04`); nothing timed yet. Joined last in `2026-12-29-kernels-for-the-ring` | Time it on dgx3 from about 07:20 UTC, then a ring together with the kernel limits | 29 December, by 12:00 UTC |
-| `2026-12-29-draft-price-for-candidate-91` | `9e6b8ef9845` | open | `590d3bfbd3e` merged with r18. The fixed draft price alone. Unit tests passed; its boots run on dgx4, two with it and two without, to about 04:55 UTC | Two boots with it and two without on dgx4 to about 04:55 UTC; if they prove it, it joins `2026-12-29-round-four` | 29 December, by 07:30 UTC |
+| `2026-12-29-draft-price-for-candidate-91` | `9e6b8ef9845` | open | `590d3bfbd3e` merged with r18. The fixed draft price alone. Unit tests passed; its boots run on dgx4, two with it and two without, to about 04:55 UTC | The last of two boots without it on dgx4 decides at about 04:30 UTC; if they prove it, it joins `2026-12-29-round-four` | 29 December, by 07:30 UTC |
 | `2026-12-29-drafter-head-two-blocks` | `7866202c9ce` | open | `36c970c2f3d`. An option for two blocks an SM in the drafter's 256-row head, for four and more Sparks above 25 requests. The engine does not use it. Nothing has run | Its kernel timing, cold, served and warm | No time named |
 | `2026-12-29-expert-slots-one-way` | `16375477a27` | open | `2026-12-29-pair-eviction-only-way` and `2026-12-29-prompt-plan-only-way` together. | As the two branches it joins; image and profile change together | After the two-Spark window, if both hold there |
 | `2026-12-29-expert-tiles-one-spark` | `f7907dfdfd7` | open | **do not merge: unsafe memory code (569d197ceb2 / 493b8aaeda6).** Take instead: `2026-12-29-expert-tiles-one-spark-alone-for-candidate-91`. `f7907dfdfd7`. Kernels +0.7 to +18.6%. No boot yet. | In its clean form | See there |
@@ -304,7 +305,6 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-l2-marks-in-stream` | `82cd9c0365c` | open | `5911d4ddadf`. In prompts, mHC takes its marks off the L2 cache inside the stream, so copies on other streams no longer wait until attention is over. For one and two Sparks. 277 unit tests passed. A copy on another stream waits 2 ms instead of 200, the entry itself is as fast as before. No boot yet. | Its boot on dgx4; unit tests and timing are done | 29 December, by 07:45 UTC |
 | `2026-12-29-last-chunk-two-sparks` | `1c05533e137` | open | Joins `2026-12-28-two-spark-prompt-plan` and `2026-12-28-prompt-victims` with one rule for the last chunk (`1c05533e137`). Simulated. | Unit tests, then prompts of 30,000, 60,000 and 120,000 tokens with and without | After the two-Spark window, if the plan holds there |
 | `2026-12-29-late-copies` | `1f4dded9f8c` | open | Why copies finish late in a prompt. Measured on dgx4: experts read during attention reach their slots only when attention ends. Ruled out: the main stream's wait, small copies, the memory domain, a shared stream, stream priority. Cause, by a probe without an engine: attention resets the marks of the whole L2 cache, and copies wait for that. The repair is `2026-12-29-l2-marks-in-stream`, whose record names the cause | See `2026-12-29-l2-marks-in-stream` | See there |
-| `2026-12-29-locked-host-memory-r16` | `cedd9e64de1` | open | `c3c21eca498`: `2026-12-28-fix-gpu-host-reads` merged with r17. No engine has run it | One boot on two Sparks without it, `no-lock-1` of the two-Spark window; then the ring, prompts above 2,048 tokens with and without it | 29 December, by 07:30 UTC; the ring has no time |
 | `2026-12-29-long-last-chunk` | `9b2daf29d40` | open | `9b2daf29d40`. The remainder of a long prompt joins its last whole chunk, on one Spark; on `2026-12-29-read-ahead-in-attention-for-candidate-91`. By calculation 16.8 instead of 20.0 s at 40,000 tokens, 2% sooner at 350,000. Written, no test and no engine has run | Its unit tests by 07:20 UTC; then two boots with it and two without | 29 December, by 11:00 UTC |
 | `2026-12-29-memory-of-many-lengths` | `4753ab7e234` | open | `d63ddff56a0`. The memory of prompt steps comes from one block, whatever their length (F2). Replay: 0.55 GiB kept instead of 9.8. **On one Spark not needed:** there the memory falls by 0.83 GiB at most and then stays, and the block costs 0.7 GiB. Two Sparks are still to be measured | Two Sparks: the measurement at the end of boot `base-2`. One Spark: parked | 29 December, by 05:00 UTC |
 | `2026-12-29-memory-of-middle-prompts` | `257ccd3ae77` | open | `d7755114d2d`. Unit tests passed. | In the form of `2026-12-29-middle-prompts-on-proven`, by the boot of `2026-12-29-memory-round-two` | 29 December, by 07:50 UTC, on dgx3 or dgx4 |
