@@ -48,7 +48,7 @@
 #include "_guess.h"
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 15
+#define ABI_VERSION 16
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -3527,7 +3527,12 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
  * All counts are halved after PAIR_HALVE_ROWS rows, so that old texts fade, but not while
  * one long answer or copy is written: the pairs of the texts before it are needed again.
  * counts[f][e] grows by at most PAIR_ROWS_BACK + 1 in a row that uses e, so it stays below
- * 65,536 if uses[e] stays below PAIR_HALVE_USES, which halves them too. */
+ * 65,536 if uses[e] stays below PAIR_HALVE_USES, which halves them too.
+ *
+ * own[seat][e] is how often a request's own rows used e, halved every 24 of its rows. need[e]
+ * is shares[r] * own[seat][e] * the request's weight of e, summed over the step's requests:
+ * what the eviction adds to the use count while several run. Written with one request too, and
+ * left alone by a step without a live row. */
 #define PAIR_BLOCK 16
 #define PAIR_ROWS_BACK 12
 #define PAIR_TOPK_MAX 16
@@ -3538,6 +3543,7 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
 #define PAIR_HALVE_USES 4096
 #define PAIR_PROMPT_ROWS 256
 #define PAIR_MAX_LOG2 (20 * 8192)
+#define OWN_KEEP 0.9715319411536059f /* as in cache.py, which says what it is for */
 
 static inline int32_t float_bits(float x) {
     int32_t i;
@@ -3554,12 +3560,13 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     (void)self;
     unsigned long long ids_ptr = 0, ends_ptr = 0, seats_ptr = 0;
     unsigned long long counts_ptr = 0, uses_ptr = 0, past_ptr = 0, gain_ptr = 0;
+    unsigned long long own_ptr = 0, need_ptr = 0, shares_ptr = 0;
     int n_rows = 0, topk = 0, is_int64 = 0, n_reqs = 0, n_seats = 0;
     int n_experts = 0, width = 0, steps = 0, weigh = 0, count = 0;
     if (!PyArg_ParseTuple(
-            args, "KiiiKKiiiiKKKKipp", &ids_ptr, &n_rows, &topk, &is_int64, &ends_ptr,
-            &seats_ptr, &n_reqs, &n_seats, &n_experts, &width, &counts_ptr, &uses_ptr,
-            &past_ptr, &gain_ptr, &steps, &weigh, &count
+            args, "KiiiKKKiiiiKKKKKKipp", &ids_ptr, &n_rows, &topk, &is_int64, &ends_ptr,
+            &seats_ptr, &shares_ptr, &n_reqs, &n_seats, &n_experts, &width, &counts_ptr,
+            &uses_ptr, &past_ptr, &own_ptr, &gain_ptr, &need_ptr, &steps, &weigh, &count
         )) {
         return NULL;
     }
@@ -3576,6 +3583,9 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     int32_t *uses = (int32_t *)(uintptr_t)uses_ptr;
     int16_t *past = (int16_t *)(uintptr_t)past_ptr;
     float *gain = (float *)(uintptr_t)gain_ptr;
+    const float *shares = (const float *)(uintptr_t)shares_ptr;
+    float *own_uses = (float *)(uintptr_t)own_ptr;
+    float *need = (float *)(uintptr_t)need_ptr;
     const size_t past_ids = (size_t)PAIR_ROWS_BACK * (size_t)topk;
     for (int r = 0; r < n_reqs; r++) {
         if (seats[r] < 0 || seats[r] >= n_seats || ends[r] > n_rows ||
@@ -3588,6 +3598,7 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     if (weigh) {
         float lift[1024];
         float total[1024] = {0};
+        float wanted[1024] = {0};
         int weighed = 0;
         const float scaled_steps = 16.0f * (float)(steps + 1);
         for (int e = 0; e < width; e++) {
@@ -3596,10 +3607,12 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
         for (int r = 0; r < n_reqs; r++) {
             uint8_t cur[1024] = {0};
             int32_t sum[1024] = {0};
+            int32_t used[1024] = {0};
             int n_cur = 0;
             const size_t stop = (size_t)ends[r] * (size_t)topk;
             for (size_t i = r > 0 ? (size_t)ends[r - 1] * (size_t)topk : 0; i < stop; i++) {
                 const int f = pair_id(ids, is_int64, i, n_experts);
+                if (f >= 0) used[f]++;
                 if (f < 0 || cur[f]) continue;
                 cur[f] = 1u;
                 n_cur++;
@@ -3615,6 +3628,9 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
             }
             if (n_cur == 0) continue;
             weighed++;
+            float keep = 1.0f;
+            for (int i = r > 0 ? ends[r - 1] : 0; i < ends[r]; i++) keep *= OWN_KEEP;
+            float *own = own_uses + (size_t)seats[r] * (size_t)width;
             /* 1/4 of the sum, less above PAIR_EXPERTS experts: 8192 per power of two. */
             const int32_t share =
                 PAIR_EXPERTS * 1024 / (n_cur > PAIR_EXPERTS ? n_cur : PAIR_EXPERTS);
@@ -3626,6 +3642,8 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
                 float weight;
                 memcpy(&weight, &bits, sizeof(weight));
                 total[e] += weight;
+                own[e] = own[e] * keep + (float)used[e];
+                wanted[e] += shares[r] * own[e] * weight;
             }
         }
         if (weighed == 0) {
@@ -3633,6 +3651,7 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
         }
         const float per_request = 1.0f / (float)weighed;
         for (int e = 0; e < width; e++) gain[e] = total[e] * per_request;
+        memcpy(need, wanted, (size_t)width * sizeof(*need));
     }
 
     int request = 0;
@@ -3698,10 +3717,12 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     unsigned long long owner_expert_ptr = 0;
     unsigned long long pair_gain_ptr = 0;
     int pair_width = 0;
+    unsigned long long own_need_ptr = 0; /* 0: one request, which goes by the use count */
+    double common = 1.0; /* how much the use count still says beside the own uses */
 
     if (!PyArg_ParseTuple(
             args,
-            "Oiis*iiLdKKKKKKi|idKKi",
+            "Oiis*iiLdKKKKKKi|idKKiKd",
             &capsule,
             &rem,
             &exclude_view_id,
@@ -3721,7 +3742,9 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             &max_score_d,
             &owner_expert_ptr,
             &pair_gain_ptr,
-            &pair_width
+            &pair_width,
+            &own_need_ptr,
+            &common
         )) {
         return NULL;
     }
@@ -3757,6 +3780,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     const int32_t *l_flr = (const int32_t *)(uintptr_t)layer_floor_ptr;
     const int32_t *owner_exps = (const int32_t *)(uintptr_t)owner_expert_ptr;
     const float *pair_gain = (const float *)(uintptr_t)pair_gain_ptr;
+    const float *own_need = (const float *)(uintptr_t)own_need_ptr;
 
     const bool phase_active = (n_target > 1 && cur_view_id >= 0 && cur_view_id < n_target);
     const bool collect_pool = (!is_prefill && lru_window_frac > 0.0 && lru_window_frac < 1.0);
@@ -3852,9 +3876,12 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             /* A layer of another kind can have more experts than the table is wide. */
             if (pair_gain != NULL && ow >= 0 && ow < n_layers &&
                 owner_exps[s] >= 0 && owner_exps[s] < pair_width) {
-                double g = (double)pair_gain[(size_t)ow * (size_t)pair_width
-                                             + (size_t)owner_exps[s]];
-                s_val = (s_val + 0.05) * g - 0.05;
+                const size_t at = (size_t)ow * (size_t)pair_width + (size_t)owner_exps[s];
+                double g = (double)pair_gain[at];
+                /* -1: the layer has not run since the texts began, or never counts. */
+                s_val = own_need != NULL && own_need[at] >= 0.0f
+                    ? (double)own_need[at] + (s_val * common + 0.05) * g - 0.05
+                    : (s_val + 0.05) * g - 0.05;
             }
             double band = (mru_hit ? 1e3 : 0.0)
                 + ((pf_hit == 2) ? 2e3 : ((pf_hit == 1) ? 1e3 : 0.0))

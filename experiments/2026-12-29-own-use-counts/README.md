@@ -1,0 +1,92 @@
+# Several requests: each one's own use counts help to choose the experts that leave memory
+
+- **Status:** built, unit tests written. They have not run on this base yet, and no boot.
+- **Base:** `9a99713388c` (`exp/2026-12-29-pair-counts-on-round-six`: rounds four to six of the proven changes, and the pair counts behind the launch)
+- **One change:** while a step runs two or more requests, an expert's value for the choice of victims also comes from each request's own uses of it, the more the longer the request runs. One way, no switch, no setting.
+- **Nothing is fitted offline**, and no answer changes: only which experts stay in memory. The numbers 24, 0.5 and 192 were chosen in replays.
+- `exp/2026-12-29-own-use-counts` has the first form, which held what most prompts use. It lost on a second recording (below).
+
+## Why
+
+The pool has one use count for each expert, over all texts, and multiplies it with the mean of the running requests' pair weights. With several requests that takes one text's uses together with another text's pairs. An expert that text A used often and that goes well with
+text B's experts looks valuable, though neither text needs it.
+
+A request's own counts do not have that fault, but they know little while it has had few rows. So a request begins with the count over all texts.
+
+## What it does
+
+When a decode step has the routes of layer l, for request s and expert e:
+
+```
+own[s,l,e] = own[s,l,e] * 2^(-rows of s in this step / 24) + uses of e in these rows
+c[s]       = 2^(-rows that s had before this step / 192)              its prompt's rows among them
+need[l,e]  = sum over the step's requests of 0.5 * (1 - c[s]/2) * own[s,l,e] * w[s,l,e]      w: the pair weight of e for request s
+value[l,e] = need[l,e] + (mean of c * use count + 0.05) * (mean pair weight) - 0.05          two or more requests in the step
+           =             (use count + 0.05) * (mean pair weight) - 0.05                      one request, as before
+```
+
+- After a prompt of 20 tokens c is 0.93, after 200 rows about a half, after a prompt of 1,000 tokens 0.03. What a prompt finds in memory from an earlier turn does not run, so it is not among the rows.
+- The rest of the rule stays: the distance to the layer, the protected newer half, the least number of a layer, what most prompts use. So do the use count itself, the order of victims for prompts, and the check of a guess against its victim.
+- What the copied text names is raised in `need` as in the weights.
+- `own` and `need` are kept up to date with one request too, so a second one that joins finds the first one's counts.
+- A layer that has not run since the texts began, and the drafter's layers, have no such counts and go on by the use count.
+- A request's counts and rows start at zero when it takes a seat. Seats are those of the pair counts (64).
+- **Memory:** 64 seats x 384 experts x 4 bytes = 96 KiB for each layer, 4 MiB in all, on the CPU. **Time:** calculated in the pass over the experts that already makes the pair weights; not measured yet.
+
+The code is in `expert_slots/_reader.c` (`update_pair_gain`, `pool_select_victims`) and in its Python form in `expert_slots/cache.py`.
+
+## Replays
+
+The scripts and outputs are in `2026-12-29-know-the-next-step` on its own branch. Its rule for the victims is the one of the proven branch; copied text read ahead is not in it.
+
+**Chosen on a whole recorded boot** (`other.py ramp`, `runs/replays/other-ramp.txt`): `rec-base` of `2026-12-29-prompt-victims-last-step`, all groups in their order. `split.py` finds which rows are whose. Experts read for a group before the first token / in the answers:
+
+| 5,869 slots (one Spark) | today | own uses alone | fades, 96 rows | **fades, 192 rows** |
+| --- | --- | --- | --- | --- |
+| four prose questions | 2,642 / 13,138 | 2,629 / 13,237 | 2,629 / 13,009 | **2,630 / 13,042** |
+| four code questions | 2,516 / 13,916 | 2,588 / 14,216 | 2,538 / 13,806 | **2,524 / 13,851** |
+| eight questions | 3,947 / 42,792 | 3,947 / 45,212 | 3,947 / 42,660 | **3,947 / 42,580** |
+| four that copy from a long prompt | 9,266 / 62,090 | 9,267 / 56,292 | 9,266 / 56,251 | **9,266 / 56,800** |
+| four with long prompts | 9,973 / 18,260 | 10,020 / 17,720 | 10,005 / 17,859 | **9,976 / 18,039** |
+| **10,240 slots (two Sparks)** | | | | |
+| four prose questions | 1,018 / 3,052 | 1,021 / 2,930 | 1,021 / 3,040 | **1,016 / 3,048** |
+| four code questions | 956 / 2,638 | 1,059 / 2,654 | 966 / 2,644 | **963 / 2,632** |
+| eight questions | 1,027 / 6,602 | 1,026 / 6,897 | 1,026 / 6,600 | **1,026 / 6,596** |
+| four that copy from a long prompt | 5,402 / 6,561 | 5,402 / 6,374 | 5,402 / 6,361 | **5,402 / 6,353** |
+| four with long prompts | 6,671 / 3,617 | 6,703 / 3,519 | 6,672 / 3,582 | **6,675 / 3,601** |
+
+Halving every 12, 24 and 48 rows were tried too. The -8.5% for copies is one kind of group in one boot, and there copied text was not read ahead.
+
+**Checked on the other recording** (`gains.py fade`, 68 answers of about 95 tokens to prompts of about 20, four at a time, a new one enters when one ends; 5,869 slots): this form was not chosen there.
+
+| | decode | experts before the first token | whole question |
+| --- | --- | --- | --- |
+| today | | 400 | |
+| own uses alone | +5.2% | 526 | -1.6% |
+| fades, 96 rows | +1.0% | 407 | +0.5% |
+| **fades, 192 rows** | **+0.7%** | **404** | **+0.4%** |
+
+**The first form failed that check the other way round.** On the 68 answers own uses with a hold for what 90% of the prompts used gave +1.5% decode and fewer experts before the first token. On the recorded boot it read 13% more experts in the answers of four questions, since long prompts
+use nearly every expert, and own uses alone lost there on short questions.
+
+## Unit tests
+
+`tests.sh OUTDIR [IMAGE]`, on a node that times nothing. `runs/unit-tests-first-form.txt` is the run of the first form on the older base. New or extended in `tests/kernels/moe/test_expert_pool_optimizations.py` and `test_copied_text.py`:
+
+- the C and the Python form agree to the bit, for the counts, the sums and the victims, also when the pairs are counted later than the weights are made;
+- two nodes that see the same steps choose the same victims, over 200 requests that come, end and stay, in 64 seats;
+- the use count's part and the own uses' part by a request's rows: a new one, one after a long prompt, one that has ended, one that joins;
+- a request that takes a seat used before starts without counts and without rows;
+- one request's victims are those of the use count, whatever the own counts hold;
+- a layer without counts goes by the use count;
+- what the copied text names is raised in both.
+
+## Boots
+
+Not run. Planned: without, with, with, without, on one node; one, two and four requests; four that copy from a long prompt; four short code questions, where the replay has a few more experts before the first token; answers at temperature 0.
+
+## Cluster shapes
+
+- **Acts on:** shapes whose experts do not all fit in memory: one Spark, and two Sparks to a smaller degree. The same numbers for both.
+- **Two Sparks:** the counts come from the routes and the order of the requests, which are the same on both. Not run there.
+- **Three and four Sparks:** all experts are in memory, so it does nothing.

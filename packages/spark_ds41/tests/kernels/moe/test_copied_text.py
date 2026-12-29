@@ -130,6 +130,7 @@ def test_the_pool_asks_for_the_nearest_layers_first_and_keeps_what_is_there():
     pool._mod, pool.bg_inflight_map, pool._n_target_views = None, {}, LAYERS
     pool.bg_demand_set = set()
     pool.pair_gain = np.ones((LAYERS, 384), dtype=np.float32)
+    pool.own_need = np.ones((LAYERS, 384), dtype=np.float32)
     asked = collections.defaultdict(list)
 
     def view(layer):
@@ -166,6 +167,7 @@ def test_the_pool_asks_for_the_nearest_layers_first_and_keeps_what_is_there():
     later = [np.unique(prompt[layer, 36:52]) for layer in range(LAYERS)]
     np.testing.assert_array_equal(np.flatnonzero(pool.pair_gain[2] > 1), now[2])
     np.testing.assert_array_equal(np.flatnonzero(pool.pair_gain[0] > 1), later[0])
+    np.testing.assert_array_equal(pool.own_need, pool.pair_gain)  # both, as several requests go by both
     pool.views[1].expert_to_slot_np[now[1][3:]] = 1  # three are missing
     pool.read_copied_ahead(0, 40, None)
     assert sorted(asked[1]) == [(int(e), 41) for e in now[1][:3]]
@@ -186,6 +188,7 @@ def test_steps_that_run_as_prompts_leave_the_weights_alone():
     pool = object.__new__(GlobalExpertSlotPool)
     pool._n_target_views = LAYERS
     pool.pair_gain = np.ones((LAYERS, 384), dtype=np.float32)
+    pool.own_need = np.ones((LAYERS, 384), dtype=np.float32)
     prompt = _routes(100)
 
     def step(rows, source, drafts, *, prompt_step, weigh):
