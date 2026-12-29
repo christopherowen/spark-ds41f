@@ -83,3 +83,5 @@ If that branch is ever merged again, the two commits that took it out have to be
 
 1. One boot on one Spark, `one-spark.sh`: start, recorded answers compared byte for byte, speed with one and four requests against rounds four to six. On one Spark this branch changes the kernel limits, the attention limits, the directive and the finalize kernel.
 2. One boot on the ring: the same, and the first token of prompts of 256 to 768 tokens, where 5 and 7 act.
+   `short_prompts.py URL SOURCE_DIR OUT.json` asks for one token of prompts of exact lengths, 12 texts three times in the same drawn order, about 100 seconds; `short_prompts.py compare BASE.json NEW.json` pairs two engines request by request.
+   The base engine of the ring visit has to run it once too. It also shows what `exp/2026-12-29-prompt-tiles-in-strips` does from 258 rows on, which builds on this branch.
