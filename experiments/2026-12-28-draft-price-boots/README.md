@@ -137,8 +137,8 @@ next 24 decode steps then miss 3% more experts. Prompts alone are the same. The 
 
 ## Rules, set before the boots
 
-`check.py` applies them. Order: without, held, with, with, held, without, the same read backwards, so that a steady drift of the node counts alike for all three. (Until
-the boots moved to dgx4, before any had run, the two held ones came last.)
+`check.py` applies them. Order: without, held, with, whole, whole, with, held, without, the same read backwards, so that a steady drift of the node counts alike for all.
+`whole` is the arm of `2026-12-29-eviction-boots`; the two `held` boots are shared with it, see "Commands".
 
 1. Both `with` boots verify the same number of drafts in every single request. (In two boots of one older build with the fit, 19 to 21 of 30 differ.)
 2. One request, prose and code: both `with` boots at least as fast as the faster `without`. Four requests: not slower than the slower `without`.
@@ -154,28 +154,29 @@ the boots moved to dgx4, before any had run, the two held ones came last.)
 If `with` fails rule 3 and `held` passes 6 to 8, both go in together, the hold first. If rule 2 fails, the fixed price is dropped and the repair stays; the hold does not
 depend on it.
 
+**The price with the later eviction rules.** The rules of 29 December change what a row costs, so the price was tried again with all of them in place (replays, end of `replays.txt`). 0.2 of a
+step's fixed time stays right: 0.15 is level, 0.1 and 0.3 lose 0.2 to 1.1% in most groups, 0.25 loses 0.5 and 0.8% with one and two answers. The discount to 0.7 above 32 rows also stays: without
+it eight requests that partly copy gain 0.7%, but eight copies lose 5%.
+
 ## Cluster shapes
 
 | | One Spark | Two | Three and four |
 | --- | --- | --- | --- |
 | Price of a drafted row | acts: 0.2 in place of the fit | untouched, a fixed price of their own | untouched |
 | Hold of the step before | acts | runs, but changes nothing: in replays each of seven groups, one to eight requests with and without copies, misses as many experts as before | no expert slots, nothing to evict |
-| Measured on | replays; these six boots | replays with 9,980 slots a node for the model: `experiments/2026-12-29-window-by-step-width` on `exp/2026-12-29-window-by-step-width` | - |
-| To test | the six boots | the unit tests; boots only to show that nothing changes | nothing |
+| Measured on | replays; these boots | replays with 9,980 slots a node for the model: `experiments/2026-12-29-window-by-step-width` on `exp/2026-12-29-window-by-step-width` | - |
+| To test | these boots | the unit tests; boots only to show that nothing changes | nothing |
 
 ## Commands
 
-On dgx4, under the hold "one-spark work: draft-price", a little over two hours (18 minutes a boot by the times of earlier ones, and the unit tests of the hold twice: before all boots, and by `turn.sh` before its first `held` one):
+The boots run in one turn with those of `experiments/2026-12-29-eviction-boots` on `exp/2026-12-29-eviction-boots`, where the scripts, the commands and the rule for a third
+`held` are: `without-1 held-1 with-1 whole-1 whole-2 with-2 held-2 without-2`, a little under three hours on dgx4. **`held-1`, `held-2` and, if the rule asks for it, `held-3` are
+shared:** here they are compared with `without` and `with`, there with `whole`. All boots are in both records. Shared, one bad `held` boot would harm both comparisons, hence the rule.
 
-    git show origin/exp/2026-12-28-draft-price-boots:experiments/2026-12-28-draft-price-boots/start-dgx4.sh | ssh dgx4 'cat > ~/one-spark-work/draft-price-start.sh'
-    ssh dgx4 'bash ~/one-spark-work/draft-price-start.sh'
+The two sets were to run one after the other, with two `held` boots each. `start-dgx4.sh` and `turn.sh` in this folder are from that plan; `turn.sh OUTDIR HOLDER` still
+runs the six boots alone on any node with 64 KiB pages, the image and one Spark's Engram rows.
 
-`start-dgx4.sh` makes the checkout at `d5e2fba6ba9`, writes the results to `~/draft-price-out-dgx4`, a folder that must not exist yet, and notes the drive's counters first:
-only what a boot adds to them counts. If a unit test fails, nothing boots; if a boot fails, the rest does not follow. The boots must be over by 07:30 UTC, so they start until 05:20.
-
-`turn.sh` checks the hold, the page size, the image, free disk and memory, and that no container runs; `arm.sh` checks that the engine runs the arm's files at the arm's price.
-A node without one Spark's Engram rows gets one start that writes them (196 GiB) and is not timed. Afterwards the engine is stopped and its scratch files are removed;
-the 16 GiB file for saved conversations goes with them.
+`held` runs a client with two more groups at its very end; they are left out here, and nothing before them differs.
 
 ## Runs
 
