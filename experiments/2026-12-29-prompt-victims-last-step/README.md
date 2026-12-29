@@ -100,7 +100,7 @@ rest apart, three single copying requests, one of them with a prompt of 3,000 to
 ## How to run
 
 The replays ran on a node without a GPU, 02:50 to 03:45 UTC. Python with numpy, in a folder with the files of `replay/`, `hotlist.py` from `packages/spark_ds41/spark_ds41/expert_slots/` and `runs/rec-*/` with the
-recorded boots (60 MB each, not in the repository; recorded for `exp/2026-12-28-pair-counts-by-row`):
+recorded boots (85 MB each, not in the repository; recorded for `exp/2026-12-28-pair-counts-by-row`, kept on the storage machine in `~/spark-ds41f-recordings/2026-12-28-pair-counts-by-row`):
 
     python3 lastpart.py runs/rec-base rules-2.txt 3000,12000,30000    # also rules-5.txt
     python3 lastcopy.py runs/rec-base rules-3.txt 3000,12000          # copies; also rules-5.txt
