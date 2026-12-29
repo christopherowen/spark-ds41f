@@ -2000,7 +2000,8 @@ def test_open_disk_rows_prunes_stale_packed_siblings_even_on_cache_hit(
         def __init__(self, **kwargs):
             self.kwargs = kwargs
 
-        def open(self, path: str) -> None:
+        def add_packed_source(self, path: str, offset: int, **columns) -> None:
+            assert offset == 0
             opened.append(path)
 
     monkeypatch.setattr(engram_module, "EngramDiskRows", FakeDiskRows)
@@ -2017,15 +2018,15 @@ def test_open_disk_rows_prunes_stale_packed_siblings_even_on_cache_hit(
     )
     geometry = SimpleNamespace(
         layer_ids=(1, 14),
-        num_embeddings=(8, 8),
-        offsets=(tuple(range(0, 25 * 8, 8)), tuple(range(0, 25 * 8, 8))),
+        num_embeddings=(24 * 8, 24 * 8),  # 24 columns of 8 rows
+        offsets=(tuple(range(0, 24 * 8, 8)), tuple(range(0, 24 * 8, 8))),
     )
     emb = ParallelEngramEmbedding(caps, geometry, table_memory="disk")
     emb._disk_sources = [(str(weight_file), 0, False), (str(scale_file), 0, True)]
 
     owned_cols = tuple(range(24))
     _, _, _, _, owned_rows = engram_module.column_compaction_map(
-        geometry.offsets[0], 8, owned_cols
+        geometry.offsets[0], geometry.num_embeddings[0], owned_cols
     )
     expected_bytes = engram_module.packed_table_bytes(int(owned_rows.sum()))
     tag = engram_module._engram_packed_source_digest(
