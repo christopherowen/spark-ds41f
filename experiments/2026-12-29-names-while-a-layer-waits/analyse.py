@@ -16,6 +16,9 @@ with open(sys.argv[1], "rb") as f:
     while True:
         try: steps.append(pickle.load(f))
         except EOFError: break
+for s, after in zip(steps, steps[1:]):  # from the beginning of a step to the beginning of the next
+    if s["drive"][0] and not s["prompt"] and not after["prompt"] and np.array_equal(s["seats"], after["seats"]):
+        s["whole"] = (1e3 * (after["t"] - s["t"]), (after["drive"][0]["total_bytes_read"] - s["drive"][0]["total_bytes_read"]) / 2**20)
 steps = [s for s in steps if not s["prompt"]]
 print(len(steps), "steps:", dict(collections.Counter((len(s["seats"]), s["kind"]) for s in steps)), "(requests, kind)")
 checks = [s["check"] for s in steps if s["kind"] == "check"]
@@ -36,10 +39,12 @@ for requests in sorted({len(s["seats"]) for s in steps}):
     piece = np.array([np.mean(cost_e[l]) + np.mean(cost_n[l]) if cost_e[l] else np.nan for l in range(L - 1)])
     print(f"\n== {requests} at once: {len(plain)} plain steps, {len(dry)} with dry runs; rows {np.mean([s['rows'] for s in S]):.2f}, missing {np.mean([sum(map(len, s['missing'])) for s in plain]):.1f} a step "
           f"(being read: {np.mean([sum(l[5] for l in s['layers']) for s in plain]):.1f}), layers that wait {waits.sum(1).mean():.1f}, first to last routes {1e3 * (known[:, -1] - known[:, 0]).mean():.1f} ms")
+    W = np.array([s["whole"] for s in plain if "whole" in s])
+    if len(W): print(f"   a plain step: {W[:, 0].mean():.1f} ms from its beginning to the next one's (median {np.median(W[:, 0]):.1f}), {W[:, 1].mean():.0f} MiB read in that time; at 11.8 MiB in a ms the drive is busy for {W[:, 1].mean() / 11.812:.1f} ms of it")
     print(f"   GPU for a layer of the dry run: experts {np.mean([x for v in cost_e.values() for x in v]):.3f} ms, attention and router {np.mean([x for v in cost_n.values() for x in v]):.3f} ms; keeping and putting back {np.mean(extra):.3f} ms a run (only the recorder does that so)")
     A = collections.defaultdict(lambda: np.zeros(11))  # (depth, first layer's kind, layer) -> sums
     for s in dry:
-        today_e, today_s = s["today"]
+        today_e, today_s = s["today"]; two = np.take_along_axis(today_e, np.argsort(-today_s.astype(np.float32), -1, kind="stable")[..., :2], -1)
         for r in s["runs"]:
             held = np.unpackbits(r["held"], axis=1).astype(bool); coming = collections.defaultdict(set)
             for v, e in r["coming"]: coming[v].add(e)
@@ -49,7 +54,7 @@ for requests in sorted({len(s["seats"]) for s in steps}):
                 if not live.any(): continue
                 have = lambda e: held[t, e] or e in coming[t]
                 named, used = {int(e) for e in n_.ravel() if e >= 0}, {int(e) for e in t_.ravel()}; need = {e for e in used if not have(e)}; fresh = {e for e in named if not have(e)}
-                best = {int(e) for e in today_e[t - 1][: len(names)][live][:, :2].ravel() if e >= 0}
+                best = {int(e) for e in two[t - 1][: len(names)][live].ravel() if e >= 0}
                 A[d + 1, stalled, t] += (1, t_.size, sum((a[:, None] == b).any(0).sum() for a, b in zip(n_, t_)), len(need), len(need & named), len(named), len(fresh), len(fresh - used), len(need & best), len(need & (best | named)), s["rows"])
     def line(sums, lead):
         _, rows_, right, need, hit, named, fresh, wrong, guess, both, _ = sums; q = lambda a, b: a / b if b else float("nan")

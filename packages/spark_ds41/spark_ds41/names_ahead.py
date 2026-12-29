@@ -17,6 +17,7 @@ One pickle per step in /cache/names-ahead/steps.pkl:
     t, kind, rows, seats, ends (the step's requests, in the order of their rows), requests (id -> seat), prompt (it holds prompt rows)
     layers  [view, routes known, matrices 1 and 3 there, matrix 2 there, missing experts not asked for, missing experts on their way];
             times are time.perf_counter(), 0 if the layer did not wait
+    drive   the reader's own counters at the beginning and at the end of the step
     routes  [layer, row, 6] of the true run (-1: a dead row), missing: per layer the experts not in memory
     today   the look-ahead's guess for the layer after each layer [layer, row, 8] and its scores, made in the true run
     runs    the dry runs: first (the layer whose experts were the first dry ones), names [layers, row, 6] for the layers after it and their weights,
@@ -250,6 +251,11 @@ class Run:
         self.layers, self.count, self.stamps = layers, 0, []
 
 
+def _drive(pool) -> dict:
+    reader = getattr(pool, "_reader", None)
+    return {} if reader is None else dict(pool._mod.stats(reader))
+
+
 def _guesses(points, first: int, count: int, rows: int):
     """The look-ahead's guesses made in the layers from ``first`` on, as they lie in the memory it shares with the CPU."""
     e, s = np.full((count, rows, 8), -1, np.int16), np.zeros((count, rows, 8), np.float16)
@@ -413,6 +419,7 @@ def replay(capture) -> None:
     record = _step = dict(
         t=time.perf_counter(), kind="check" if check else kind, rows=int(pool.pair_ends[-1]), seats=pool.pair_seats.copy(), ends=pool.pair_ends.copy(),
         requests=dict(pool._pair_seat_of), prompt=prompt, live=live, layers=[], routes=[], missing=[], runs=[],
+        drive=[_drive(pool)],
     )
     device = points.views[0].expert_to_slot_gpu.device
     try:
@@ -433,6 +440,8 @@ def replay(capture) -> None:
                     _step["runs"].append(run)
             segment()
         _sync()
+        _step["end"] = time.perf_counter()
+        _step["drive"].append(_drive(pool))
         if not prompt:
             _step["today"] = _guesses(points, 0, len(points.at), min(ROWS, _step["rows"]))
         if check:

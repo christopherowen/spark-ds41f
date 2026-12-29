@@ -26,7 +26,7 @@ then chooses, puts the memory back and runs the step as always. The routes of th
 
 Recorded for each step: requests and rows, true routes, missing experts, when the routes and the matrices of a layer were there, today's guesses; for
 each dry run the names and weights, which experts were in memory or being read when it began (only the others can save anything), and the GPU's own
-time for the experts and for the attention and router of each layer.
+time for the experts and for the attention and router of each layer. The drive's own counters at both ends of a step show how much of it the drive really works.
 
 ## Does it change the answers?
 
