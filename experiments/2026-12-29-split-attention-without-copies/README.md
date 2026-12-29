@@ -1,6 +1,6 @@
 # Steps without a copied draft split their attention up to more rows
 
-**Status: built on 29 December 2026. Unit tests not run yet, no boot.** Base commit: `0693e83bc79` (`exp/2026-12-29-kernels-for-the-ring`).
+**Status: built on 29 December 2026, unit tests passed, no boot.** Base: `exp/2026-12-29-kernels-for-the-ring`, last merged at `6389ff79eaf`.
 
 **One variable:** which attention kernel the indexed layers launch for steps of 24 rows on two Sparks and of 30 and 36 on three, when no request of the step continues a copied draft.
 
@@ -42,6 +42,8 @@ The gain acts in steps of exactly 12 rows, that is with two requests: 0.1 to 0.2
 
 - `test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves`: the kernel of every row count from 1 to 64 with and without the flag, for 64, 32, 24 and 16 heads.
 - `test_model_state_cudagraph_specialization_with_lora_and_steering`: the cases, their sizes, the flag during capture, and which steps take the new graph.
+
+Run on dgx2 in the r12 image on 29 December: at `caf320271ed` the attention's file and four files of the model and worker, 406 passed, 2 skipped; at `2d29c0da85c`, the last commit with code, the attention's file and the model state's, 149 passed, 1 skipped.
 
 ## Cluster shapes
 
