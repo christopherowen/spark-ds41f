@@ -62,6 +62,8 @@ So the check is indirect: the same question has to get the same answer, twice in
 6. If the plan loses at 40,000 tokens (3 chunks of 16,384) and wins at 100,000 (7), `no-plan` against `all` at both lengths gives the loss of the last chunk and the gain of each chunk before it, and from
    them the number of chunks from which on it wins. The plan can then start only there.
 7. `MemAvailable` stays above 3 GiB on both nodes.
+8. `pair_eviction` and `prefill_next_use` stop being settings if `all` is level or better in every group: then each is the only way, and the old one goes, with its tests and recipe key. If a group
+   loses, the cause is found and repaired instead of keeping two ways. A setting stays only if the shapes really need different behaviour, with the number that shows it.
 
 ## What to expect
 
