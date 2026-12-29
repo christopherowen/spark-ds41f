@@ -23,13 +23,14 @@ if __name__ == "__main__":
         for k in C.files:
             if not k.startswith("layer"): verdict(t, best(t, k + ", cut"), best(t, "engine"), k)
     if what == "stop":
-        kind = sys.argv[4] if len(sys.argv) > 4 else ""; pol = {f"engine, cut {x}": Policy(c, x, near=NEAR1) for x in cuts}; seen = sorted(int(k.split()[1]) for k in C.files if k.startswith("layer") and k.count(",") == 0); G = lambda l: C[f"layer {l}{kind}"]
-        pol |= {f"after layer {l}, start {x}, stop below {y}": Policy(c, x, most=7 if x < .15 else 5, near=NEAR1, stops=((l, G(l), y),)) for l in seen if 0 < l < 39 for x in (.1, .15, .2, .25, .3) for y in (.05, .1, .2, .3, .4)}
-        some = [l for l in (10, 20, 30) if l in seen]; pol |= {f"after layers {some}, start {x}, stop below {y}": Policy(c, x, most=7 if x < .15 else 5, near=NEAR1, stops=tuple((l, G(l), y) for l in some)) for x in (.1, .15, .2, .25, .3) for y in (.05, .1, .2, .3, .4)}
-        t = compare(pol, "engine, cut 0.3", quiet=True); b = best(t, "engine")
+        kind = sys.argv[4] if len(sys.argv) > 4 else ""; pol = {f"engine, cut {x}": Policy(c, x, near=NEAR1) for x in cuts}; seen = sorted(int(k.split()[1]) for k in C.files if k.startswith("layer") and k.split()[2:] == []); G = lambda l: C[f"layer {l}{kind}"]
+        X, Y = (.1, .15, .2, .25, .3), (.1, .2, .3, .4); some = [t for t in ((8, 16), (6, 10, 16), (8, 12, 16, 20), (4, 8, 12, 16, 20, 24)) if set(t) <= set(seen)]
+        pol |= {f"after layer {l}, start {x}, below {y}": Policy(c, x, most=7 if x < .15 else 5, near=NEAR1, stops=((l, G(l), y),)) for l in seen if 0 < l < 39 for x in X for y in Y}
+        pol |= {f"after layers {t}, start {x}, below {y}": Policy(c, x, most=7 if x < .15 else 5, near=NEAR1, stops=tuple((l, G(l), y) for l in t)) for t in some for x in X for y in Y}
+        t = compare(pol, "engine, cut 0.3", quiet=True, off=(0, 5)); b = best(t, "engine")
         for l in seen:
             if 0 < l < 39: verdict(t, best(t, f"after layer {l},"), b)
-        verdict(t, best(t, "after layers"), b)
+        for l in some: verdict(t, best(t, f"after layers {l},"), b)
     if what == "names":
         pol = {"engine, cut 0.3": Policy(c, .3, near=NEAR1)}
         F_ = files(names_dir, "far+use"); N1 = tuple(x[None] for x in files(names_dir, "near1+far")); n2, n3 = files(names_dir, "near2+far"), files(names_dir, "near3+far"); N12 = tuple(np.stack([a[0], b]) for a, b in zip(N1, n2)); N123 = tuple(np.stack([a[0], b, d_]) for a, b, d_ in zip(N1, n2, n3))
