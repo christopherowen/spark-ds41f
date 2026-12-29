@@ -573,9 +573,11 @@ class _MappedDeviceArray:
         """Map what is still without memory: all of it, or up to byte ``nbytes``."""
         self._map(self.mapped_bytes, self.missing_bytes(self.size if nbytes is None else nbytes))
 
-    def unmap_tail(self) -> None:
+    def unmap_tail(self, nbytes: int = 0) -> None:
+        """Free the tail, or what an earlier ``map_tail`` has added past byte ``nbytes``."""
+        keep = max(self.body, _align_up(nbytes, MAP_GRANULE))
         for start in sorted(self._handles):
-            if start >= self.body:
+            if start >= keep:
                 self._unmap(start)
 
     def grow_body(self, nbytes: int) -> None:
@@ -2554,6 +2556,9 @@ PLAN_MIN_TOKENS_LEFT = 4096
 # Prompt steps of this many rows or more borrow their scratch from the slots, with
 # ``prefill_scratch_in_slots``.
 BORROW_MIN_ROWS = 1024
+# Such a step below ``prompt_memory.BODY_ROWS`` takes 0.5 to 0.8 GiB for its hidden states. The
+# last of the ``prefill_memory_slots`` lend it this much.
+STEP_MEMORY = 900 << 20
 # ``prefill_memory_slots`` get their memory back after this many small steps without a prompt
 # under way: as many of them as leave this much available. The others look again that many steps
 # later, and stop the GPU for it once this many more fit.
@@ -2649,7 +2654,11 @@ class GlobalExpertSlotPool:
         self.mapped_slots = self.total_slots - self.memory_slots
         self._mapped_arrays: list[_MappedDeviceArray] = []
         self._small_steps: int = 0
-        self._memory_was_short = False  # at the last try, since the last long prompt
+        self._memory_was_short = False  # at the last try, since the last prompt
+        # The slots that have memory after each part of the mapping, and whether the last part is
+        # with a step. See ``_lend_to_step``.
+        self._slot_parts: list[int] = [self.mapped_slots]
+        self._lent_to_step = False
         self.half_life_steps = float(half_life_steps)
         self._decay = (
             float(0.5 ** (1.0 / self.half_life_steps))
@@ -4166,38 +4175,64 @@ class GlobalExpertSlotPool:
         step needs it.
 
         A large prompt step needs it for the buffers of ``prompt_memory`` and for its hidden
-        states, which PyTorch allocates once the slots have freed it. The slots get it back
-        after some small steps.
+        states, which PyTorch allocates once the slots have freed it. A smaller one needs a part
+        of it, for its hidden states only. The slots get it back after some small steps.
         """
         if self.memory_slots == 0 or not self._allocated:
             return
         self.pause_first_fill()
+        beside_slots = self._lent_to_step or (
+            self.mapped_slots > self.total_slots - self.memory_slots
+        )
         if rows >= prompt_memory.BODY_ROWS:
             self._small_steps = 0
             self._memory_was_short = False
-            if self.mapped_slots > self.total_slots - self.memory_slots:
+            if beside_slots:
                 self._release_memory()
             return
-        if rows >= BORROW_MIN_ROWS and self.mapped_slots > self.total_slots - self.memory_slots:
+        if rows >= BORROW_MIN_ROWS and beside_slots:
+            self._small_steps = 0
+            self._memory_was_short = False
             # What PyTorch cached for steps of other sizes would add up beside the slots.
             torch.cuda.empty_cache()
+            if not self._lent_to_step:
+                self._lend_to_step()
+            return
         if self.mapped_slots < self.total_slots and not prompt_under_way:
             self._small_steps += 1
             if self._small_steps >= MEMORY_BACK_STEPS and not self._take_memory_back():
                 self._small_steps = MEMORY_BACK_STEPS - MEMORY_BACK_RETRY_STEPS
 
     def _release_memory(self) -> None:
+        """Give the memory of the last ``memory_slots`` slots to a long prompt."""
+        self._unmap_slots(self.total_slots - self.memory_slots, map_after=prompt_memory.map_tails)
+        self._lent_to_step = False
+
+    def _lend_to_step(self) -> None:
+        """Free ``STEP_MEMORY`` of the last slots, for what PyTorch takes during one step."""
+        keep = self.mapped_slots - self._step_slots()
+        self._unmap_slots(max((p for p in self._slot_parts if p <= keep), default=self._slot_parts[0]))
+        self._lent_to_step = True
+
+    def _step_slots(self) -> int:
+        slot_bytes = sum(array.nbytes for array in self._mapped_arrays) // self.total_slots
+        return -(-STEP_MEMORY // slot_bytes)
+
+    def _unmap_slots(self, keep: int, *, map_after: Callable[[], None] | None = None) -> None:
+        """Free the memory of the slots from ``keep`` on, where a part of the mapping ends."""
         torch.cuda.synchronize(self.device)  # no kernel may read the slots, or their scratch
         if self.lent_slots > 0:
             self.return_scratch()
-        first = self.total_slots - self.memory_slots
-        self._empty_slots(first, self.mapped_slots)
-        torch.cuda.synchronize(self.device)
-        self.mapped_slots = first
+        if keep < self.mapped_slots:
+            self._empty_slots(keep, self.mapped_slots)
+            torch.cuda.synchronize(self.device)
+        self.mapped_slots = keep
+        self._slot_parts = [p for p in self._slot_parts if p <= keep]
         with _on_one_cpu():
             for array in self._mapped_arrays:
-                array.unmap_tail()
-            prompt_memory.map_tails()
+                array.unmap_tail(array.nbytes // self.total_slots * keep)
+            if map_after is not None:
+                map_after()
 
     def _slots_that_fit(self, cpu: int) -> int:
         """How many slots can have memory while ``MEMORY_BACK_MIN_AVAILABLE`` stays available."""
@@ -4244,8 +4279,12 @@ class GlobalExpertSlotPool:
             if slots == self.mapped_slots:
                 return False
             prompt_memory.unmap_tails()
-            for array in self._mapped_arrays:
-                array.map_tail(array.nbytes // self.total_slots * slots)
+            self._lent_to_step = False
+            for end in (slots - self._step_slots(), slots):  # the last ones apart, for a step
+                if end > self.mapped_slots:
+                    for array in self._mapped_arrays:
+                        array.map_tail(array.nbytes // self.total_slots * end)
+                    self._slot_parts.append(end)
         self._open_slots(self.mapped_slots, slots)
         self.mapped_slots = slots
         return slots == self.total_slots

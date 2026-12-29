@@ -140,7 +140,11 @@ def test_memory_goes_and_comes_back():
         calls.append("release")
         pool.mapped_slots = slots - 4
 
-    pool._take_memory_back, pool._release_memory = back, release
+    def lend() -> None:
+        calls.append("lend")
+        pool._lent_to_step, pool.mapped_slots = True, slots - 2
+
+    pool._take_memory_back, pool._release_memory, pool._lend_to_step = back, release, lend
     pool.prepare_memory(16384, prompt_under_way=True)
     assert calls == []  # the prompt has it already
     for _ in range(10):
@@ -151,11 +155,14 @@ def test_memory_goes_and_comes_back():
     assert calls == ["back"]
     pool.prepare_memory(1, prompt_under_way=False)
     assert calls == ["back", "back"]
-    for rows in (200, 2000, 4095):  # the buffers always have the rows of these steps
+    calls.clear()
+    pool.prepare_memory(1023, prompt_under_way=False)
+    assert calls == []
+    for rows in (2000, 4095):  # the buffers always have the rows of these steps
         pool.prepare_memory(rows, prompt_under_way=False)
-    assert calls == ["back", "back"]
+    assert calls == ["lend"]
     pool.prepare_memory(4096, prompt_under_way=False)
-    assert calls == ["back", "back", "release"]
+    assert calls == ["lend", "release"]
 
 
 @pytest.mark.parametrize("option", [{"prefill_scratch_in_slots": True}, {"prefill_memory_slots": 4}])
@@ -290,6 +297,14 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             for _ in range(cache.MEMORY_BACK_RETRY_STEPS):
                 pool.prepare_memory(1, prompt_under_way=False)
             assert pool.mapped_slots == slots
+            if lend:  # a prompt that borrows less
+                pool.prepare_memory(rows, prompt_under_way=False)
+                assert pool.mapped_slots < slots
+                for lid in range(layers):
+                    step(lid, chunks[0][lid])
+                for _ in range(4):
+                    pool.prepare_memory(1, prompt_under_way=False)
+                assert pool.mapped_slots == slots
             for lid in range(layers):
                 step(lid, decode[lid])
             assert pool._ahead_view == -1 and not pool._w2_pending and pool.lent_slots == 0
