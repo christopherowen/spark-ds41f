@@ -344,12 +344,8 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
     assert with_plan < 0.9 * without and with_plan + ahead < without, (with_plan, ahead, without)
 
 
-def test_what_is_read_ahead_takes_no_slot_that_is_still_in_use(monkeypatch):
-    """Layer 0 has just started its last wave, in slots 0, 4 and 8. Reading ahead for layer 1
-    leaves those alone, and layer 1's own."""
-    from spark_ds41.expert_slots import cache
-
-    monkeypatch.setattr(cache, "READ_AHEAD_EXPERTS", 30)  # layers 2 and 3 hold only 24
+def _reading_pool():
+    """Four layers with experts 0 to 11 in slots, and a list of the reads that it queues."""
     pool = _bare_pool(48, layers=4)
     pool.views = [
         SimpleNamespace(
@@ -366,6 +362,45 @@ def test_what_is_read_ahead_takes_no_slot_that_is_still_in_use(monkeypatch):
     pool._mod = SimpleNamespace(
         BG_TIER_AHEAD=2, enqueue_pool_bg_reads=lambda *a: sent.append(a[1:])
     )
+    return pool, sent
+
+
+@pytest.mark.parametrize(
+    ("chunks", "read"),
+    [
+        ([("a", 100)], 30),
+        ([("a", 100), ("a", 100)], 30),  # the layers after a pause, of the same chunk
+        ([("a", 100), ("a", 8192)], 8),
+        ([("a", 100), ("a", 8192), ("b", 8192)], 30),  # another prompt, its start was cached
+    ],
+)
+def test_after_the_first_chunk_only_what_the_prompt_uses_is_read_ahead(
+    monkeypatch, chunks, read
+):
+    """A large first chunk uses nearly every expert. The later ones miss those that it did not
+    use, where the slots hold all the others, and reading them takes slots from other layers."""
+    from spark_ds41.expert_slots import cache
+
+    monkeypatch.setattr(cache, "READ_AHEAD_EXPERTS", 30)
+    pool, sent = _reading_pool()
+    pool.plan_prefill("a", 2, 40000, alone=True)
+    pool.prefill_use[1, 12:20] = 5.0
+    pool._next_view = 1
+    for request, start in chunks:
+        pool.start_chunk(request, start)
+    assert pool.prefetch_next_target_hotlist_for_prefill(0, rows=8192) == read
+    experts = np.frombuffer(sent[0][1], np.int32)
+    order = np.frombuffer(sent[0][4], np.float32)
+    assert set(experts[np.argsort(-order)][:8].tolist()) == set(range(12, 20))
+
+
+def test_what_is_read_ahead_takes_no_slot_that_is_still_in_use(monkeypatch):
+    """Layer 0 has just started its last wave, in slots 0, 4 and 8. Reading ahead for layer 1
+    leaves those alone, and layer 1's own."""
+    from spark_ds41.expert_slots import cache
+
+    monkeypatch.setattr(cache, "READ_AHEAD_EXPERTS", 30)  # layers 2 and 3 hold only 24
+    pool, sent = _reading_pool()
     pool.plan_prefill("a", 2, 40000, alone=True)
     pool.prefill_use[:2] = 50.0
     pool.prefill_use[1, 30], pool.prefill_use[1, 40] = 90.0, 0.0
