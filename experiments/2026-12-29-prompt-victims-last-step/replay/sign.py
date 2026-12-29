@@ -26,7 +26,7 @@ for r in records(run+"/steps.pkl"):
         if len(x)>=len(d["x"]): d["x"]=x
 rows={}
 for (a,s,*_),d in done.items():
-    x,p=d["x"],d["first"]; g=gs[a]["name"]; 
+    x,p=d["x"],d["first"]; g=gs[a]["name"];
     t=[match(x,min(len(x),p+k)) for k in (0,1,2,4,8,16,32)]
     pr=x[:p]; w=16; have={tuple(pr[i:i+w].tolist()) for i in range(len(pr)-w+1)}
     ans=x[p:]; cop=sum(tuple(x[i-w+1:i+1].tolist()) in have for i in range(p+w-1,len(x)))/max(1,len(ans)-w+1)

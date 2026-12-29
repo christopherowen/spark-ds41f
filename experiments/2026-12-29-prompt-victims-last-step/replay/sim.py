@@ -91,7 +91,7 @@ class Pool:
         return int((~h).sum())
     def add(s, l, cur, w=1):
         pc = s.pc[l]
-        if w: 
+        if w:
             pc[np.ix_(cur, cur)] += w; pc[np.ix_(np.flatnonzero(s.pp[l]), cur)] += w; s.pu[l, cur] += w; s.ps[l] += w
         s.pp[l] = False; s.pp[l, cur] = True
         if s.ps[l] >= s.halve * s.unit: s.ps[l] //= 2; s.pu[l] //= 2; s.pc[l] //= 2

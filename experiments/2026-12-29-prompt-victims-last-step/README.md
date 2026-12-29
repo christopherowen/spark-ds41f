@@ -61,7 +61,7 @@ Where one figure stands it is `rec-base`; those settings failed there and were n
 
 A copy needs what its text used, an answer to a question what answers use. That is why each stronger setting takes from one what it gives to the other.
 
-**The rule's limit:** the recorded copying prompts have 1,400 to 2,100 rows. For copies after prompts of 3,000 and 12,000 rows, put together, 8 rows miss 1.0 to 1.1% more than today in the answer
+**The rule's limit:** the recorded copying prompts have 1,400 to 2,100 rows. For copies after prompts of 3,000 and 12,000 rows, put together (`runs/copies.txt`), 8 rows miss 1.0 to 1.1% more than today in the answer
 (1,399 tokens) and 2.4 to 3.1% more in its first 100 tokens. The prompt itself misses 1.6 to 6.0% fewer. Against the order before, the copy is still 1% better.
 
 ### Beside running answers (`runs/beside-answers.txt`)

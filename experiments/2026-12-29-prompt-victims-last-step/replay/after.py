@@ -39,7 +39,7 @@ if __name__=="__main__":
     H=lambda k:dict(t=.75,lo=1/k,least=2,reset=True)
     J=[("old counts",0,{}),("by row",1,{}),("1/32",1,H(32)),("1/12",1,H(12)),("1/8",1,H(8))]
     with get_context("fork").Pool(5) as w: R=dict(w.imap(job,J))
-    print(f"{'group':14s}"+"".join(f"{n:>30s}" for n in R)); 
+    print(f"{'group':14s}"+"".join(f"{n:>30s}" for n in R));
     for i,g in enumerate(DATA):
         if g["n"]==1 and not g["name"].startswith("copy"): continue
         print(f"{i:2d} {g['name']:11s}"+"".join(f"{r[i][2]:6d} {r[i][3]:6d} {r[i][4]/max(1,r[i][5]):7.1f} {r[i][4]/max(1,r[i][6]):6.2f}" for r in R.values()))

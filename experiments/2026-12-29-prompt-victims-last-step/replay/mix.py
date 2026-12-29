@@ -32,7 +32,7 @@ class P(sim.Pool):
     clip=20.0; protect=None; gprompt=False; blend=0.0; floor_gain=None; plow=None
     def weigh(s,l,cur,power=None):
         return np.clip(super().weigh(l,cur,power),-s.clip,s.clip)
-def even(n,k): 
+def even(n,k):
     d=n-k; ev=np.array([1+d//k+(i<d%k) for i in range(k)]); e=np.cumsum(ev); return [(int(a),int(b)) for a,b in zip(e-ev,e)]
 def run(p,back,data,new):
     res=[]
@@ -86,7 +86,7 @@ def show(name,res,rec=None):
     t=s(lambda i,r:not r[0].startswith("warm"))
     print(f"{name:34s} "+" ".join(f"{k}:{s(f)[0]:.0f}+{s(f)[1]:.0f}" for k,f in G)+f" | all: prompts {t[2]} steps {t[3]} sum {t[2]+t[3]}",flush=True)
 if __name__=="__main__":
-    DATA=load(sys.argv[1]); 
+    DATA=load(sys.argv[1]);
     show("recorded",[(g["name"],g["n"],sum(st["miss"] for st in g["steps"] if st["kinds"]>0 and not (g["name"]=="copy4" and len(st["ids"][0])<130)),sum(st["miss"] for st in g["steps"] if not(st["kinds"]>0) or (g["name"]=="copy4" and len(st["ids"][0])<130)),sum(1 for st in g["steps"] if st["kinds"]==0 or (g["name"]=="copy4" and len(st["ids"][0])<130))) for g in DATA])
     J=[("today",1,0,{}),("today, rejected kept",0,0,{}),("new counts",1,1,{}),("new counts, rejected kept",0,1,{})]
     J+=[(f"new, kept, at most 2^{c:g}",0,1,dict(clip=c)) for c in (1,2,4,8)]

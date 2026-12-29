@@ -35,7 +35,7 @@ def run(p,data,new):
                 if l>=L: continue
                 ids=st["ids"][l].astype(np.int32)
                 if ids.ndim==1:
-                    dm+=p.prompt_layer(l,ids); 
+                    dm+=p.prompt_layer(l,ids);
                     if si==0: p.count_prompt(l,ids)
                     continue
                 ids=ids[ids[:,0]>=0]; n=len(ids); u=np.unique(ids[ids>=0])

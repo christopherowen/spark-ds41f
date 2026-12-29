@@ -25,7 +25,7 @@ class EP(I):
             r=ids[::-1][:64].ravel(); r=r[r>=0]; _,i=np.unique(r,return_index=True); tail=r[np.sort(i)]
             if s.first: s.need[l,tail]=np.maximum(s.need[l,tail],s.tailneed)
         def promote(limit=None):
-            x=np.asarray(tail[:limit],int); 
+            x=np.asarray(tail[:limit],int);
             if not len(x): return
             c=s.e2s[l,x]; x=x[c>=0]; c=c[c>=0]; s.prob[c]=False; s.lc[c]=t; s.es[l,x]=np.maximum(s.es[l,x],f32(1)); s.score[c]=np.maximum(s.score[c],np.maximum(f32(1),s.es[l,x]))
         s.lc[hs]=t; s.es[l,ex[h]]+=f32(.05)
