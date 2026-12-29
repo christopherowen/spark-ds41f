@@ -2,11 +2,11 @@
 # All of it on one dgx node: node.sh [kernel] [one]; on the ring, from its head: node.sh ring      (without a word: kernel one)
 # Every node used needs a hold whose holder names weights-in-the-l2, and no running container. Keeps the heartbeats while it runs, puts the shared checkouts on this
 # branch and afterwards back to what it found, and removes its folder for saved prompts. Results: ~/weights-in-the-l2/runs. Start it from outside the checkout, which changes:
-#   mkdir -p ~/weights-in-the-l2 && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-28-prefetch-fill-rate \
+#   mkdir -p ~/weights-in-the-l2 && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-29-prefetch-rate-on-the-ring \
 #     && git show FETCH_HEAD:experiments/2026-12-28-weights-in-the-l2/tools/node.sh > ~/weights-in-the-l2/node.sh \
 #     && setsid -f bash ~/weights-in-the-l2/node.sh > ~/weights-in-the-l2/node.txt 2>&1 < /dev/null
 set -uo pipefail
-work=~/weights-in-the-l2 branch=exp/2026-12-28-prefetch-fill-rate here=experiments/2026-12-28-weights-in-the-l2; parts=("$@"); (( ${#parts[@]} )) || parts=(kernel one)
+work=~/weights-in-the-l2 branch=exp/2026-12-29-prefetch-rate-on-the-ring here=experiments/2026-12-28-weights-in-the-l2; parts=("$@"); (( ${#parts[@]} )) || parts=(kernel one)
 mkdir -p $work/runs; cd ~/projects/spark-ds41f || exit 1
 hosts=(localhost); [[ " ${parts[*]} " == *" ring "* ]] && mapfile -t hosts < <(jq -r '.nodes[].management_ip' config/nodes-ring4.local.json)
 on() { local host=$1; shift; if [[ $host == localhost ]]; then bash -c "$1"; else ssh -o BatchMode=yes -o ConnectTimeout=8 "$host" "$1"; fi; }

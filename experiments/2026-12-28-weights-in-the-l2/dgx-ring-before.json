@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-91 r12 on the ring of four. Saved prompts go to a small folder of its own, so that those of the served release stay as they are.",
+  "notes": "The candidate on the ring of four, as its image has it: the two prefetch files of the image are mounted over themselves (before/), because the start refuses a checkout whose package differs from the image in files that no mount covers. Saved prompts go to a small folder of its own, so that those of the served release stay as they are.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp4-dev.json"
   },
@@ -15,6 +15,16 @@
           "{checkout}/cache/weights-in-the-l2/kv",
           "/cache/ds41_kv_nvme",
           "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-28-weights-in-the-l2/before/l2_prefetch_base.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/l2_prefetch_base.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-28-weights-in-the-l2/before/l2_prefetch_kernel.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/l2_prefetch_kernel.py",
+          "ro"
         ]
       ]
     },
