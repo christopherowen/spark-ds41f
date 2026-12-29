@@ -69,7 +69,10 @@ group may still go the other way by chance.
 ## What counts as a gain
 
 Boots with it against boots of `47ea3ae06b1` on the same node: two texts copied by one request, 1,400 tokens each, then the groups of `client.py ... copies` in `2026-12-28-prompt-victims`. About 13 minutes a boot. It stays if in every pair of
-boots one copying request is faster and reads no more a token, no other group is slower beyond the spread between equal boots, and the answers at temperature 0 are the same. Two boots of each are needed; with one of each the result is a first sign.
+boots one copying request is faster and reads no more a token, no other group is slower beyond the spread between equal boots, and the answers at temperature 0 are the same. Two boots of each are needed: base, with, with, base, in the first free one-Spark slot after 08:00 UTC on 29 December.
+
+**The record then also says how close the drive was to its limit:** GB/s in the mean while one request copies, in each boot, beside the drive's own rate from the test before that boot (`drive.py`), and GB a token. If the drive is at its limit in both arms, only fewer
+reads help from there: better choice of what stays, or fewer wrong names. If it is not, more or earlier names are the next step.
 
 ## Unit tests
 
