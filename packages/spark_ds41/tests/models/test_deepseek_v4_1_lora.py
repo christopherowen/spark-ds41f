@@ -678,15 +678,9 @@ def test_model_state_cudagraph_specialization_with_lora_and_steering():
         def get_active_pool():
             return None
 
-    class _NoWorker:
-        @staticmethod
-        def get_active_worker():
-            return None
-
     def _make_state(has_steer: bool, has_lora: bool, has_lite: bool = False):
         st = DeepseekV41ModelState.__new__(DeepseekV41ModelState)
         st._sparse_kv_pool_cls = _NoPool
-        st._nvme_worker_cls = _NoWorker
         st.steering = (
             SimpleNamespace(capture_enabled=None, step_active=False, rows=torch.zeros(8, dtype=torch.int32))
             if has_steer
