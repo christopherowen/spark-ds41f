@@ -1,6 +1,6 @@
 # A step's sampling settings stay in place until its last kernel has read them
 
-Base: `33c4fb8b685` (the proven changes on candidate-91 r16). One variable: the number of buffers for each sampling setting, `sampling/states.py`.
+Base: `33c4fb8b685` (the proven changes on candidate-91 r16). One variable: the number of buffers for each sampling setting, `sampling/step_buffers.py`.
 Test on dgx2, 29 December 2026, 02:13 UTC, image `spark-ds41f:exp-candidate-91-r12`. No engine has started with this change yet.
 
 ## Question
@@ -30,7 +30,8 @@ cleared.
 
 ## Change
 
-One buffer more than steps are in flight, for the sampling settings. Step N+1 then writes the buffer of step N-2, and everything of that step has run on
+One buffer more than steps are in flight, for all sampling settings of the package: the six above, penalties, bias, stop and bad words, the thinking
+budget and the count of asked token ids. Step N+1 then writes the buffer of step N-2, and everything of that step has run on
 every rank before step N-1's tokens could be computed. The CPU waits for nothing; the cost is a few hundred bytes per setting.
 
 ## Test
@@ -41,7 +42,8 @@ step requests with other settings take two places. Each late read is compared wi
 | Commit | Result |
 | --- | --- |
 | `72844e91805`, the test alone | both cases fail: rows whose request changed hold the settings of a later step |
-| `91040fb8183`, three buffers | both cases pass |
+| `91040fb8183`, three buffers for the six settings | both cases pass; with six more files of the sampler and verification at `ebca7844673` 482 passed, 4 skipped |
+| the same through one class for all settings, this commit | not run yet |
 
 It uses the real buffers and settings, but no engine and no real drafter.
 
