@@ -51,8 +51,8 @@ def load_head() -> torch.Tensor:
     snapshot = Path(os.environ["DS41F_SNAPSHOT"])
     files = json.loads((snapshot / "model.safetensors.index.json").read_text())["weight_map"]
     name = next(key for key in ("head.weight", "lm_head.weight") if key in files)
-    with safe_open(snapshot / files[name], framework="pt", device=DEVICE) as shard:
-        return shard.get_tensor(name).bfloat16()
+    with safe_open(snapshot / files[name], framework="pt", device="cpu") as shard:
+        return shard.get_tensor(name).clone().to(device=DEVICE, dtype=torch.bfloat16)
 
 
 def load_calls() -> list[torch.Tensor]:

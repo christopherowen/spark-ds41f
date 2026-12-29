@@ -57,8 +57,8 @@ def raw(name):
     from safetensors import safe_open
     if _index is None:
         _index = json.load(open("/models/model.safetensors.index.json"))["weight_map"]
-    with safe_open(f"/models/{_index[name]}", framework="pt", device="cuda") as f:
-        return f.get_tensor(name)
+    with safe_open(f"/models/{_index[name]}", framework="pt", device="cpu") as f:
+        return f.get_tensor(name).clone().to("cuda")
 
 
 def bf16(name):

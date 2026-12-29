@@ -50,8 +50,8 @@ index = json.load(open("/models/model.safetensors.index.json"))["weight_map"]
 
 
 def raw(name):
-    with safe_open(f"/models/{index[name]}", framework="pt", device="cuda") as f:
-        return f.get_tensor(name)
+    with safe_open(f"/models/{index[name]}", framework="pt", device="cpu") as f:
+        return f.get_tensor(name).clone().to("cuda")
 
 
 def bf16(name):
