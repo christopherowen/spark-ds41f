@@ -168,6 +168,8 @@ Allowed is twice the number of 3 ms waits that fit the time; no check at all is 
 | broken on purpose: spin again after every wait | slow, fast | 147,711; 103,700 | refused |
 | broken on purpose: wait without an end | slow, fast | 0; 0 | refused |
 
+The whole simulation in one piece, on the same three core sets: passed on the ten slow cores, in 6 min 52 s. The runs on the other two sets have not finished, and no pass is claimed for them.
+
 Before the repair, on 29 December: third run, on the fast cores without CPU 0: it passed everything up to the check of the thread placement, which needs CPU 0. The checks from the idle relays to the end then passed
 three times on the fast cores and CPU 0 (`last-checks.sh`).
 
