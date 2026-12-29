@@ -66,7 +66,9 @@ if __name__ == "__main__":
         pol |= {"fitted, two ahead, counts 10": Policy(c, .3, soon=counts, g_soon=10., **kw), "after, counts 10": Policy(c, .3, ahead=aft, ahead_low=.2, ahead_most=8, ahead_gpu=.1, soon=counts, g_soon=10., **kw)}
         t = compare(pol, "engine"); verdict(t, best(t, "after, from"), "engine", "after"); verdict(t, best(t, "after, from"), "fitted, two ahead", "after")
     if what == "own":  # c) without a fit: every request's own uses with its own pair weights
-        pol = {"engine": Policy(c, .3, near=NEAR1)} | {f"own x {g_}, half {h}, common x {k}": Policy(c, .3, near=NEAR1, own=(g_, h, k)) for g_ in (.5, 1., 3.) for h in (16., 48., 128.) for k in (0., 1.)}
+        pol = {"engine": Policy(c, .3, near=NEAR1)} | {f"own x {g_}, half {h}, common x {k}": Policy(c, .3, near=NEAR1, own=(g_, h, k)) for g_, h, k in ((.2, 8., 0.), (.5, 4., 0.), (.5, 8., 0.), (.5, 16., 0.), (.5, 48., 0.), (1., 16., 0.), (1., 128., 0.), (.5, 16., .1), (.5, 16., .3), (1., 128., .3), (1., 128., 1.), (3., 128., 1.))}
+        load = lambda t: np.load(f"{names_dir}/{t}.npy", mmap_mode="r"); two = tuple(np.stack([a, b]) for a, b in zip(files(names_dir, "near1+fit"), files(names_dir, "near2+fit")))
+        pol |= {f"own x 0.5, half 16, {t} x {g_}": Policy(c, .3, near=NEAR1, own=(.5, 16., 0.), soon=load(t), g_soon=g_) for t in ("small-live-32", "small-live-states-32", "soon-counts", "soon") for g_ in (1., 4.)} | {"own x 0.5, half 16, fitted look-ahead": Policy(c, .3, near=two, near_low=.1, near_most=1, own=(.5, 16., 0.))}
         t = compare(pol, "engine", off=(0, 5)); verdict(t, best(t, "own"), "engine")
     if what == "counts":  # c) expected uses in the choice of victims, by where the chance comes from
         load = lambda t: np.load(f"{names_dir}/{t}.npy", mmap_mode="r"); tags = sys.argv[4].split(",") if len(sys.argv) > 4 else sorted(f[:-4] for f in os.listdir(names_dir) if f.startswith("free-")); pol = {"engine": Policy(c, .3, near=NEAR1)}
