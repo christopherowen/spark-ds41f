@@ -25,6 +25,7 @@ from vllm.config import VllmConfig, set_current_vllm_config
 K = 1024
 VARIANTS = {"five": dict(row_group=4, min_blocks=5), "four": dict(row_group=4), "six": dict(row_group=6), "six96": dict(row_group=6, max_ctas=96),
             "requests": dict(row_group=6, request_blocks=192)}
+TRIED = {f"b{blocks}s{spread}": dict(row_group=6, request_blocks=blocks, request_spread=spread) for blocks in (192, 288, 384) for spread in (1, 2, 4)}
 gen, start = torch.Generator(device=DEVICE).manual_seed(29), time.time()
 
 
@@ -98,6 +99,16 @@ def losses():
     score(whole(2), (4 * K, 32 * K, 128 * K, 256 * K))
 
 
+def tune():
+    """Blocks a launch and tiles a block, before one pair is chosen."""
+    VARIANTS.clear()
+    VARIANTS.update({"four": dict(row_group=4), "six96": dict(row_group=6, max_ctas=96)}, **TRIED)
+    scorers.cache_clear()
+    contexts = (1 * K, 4 * K, 16 * K, 32 * K, 128 * K)
+    for step in (whole(8), whole(2), whole(8, 2), whole(2, 2), whole(4), [(24, 24)] * 2, [(6, 6)] * 7 + [(16, 16)], whole(16), whole(1)):
+        score(step, contexts, ("cold",))
+
+
 def rest():
     copied, contexts = [[(16, 16)] * 3, [(24, 24)] * 2, [(16, 16)], [(31, 31)]], (4 * K, 32 * K, 128 * K)
     for step in [whole(1), whole(1, 2), [(6, 6)] * 7 + [(16, 16)], [(6, 3)] * 3 + [(31, 31)], *copied, whole(16), whole(16, 2)]:
@@ -106,14 +117,16 @@ def rest():
         score(step, contexts, ("cold",))
 
 
-STAGES = {"eight": eight, "twenty": lambda: layer(1048576), "losses": losses, "layers": lambda: layer(524288), "rest": rest}
+STAGES = {"eight": eight, "twenty": lambda: layer(1048576), "losses": losses, "layers": lambda: layer(524288), "rest": rest, "tune": tune}
 
 
 def main():
     with set_current_vllm_config(VllmConfig()):
-        scorers(524288), plans(524288), plans(1048576)
+        stages = sys.argv[1:] or ["eight", "twenty", "losses", "layers", "rest"]
+        if stages != ["tune"]:
+            scorers(524288), plans(524288), plans(1048576)
         print(f"kernels ready after {time.time() - start:.0f} s", flush=True)
-        for stage in sys.argv[1:] or STAGES:
+        for stage in stages:
             STAGES[stage]()
             print(f"{stage} done after {time.time() - start:.0f} s", flush=True)
 

@@ -87,18 +87,19 @@ _REQUEST_SHARE_HEADER = r"""
 #include <stdint.h>
 
 // The rows and the share of their text that block `block` of `blocks` takes. The rows of one request read the same keys, so a group of rows begins where a
-// request begins and holds at most `group` of its live rows (length above 0). A row belongs to the request of the row above it when both read the page with
-// the end of the shorter text: beginnings are shared between requests, ends are not. Every group gets one block, and the others go to the groups by their
-// tiles times (rows + 2), a tile's keys costing about as much as scoring two rows. A wrong guess about the requests costs time only: the scorer still
-// compares the pages of the rows it groups.
-// Returns first row | rows << 8 | share << 12 | shares << 20, or 0 without a live row. For at most 128 rows, on 128 threads.
+// request begins and holds its live rows (length above 0). A row belongs to the request of the row above it when both read the page with the end of the
+// shorter text: beginnings are shared between requests, ends are not. A wrong guess costs time only: the scorer still compares the pages of the rows it groups.
+// A group holds at most `group` rows, and only four or two when the texts are too short to give each block `spread` tiles of a larger group: a block's rows
+// are scored one pair after the other, which short texts wait for. Every group gets one block, and the others go to the groups by their tiles times
+// (rows + 2), a tile's keys costing about as much as scoring two rows.
+// Returns first row | rows << 7 | share << 10 | shares << 20, or 0 without a live row. For at most 128 rows, on 128 threads.
 static __device__ __forceinline__ int tl_request_share(
     const void* lengths_, const void* page_table_, const void* active_, void* shared, int rows, int table_width, int page_size, int width,
-    int group, int block, int blocks) {
+    int group, int spread, int block, int blocks) {
   const int* lengths = reinterpret_cast<const int*>(lengths_);
   const int* pages = reinterpret_cast<const int*>(page_table_);
   uint32_t* live = reinterpret_cast<uint32_t*>(shared);  // one bit a row: is it live, does a request begin there, does a group begin there
-  uint32_t *request = live + 4, *starts = live + 8, *work = live + 16;
+  uint32_t *request = live + 4, *starts = live + 8, *tiles = live + 12, *work = live + 16;
   const int r = threadIdx.x, word = r >> 5;
   const int limit = min(max(reinterpret_cast<const int*>(active_)[0], 0), width);
   int here = 0, above = 0;
@@ -115,12 +116,16 @@ static __device__ __forceinline__ int tl_request_share(
     }
   }
   uint32_t live_bits = __ballot_sync(0xffffffffu, here > 0), request_bits = __ballot_sync(0xffffffffu, begins);
+  uint32_t row_tiles = __reduce_add_sync(0xffffffffu, (uint32_t)((here + 63) >> 6));
   if ((r & 31) == 0) {
     live[word] = live_bits;
     request[word] = request_bits;
+    tiles[word] = row_tiles;
   }
   __syncthreads();
 
+  row_tiles = tiles[0] + tiles[1] + tiles[2] + tiles[3];
+  while (group > 2 && row_tiles < (uint32_t)(group * spread * blocks)) group -= 2;
   int n = 0;
   if (here > 0) {
     // The first row of a run of live rows begins a request, so there is a bit at or above this row.
@@ -148,13 +153,14 @@ static __device__ __forceinline__ int tl_request_share(
     }
   if (groups > 0) {
     uint32_t before = 0;
+    int shift = max(22 - __clz(total), 0);  // blocks are at most 1023: the products stay below 2^32
     int begin = 0, g = 0;
     for (int w = 0; w < 4; ++w)
       for (uint32_t m = starts[w]; m != 0; m &= m - 1) {
         int row = w * 32 + __ffs(m) - 1;
         before += work[row] >> 4;
-        int end = ++g + (int)(before * (uint32_t)(blocks - groups) / total);
-        if (block >= begin && block < end) pick = row | (int)(work[row] & 15u) << 8 | (block - begin) << 12 | (end - begin) << 20;
+        int end = ++g + (int)((before >> shift) * (uint32_t)(blocks - groups) / (total >> shift));
+        if (block >= begin && block < end) pick = row | (int)(work[row] & 15u) << 7 | (block - begin) << 10 | (end - begin) << 20;
         begin = end;
       }
   }
@@ -2346,6 +2352,7 @@ def indexer_score_blockmax_v41(
     min_chunk_t: int = 1,
     min_blocks: int = 0,
     request_blocks: int = 0,
+    request_spread: int = 2,
 ):
     """Dense prefill score kernel emitting both ``Scores`` and 32-position ``BlockMax``.
 
@@ -2384,8 +2391,8 @@ def indexer_score_blockmax_v41(
     grid = (request_blocks, 1) if request_blocks else (row_blocks, ctas)
     source = _BF16X2_EPILOGUE_HEADER + (_REQUEST_SHARE_HEADER if request_blocks else "")
     assert not request_blocks or (
-        _REQUEST_SHARE_ROWS <= request_blocks < 256 and R < 16
-    ), "a block's share is packed into 8 bits, a group's rows into 4"
+        _REQUEST_SHARE_ROWS <= request_blocks < 1024 and R < 8
+    ), "a block's share is packed into 10 bits, a group's rows into 3"
 
     def find_share(Lengths, PageTable, Active, shared, block):
         """What ``tl_request_share`` returns, or 0 where the grid gives the group."""
@@ -2403,6 +2410,7 @@ def indexer_score_blockmax_v41(
             page_size,
             width,
             R,
+            request_spread,
             block,
             request_blocks,
         )
@@ -2411,11 +2419,29 @@ def indexer_score_blockmax_v41(
         """A block's first row, its number in its group, and the group's blocks."""
         if not request_blocks:
             return rb * R, cta, ctas
-        return found & 255, (found >> 12) & 255, T.max(found >> 20, 1)
+        return found & 127, (found >> 10) & 1023, T.max(found >> 20, 1)
 
     def in_group(found, r, rr):
         """Whether row ``rr``, the group's ``r``-th, belongs to this block's group."""
-        return r < ((found >> 8) & 15) if request_blocks else rr < rows
+        return r < ((found >> 7) & 7) if request_blocks else rr < rows
+
+    def chunks_of(total_tiles, share, shares, rounds, chunk_n):
+        """How many chunks of the group's text this block takes."""
+        if not request_blocks:
+            total_chunks = T.ceildiv(total_tiles, chunk_n)
+            return T.ceildiv(T.max(total_chunks - share, 0), shares)
+        first, tiles = chunk_of(total_tiles, share, shares, rounds, chunk_n)
+        return T.Select(tiles > 0, rounds, 0)
+
+    def chunk_of(total_tiles, chunk, shares, rounds, chunk_n):
+        """The first tile of a chunk and its tiles. By request the text is split evenly;
+        otherwise all chunks but the last have ``chunk_n`` tiles."""
+        if not request_blocks:
+            first = chunk * chunk_n
+            return first, T.min(chunk_n, total_tiles - first)
+        chunks = shares * rounds
+        first = chunk * total_tiles // chunks
+        return first, (chunk + 1) * total_tiles // chunks - first
 
     @T.macro
     def issue_k_whole(KPool, KScale, PageTable, K_s, SFK_s, row_k, p0, tx, stage):
@@ -2682,11 +2708,8 @@ def indexer_score_blockmax_v41(
                     T.max(T.ceildiv(total_tiles, shares * rounds), min_chunk_t), chunk_t
                 ),
             )
-            total_chunks = T.alloc_var(
-                T.int32, init=T.ceildiv(total_tiles, chunk_n)
-            )
             num_chunks = T.alloc_var(
-                T.int32, init=T.ceildiv(T.max(total_chunks - share, 0), shares)
+                T.int32, init=chunks_of(total_tiles, share, shares, rounds, chunk_n)
             )
 
             if num_chunks > 0:
@@ -2769,9 +2792,11 @@ def indexer_score_blockmax_v41(
                 p_hi = warp * 16 + 8 + gid
 
                 for ch in T.serial(num_chunks):
-                    t_chunk0 = (share + ch * shares) * chunk_n
+                    chunk = share + ch * shares
+                    t_chunk0 = chunk_of(total_tiles, chunk, shares, rounds, chunk_n)[0]
                     n_st = T.alloc_var(
-                        T.int32, init=T.min(chunk_n, total_tiles - t_chunk0)
+                        T.int32,
+                        init=chunk_of(total_tiles, chunk, shares, rounds, chunk_n)[1],
                     )
                     # The leading tiles that every live row holds whole and in the same pages share one
                     # read of their keys; the rest, at least the tile with the text's end, go row by row.
