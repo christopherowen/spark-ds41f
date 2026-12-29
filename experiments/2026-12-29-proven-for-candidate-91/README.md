@@ -6,6 +6,7 @@
 >    check refuses an image whose package is not the checkout's. vLLM and its patches stay as in r18.
 > 2. **One Spark's profile `tp1.json` changes with it: 5,869 slots instead of 5,781 and `kv_cache_memory_bytes` 1,148,313,600 instead of 2,751,463,424.** The window blocks give one Spark nothing
 >    without these two numbers. The first start then compiles all kernels again, because the slot count is part of them: ready in 113 s on dgx1.
+>    A site that keeps its own copy of this profile has to change both numbers there too.
 
 This branch is the way from the experiments into the candidate. It starts at the candidate's tip and takes a change as soon as it is proven, one merge
 each, so that proven work does not wait for the rest. Every change also keeps its own branch and record (`exp/2026-12-29-changes-by-shape`).
