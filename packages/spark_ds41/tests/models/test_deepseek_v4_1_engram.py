@@ -2058,3 +2058,84 @@ def test_open_disk_rows_prunes_stale_packed_siblings_even_on_cache_hit(
     assert inflight_tmp.exists()
     assert other_layer.exists()
     assert other_tp.exists()
+
+
+def test_engram_detaches_non_4d_slab_previous_output_before_collectives(monkeypatch):
+    """Non-4D ``previous_output`` aliasing ``DirectMesh.slab_tensor`` (plain
+    tensor or ``RankOrderParts``) must be finished/detached before Engram
+    gather/collective steps overwrite the exchange slab."""
+    from types import SimpleNamespace
+    import spark_ds41.model.engram as engram_module
+    from spark_ds41.model import sp_prefill
+    from spark_ds41.tilelang.collectives import RankOrderParts
+    import spark_ds41.tilelang.engram as tl_engram
+    from spark_ds41.tilelang import mhc as tl_mhc
+
+    slab = torch.full((2, 4, 8), 3.0, dtype=torch.float32)
+    monkeypatch.setattr(
+        sp_prefill,
+        "_tp_direct_mesh",
+        lambda: SimpleNamespace(
+            slab_tensor=slab, exchange_arena_base=None, exchange_async=None
+        ),
+    )
+
+    eng = engram_module.Engram.__new__(engram_module.Engram)
+    torch.nn.Module.__init__(eng)
+    eng.norm_weights = torch.ones(8, dtype=torch.float32)
+    eng.eps = 1e-6
+    eng.hc_mult = 4
+    eng._disk_prepared = True
+    eng._disk_prepared_tokens = 8
+    eng.l2_prefetch_after_projection = None
+    eng.staged_rows = torch.zeros((8, 8), dtype=torch.float32)
+
+    def _clobber_slab_on_gather(dst):
+        slab.fill_(float("nan"))
+        dst.zero_()
+
+    eng.embed_tokens = SimpleNamespace(
+        table_memory="disk",
+        columns=(0,),
+        gather_rows=_clobber_slab_on_gather,
+    )
+    eng.wkv = SimpleNamespace()
+    monkeypatch.setattr(engram_module, "interleaved_rows", lambda r: r)
+    monkeypatch.setattr(
+        engram_module,
+        "project_rows",
+        lambda wkv, rows, pf: torch.zeros((rows.shape[0], 16), dtype=torch.float32),
+    )
+
+    seen_tail_non_nan: list[bool] = []
+    seen_gate_non_nan: list[bool] = []
+
+    def _fake_mhc_post(prev, h_in, p_in, r_in, out):
+        seen_tail_non_nan.append(not bool(torch.isnan(prev).any()))
+        out.zero_()
+
+    def _fake_post_gate(prev, res_in, p_in, r_in, kv, nw, tm, mix_out, eps, hc):
+        seen_gate_non_nan.append(not bool(torch.isnan(prev).any()))
+        mix_out.zero_()
+
+    monkeypatch.setattr(tl_mhc, "_mhc_post", _fake_mhc_post)
+    monkeypatch.setattr(tl_engram, "engram_post_gate", _fake_post_gate)
+
+    parts = RankOrderParts(slab, addend=torch.ones((4, 8), dtype=torch.float32))
+    hidden = torch.zeros((4, 4, 8), dtype=torch.float32)
+    post = torch.ones((4, 4), dtype=torch.float32)
+    res = torch.eye(4, dtype=torch.float32).unsqueeze(0).expand(4, 4, 4).contiguous()
+    hashes = torch.zeros((7, 24), dtype=torch.int64)
+
+    # Exercise both main post_gate (rows 0..2) and prepare_local tail pad (row 3) on rank 1.
+    sp_tail = sp_prefill.SPRows(num_tokens=7, world_size=2, rank=1, unreduced=True)
+    eng.forward(
+        hidden,
+        hashes,
+        sp_rows=sp_tail,
+        previous_output=parts,
+        post_mix=post,
+        res_mix=res,
+    )
+    assert seen_tail_non_nan == [True]
+    assert seen_gate_non_nan == [True]
