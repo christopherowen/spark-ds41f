@@ -10,7 +10,7 @@ Faults it names:
   by patch) and belongs to no row. queue-commits.tsv says which commit belongs to which row; the same patch or the same title elsewhere
   belongs to that row too;
 - a row "in the candidate" whose commit is not in it;
-- a row "next" whose branch does not merge with the candidate's tip, has unsafe memory code or a commit of FAULTS without its cure, or
+- a row "next" whose branch does not merge with the candidate's tip, has unsafe memory code, a commit of FAULTS without its cure, or the idle reads and the return of the cache without their joint form, or
   that lacks a step, a person or a time, or whose time has passed. A row `handed over` more than 12 hours
   ago gets a warning. A branch for one Spark without 16c1ccecd16 gets a warning, and one that conflicts in code with PLANNED. A row whose
   time begins with `reading only until` needs no time and no branch yet, but gets a warning each time;
@@ -45,6 +45,14 @@ FAULTS = [  # commits with a known fault, by the start of their titles; what cur
 # 569d197ceb2, 493b8aaeda6, ca44cd5547e: kernels read host memory that is a file's or not locked. The cure is the form of
 # 2026-12-29-freed-memory-for-candidate-91, so this is judged by content: no MappedTable, the others only with lock_for_kernels.
 UNSAFE_CLASS, LOCKED_CLASS, LOCK = "class MappedTable", "class (HostRows|PositionTable)", "lock_for_kernels"
+# 1cbaaf21188 looks at the available memory while no step runs, from the thread for the idle times. 2026-12-29-idle-reads-for-short-questions
+# removes that thread. A branch with both changes needs the joint form, where the look has a place of its own, or an engine that serves
+# nothing keeps PyTorch's cache until the memory guard stops it. So a tip with both is refused until JOINT names the commit that joins them,
+# by the start of its title; and a tip with the look has to have the call and its test.
+WATCH = "Cache back when low: also look while the engine is idle"
+NO_THREAD = "Reads in idle times: start when the last request has gone"  # 37c778fd186
+JOINT: tuple[str, ...] = ()
+WATCH_CALL, WATCH_TEST = r"self\._watch_(cache|memory)\(\)", "def test_the_available_memory_is_watched_while_idle"
 # Late moves overwrite experts just read (one Spark). r15 and r16 have the fault, 16c1ccecd16 cures it.
 MOVES = "Read new experts into a slot only after a move has filled it"
 BUILDS = ("bc9c20312fd", "f9426257f90")  # the recorded stack and the test build of one Spark, 29 December
@@ -137,6 +145,18 @@ def unsafe_memory(tip: str) -> str | None:
     return None
 
 
+def lost_watch(tip: str) -> str | None:
+    held = git("log", "--since-as-filter=2026-12-27T00:00:00Z", "--format=%s", tip).splitlines()
+    if not any(title.startswith(WATCH) for title in held):
+        return None
+    if any(title.startswith(NO_THREAD) for title in held) and not (JOINT and any(title.startswith(JOINT) for title in held)):
+        return "it has the idle reads (37c778fd186) and the return of the cache (1cbaaf21188) without their joint form"
+    call = run("grep", "-qE", WATCH_CALL, tip, "--", "packages/spark_ds41/spark_ds41").returncode == 0
+    if call and run("grep", "-q", WATCH_TEST, tip, "--", "packages/spark_ds41/tests").returncode == 0:
+        return None
+    return "nothing looks at the available memory while the engine is idle, or its test is gone (1cbaaf21188)"
+
+
 def check_next(row: dict, warnings: list[str], unmoved: list[str]) -> list[str]:
     faults = [f"no {what}" for column, what in (("lacks", "missing step"), ("who", "person")) if row[column] in ("", "-")]
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -161,6 +181,8 @@ def check_next(row: dict, warnings: list[str], unmoved: list[str]) -> list[str]:
             faults.append(f"{branch} does not merge: {', '.join(files[:4])}{' ...' if len(files) > 4 else ''}")
         if fault := unsafe_memory(tip):
             faults.append(f"{branch} has unsafe memory code: {fault}")
+        if fault := lost_watch(tip):
+            faults.append(f"{branch}: {fault}")
         held = git("log", *SINCE, "--format=%s", tip).splitlines()
         for name, bad, cures in FAULTS:
             if any(title.startswith(bad) for title in held) and not any(title.startswith(cures) for title in held):
@@ -213,6 +235,10 @@ def main() -> int:
             for commit, title in current.get(row["key"], []):
                 if title not in held and run("merge-base", "--is-ancestor", commit, tip).returncode:
                     faults.append(f"next, {row['key']}: {commit} is not on {row['branches'][0]}: {title}")
+
+    for tip in (CANDIDATE, *PLANNED):
+        if run("rev-parse", "-q", "--verify", tip).returncode == 0 and (fault := lost_watch(tip)):
+            faults.append(f"{tip[11:]}: {fault}")
 
     warnings: list[str] = []
     unmoved: list[str] = []
