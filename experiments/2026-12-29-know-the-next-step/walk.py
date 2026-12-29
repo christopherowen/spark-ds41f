@@ -27,7 +27,7 @@ sig = lambda x: 1 / (1 + np.exp(-x))
 
 class Prompts:
     """What a prompt does to the pool. Counts for the stack's rule how many of the recent prompt steps used each expert (IDLE_PROMPT_STEPS 8, PROMPT_HELD_SHARE 0.75, from the second step on)."""
-    def __init__(s, pool, rd, slots, common=(2., 0.), coming=0., hold=.75, rows=0, floor=0., fade=0, hold_own=None, idle=None): s.idle, s.read = idle, 0; s.hold_own = hold if hold_own is None else hold_own; s.floor, s.fade, s.asks, s.rate, s.hold, s.common, s.coming, s.share, s.gaps, s.since = floor, fade, rows, np.zeros((L, E)), hold, common, coming, np.zeros((L, E)), [], 0; s.pool, s.rd, s.use, s.steps, s.prot, s.seen, s.miss = pool, rd, np.zeros((L, E)), np.zeros(L), np.zeros(slots, np.uint8), np.zeros(E, np.uint8), np.empty(6 * 512, np.int64); s.missing = s.asked = 0
+    def __init__(s, pool, rd, slots, common=(2., 0.), coming=0., hold=.75, rows=0, floor=0., fade=0, hold_own=None, idle=None, hold_rows=0): s.hold_rows = hold_rows; s.idle, s.read = idle, 0; s.hold_own = hold if hold_own is None else hold_own; s.floor, s.fade, s.asks, s.rate, s.hold, s.common, s.coming, s.share, s.gaps, s.since = floor, fade, rows, np.zeros((L, E)), hold, common, coming, np.zeros((L, E)), [], 0; s.pool, s.rd, s.use, s.steps, s.prot, s.seen, s.miss = pool, rd, np.zeros((L, E)), np.zeros(L), np.zeros(slots, np.uint8), np.zeros(E, np.uint8), np.empty(6 * 512, np.int64); s.missing = s.asked = 0
     def step(s, extra=None):
         """Before a step of the answers. coming: the uses that the next prompt will bring count like past ones: 32 (an expert that every step uses) x the share of the recent prompts that used the expert x prompts a step, that one over the mean
         of the last eight gaps between prompts, or over the steps since the last prompt once they are more.
@@ -38,7 +38,7 @@ class Prompts:
     def count(s, l, ids):
         n = np.bincount(ids[ids >= 0].ravel(), minlength=E); s.rate[l] += (n / max(1, n.sum() / 6) - s.rate[l]) / min(8, s.steps[l] + 1)  # by row; the experts of a long prompt come as a set, which counts as few rows
         used = np.zeros(E); used[ids[ids >= 0]] = 1; s.asked += used.sum(); s.use[l] += (used - s.use[l]) / 8; s.steps[l] += 1
-        if s.steps[l] >= 2: share = s.use[l] / (1 - (7 / 8) ** s.steps[l]); s.share[l] = share; s.pool[16][l] = (share >= s.hold) + 2 * (share >= s.hold_own); s.pool[26][l] = np.where(share >= s.common[0], s.common[1], 0)
+        if s.steps[l] >= 2: share = s.use[l] / (1 - (7 / 8) ** s.steps[l]); s.share[l] = share; s.pool[16][l] = (share >= s.hold) + 2 * ((1 - np.exp(-s.hold_rows * s.rate[l]) if s.hold_rows else share) >= s.hold_own); s.pool[26][l] = np.where(share >= s.common[0], s.common[1], 0)
     def read_idle(s):
         """The engine's reads in a pause before a question that finds no answer running. idle: (rows, least, most a layer, keep): an expert's chance is the share of the recent prompts that used it (rows 0) or 1 - exp(-rows x its rate in their rows);
         read from ``least`` on, the likeliest ``most`` of each layer, in the place of what decode misses least, but never of an expert whose chance is ``keep`` or more. The pause is long enough for all of them."""
