@@ -360,6 +360,7 @@ class BootTimeTest(unittest.TestCase):
 
 
 SITE_SHAPE = mock.patch.object(lab.spark.cluster_recipe, "site_shape", return_value="tp3-triangle")
+SITE_SETTINGS = mock.patch.object(lab.spark.cluster_recipe, "site_settings", return_value={})
 SITE_NODES = mock.patch.object(
     lab.spark, "site_nodes", side_effect=lambda: lab.spark.read_json("config/nodes.example.json")
 )
@@ -367,23 +368,20 @@ _REAL_CONFIGURATION = lab.spark.configuration
 
 
 def _host_independent_configuration(args=None):
-    try:
+    ring = lab.spark.read_json("config/examples/nodes-ring4.json")
+    head_ip = lab.spark.read_json("config/cluster.json")["distributed"]["master_addr"]
+    next(node for node in ring["nodes"] if node.get("head"))["management_ip"] = head_ip
+    ring_text = json.dumps(ring)
+    real_read_text = Path.read_text
+    with mock.patch.object(
+        Path,
+        "read_text",
+        autospec=True,
+        side_effect=lambda self, *a, **kw: (
+            ring_text if self == ROOT / "config/nodes-ring4.local.json" else real_read_text(self, *a, **kw)
+        ),
+    ):
         return _REAL_CONFIGURATION(args)
-    except (FileNotFoundError, SystemExit):
-        ring = lab.spark.read_json("config/examples/nodes-ring4.json")
-        head_ip = lab.spark.read_json("config/cluster.json")["distributed"]["master_addr"]
-        next(node for node in ring["nodes"] if node.get("head"))["management_ip"] = head_ip
-        ring_text = json.dumps(ring)
-        real_read_text = Path.read_text
-        with mock.patch.object(
-            Path,
-            "read_text",
-            autospec=True,
-            side_effect=lambda self, *a, **kw: (
-                ring_text if self == ROOT / "config/nodes-ring4.local.json" else real_read_text(self, *a, **kw)
-            ),
-        ):
-            return _REAL_CONFIGURATION(args)
 
 
 SITE_CONFIGURATION = mock.patch.object(lab.spark, "configuration", side_effect=_host_independent_configuration)
@@ -391,8 +389,9 @@ SITE_CONFIGURATION = mock.patch.object(lab.spark, "configuration", side_effect=_
 
 def setUpModule() -> None:
     # These tests ran against the default profile when it was TP3 on config/nodes.json;
-    # the recipe resolves the same shape for them.
+    # the recipe resolves the same shape for them, independent of any git-ignored site files.
     SITE_SHAPE.start()
+    SITE_SETTINGS.start()
     SITE_NODES.start()
     SITE_CONFIGURATION.start()
 
@@ -402,6 +401,7 @@ def tearDownModule() -> None:
     # running would choose the site's shape for the modules after this one.
     SITE_CONFIGURATION.stop()
     SITE_NODES.stop()
+    SITE_SETTINGS.stop()
     SITE_SHAPE.stop()
 
 
@@ -779,6 +779,30 @@ class PlanProblemsTest(unittest.TestCase):
         spec = self.measure([["scripts/sonar_run.py", ["--mode", "closed", "--concurrency", "16"], "c16"],
                              ["scripts/sonar_engine.py", ["--replays", "100"], "grid"]])
         self.assertEqual(lab.plan_problems(lab.plan(spec)), [])
+
+    def test_host_ring4_node_map_does_not_leak_into_plan_problems(self) -> None:
+        # #1534: on a configured 4-node ring host, config/nodes-ring4.local.json exists with the
+        # operator's head IP rather than 10.0.1.71; host-independent configuration must still win.
+        ring = lab.spark.read_json("config/examples/nodes-ring4.json")
+        for idx, node in enumerate(ring["nodes"]):
+            node["management_ip"] = f"198.51.100.{11 + idx}"
+        operator_ring = json.dumps(ring)
+        local_ring4 = ROOT / "config/nodes-ring4.local.json"
+        real_is_file = Path.is_file
+        real_read_text = Path.read_text
+
+        def fake_is_file(path_self: Path) -> bool:
+            return True if path_self == local_ring4 else real_is_file(path_self)
+
+        def fake_read_text(path_self: Path, *args, **kwargs) -> str:
+            return operator_ring if path_self == local_ring4 else real_read_text(path_self, *args, **kwargs)
+
+        with (
+            mock.patch.object(Path, "is_file", new=fake_is_file),
+            mock.patch.object(Path, "read_text", new=fake_read_text),
+        ):
+            spec = self.measure([["scripts/sonar_run.py", ["--mode", "closed", "--concurrency", "16"], "c16"]])
+            self.assertEqual(lab.plan_problems(lab.plan(spec)), [])
 
     def test_extras_name_each_arm(self) -> None:
         spec = self.measure([["scripts/sonar_engine.py", ["--label", "{label}", "--output", "out/{run}-{label}.json"], "g"]])

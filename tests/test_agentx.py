@@ -30,6 +30,7 @@ def load(name: str, path: str):
 agentx = load("agentx_under_test", "scripts/agentx.py")
 from spark_ds41f import lab
 # Host-independent: the shipped example node map, never the real hold and request files.
+SITE_SETTINGS = mock.patch.object(lab.spark.cluster_recipe, "site_settings", return_value={})
 SITE_NODES = mock.patch.object(
     lab.spark, "site_nodes", side_effect=lambda: lab.spark.read_json("config/nodes.example.json")
 )
@@ -37,29 +38,27 @@ _REAL_CONFIGURATION = lab.spark.configuration
 
 
 def _host_independent_configuration(args=None):
-    try:
+    ring = lab.spark.read_json("config/examples/nodes-ring4.json")
+    head_ip = lab.spark.read_json("config/cluster.json")["distributed"]["master_addr"]
+    next(node for node in ring["nodes"] if node.get("head"))["management_ip"] = head_ip
+    ring_text = json.dumps(ring)
+    real_read_text = Path.read_text
+    with mock.patch.object(
+        Path,
+        "read_text",
+        autospec=True,
+        side_effect=lambda self, *a, **kw: (
+            ring_text if self == ROOT / "config/nodes-ring4.local.json" else real_read_text(self, *a, **kw)
+        ),
+    ):
         return _REAL_CONFIGURATION(args)
-    except (FileNotFoundError, SystemExit):
-        ring = lab.spark.read_json("config/examples/nodes-ring4.json")
-        head_ip = lab.spark.read_json("config/cluster.json")["distributed"]["master_addr"]
-        next(node for node in ring["nodes"] if node.get("head"))["management_ip"] = head_ip
-        ring_text = json.dumps(ring)
-        real_read_text = Path.read_text
-        with mock.patch.object(
-            Path,
-            "read_text",
-            autospec=True,
-            side_effect=lambda self, *a, **kw: (
-                ring_text if self == ROOT / "config/nodes-ring4.local.json" else real_read_text(self, *a, **kw)
-            ),
-        ):
-            return _REAL_CONFIGURATION(args)
 
 
 SITE_CONFIGURATION = mock.patch.object(lab.spark, "configuration", side_effect=_host_independent_configuration)
 
 
 def setUpModule() -> None:
+    SITE_SETTINGS.start()
     SITE_NODES.start()
     SITE_CONFIGURATION.start()
 
@@ -67,6 +66,7 @@ def setUpModule() -> None:
 def tearDownModule() -> None:
     SITE_CONFIGURATION.stop()
     SITE_NODES.stop()
+    SITE_SETTINGS.stop()
 
 
 _STATE = tempfile.TemporaryDirectory()
