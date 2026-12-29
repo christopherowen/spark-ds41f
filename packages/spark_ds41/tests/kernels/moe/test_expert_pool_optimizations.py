@@ -812,8 +812,10 @@ def test_victims_by_own_uses_are_the_same_in_c_and_python(requests: int):
         gain, need = rng.random((2, 32)) * 3, rng.random((2, 32)) * 8
         need[1] = -1.0
         for pool in (c, py):
+            # The experts of the turn before have taken five slots.
+            pool.slot_owner_expert[:], pool.slot_probationary[:] = np.arange(16), False
             pool.slot_owner_layer[:], pool.slot_score[:] = layer, score
-            pool.slot_last_call[:] = 1
+            pool.slot_ready_np[:] = pool.slot_last_call[:] = 1
             pool.layer_slot_count[:] = 16
             pool.lru_window_frac = 1.0  # no window: the values alone decide
             pool.pair_gain[:], pool.own_need[:] = gain, need
