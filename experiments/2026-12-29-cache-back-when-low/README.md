@@ -54,10 +54,11 @@ looking while idle, never during a step (`test_the_available_memory_is_watched_w
 
 | Commit | Tests | Result |
 |---|---|---|
-| `ffc55baf3f7` | `test_expert_pool_prefill_plan.py`, `test_cluster_features.py` (`dgx2`, image `exp-candidate-91-r12`) | 25 passed |
-| `ffc55baf3f7` | all host tests | 1,390 passed, 2 skipped |
-| `1cbaaf21188`, this branch's code | the same files and `test_expert_idle_reads.py` | passed |
-| `8db12734f1b`, joined | the same and `test_prompt_memory.py` (`dgx2`, 07:56) | 58 passed, 1 skipped |
+| `c50594fd7de`, the first form | `test_expert_pool_prefill_plan.py`, `test_cluster_features.py` (`dgx2`, image `exp-candidate-91-r12`) | 25 passed |
+| `c50594fd7de`, and joined `5b92ace50e1` | all host tests | 1,390 passed, 2 skipped |
+| `1cbaaf21188`, this branch's code, and joined `a337742b636` | `test_expert_pool_prefill_plan.py`, `test_expert_idle_reads.py` (`dgx1`, 07:13 to 07:15) | no failure; 27 passed on `a337742b636` |
+| `5b92ace50e1`, joined | these two, `test_cluster_features.py` and `test_prompt_memory.py` (`dgx1`, 07:16) | 58 passed |
+| `8db12734f1b`, joined | the same four (`dgx2`, 07:56) | 58 passed, 1 skipped |
 | `b34338f05da`, joined with the newest form of `slots-leave-room` | | not run yet |
 
 ## Cluster shapes
