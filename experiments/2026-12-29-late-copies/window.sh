@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# One window of about 30 minutes on a dgx node: the record of the late copies, then four code requests repeated with even misses and with prompt gaps.
-# window.sh [ARM...]   ARM: pieces-N, even-code-N, gaps-code-N. Needs a hold that names two-chunks-a-layer, and ~/prompt-gaps as node.sh of 2026-12-28-prompt-gaps leaves it.
+# One window of about 40 minutes on a dgx node: the record of the late copies, a boot with 2026-12-29-read-ahead-in-attention, then four code requests repeated with even misses and with prompt gaps.
+# window.sh [ARM...]   ARM: pieces-N, ahead-unit, ahead-N, ahead-code-N, even-code-N, gaps-code-N. A boot with the read-ahead needs its unit tests passed. Needs a hold that names two-chunks-a-layer, and ~/prompt-gaps as node.sh of 2026-12-28-prompt-gaps leaves it.
 #   cd ~/prompt-gaps/repo && git fetch -q origin exp/2026-12-29-late-copies && git checkout -q --detach FETCH_HEAD \
 #     && setsid -f bash experiments/2026-12-29-late-copies/window.sh > ~/prompt-gaps/window.txt 2>&1 < /dev/null
 set -uo pipefail
 cd ~/prompt-gaps/repo || exit 1
 here=experiments/2026-12-28-prompt-gaps out=~/prompt-gaps/runs
-arms=("$@"); (( $# )) || arms=(${ARMS:-pieces-1 even-code-1 gaps-code-1})
+arms=("$@"); (( $# )) || arms=(${ARMS:-pieces-1 ahead-unit ahead-1 even-code-1 gaps-code-1})
 [[ -f $here/tp1.local.json && -f config/nodes-tp1.local.json ]] || { echo "node.sh has not prepared this checkout"; exit 1; }
 export SONAR=$(ls -d ~/projects/spark-ds41f/.work/sonar/"$(jq -r .revision config/sonar.json)") || exit 1
 echo "$(date -u +%T) at $(git log --oneline -1)"
+ahead=c21e170eaecee58e9edf219b70d93d3e5dfab285
+git cat-file -e "$ahead^{commit}" 2>/dev/null || git fetch -q origin exp/2026-12-29-read-ahead-in-attention
 for arm in "${arms[@]}"; do
     [[ -e ~/prompt-gaps/stop ]] && { echo "stopped before $arm"; exit 3; }
     [[ $(jq -r .holder ~/spark-hold.json 2>/dev/null) == *two-chunks-a-layer* ]] || { echo "the hold does not name two-chunks-a-layer, stopped before $arm"; exit 3; }
@@ -19,6 +21,10 @@ for arm in "${arms[@]}"; do
     echo "$(date -u +%T) $arm"
     case $arm in
         pieces-*) experiments/2026-12-29-late-copies/boot.sh "$arm" > ~/prompt-gaps/$arm.log 2>&1 ;;
+        ahead-unit) $here/unit.sh ahead "$ahead" $out/unit-ahead.txt ;;
+        ahead-*) grep -q "^exit 0" $out/unit-ahead.txt || { echo "no passed unit tests, $arm left out"; continue; }
+            groups=sizes; [[ $arm == ahead-code-* ]] && groups=code4
+            $here/arm.sh "$arm" "$ahead" $groups $out > $out/$arm.log 2>&1 ;;
         even-*) $here/arm.sh "$arm" 45182f57d33 code4 $out > $out/$arm.log 2>&1 ;;
         gaps-*) $here/arm.sh "$arm" 9898f30a6fa code4 $out > $out/$arm.log 2>&1 ;;
     esac || echo "$arm failed"
