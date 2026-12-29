@@ -1,0 +1,39 @@
+/t/here/mapped_table.py:42: UserWarning: The given buffer is not writable, and PyTorch does not support non-writable tensors. This means you can write to the underlying (supposedly non-writable) buffer using the tensor. You may want to copy the buffer to protect its data or make it writable before converting it to a tensor. This type of warning will be suppressed for the rest of this program. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/utils/tensor_new.cpp:1568.)
+  buffer = torch.frombuffer(view, dtype=torch.uint8)
+table embed.weight (129280, 5120) torch.bfloat16 offset 352 mod 16: 0 mod 4096: 352
+PAGEABLE_MEMORY_ACCESS 1
+PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES 1
+CONCURRENT_MANAGED_ACCESS 1
+cached now 1263 MiB
+GPU memory:
+  1 rows: median 11 us, slowest 31 us
+  5 rows: median 11 us, slowest 13 us
+  80 rows: median 16 us, slowest 18 us
+  4096 rows: median 393 us, slowest 396 us
+not in the page cache:
+  1 rows: median 1046 us, slowest 10758 us bits equal: True cached 0 MiB
+  5 rows: median 1508 us, slowest 2500 us bits equal: True cached 2 MiB
+  80 rows: median 22782 us, slowest 88274 us bits equal: True cached 26 MiB
+  1024 rows: median 302369 us, slowest 538344 us bits equal: True cached 50 MiB
+in the page cache, mapped by the CPU's or the GPU's own reads:
+  1 rows: median 11 us, slowest 17 us bits equal: True
+  5 rows: median 11 us, slowest 12 us bits equal: True
+  80 rows: median 11 us, slowest 23 us bits equal: True
+  4096 rows: median 406 us, slowest 573 us bits equal: True
+fetched ahead: MADV_WILLNEED for every row, then MADV_POPULATE_READ for every row:
+  80 rows, not in the page cache: 0.4 + 0.5 ms, lookup of 80 rows after it 20474 us, bits equal: True cached 1 MiB
+  80 rows, in it: 0.1 + 0.1 ms, lookup of 80 rows after it 54 us, bits equal: True cached 1 MiB
+  4096 rows, not in the page cache: 15.1 + 6.1 ms, lookup of 4096 rows after it 461141 us, bits equal: True cached 77 MiB
+  4096 rows, in it: 4.1 + 5.9 ms, lookup of 4096 rows after it 558 us, bits equal: True cached 77 MiB
+  all rows, not in the page cache: 0.1 + 2872.3 ms, lookup of 4096 rows after it 1116 us, bits equal: True cached 1263 MiB
+  all rows, in it: 0.0 + 24.7 ms, lookup of 4096 rows after it 521 us, bits equal: True cached 1263 MiB
+fetched ahead: MADV_WILLNEED for every row, then a checksum by the CPU, which marks the pages as used:
+  5 rows, not in the page cache: 0.1 + 0.6 ms, lookup of 5 rows after it 95 us, bits equal: True
+  5 rows, in it: 0.0 + 0.0 ms, lookup of 5 rows after it 20 us, bits equal: True
+  80 rows, not in the page cache: 0.4 + 0.3 ms, lookup of 80 rows after it 35 us, bits equal: True
+  80 rows, in it: 0.0 + 0.2 ms, lookup of 80 rows after it 30 us, bits equal: True
+  4096 rows, not in the page cache: 13.6 + 12.5 ms, lookup of 4096 rows after it 571 us, bits equal: True
+  4096 rows, in it: 2.5 + 9.8 ms, lookup of 4096 rows after it 594 us, bits equal: True
+  all rows, not in the page cache: 2.1 + 2926.1 ms, lookup of 4096 rows after it 546 us, bits equal: True
+  all rows, in it: 0.2 + 187.4 ms, lookup of 4096 rows after it 517 us, bits equal: True
+exit 0

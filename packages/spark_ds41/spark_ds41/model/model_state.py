@@ -9,6 +9,7 @@ import torch.nn as nn
 
 from spark_ds41 import lite, prompt_memory
 from spark_ds41.direct_io import lora_endpoint, weightless
+from spark_ds41.direct_io.position_table import PositionLock
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import VllmConfig, get_layers_from_vllm_config
 from vllm.config.compilation import CUDAGraphMode
@@ -64,6 +65,11 @@ class DeepseekV41ModelState(DefaultModelState):
         device: torch.device,
     ):
         super().__init__(vllm_config, model, encoder_cache, device)
+        # One Spark reads most experts from the drive: the memory of the graphs that
+        # hold one kind of secondary kernels only is worth more there as expert slots.
+        self._one_secondary_graph: bool = (
+            vllm_config.parallel_config.tensor_parallel_size == 1
+        )
         runner = getattr(self, "encoder_runner", None)
         embeds = getattr(runner, "inputs_embeds", None)
         if embeds is not None and prompt_memory.enabled():
@@ -150,6 +156,14 @@ class DeepseekV41ModelState(DefaultModelState):
                 ]
             )
         from .model import DeepseekV4Model
+
+        # One Spark's position tables, in files: the rows of long requests are locked first.
+        tables = {
+            id(table): table
+            for module in model.modules()
+            if (table := getattr(module, "position_table", None)) is not None
+        }
+        self._position_lock = PositionLock(tables.values()) if tables else None
 
         self.disk_engram_models = tuple(
             module
@@ -457,6 +471,8 @@ class DeepseekV41ModelState(DefaultModelState):
     def remove_request(self, req_id: str) -> None:
         super().remove_request(req_id)
         self.__dict__.setdefault("_live_requests", set()).discard(req_id)
+        if getattr(self, "_position_lock", None) is not None:
+            self._position_lock.drop(req_id)
         self._prefill_tokens.pop(req_id, None)
         cached = getattr(self, "_prefetched_engram_ids", None)
         if cached is not None and any(req[0] == req_id for req in cached[0][2]):
@@ -579,6 +595,8 @@ class DeepseekV41ModelState(DefaultModelState):
         state.encoder_only = encoder_only
         if not force_full:
             self._prepare_slot_memory(input_batch)
+            if getattr(self, "_position_lock", None) is not None:
+                self._position_lock.before_step(input_batch)
         self._plan_expert_slots(input_batch, encoder_only)
         for m in getattr(self, "ced_models", ()):
             m._ced_encoder_only = encoder_only
@@ -1306,10 +1324,14 @@ class DeepseekV41ModelState(DefaultModelState):
     @property
     def cudagraph_capture_cases(self) -> list[int]:
         """Capture pure-stock (0) and isolated secondary CUDA graphs for local
-        GLP/lite and/or TileLang LoRA combinations on this rank."""
+        GLP/lite and/or TileLang LoRA combinations on this rank. On one Spark every
+        secondary batch runs the graphs that hold both kinds (3): the kernels of the
+        other kind find no marked row and change nothing."""
         has_st = self._has_local_steering() or self._has_local_lite_moe()
         has_lora = self._has_local_lora()
         if has_st and has_lora:
+            if getattr(self, "_one_secondary_graph", False):
+                return [0, 3]
             return [0, 1, 2, 3]
         if has_st or has_lora:
             return [0, 1]
@@ -1383,6 +1405,8 @@ class DeepseekV41ModelState(DefaultModelState):
             if lora_ids and not lora_ids.isdisjoint(req_ids):
                 lora_active = True
         if has_st and has_lora:
+            if getattr(self, "_one_secondary_graph", False):
+                return 3 if st_active or lora_active else 0
             return int(st_active) | (int(lora_active) << 1)
         if has_st:
             return int(st_active)

@@ -1,0 +1,30 @@
+#!/usr/bin/env bpftrace
+/* While file_pages.py runs (as root on the node): when the driver has serviced one page 200 times without a pause of 20 ms,
+   print the page's table entry; then every flush of the GPU's and SMMU's cached entries for that process until the page is
+   serviced no more. arm64, 64 KiB pages, 48-bit addresses. */
+kprobe:handle_mm_fault /comm == "UVM GPU1 BH"/ {
+  $a = (uint64)arg1;
+  if (nsecs - @last[$a] > 20000000) {
+    if (@seen[$a] >= 200) { printf("%lld ms: page %lx was serviced %d times, last %lld ms ago, by then flush %lld\n", nsecs / 1000000, $a, @seen[$a], (nsecs - @last[$a]) / 1000000, @flushes); }
+    @seen[$a] = 0;
+  }
+  @last[$a] = nsecs; @seen[$a]++;
+  if (@seen[$a] == 200 || @seen[$a] == 200000) {
+    $vma = (struct vm_area_struct *)arg0;
+    $ms = *(uint64 *)kaddr("memstart_addr"); $po = (uint64)0xffff000000000000;
+    $e0 = *(uint64 *)((uint64)$vma->vm_mm->pgd + (($a >> 42) & 0x3f) * 8);
+    $e1 = *(uint64 *)((($e0 & 0x0000ffffffff0000) - $ms + $po) + (($a >> 29) & 0x1fff) * 8);
+    $e2 = *(uint64 *)((($e1 & 0x0000ffffffff0000) - $ms + $po) + (($a >> 16) & 0x1fff) * 8);
+    printf("%lld ms: page %lx serviced %d times, entry %lx valid %d used %d read-only %d contiguous %d\n", nsecs / 1000000, $a, @seen[$a], $e2, $e2 & 1, ($e2 >> 10) & 1, ($e2 >> 7) & 1, ($e2 >> 52) & 1);
+    @loop = nsecs; @loops = 1;
+  }
+}
+kprobe:arm_smmu_mm_arch_invalidate_secondary_tlbs {
+  @flushes++;
+  if (@loops && nsecs - @loop < 30000000000 && @told < 400) {
+    @told++;
+    printf("%lld ms: flush %lld %lx-%lx by %s\n", nsecs / 1000000, @flushes, arg2, arg3, comm);
+  }
+}
+interval:s:1 { @told = 0; }
+END { clear(@last); clear(@seen); }
