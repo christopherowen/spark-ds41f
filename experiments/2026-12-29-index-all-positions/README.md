@@ -39,8 +39,8 @@ repaired block maxima with four blocks an SM, "by request" groups that begin wit
 | 3 x 16 | 128K | 1.05 | 0.81 | 0.92 |
 | 3 x 6 and 1 x 24 | 128K / 256K | 1.40 / 2.63 | 1.28 / 2.52 | 0.98 / 1.85 |
 
-Of the decode steps timed, only two requests of 24 rows at 256K are slower than in candidate-91 (0.23 ms a step). Up to 32K tokens all positions are level or faster in such steps, except for single layers with up
-to 9%. The repair has a name: groups that follow the requests, as in `2026-12-29-index-request-groups`, in the scorer of all positions. It is not written yet.
+Of the decode steps timed, only two requests of 24 rows at 256K are slower than in candidate-91 (0.23 ms a step). Up to 32K tokens such steps are level within 0.02 ms. With sixteen requests at 4K,
+layers 2, 8 and 14 take 5 us more than with four blocks and layer 20 takes 7 to 10 us less, so the step is level. The repair has a name: groups that follow the requests, as in `2026-12-29-index-request-groups`, in the scorer of all positions. It is not written yet.
 
 Prompt chunks of 97 and 128 rows are 2 to 23% slower over all positions, so they keep block maxima. Four blocks an SM instead of five would act only there now, and they are level: 2% faster to 3% slower. That change
 is dropped, and so is the branch for six rows alone, which this one contains.
@@ -75,4 +75,5 @@ scratch reserved for the largest launch holds every smaller one. Not run yet.
 | Shape | Acts | Measured | Left to test |
 |---|---|---|---|
 | All, with 1M context | layer 20 in every decode step, layers 2, 8 and 14 from two requests on | the kernels, which do not depend on the number of Sparks | an engine: answers with and without, decode with one, two, four and eight requests at 4K and 32K |
-| Any, with 262,144 positions or fewer | from 16 rows on | no | the same |
+| All, with 512K context (262,144 positions) | from 16 rows on | no | the same |
+| Any, with a shorter context | no, all positions are scored already | - | nothing |
