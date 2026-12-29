@@ -400,6 +400,25 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
     del buffer, memory
 
 
+@compares_free_memory
+def test_the_last_slots_get_no_memory_during_the_start(monkeypatch):
+    """dgx1, 2026-12-29: the warm-up's fourth small step gave all slots their memory. The captures
+    and the API server then took 0.87 GiB of the 3.83 that were left, and the guard, which stops
+    a start below 3 GiB, ended it."""
+    slot, slots, lent = 15 << 20, 100, 40
+    pool = _pool_of_slots(slot, slots, lent)
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: 1 << 40)
+    before = free()
+    for rows in (1, 30000, 1, 2000, *[1] * 3 * cache.MEMORY_BACK_RETRY_STEPS):
+        pool.prepare_memory(rows, prompt_under_way=False, served=False)
+        assert pool.mapped_slots == slots - lent and not pool.opened
+    assert free() > before - (64 << 20)
+    _small_steps(pool, cache.MEMORY_BACK_STEPS - 1)  # the first request
+    assert pool.mapped_slots == slots - lent
+    _small_steps(pool, 1)
+    assert pool.mapped_slots == slots and pool.opened == [(slots - lent, slots)]
+
+
 @pytest.mark.parametrize("part", ["guard", "SHORT_PROMPTS_KEEP", "COUNT_TAKES", "MEMORY_MARGIN"])
 def test_the_slots_leave_what_others_take(monkeypatch, part):
     """One Spark, 2026-12-29: the slots left 3 GiB, whatever it was for. Short prompts and a count

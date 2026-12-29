@@ -37,7 +37,7 @@ No output can change: only how many experts stay in memory.
 ## Expected, written before the boot (29 December, 07:15 UTC)
 
 - **Lowest available memory** in the worst order: about 2.65 GiB (3.5, less 0.05 for the return itself, 0.33 and 0.47). With 25 lengths of short prompts before it, about 2.4.
-- **Slots without a screen:** all 5,927 until the full context. In the boot above 3.56 GiB were available with all of them after a prompt of 41,227 tokens, so only 0.06 GiB is to spare. After
+- **Slots without a screen:** all 5,927 until the full context. In the boot above 3.56 GiB were available with all of them after a prompt of 41,227 tokens, so only 0.06 GiB is to spare; in the later boot `new-2`, with prompts up to 5,428 tokens, it was 3.78 to 3.92. After
   the full context about 33 fewer, because the engine and the API server have grown by 0.6 GiB.
 - **Slots with a connected screen,** which takes about 0.4 GiB: about 22 fewer from the first long prompt on, about 5,905, and about 5,865 after the full context.
 
