@@ -7,9 +7,9 @@
   "set": {
     "upstreams_config": "experiments/2026-12-27-candidate-91/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-candidate-91-r17",
+      "image": "spark-ds41f:exp-candidate-91-r18",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "50cc1d1650bf0b5c2bc151aa64ca4ae045b3a2789e17d769c91185aa5ba49bc7",
+        "local.spark-ds41f.spark_ds41.tree": "72768a705ff095c9617ec076251ab7ea0112754530253c95d54760075358c00c",
         "local.spark-ds41f.sparknet.tree": "d069462c32beb17aef9c4e9435336cd219b5f257",
         "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
         "local.spark-ds41f.vllm.tree": "367cb56e421327cbc19b116280b10f612356e6c4",
@@ -34,14 +34,14 @@
     "sizing": {
       "max_num_seqs": 8,
       "max_num_batched_tokens": 32816,
-      "kv_cache_memory_bytes": 2751463424,
+      "kv_cache_memory_bytes": 1148313600,
       "renderer_num_workers": "auto"
     },
     "speculative": {
       "adaptive_verification_row_cost": 0.2
     },
     "expert_offload": {
-      "global_slots": 5781,
+      "global_slots": 5869,
       "slot_memory": "device",
       "prefill_next_use": true,
       "prefill_scratch_in_slots": true,
