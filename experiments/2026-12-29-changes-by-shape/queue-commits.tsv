@@ -122,11 +122,13 @@ attention-limits	e7657ca7cef	-	Take the split attention kernel up to 24 rows, wi
 index-scorer	77e4e1ee75d	older	Record the survey, the timings and why restrict is not allowed on chained kernels; no source change
 index-scorer	b40975f301b	-	Index scorer: four blocks an SM for groups of four rows too
 draft-price	3478da81d6a	-	Merge the fixed price of a drafted row on one Spark (a63c35b9f47)
+draft-price	590d3bfbd3e	-	Tests of the draft price: the slot setting's name on this branch
 draft-price	5c38cdf9a92	-	Give a drafted row a fixed price where the experts come from the drive
 draft-price	7b8794e3f0b	-	Time a step of the draft budget only when nothing came before the next
 draft-price	a63c35b9f47	-	Refuse the former fit's starting price on one Spark, and price "auto" slots too
 hold-last-step	c0c41aece75	-	Hold the experts of the step before, however many they are
 hold-last-step	c6dd16df650	-	Keep the newer half of the slots only while steps are narrow
+hold-last-step	d62773ca095	-	Hold of the step before: a layer's first run holds what this step has used
 pair-eviction-two	8fadd7c299a	-	Evict by expert pairs wherever experts live in slots, without a setting
 prompt-plan-two	79fbd19cd5a	-	Plan the slots of every long prompt, without a setting
 slots-in-gpu-memory	1fc90644672	-	Keep the expert slots in GPU memory on every shape
