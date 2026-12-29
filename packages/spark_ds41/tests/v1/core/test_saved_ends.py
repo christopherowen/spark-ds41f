@@ -6,7 +6,8 @@ are accepted and rejected, finished requests' blocks wait for the step in flight
 Every page row records the history it was written from, tokens and images, and every
 row a step reads is compared with the reading request's own history. A block that was handed
 out too early, copied too late or labelled with the wrong end shows up as a row with
-another history. A step that runs no model pass must find every row of its prompt in
+another history. A decoder row also records from where on it saw its window, so one that a
+next turn computes with a shorter window than decoding would shows up in the turn after it. A step that runs no model pass must find every row of its prompt in
 its blocks, and the last one in the workers' slot.
 """
 
@@ -15,7 +16,12 @@ from collections import deque
 
 import torch
 
-from spark_ds41.model.ced_cache import CEDWindowManager, install_prefix_restore
+from spark_ds41.model.ced import replay_rows
+from spark_ds41.model.ced_cache import (
+    CEDWindowManager,
+    install_prefix_restore,
+    tell_decoder_rows,
+)
 from spark_ds41.model.saved_ends import END_SLACK, MAX_ENDS
 from vllm.sampling_params import SamplingParams
 from vllm.utils.hashing import sha256
@@ -132,7 +138,7 @@ class Engine:
 
     def __init__(self, num_blocks=400, seed=0):
         self.manager = make_manager(num_blocks)
-        scheduler = NS(
+        self.scheduler = scheduler = NS(
             kv_cache_manager=self.manager, connector=None,
             vllm_config=NS(model_config=NS(), speculative_config=NS(method="dspark")),
         )
@@ -148,6 +154,7 @@ class Engine:
         self.step = self.done = 0
         self.running: list = []
         self.starts: dict[str, int] = {}
+        self.cached_from: dict[str, int | None] = {}
         self.live: dict[str, NS] = {}
         self.count = 0
 
@@ -164,7 +171,7 @@ class Engine:
         self.live[request.request_id] = NS(
             request=request, stream=list(prompt) + list(answer),
             history=history(list(prompt) + list(answer), images), end=status,
-            computed=None, floor=0,
+            computed=None, floor=0, began=0,
         )
         return request
 
@@ -188,7 +195,7 @@ class Engine:
 
     def schedule(self, waiting):
         self.manager.new_step_starts()
-        work = []
+        work, new = [], []
         for request in list(self.running):
             left = request.num_prompt_tokens - request.num_computed_tokens
             if left > 0:
@@ -205,6 +212,7 @@ class Engine:
             planned = self.admit(waiting[0], None)
             if planned is None:
                 break
+            new.append(NS(req_id=waiting[0].request_id))
             work.append((waiting.popleft(), *planned))
         copies, retained = self.manager.take_kv_cache_block_copies()
         written = {copy.dst_block_id for copy in copies}
@@ -221,7 +229,12 @@ class Engine:
             rows.append((request, count, drafts, tables))
             request.num_computed_tokens += count
             request.num_in_flight_tokens += count
-        output = NS(num_scheduled_tokens={r.request_id: count for r, count, _ in work})
+        output = NS(
+            num_scheduled_tokens={r.request_id: count for r, count, _ in work},
+            scheduled_new_reqs=new,
+        )
+        tell_decoder_rows(self.scheduler, output)
+        self.cached_from.update((n.req_id, n.decoder_rows_from) for n in new)
         self.ends.after_schedule(
             output, {r.request_id: r for r in (*self.running, *(w[0] for w in work))}
         )
@@ -250,8 +263,7 @@ class Engine:
             prompt = request.num_prompt_tokens
             if state.computed is None:
                 state.computed = start = self.starts[request.request_id]
-                inside = start > prompt - REPLAY
-                state.floor = max(start - HALF if inside else start, prompt - REPLAY, 0)
+                self.begin(request, state, start)
             start = state.computed
             if restored is not None:
                 self.restore(restored, state, prompt, tables)
@@ -276,6 +288,10 @@ class Engine:
                         continue
                     if gid == DRAFT and table[position // SIZES[gid]].is_null:
                         continue
+                    if gid == DECODER and good:
+                        seen_from = max(position - HALF + 1, state.floor)
+                        self.write(gid, table, position, (value, seen_from))
+                        continue
                     self.write(gid, table, position, value)
             state.computed += right
             results.append((request, count, drafts, right, state.computed))
@@ -297,6 +313,20 @@ class Engine:
             self.append(request, computed)
         while self.deferred and self.deferred[0][0] <= self.done:
             self.pool.free_blocks(self.deferred.pop(0)[1])
+
+    def begin(self, request, state, start):
+        """A request's first step: from where on its decoder rows see each other
+        (``floor``), and from where on the cached ones did (``began``)."""
+        known, prompt = self.cached_from[request.request_id], request.num_prompt_tokens
+        # It goes on from cached decoder rows only where they reach past its own
+        # replay. Otherwise its last REPLAY rows are computed from nothing.
+        assert (known is not None) == (start > max(prompt - REPLAY, 0))
+        prefix = start if known is None else max(known, start - HALF)
+        floors, _ = replay_rows(
+            [1], [start], [prompt], [prefix], [False], continued=[known is not None]
+        )
+        state.floor = floors[0]
+        state.began = floors[0] if known is None else known
 
     def restore(self, row, state, prompt, tables):
         """The step's workers run no layer: everything a model pass would have left
@@ -340,7 +370,10 @@ class Engine:
                 block = table[position // SIZES[gid]]
                 assert not block.is_null, (state.request.request_id, gid, position)
                 row = self.pages.get(block.block_id, {}).get(position % SIZES[gid])
-                assert row == state.history[position], (
+                expected = state.history[position]
+                if gid == DECODER:
+                    expected = (expected, max(position - HALF + 1, state.began))
+                assert row == expected, (
                     f"{state.request.request_id} group {gid} row {position} of {start}"
                 )
 
@@ -486,6 +519,22 @@ def test_the_next_turn_needs_nothing_of_the_last_tokens_row():
         assert starts[0] == [(len(prompt) + count - 1) // 2 * 2]
 
 
+def test_a_turn_after_a_turn_keeps_the_first_ones_decoder_rows():
+    """Each turn goes on from the one before it. What the workers hear is where the first
+    prompt's replay began, not where any later one would have."""
+    engine, talk = Engine(), words(900)
+    for turn in range(4):
+        request = engine.request(talk, words(40, 50 + turn))
+        (start,) = engine.run(request)
+        assert engine.cached_from[request.request_id] == (900 - REPLAY if turn else None)
+        assert turn == 0 or start > len(talk) - REPLAY
+        talk = talk + words(40, 50 + turn) + words(30, 90 + turn)
+    # More than a replay of new text: the turn rebuilds its own last rows.
+    request = engine.request(talk + words(REPLAY, 7))
+    (start,) = engine.run(request)
+    assert start > 900 and engine.cached_from[request.request_id] is None
+
+
 def test_a_turn_that_reopens_the_answer_differently():
     engine, prompt = Engine(), words(1000)
     engine.run(engine.request(prompt))
@@ -617,6 +666,34 @@ def test_a_preempted_request_does_not_continue_from_an_end():
     request = engine.request(prompt)
     request.num_preemptions = 1
     assert engine.manager.get_computed_blocks(request)[1] % BLOCK == 0
+
+
+def test_a_preempted_turn_rebuilds_its_own_replay():
+    """It went on from cached rows and gave its blocks back in the middle of its answer.
+    When it comes back it has none of those rows, and the workers must not hear of them."""
+    engine, prompt = Engine(), words(700)
+    engine.run(engine.request(prompt))
+    request = engine.request(prompt + words(30, 5), words(9, 6))
+    engine.manager.new_step_starts()
+    blocks, hit, _ = engine.manager.get_computed_blocks(request)
+    assert engine.manager.allocate_slots(
+        request, request.num_tokens - hit, num_new_computed_tokens=hit,
+        new_computed_blocks=blocks, num_lookahead_tokens=DRAFTS,
+    ) is not None  # fmt: skip
+
+    def told():
+        new = [NS(req_id=request.request_id)]
+        tell_decoder_rows(engine.scheduler, NS(scheduled_new_reqs=new))
+        return new[0].decoder_rows_from
+
+    assert told() == 700 - REPLAY
+    request.num_computed_tokens = request.num_tokens
+    request.append_output_token_ids(11)
+    request.status = RequestStatus.PREEMPTED
+    engine.manager.free(request)
+    request.num_computed_tokens, request.num_preemptions = 0, 1
+    assert engine.manager.get_computed_blocks(request)[1] <= len(prompt) + 30 - REPLAY
+    assert told() is None
 
 
 # Where an image lies in a prompt: its position, its rows, the prompt's length.

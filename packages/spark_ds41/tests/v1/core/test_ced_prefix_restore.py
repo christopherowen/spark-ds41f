@@ -6,7 +6,11 @@ import pytest
 
 from vllm.v1.request import RequestStatus
 
-from spark_ds41.model.ced_cache import CEDWindowManager, install_prefix_restore
+from spark_ds41.model.ced_cache import (
+    CEDWindowManager,
+    install_prefix_restore,
+    tell_decoder_rows,
+)
 
 
 class Pool:
@@ -304,6 +308,12 @@ def test_multiturn_post_decode_prefix_extension():
     for i, g in enumerate(groups):
         assert blocks2[i][-1] is g.req_to_blocks["turn1"][17]
         assert g._restored_floor["turn2"] == 0
+
+    # The workers learn from where on turn 2's cached decoder rows were computed; a
+    # request without such rows says so.
+    new = [NS(req_id="turn2"), NS(req_id="other")]
+    tell_decoder_rows(NS(kv_cache_manager=manager), NS(scheduled_new_reqs=new))
+    assert [n.decoder_rows_from for n in new] == [0, None]
 
     # Turn 2 finishes prefill and decodes to 2900 -> seals at 2816 (block 21),
     # propagating Turn 1's eff_floor = 0 rather than max(0, 2600 - 2560) = 40.

@@ -202,6 +202,21 @@ def _model_pass_can_be_skipped(scheduler) -> bool:
     )
 
 
+def tell_decoder_rows(scheduler, output) -> None:
+    """Tell the workers from where on the cached decoder rows of a new request were
+    computed, if it continues from such rows. Its own rows then see the same window
+    wherever in the cached rows it starts."""
+    manager = getattr(scheduler, "kv_cache_manager", None)
+    if manager is None:
+        return
+    for group in manager.coordinator.single_type_managers:
+        floors = getattr(group, "_restored_floor", None)
+        if floors is not None:
+            for new in output.scheduled_new_reqs:
+                new.decoder_rows_from = floors.get(new.req_id)
+            return
+
+
 def install_prefix_restore(scheduler) -> None:
     """Extend just this scheduler's two local lookups. Leave allocation,
     eviction, external KV, event reporting and miss handling with vLLM.
