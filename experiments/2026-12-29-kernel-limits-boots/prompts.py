@@ -13,20 +13,23 @@ count = lambda text: len(tok.encode(text, add_special_tokens=False).ids)
 ask = "\n\n---\nIn two sentences, what is this text about?"
 
 
-def cut(name, start, size, end=ask):
-    text = (docs / f"{name}.md").read_text()[start:]
+source = "".join(p.read_text() for p in sorted(docs.glob("*.md")))
+
+
+def cut(start, size, end=ask):
+    text = source[start:][:size * 8]
     ids = tok.encode(text, add_special_tokens=False)
     return text[:ids.offsets[size - count(end)][0]] + end
 
 
-sizes, texts = (128, 512, 1000, 2000, 4000), (("methodology", 0), ("setup", 2000), ("switchless-topology", 0))
+sizes, texts = (128, 512, 1000, 2000, 4000), (20_000, 120_000, 220_000)
 long, turn = [], 0
 for _ in range(2):
-    for name, start in texts:
+    for start in texts:
         order = sizes[turn % 5:] + sizes[:turn % 5]; turn += 2
-        long += [dict(size=s, prompt=cut(name, start, s), text=name) for s in order]
-chat = [cut("methodology", 20000, 1500), "Here is a second text.\n\n" + cut("setup", 30000, 500), "Which of the two is harder to follow, and why? Answer in about 100 words."]
-other = ["What is the difference between a virus and a bacterium? Answer in about 150 words.", cut("setup", 40000, 1000), cut("methodology", 40000, 250)]
+        long += [dict(size=s, prompt=cut(start, s), start=start) for s in order]
+chat = [cut(60_000, 1500), "Here is a second text.\n\n" + cut(80_000, 500), "Which of the two is harder to follow, and why? Answer in about 100 words."]
+other = ["What is the difference between a virus and a bacterium? Answer in about 150 words.", cut(160_000, 1000), cut(180_000, 250)]
 out = dict(warm=lists["WARM"], one_prose=prose * 2, one_code=code * 2, four_prose=[prose] * 2, four_code=[code] * 2, eight_prose=prose, eight_code=code, long=long,
            chats=[chat, other, chat], rewrite=[])
 json.dump(out, open(sys.argv[3], "w"), indent=1)
