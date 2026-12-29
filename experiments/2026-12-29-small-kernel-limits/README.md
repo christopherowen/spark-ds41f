@@ -1,6 +1,7 @@
 # Fewer blocks an SM for three small kernels, timed in long trains
 
-Status: open, nothing has run. Base commit: `27efa145f7f` (`exp/2026-12-29-kernel-limits-for-candidate-91`). No source is changed before the timing.
+**Status: timed once on 29 December 2026. All three settings gain at some row counts, with the same bytes; none is built yet. The one worth building is `mhc_finalize_prefill` with 6 blocks for 128 to 207 rows: at most 1.8 us a launch,
+about 0.15 ms of the first token of a prompt of that size. The other two are 1 to 3 us a step.** Base commit: `27efa145f7f` (`exp/2026-12-29-kernel-limits-for-candidate-91`). No source is changed.
 
 ## One variable
 
@@ -20,6 +21,49 @@ On 28 December (`2026-12-28-compiler-pragmas`) each of them gained at some row c
 2. The rule: a setting is used from and up to the row counts where it wins or is level both cold and warm. The kernel is built twice and the code picks by rows, which it knows when it launches. If the gain exists only warm, it counts only for a
    launch whose inputs the kernel before it has just written.
 3. The reason has to be named: registers, instructions, or blocks that run at once at that row count.
+
+## Result
+
+dgx2, 29 December, about 05:20 UTC, image `candidate-91-r15-locked`, trains of 500 us, one run: 73 cases of the kernel tests, 301 tests passed, no case with other bytes. All lines: `runs/table.txt` (made by `table.py` from `runs/pairs.json`).
+Per cent against the plain build, positive is faster; the plain build against itself is mostly within 0.4%, with single blocks up to 24% off in the warm trains.
+
+| Kernel, setting | Rows | Cold | Warm | By the rule |
+|---|---:|---|---|---|
+| `mhc_finalize_prefill`, 6 blocks | 128 to 130 | +1.3 to +1.9 of 20 us | **+8.7 to +11.0** of 5.2 us | yes |
+| | 200, 207 | **+5.8, +5.1** of 33 us | +1.1, +0.6 of 8 us | yes |
+| | 300, 342 | -3.7 to -1.5 | **-16.2 to -11.2** | no |
+| | 512 | +0.7, +0.8 | -5.7, +0.8 | no |
+| the same, 8 blocks | 128 to 130 | -1.1 to +0.7 | 0.0 to +2.0 | no |
+| | 200, 207 | +3.9, +4.0 | -4.2, -12.9 | no |
+| the same, no bound | 128 to 130 | +2.7 to +3.5 | +5.2 to +7.1 | yes, but 6 blocks reach further |
+| | 200, 207 | +5.8, +5.9 | -6.7, -7.0 | no |
+| | 300 to 512 | -2.2 to +1.8 | -10.1 to +0.7 | no |
+| `mhc_post_collapse_norm`, 4 blocks | 1 to 9 | -18.7 to -1.5 (one weight column +4 to +9) | -13.6 to 0 (the same column +3 to +5) | no |
+| | 64 | -0.8 to +0.9 of 22 to 45 us | **+13 to +25** of 4.6 to 8.2 us | yes, where the inputs are in the cache |
+| | 96, one Spark's output only | +0.3 to +1.5 | -0.9 to +19 | the same |
+| | 300 | -0.8 to +0.4 | -1.0 to +9.7 | no |
+| | 2,048 | -1.6 to -1.0 | -1.5 to -0.9 | no |
+| `engram_post_gate_blocked`, 3 blocks | 6 | -3.4 to +0.8 | -4.9 to +0.1 | no |
+| | 97, two to four Sparks | +0.4 to +1.4 of 73 to 81 us | **+7.2 to +10.4** of 29 to 31 us | yes, where the inputs are in the cache |
+| | 300 | +0.2 | -0.2 | no |
+
+Compared with 28 December the gains stay at the same rows, and the losses at small rows stay too, so they were no artefact of the timer.
+
+**The reason, as far as it is known:** the instructions hardly change (3,128 to 3,112 for the finalize kernel), so it is the number of blocks at once. Up to 207 rows, 6 blocks an SM hold nearly every row at the same time (48 SMs, 288 blocks). At 300 rows they
+no longer do, and the rest waits for a whole block to end. That fits all the finalize rows above but was not tested by itself.
+
+**What it is worth:**
+
+- `mhc_finalize_prefill` runs once for every 512 rows of a prompt and stream, so the setting acts on prompts, or last pieces, of 128 to 207 rows. Its inputs were just written, its output goes to memory, so the truth lies between cold and warm: 0.1 to 1.8 us a launch,
+  at two launches a layer at most 0.15 ms.
+- The norm runs once a step: 0.6 to 2 us at 64 rows, a step of ten requests or more. The Engram gate: 2 to 3 us at 97 rows, in the layers that have one.
+
+**Not timed:** 208 to 299 rows and what the last piece of a longer prompt has below 128 rows.
+
+**To build it:** `finalize_prefill` in `mhc.py` gets the bound as an argument (`T.annotate_min_blocks_per_sm(6)`), `_finalize_prefill_call` lists both builds, and the loop over the 512-row pieces takes the second one when a piece has 128 to 207 rows. That is four more
+kernels to compile at the start of an engine. The unit test has to compare both builds at 128, 200 and 207 rows.
+
+## What it can bring, written before the run
 
 What it can bring is small: the norm runs once a layer or less, 7 us at 64 rows, so 5 to 10% are at most 0.03 ms of a step with ten requests.
 
