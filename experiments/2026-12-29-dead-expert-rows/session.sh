@@ -4,7 +4,11 @@
 set -uo pipefail
 out=$(realpath -m "$1"); mkdir -p "$out"; cd "$(git rev-parse --show-toplevel)"
 run=experiments/2026-12-28-kernel-limits-by-shape/tools/run.sh tool=2026-12-29-dead-expert-rows/dead_rows.py
-export IMAGE=${IMAGE:-spark-ds41f:exp-candidate-91-r15-locked} BASE_COMMIT=de15338cd45 BASE_FILES=moe AB_BLOCKS=5
+if [[ -z ${IMAGE:-} ]]; then  # the first of these that the node has
+    for IMAGE in spark-ds41f:exp-candidate-91-r15-locked spark-ds41f:exp-candidate-91-r12; do docker image inspect "$IMAGE" > /dev/null 2>&1 && break; done
+fi
+echo "image $IMAGE" | tee -a "$out/steps.txt"
+export IMAGE BASE_COMMIT=de15338cd45 BASE_FILES=moe AB_BLOCKS=5
 MODEL_DIR=$(ls -d "$HOME"/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/* | head -1); export MODEL_DIR
 step() {
     [[ -e $out/stop ]] && { echo "$(date -u +%T) stopped before $1" | tee -a "$out/steps.txt"; exit; }
