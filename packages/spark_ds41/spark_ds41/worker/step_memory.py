@@ -91,6 +91,7 @@ def take(rows: int, device: torch.device | str) -> int:
     if nbytes == 0:
         logger.warning("[step_memory] no block for prompt steps: the start has measured none")
         return 0
+    logger.info("[step_memory] measured, rows: MiB in use %s", {r: n >> 20 for r, n in sorted(_needs.items())})
     setting = torch._C._accelerator_getAllocatorSettings()
     if "expandable_segments:True" in setting or "cudaMallocAsync" in setting:
         return 0
