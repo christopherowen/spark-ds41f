@@ -1,8 +1,8 @@
 # A prompt evicted the experts of the layers it still had to run
 
 - **Date:** 2026-12-29
-- **Status:** rule, tests and replays (simulations) written. **No engine has run with it, and no result of its unit tests is recorded here.**
-- **Change:** `148876b9107`, in `expert_slots/cache.py` and one place in `model/model_state.py`; tests in `tests/kernels/moe/test_prompt_victims.py`
+- **Status:** rule, tests, replays (simulations) and the scripts for one node written. **No engine has run with it, and no result of its unit tests is recorded here.**
+- **Change:** `148876b9107`, and `8262b18c686` with two small ones on top (see "After the first commit"), in `expert_slots/cache.py` and one place in `model/model_state.py`; tests in `tests/kernels/moe/test_prompt_victims.py`
 - **Base commit:** `840ec68f5be`. The change does not need the pair counts it builds on, but alone it does not apply to candidate-91 r14 without a conflict.
 - **One variable:** which experts a step with a prompt's rows evicts, when the prompt has no chunk plan
 
@@ -23,12 +23,18 @@ Each expert gets the chance that losing it costs a read, and the least likely go
 
 - **of a layer to come:** that this step's rows use it, from the routes of the recent prompts;
 - **of a layer that has run:** that the next 60 rows of the answers do, from how often this step's requests did, each request alike;
-- **uses in decode** add to both, 0.012 each when nobody is being answered and 0.8 while others are.
+- **uses in decode** add to both, 0.002 each when nobody is being answered and 0.8 while others are.
 
 A layer's own experts, the drafter's, and the least number that each layer keeps stay, as before. Free and probationary slots go first, as before.
 
 **Not changed:** chunks with a plan (`prefill_next_use`), steps of more than `prefill_protect_rows` rows without a prompt, such as four requests that copy, and
 prompts of up to that many rows, which choose as answers do.
+
+### After the first commit
+
+- **The routes are counted once** (`9286f43aeb3`). A layer with one request's rows went over them twice, 196,608 at 32K rows, while the GPU waited.
+- **0.002 instead of 0.012 for a use in decode** (`8262b18c686`). With 10,240 slots the counts of earlier answers outweighed what the prompt itself had used. The replays below
+  were made with 0.012; for one Spark 0.002 misses 0.05% more over all groups, and 13% less in the steps after a planned prompt on two Sparks.
 
 ## Replays
 
@@ -77,6 +83,25 @@ The plan's way was tried beside answers too (`runs/chunks.txt`: 13,500 rows in t
 chunk changes all misses by -1.1 to +0.3%, and dividing the slots by 20 layers instead of 40 as well by -1.1 to +1.1%. So nothing speaks against the plan's
 condition that nobody decodes. **The option itself is not needed for good:** where the plan has been measured it can be the only way. On two Sparks that is `exp/2026-12-28-two-spark-prompt-plan`.
 
+### Two rules for the last chunk on two Sparks
+
+`exp/2026-12-28-two-spark-prompt-plan` (`42804f6b4a7`) has a rule of its own for the last chunk of a planned prompt: layers that are done give up their slots first, those
+least used in decode before the others, and while layers 0 to 19 run the drive reads the experts of layers 20 to 39 that decode used most. Simulated with
+10,240 slots, 13,500 rows in two chunks (`runs/two-rules.txt`; recording 1, the second one and three chunks agree):
+
+| last chunk | experts waited for | read ahead | misses of each of the next 10 / 40 steps |
+| --- | ---: | ---: | ---: |
+| candidate-91 r12 | 1,758 | 0 | 68.5 / 58.5 |
+| the plan's order | 1,512 | 0 | 83.0 / 79.5 |
+| this order | 1,510 | 0 | 63.9 / 58.7 |
+| the plan's order, 64 read ahead after each layer | 994 | 1,280 | 89.6 / 86.5 |
+| this order, 64 read ahead after each layer | 964 | 1,280 | 58.1 / 59.7 |
+
+**So one rule is enough: this order, together with the plan's reading ahead.** For the first token the two orders are equal, but the answer after the plan's order
+misses a third more: it evicts what the prompt used in layers 0 to 19, and the answer uses that next. Reading ahead is worth a further 36% of the waits. Its choice by use in decode is better
+than one by what the last prompts used (964 against 1,052 waits). When the two are joined, `_prompt_order` has to be given the layer that runs, not the one that is read for:
+the layers between them have not run yet.
+
 ## Cluster shapes
 
 - **Acts on:** one and two Sparks, the shapes with expert slots. It needs neither `pair_eviction` nor `prefill_next_use`. Three and four Sparks hold all experts in
@@ -96,11 +121,30 @@ condition that nobody decodes. **The option itself is not needed for good:** whe
 - **To test on one Spark:** the first token of prompts of 1,500 to 4,000 tokens, and prompts beside running answers with the decode speed of those answers. Without, with, with,
   without on one node; the same answers at temperature 0.
 - **To test on two Sparks:** the same, on one pair of nodes. Without the prompt plan this order also decides in all chunks of a long prompt, so also prompts of
-  30,000 to 120,000 tokens. With the plan, `exp/2026-12-28-two-spark-prompt-plan` has a rule of its own for the last chunk, in which the layers that are done
-  give up their slots first. This change does the same and more, so that part should then go. The two have not been joined or replayed together.
+  30,000 to 120,000 tokens. With the plan, this order replaces the plan's own one in the last chunk
+  and keeps its reading ahead, see above. The two are not joined in code yet.
 - **On three and four Sparks:** nothing to test.
+
+## Rule, written before the first boot
+
+One Spark, 5,640 slots, candidate-91 r12's image. Boots without, with, with, without; `without` is `5aff3c52cf7`, `with` holds this change and the two before it
+(`exp/2026-12-28-pair-counts-8192-rows`, `exp/2026-12-28-prompt-experts-weight`). `client.py` gives each boot the same 49 requests, about 13 minutes.
+
+- **It has to act:** the drive reads less before the first token of the prompts of 1,500 to 4,000 tokens, in both boots with it than in both without.
+- **Keep it** if those first tokens come sooner, alone and beside two running answers, and all answers of single requests are the same.
+- **A group that is slower in both boots with it than in both without** does not end it, but its cause has to be found before a merge.
+- If it holds, one boot each with only the first and with the first two changes tells the parts.
+
+**Expected, from the replays:** 23 to 24% fewer experts before the first token alone, 19 to 23% beside answers. At 1.3 ms an expert that is about 1.9 s of 7.5 s. Four copies
+start 2 to 3 s sooner. The two running answers miss 6 to 13% fewer in the ten steps after such a prompt. Decode of prose and code, one and four at once, about as before.
+For 12,000 and 30,000 tokens only the last chunk changes, 4 to 5% fewer.
+
+## How to run
+
+`node.sh` does all of it on one dgx node whose hold names prompt-victims, with a checkout, a container and a file for saved conversations of its own; its head says
+how to start it. `arm.sh` is one boot, `tests.sh` the unit tests, `compare.py` the tables.
 
 ## Files
 
-- `runs/two-sparks.txt`, `runs/chunks.txt`: the replays named above
+- `runs/two-sparks.txt`, `runs/chunks.txt`, `runs/two-rules.txt`: the replays named above
 - `../2026-12-28-pair-counts-by-row/runs/replays-prompt-victims.txt`: all other replays
