@@ -7,10 +7,10 @@
 #     && setsid -f bash ~/memory-round-two/visit.sh HOLDER END > ~/memory-round-two/visit.txt 2>&1 < /dev/null
 #
 #   old   the common tip (OLD), 5,869 slots      new   the same with both changes (NEW, the branch's own tip) and 58 more slots, 5,927
-# new-1 and old-1 are first starts, with nothing in the kernel cache: they show what the compile processes gain. old-2 and new-2 start with old-1's kernels.
+# old-1 and new-1 are first starts, with nothing in the kernel cache: they show what the compile processes gain. new-2 and old-2 start with new-1's kernels.
 set -uo pipefail
 holder=${1:?a word in the hold of this node} end=${2:?HHMM}
-work=~/memory-round-two main=~/projects/spark-ds41f out=~/memory-round-two/runs here=experiments/2026-12-29-memory-round-two old=${OLD:-1e6f109fa1ab7ee27fa64f04f79dca4b0f2fc42a}
+work=~/memory-round-two main=~/projects/spark-ds41f out=~/memory-round-two/runs here=experiments/2026-12-29-memory-round-two old=${OLD:-ca6f794b0e084dd127b49c518ed48add79ca2116}
 mine() { [[ $(jq -r .holder ~/spark-hold.json 2>/dev/null) == *"$holder"* ]]; }
 left() { echo $(( $(date -u -d "${end:0:2}:${end:2:2}" +%s) - $(date +%s) )); }
 mine || { echo "the hold does not name $holder"; exit 1; }
@@ -23,7 +23,7 @@ mkdir -p $out
 cd $work/repo && git fetch -q origin exp/2026-12-29-memory-round-two && git checkout -q --detach FETCH_HEAD && git cat-file -e $old && new=${NEW:-$(git rev-parse HEAD)} || exit 1
 printf '{\n  "schema_version": 1,\n  "ssh_user": "%s",\n  "nodes": [\n    {"name": "%s", "rank": 0, "management_ip": "127.0.0.1", "head": true}\n  ]\n}\n' "$USER" "$(hostname)" > config/nodes-tp1.local.json
 echo "$(date -u +%T) $(git log --oneline -1); old $old, new $new"
-for boot in new-1 old-1 old-2 new-2; do
+for boot in old-1 new-1 new-2 old-2; do  # a stop half way still leaves one pair
     mine || { echo "the hold names somebody else, stopped before $boot"; exit 3; }
     [[ -e $work/stop ]] && { echo "stopped before $boot"; exit 3; }
     (( $(left) > 780 )) || { echo "no time for $boot"; break; }
@@ -33,4 +33,5 @@ for boot in new-1 old-1 old-2 new-2; do
 done
 python3 experiments/2026-12-29-memory-of-middle-prompts/table.py $out | tee $out/table.txt
 python3 experiments/2026-12-29-proven-for-candidate-91/speeds.py $(ls $out/{old,new}-{1,2}/speed.json 2> /dev/null) | tee $out/speeds.txt
+tail -n +1 $out/*/beside.txt
 echo "$(date -u +%T) all done"

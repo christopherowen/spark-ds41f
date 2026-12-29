@@ -2,7 +2,7 @@
 
 Status: joined and checked line by line; no test and no engine has run on it yet.
 
-Base: `1e6f109fa1a` (`exp/2026-12-29-common-boot`: candidate-91 r17, the proven changes, the freed memory, the shared window blocks). This branch only joins two
+Base: `ca6f794b0e0` (`exp/2026-12-29-proven-next`: candidate-91 r18 with the shared window blocks, the settings buffers, the reader's repair and the prompt gaps). This branch only joins two
 changes for one visit to a node; each has its own branch and record.
 
 | Change | Branch | What it should give on one Spark |
@@ -13,9 +13,25 @@ changes for one visit to a node; each has its own branch and record.
 The first change is there for more slots: what such a step borrows need not lie free. So `new` has 58 slots more, 5,927 instead of 5,869 (`tp1-more.json`), and the memory left free at the
 tightest point should stay about the same.
 
-`visit.sh` boots `new-1 old-1 old-2 new-2`, about 45 minutes; the first two are first starts with an empty kernel cache. After its own prompts each boot runs the recorded prose and code
-prompts with one and four requests, for speed and for the answers. The prompts are those of `2026-12-29-memory-of-middle-prompts/client.py`,
-the table is made by that folder's `table.py`.
+## Expected, written before the first boot (29 December, 03:36 UTC)
+
+- **Decode:** 0.5 to 1.5% more with one and with four requests. 141 more slots gave 1.2 to 4.3% (`2026-12-28-one-spark-gains`); 58 are 41% of that. One pair of boots cannot show it: two
+  boots of the same build have differed by up to 1%. Two pairs can only if all four boots fall in line.
+- **Answers:** all equal to the recorded ones.
+- **Lowest available memory while serving:** within 0.2 GiB of `old`. A step of 1,024 to 4,095 rows borrows about what the 58 slots took.
+- **First start:** about a minute shorter, if the compile takes most of it. The boots of `5476c4f6747` needed 43 s for 625 traced kernels whose binaries were cached.
+- **Where it can hurt:** a prompt of 1,024 to 4,095 tokens that comes while an answer runs. The last 59 slots then lose their memory, the GPU stops when it goes and when it comes back (about
+  30 ms together, calculated), and the running answer reads again what it misses. `while_answering.py` measures it: four such prompts beside one answer of 700 tokens, twice, then the answer alone.
+
+**The memory is missed, and the change is wrong as it is, if** on both `new` boots the answer with prompts beside it is slower than on both `old` boots by more than the answer alone is faster,
+or if its longest gap grows by more than 0.1 s, or if the first token of those prompts comes more than 2% later. Then the slots should lend only when no answer runs, or keep the memory longer
+when prompts follow one another.
+
+## The visit
+
+`visit.sh` boots `old-1 new-1 new-2 old-2`, about 45 minutes, so that a stop half way leaves one pair; the first two are first starts with an empty kernel cache. After its own prompts each boot
+runs the recorded prose and code prompts with one and four requests, for speed and for the answers, then `while_answering.py`. The first prompts are those of
+`2026-12-29-memory-of-middle-prompts/client.py`, the table is made by that folder's `table.py`.
 
 ## Cluster shapes
 
