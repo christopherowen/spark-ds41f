@@ -1,6 +1,6 @@
 # Eviction by expert pairs is the only way
 
-**State: written on round seven; its unit tests and two boots on two Sparks are open.** An earlier form ran in the two-Spark window: a net gain with one and with several requests, one group slower. It goes in with that loss, which has a repair of its own.
+**State: written on round seven, unit tests passed; two boots on two Sparks are open.** An earlier form ran in the two-Spark window: a net gain with one and with several requests, one group slower. It goes in with that loss, which has a repair of its own.
 
 **The known loss:** four prose questions at once, right after answers in code, get their first token 13 to 15% later on two Sparks (0.82 instead of 0.71 s). No constant repairs it, see "The loss and its repair".
 
@@ -65,10 +65,13 @@ Set before the window: it is merged if it is level or better on two Sparks in ev
 
 To run in the image before the boots: `tests/test_cluster_features.py`, `tests/kernels/moe/` and the repository's `tests/test_recipe.py`. New ones: every pool has weights; 1,025 experts, a wider layer and 17 experts a row are refused; `false` is refused. The two tests of the old limits are gone.
 
+**Run on dgx2 on 29 December at `7d9c84a3869`, image r12: 154 passed, none failed,** in 13 files of `tests/kernels/moe/` and beside it that touch the slot pool (pool, copied text, prompt plan, victims, idle reads, first fill, slots, reader failures) and in
+`test_cluster_features.py`. `tests/test_recipe.py` and `test_image_code.py` passed on another machine: 76. The other files of `tests/kernels/moe/` have not run on this branch.
+
 ## Cluster shapes
 
 | Shape | Acts | Measured | Left to test |
 |---|---|---|---|
 | One Spark | no, its profile had the setting on | - | nothing |
-| Two | yes | above, in its earlier form | this code: unit tests, two boots |
+| Two | yes | above, in its earlier form | this code: two boots with it and two without |
 | Three and more | no, no slots | - | nothing |
