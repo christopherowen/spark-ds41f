@@ -3,8 +3,8 @@
 #   HOLDER  a part of the `holder` in ~/spark-hold.json under which this may run      ENGINE  the commit whose spark_ds41 runs, in all arms
 # First round, about 1 h 25 min:  copy15-1 copy24-1 copy30-1 copy30-2 copy24-2 copy15-2       Second, only if needed, 45 min:  copy20-1 plain-1 plain-2 copy20-2
 # Waits up to three hours for the hold and an empty node. LAST=0255: no boot starts after 02:55 UTC. Stops when an answer is not the first boot's
-# (every request has temperature 0). Stays with the hold it found: refreshes its heartbeat, never removes it. ~/copy-length/stop stops before the
-# next boot. What has finished is not run again. Start:
+# (every request has temperature 0). Stays with the hold it found: refreshes its heartbeat, never removes it. ~/copy-length/stop, or a request for the
+# node in ~/spark-request.json on dgx1, stops before the next boot. What has finished is not run again. Start:
 #   mkdir -p ~/copy-length && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-29-longer-copies-on-round-seven \
 #     && git show FETCH_HEAD:experiments/2026-12-29-copy-length/node.sh > ~/copy-length/node.sh \
 #     && setsid -f bash ~/copy-length/node.sh HOLDER ENGINE > ~/copy-length/node.txt 2>&1 < /dev/null
@@ -15,6 +15,10 @@ here=experiments/2026-12-29-copy-length tools=experiments/2026-12-28-pair-counts
 (( $# )) || set -- copy15-1 copy24-1 copy30-1 copy30-2 copy24-2 copy15-2
 stop() { echo "STOP $(date -u +%T): $*"; exit 1; }
 mine() { [[ $(jq -r .holder ~/spark-hold.json 2>/dev/null) == *"$holder"* ]]; }
+asked() {  # whether somebody asks for this node, for all, or names none
+    local request; request=$(timeout 15 ssh -o BatchMode=yes dgx1 'cat ~/spark-request.json 2> /dev/null; true') || stop "dgx1 does not answer"
+    [[ -n $request && ( $request == *$(hostname)* || $request == *'"all'* || $request != *dgx[1-4]* ) ]]
+}
 for i in {1..540}; do mine && [[ -z $(docker ps -q) ]] && break; sleep 20; done
 mine || stop "the hold does not name $holder"
 [[ -z $(docker ps -q) ]] || stop "a container runs on this node"
@@ -48,6 +52,7 @@ for boot in "$@"; do
     [[ $(tail -1 "$out/$boot/client.txt" 2>/dev/null) == ok ]] && { have+=("$boot"); continue; }
     [[ ! -e $work/stop ]] || stop "asked to, before $boot"
     mine || stop "the hold names somebody else, before $boot"
+    asked && stop "a request in ~/spark-request.json on dgx1, before $boot"
     [[ -z ${LAST:-} ]] || (( 10#$(date -u +%H%M) < 10#$LAST )) || stop "after $LAST UTC, before $boot"
     kind=${boot%-*}; [[ $kind == plain ]] && kind=copy15
     if [[ ! -e $out/$kind-compiled ]]; then  # another number of drafts is another set of kernels; compiling lowers the free memory of its start
