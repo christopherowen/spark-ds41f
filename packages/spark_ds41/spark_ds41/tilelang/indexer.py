@@ -153,7 +153,7 @@ static __device__ __forceinline__ int tl_request_share(
     }
   if (groups > 0) {
     uint32_t before = 0;
-    int shift = max(22 - __clz(total), 0);  // blocks are at most 1023: the products stay below 2^32
+    int lead = (int)__clz(total), shift = lead < 10 ? 10 - lead : 0;  // blocks are below 2^10: the products stay below 2^32
     int begin = 0, g = 0;
     for (int w = 0; w < 4; ++w)
       for (uint32_t m = starts[w]; m != 0; m &= m - 1) {

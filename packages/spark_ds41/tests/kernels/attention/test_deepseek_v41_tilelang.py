@@ -644,19 +644,21 @@ def test_indexer_scores_ignore_rows_past_the_extent(page_size, rows=4, context=9
 @pytest.mark.parametrize(
     "request_rows, requests", [(6, 1), (6, 2), (6, 8), (6, 21), (16, 3), (31, 1)]
 )
+@pytest.mark.parametrize("context", [300, 5000])
 def test_block_scorer_on_decode_steps(
     row_group,
     request_blocks,
     width,
     request_rows,
     requests,
+    context,
     page_size=128,
-    context=5000,
 ):
     """The scorer with block maxima, on steps whose requests each have pages of their own,
     1, 2, 3, ... live rows and padding of length 0, give the reference's scores and the
-    maximum of every 32 positions. The second request begins with the first one's pages,
-    and one row has an infinite query scale."""
+    maximum of every 32 positions, also of texts with fewer tiles than a group has blocks.
+    The second request begins with the first one's pages, and one row has an infinite
+    query scale."""
     rows = request_rows * requests
     inp = _index_inputs(rows, context, page_size)
     at = torch.arange(rows, device=DEVICE)
@@ -664,7 +666,7 @@ def test_block_scorer_on_decode_steps(
     inp["page_table"] = inp["page_table"][request * request_rows].contiguous()
     if requests > 1:
         second = request == 1
-        inp["page_table"][second, :9] = inp["page_table"][0, :9]
+        inp["page_table"][second, : context // 500] = inp["page_table"][0, : context // 500]
     live = 1 + (request * 5 + request_rows - 1) % request_rows
     longest = inp["lengths"][request * request_rows]
     kept = longest - (live - 1 - row).clamp(min=0) // 2
@@ -676,8 +678,9 @@ def test_block_scorer_on_decode_steps(
     pages = inp["page_table"].shape[1]
     table = torch.zeros((rows, width // page_size), dtype=torch.int32, device=DEVICE)
     table[:, :pages] = inp["page_table"]
-    scores = torch.empty((rows, width), dtype=torch.bfloat16, device=DEVICE)
-    maxima = torch.empty((rows, width // 32), dtype=torch.bfloat16, device=DEVICE)
+    unwritten = dict(dtype=torch.bfloat16, device=DEVICE)
+    scores = torch.full((rows, width), float("-inf"), **unwritten)
+    maxima = torch.full((rows, width // 32), float("-inf"), **unwritten)
     nbytes = page_bytes(page_size)
     indexer_score_blockmax_v41(
         width, page_size, row_group=row_group, request_blocks=request_blocks
