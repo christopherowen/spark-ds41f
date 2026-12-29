@@ -75,8 +75,9 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
         # before embed_tokens compacts (1010 + 1010 > 1968 MiB); allow_deferred
         # falls back cleanly to an independent CUDA storage and
         # process_weights_after_loading promotes the compacted 75% table into
-        # the carve-out once embed_tokens has reclaimed its slack, freeing the
-        # entire uncompacted BF16 storage instead of trapping it in the arena.
+        # the carve-out once embed_tokens has reclaimed its slack. A head in
+        # ordinary memory has a storage of its own too (_direct_own_storage), so
+        # the uncompacted BF16 bytes are freed instead of trapped in the arena.
         # The single-pass 8-bit screening table W_q is allocated separately as
         # GPU_CACHEABLE_NO once compaction reclaims the packed slack.
         data = display_carveout.allocate(
@@ -90,13 +91,8 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
             data if data is not None else torch.empty(*shape, dtype=params_dtype),
             requires_grad=False,
         )
-        if (
-            data is None
-            and weight.is_cuda
-            and display_carveout.required()
-            and display_carveout._nbytes(weight) >= display_carveout._MIN_WEIGHT_BYTES
-        ):
-            weight._display_carveout_deferred = True
+        if data is None and weight.is_cuda:
+            weight._direct_own_storage = True
         set_weight_attrs(weight, {"input_dim": 1, "output_dim": 0})
         layer.register_parameter("weight", weight)
         set_weight_attrs(weight, extra_weight_attrs)
@@ -106,14 +102,14 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
             return
         weight = layer.weight.data
         in_features = int(weight.shape[1])
+        unpacked_nbytes = weight.nbytes
         # In place: the packed rows take the first three quarters of the BF16
-        # head's own storage, so loading frees nothing the BF16 head would not.
-        # On GB10 freed memory stays charged to the process, so an extra
-        # allocation and free here would cost host memory for good.
+        # head's own storage; fit_storage then drops the last quarter.
         from spark_ds41.tilelang.vocab import pack_bf16_weight
 
         packed = pack_bf16_weight(weight, in_place=True)
         from spark_ds41.worker import display_carveout
+        from spark_ds41.worker.mem_utils import fit_storage
 
         del weight
         values = packed.values
@@ -133,6 +129,7 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
                 values = carveout_values
         else:
             values = display_carveout.move(values, cacheable=True)
+        values = fit_storage(values, unpacked_nbytes)
         exponent_base = packed.exponent_base
         exceptions = packed.exceptions
         replace_parameter(layer, "weight", values)

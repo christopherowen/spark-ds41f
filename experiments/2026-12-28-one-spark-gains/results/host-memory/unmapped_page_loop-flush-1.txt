@@ -1,0 +1,24 @@
+page size 65536, 1 pages
+memory   before the read                 in memory         ms  page faults  ended by
+private  used by the CPU                         1       0.01            0  itself
+private  not mapped                              0       0.43           20  itself
+private  MADV_POPULATE_READ                      1       0.04            0  itself
+private  MADV_COLD                               1       0.36           26  itself
+private  MADV_PAGEOUT                            1       0.36           26  itself
+private  mlock, MADV_PAGEOUT                     1       0.03            0  itself (MADV_PAGEOUT: Invalid argument)
+private  cudaHostRegister, MADV_PAGEOUT          1       0.02            0  itself
+shared   used by the CPU                         1       0.03            0  itself
+shared   not mapped                              1    2113.75       132151  flush 1, after 2 s
+shared   MADV_POPULATE_READ                      1       0.06            5  itself
+shared   MADV_COLD                               1       0.30            3  itself
+shared   MADV_PAGEOUT                            1    2115.50       132178  flush 1, after 2 s
+shared   mlock, MADV_PAGEOUT                     1       0.04            6  itself (MADV_PAGEOUT: Invalid argument)
+shared   cudaHostRegister, MADV_PAGEOUT          1      77.99         5456  itself
+file     used by the CPU                         1       0.06            0  itself
+file     not mapped                              1    2112.81       132932  flush 1, after 2 s
+file     MADV_POPULATE_READ                      1       0.05            5  itself
+file     MADV_COLD                               1       0.32            3  itself
+file     MADV_PAGEOUT                            0      50.22         3490  itself
+file     mlock, MADV_PAGEOUT                     1       0.03            0  itself (MADV_PAGEOUT: Invalid argument)
+file     cudaHostRegister, MADV_PAGEOUT          1    2116.27       135573  flush 1, after 2 s
+exit 0

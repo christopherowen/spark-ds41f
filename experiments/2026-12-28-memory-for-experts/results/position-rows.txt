@@ -1,0 +1,53 @@
+table of 256 MiB in a file in 0.74 s
+40,000 rows read ahead in 2.5 ms
+     1 rows x 64 heads, warm L2, GPU memory        median    11.8 us, p90    12.1, most 16775.0
+     1 rows x 64 heads, warm L2, file, locked      median    11.6 us, p90    11.8, most    16.2
+     1 rows x 64 heads, warm L2, file, page cache  median    11.6 us, p90    11.8, most    14.0
+     1 rows x 64 heads, warm L2, GPU memory        median    11.5 us, p90    11.6, most    19.7
+     1 rows x 64 heads, warm L2, file, locked      median    11.6 us, p90    11.7, most    25.2
+     1 rows x 64 heads, warm L2, file, page cache  median    11.6 us, p90    11.7, most    14.9
+     1 rows x 64 heads, cold L2, GPU memory        median     3.8 us, p90     5.8, most    29.2
+     1 rows x 64 heads, cold L2, file, locked      median     3.8 us, p90     4.1, most    25.0
+     1 rows x 64 heads, cold L2, file, page cache  median     3.8 us, p90     3.8, most    16.1
+     1 rows x 64 heads, cold L2, GPU memory        median     3.8 us, p90     4.1, most     9.8
+     1 rows x 64 heads, cold L2, file, locked      median     3.8 us, p90     3.8, most    35.2
+     1 rows x 64 heads, cold L2, file, page cache  median     3.8 us, p90     4.1, most    38.4
+     5 rows x 64 heads, warm L2, GPU memory        median    11.7 us, p90    11.9, most    14.3
+     5 rows x 64 heads, warm L2, file, locked      median    11.7 us, p90    11.8, most    19.4
+     5 rows x 64 heads, warm L2, file, page cache  median    11.7 us, p90    11.8, most    13.4
+     5 rows x 64 heads, warm L2, GPU memory        median    11.5 us, p90    11.7, most    14.1
+     5 rows x 64 heads, warm L2, file, locked      median    11.5 us, p90    11.7, most    12.6
+     5 rows x 64 heads, warm L2, file, page cache  median    11.6 us, p90    11.7, most    12.9
+     5 rows x 64 heads, cold L2, GPU memory        median     5.8 us, p90     5.9, most    13.1
+     5 rows x 64 heads, cold L2, file, locked      median     5.8 us, p90     5.9, most     6.1
+     5 rows x 64 heads, cold L2, file, page cache  median     5.8 us, p90     5.9, most     6.2
+     5 rows x 64 heads, cold L2, GPU memory        median     5.8 us, p90     5.9, most     6.1
+     5 rows x 64 heads, cold L2, file, locked      median     5.8 us, p90     5.9, most     6.1
+     5 rows x 64 heads, cold L2, file, page cache  median     5.8 us, p90     5.9, most     6.2
+    24 rows x 64 heads, warm L2, GPU memory        median    11.6 us, p90    11.7, most    12.9
+    24 rows x 64 heads, warm L2, file, locked      median    11.6 us, p90    11.7, most    13.7
+    24 rows x 64 heads, warm L2, file, page cache  median    11.6 us, p90    11.8, most    13.0
+    24 rows x 64 heads, warm L2, GPU memory        median    11.6 us, p90    11.7, most    11.8
+    24 rows x 64 heads, warm L2, file, locked      median    11.5 us, p90    11.6, most    12.9
+    24 rows x 64 heads, warm L2, file, page cache  median    11.6 us, p90    11.7, most    13.6
+    24 rows x 64 heads, cold L2, GPU memory        median     5.8 us, p90     5.9, most     6.5
+    24 rows x 64 heads, cold L2, file, locked      median     5.8 us, p90     5.9, most     7.6
+    24 rows x 64 heads, cold L2, file, page cache  median     5.8 us, p90     5.9, most    31.7
+    24 rows x 64 heads, cold L2, GPU memory        median     5.8 us, p90     5.9, most     7.9
+    24 rows x 64 heads, cold L2, file, locked      median     5.8 us, p90     6.1, most    24.9
+    24 rows x 64 heads, cold L2, file, page cache  median     5.8 us, p90     6.1, most   166.5
+2026-12-28 17:48:55  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `rope` with `out_idx=None`
+2026-12-28 17:48:56  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `rope`
+ 32768 rows x  1 heads, warm L2, GPU memory        median    18.2 us, p90    19.1, most 1060493.0
+ 32768 rows x  1 heads, warm L2, file, locked      median    18.9 us, p90    19.2, most    72.0
+ 32768 rows x  1 heads, warm L2, file, page cache  median    18.2 us, p90    18.9, most    49.7
+ 32768 rows x  1 heads, warm L2, GPU memory        median    18.2 us, p90    18.5, most    35.2
+ 32768 rows x  1 heads, warm L2, file, locked      median    18.6 us, p90    19.3, most    52.3
+ 32768 rows x  1 heads, warm L2, file, page cache  median    18.2 us, p90    18.5, most    47.9
+ 32768 rows x  1 heads, cold L2, GPU memory        median    92.9 us, p90    94.1, most   112.3
+ 32768 rows x  1 heads, cold L2, file, locked      median    93.9 us, p90    95.2, most   134.2
+ 32768 rows x  1 heads, cold L2, file, page cache  median    91.9 us, p90    92.9, most    98.0
+ 32768 rows x  1 heads, cold L2, GPU memory        median    92.9 us, p90    93.9, most   108.7
+ 32768 rows x  1 heads, cold L2, file, locked      median    93.9 us, p90    94.9, most   100.0
+ 32768 rows x  1 heads, cold L2, file, page cache  median    91.9 us, p90    94.9, most   144.6
+exit 0
