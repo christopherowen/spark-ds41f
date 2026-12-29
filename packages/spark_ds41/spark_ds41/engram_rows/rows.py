@@ -270,6 +270,8 @@ class EngramDiskRows:
             self.scales = self._chunk_rows(SCALE_BYTES)
             self.control = self._mapped((self.native.CTRL_WORDS,), torch.int32, False)
             self.control.host.zero_()
+            self._gpu_sync = torch.zeros((160,), dtype=torch.int32, device=self.device)
+            self.control.host[58:60].view(torch.int64)[0] = int(self._gpu_sync.data_ptr())
             self._control = self.control.host.numpy().view(np.uint32)
             self._control[self.native.CTRL_TIMEOUT_US] = int(rows_timeout_s * 1e6)
             self.rows_e4m3 = self.weights.device_view.view(torch.float8_e4m3fn)
@@ -440,9 +442,15 @@ class EngramDiskRows:
             return None
         parts = []
         if failed:
+            seen_word = getattr(n, "CTRL_SEEN_SEQ", None)
+            seen_part = (
+                f", GPU saw {int(self._control[seen_word])}"
+                if seen_word is not None
+                else ""
+            )
             parts.append(
                 f"the GPU waited {int(self._control[n.CTRL_WAITED_US])} us for the rows of "
-                f"Engram step {failed} and stopped"
+                f"Engram step {failed} and stopped{seen_part}"
             )
         phase = PHASES.get(int(self._control[n.CTRL_PHASE]), "unknown")
         parts.append(f"the reader is {phase} on step {int(self._control[n.CTRL_PHASE_SEQ])}, "
@@ -480,3 +488,4 @@ class EngramDiskRows:
         for allocation in self._allocations:
             allocation.close()
         self._allocations = []
+        self._gpu_sync = None
