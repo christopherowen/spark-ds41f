@@ -83,7 +83,7 @@ Hand a tip over only after the experts' list has run on it. The last one is `ccf
 | Experts' list, dgx1, image r12, 281 s | 441 passed |
 | The other package tests | on round four alone (`d6743208faf`, `776f662e905`; `2026-12-29-round-four`), not repeated on the joined commit |
 | `doctor`, all 12 shapes of `config/cluster.json` | OK |
-| `doctor`, the 13 profiles of candidate-91 | `tp1`, `tp1-4k` OK; the other 11 stop at SparkNet's tree, as the note says. With the new tree written into a throwaway copy all 13 are OK |
+| `doctor`, the 14 profiles of candidate-91 | `tp1`, `tp1-4k` OK; the other 12 stop at SparkNet's tree, as the note says. With the new tree written into a throwaway copy all 14 are OK |
 | `render_docs.py --check` | OK |
 | JSON files new or changed since r18 | all 47 read |
 | Repository tests, 1,392 | one failed, two skipped. The failure is the test's own and older than r18: on a busy machine it interrupts a Python child that is still starting. Repair of the test alone on `fix/2026-12-29-watched-suite-test` (`1404fdc3ceb`), not merged here |
