@@ -14,6 +14,7 @@ import array
 import ctypes
 import os
 import struct
+import sys
 import threading
 import time
 import zlib
@@ -137,40 +138,41 @@ def extract_selected_gpu_block_ids(
     return sorted(selected)
 
 
+def _if_imported(module: str, name: str) -> Any:
+    """``name`` of ``module``, or None as long as nothing has imported the module.
+
+    The two questions below are asked on a transfer's own thread. A module that nobody
+    imported has no reads under way, and importing it there can take minutes: the import
+    gives up the interpreter's lock at every file it touches, and beside a caller that
+    polls without a pause it gets the lock back only after a whole switch interval."""
+    return getattr(sys.modules.get(module), name, None)
+
+
 def _default_expert_io_busy() -> bool:
     """Return True when expert_slots or Disk Engram NVMe demand reads are active."""
-    try:
-        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
-
-        fn = getattr(GlobalExpertSlotPool, "has_active_demand_io", None)
-        if callable(fn) and bool(fn()):
-            return True
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        from spark_ds41.engram_rows.rows import EngramDiskRows
-
-        if EngramDiskRows.has_active_demand_io():
-            return True
-    except Exception:  # noqa: BLE001
-        pass
+    for owner in (
+        _if_imported("spark_ds41.expert_slots.cache", "GlobalExpertSlotPool"),
+        _if_imported("spark_ds41.engram_rows.rows", "EngramDiskRows"),
+    ):
+        try:
+            fn = getattr(owner, "has_active_demand_io", None)
+            if callable(fn) and bool(fn()):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
     return False
 
 
 def _default_cotenant_active() -> tuple[bool, bool]:
     """Return ``(expert_pool_active, disk_engram_active)`` on this worker rank."""
-    expert_active = False
-    engram_active = False
+    pool = _if_imported("spark_ds41.expert_slots.cache", "GlobalExpertSlotPool")
+    rows = _if_imported("spark_ds41.engram_rows.rows", "EngramDiskRows")
     try:
-        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
-
-        expert_active = GlobalExpertSlotPool.get_active_pool() is not None
+        expert_active = pool is not None and pool.get_active_pool() is not None
     except Exception:  # noqa: BLE001
         expert_active = False
     try:
-        from spark_ds41.engram_rows.rows import EngramDiskRows
-
-        engram_active = EngramDiskRows.has_active_readers()
+        engram_active = rows is not None and bool(rows.has_active_readers())
     except Exception:  # noqa: BLE001
         engram_active = False
     return expert_active, engram_active

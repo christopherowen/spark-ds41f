@@ -1726,9 +1726,9 @@ class LiteRecipeTest(unittest.TestCase):
 
 
 class UltraAndLoRARecipeTest(unittest.TestCase):
-    REV = "51d564197d509291d07c404eba56d9143664ee7b"
-    SHA = "7ba2fd567fc7762c1901c3928c497668542931a15713c1f4b2b6ed0a77693b1a1"[:64]
-    TINYERC2_SHA = "7ba2fd567fc7762c1901c3928c497668542931a5713c1f4b2b6ed0a77693b1a1"
+    REV = "d134507850ab08404fe2a7b62253e5d4b954f549"
+    SHA = "6198d55a1782f1a1bf0148a510ebad1b50bba1d880c4ecec9365a838f6b3adce"
+    TINYERC5_SHA = "6198d55a1782f1a1bf0148a510ebad1b50bba1d880c4ecec9365a838f6b3adce"
     GLP_BLOCK = {
         "served_model_name": "deepseek-v4.1-flash-weightless",
         "repo": "example-org/ds41-glp",
@@ -1754,16 +1754,16 @@ class UltraAndLoRARecipeTest(unittest.TestCase):
         resolved = recipe.resolve(base_recipe, "tp4-ring")
         self.assertNotIn("ultra", resolved)
         self.assertEqual(resolved["lora"], recipe.DEFAULT_ULTRA_LORA)
-        self.assertEqual(resolved["lora"]["repo"], "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2")
+        self.assertEqual(resolved["lora"]["repo"], "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC5")
         self.assertEqual(resolved["lora"]["revision"], self.REV)
-        self.assertEqual(resolved["lora"]["sha256"], self.TINYERC2_SHA)
+        self.assertEqual(resolved["lora"]["sha256"], self.TINYERC5_SHA)
         self.assertEqual(
             self._served_names(resolved),
             ["deepseek-v4.1-flash", "deepseek-v4.1-flash-ultra"],
         )
         self.assertEqual(
             resolved["environment"][recipe.LORA_DIR],
-            f"/lora/models--JordiHugging--DeepSeek-V4.1-Flash-1214-TinyERC2/snapshots/{self.REV}",
+            f"/lora/models--JordiHugging--DeepSeek-V4.1-Flash-1214-TinyERC5/snapshots/{self.REV}",
         )
         self.assertEqual(resolved["environment"][recipe.LORA_MODEL], "deepseek-v4.1-flash-ultra")
         self.assertNotIn(recipe.LORA_GEN_DEFAULTS, resolved["environment"])
@@ -1795,7 +1795,7 @@ class UltraAndLoRARecipeTest(unittest.TestCase):
         )
 
         # Overlay preset customization: local path drops default repo/revision/sha256,
-        # and new repo/revision drops TinyERC2's sha256 unless explicitly pinned.
+        # and new repo/revision drops TinyERC5's sha256 unless explicitly pinned.
         local_ultra = recipe.overlay(
             {"extends": {}, "set": {"ultra": {"path": "{home}/adapters/custom"}}},
             tp1,

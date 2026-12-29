@@ -1,0 +1,14 @@
+kernels: .............................                                            [100%]PDL sources: 439 kernels launched, 318 with PDL, 114 inputs written by the kernel launched just before, 2 violations
+kernels:   indexer_score_kernel: reads Lengths as constant memory, but indexer_topk_segment_kernel, launched just before, writes it (Values)
+kernels:   indexer_score_kernel: reads Lengths as constant memory, but sparse_mla_kernel, launched just before, writes it (Output)
+kernels: 
+kernels: 244 passed, 1 skipped in 925.13s (0:15:25)
+experts: ...                                                                      [100%]PDL sources: 385 kernels launched, 340 with PDL, 47 inputs written by the kernel launched just before, 2 violations
+experts:   moe_combine_banded_kernel: names RoutePos before the wait
+experts: 
+experts: 434 passed, 1 skipped in 709.71s (0:11:49)
+worker: .........................                                                [100%]PDL sources: 296 kernels launched, 123 with PDL, 61 inputs written by the kernel launched just before, 0 violations
+worker: 
+worker: 889 passed in 515.71s (0:08:35)
+kernels, corrected check: PDL, 82 inputs written by the kernel launched just before, 0 violations
+kernels, corrected check: 244 passed, 1 skipped in 89.88s (0:01:29)

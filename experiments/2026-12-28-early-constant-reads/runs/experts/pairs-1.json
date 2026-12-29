@@ -1,0 +1,5904 @@
+{
+ "configs": {
+  "02af58e97eef": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(1152, 384, 6, True, 16, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=False)",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "e11f6bfadeac": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(384, 576, 1, False, 16, num_stages=2, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=False)",
+   "writes": [
+    "BT",
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "9620a23c352f": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(1152, 384, topk=6, block_M=16, block_N=128, num_stages=2, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "2120 to 2120 instructions"
+   },
+   "timed": 1
+  },
+  "6929bbe593f9": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(1152, 384, topk=6, block_M=16, block_N=128, num_stages=3, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "2096 to 2096 instructions"
+   },
+   "timed": 2
+  },
+  "62f5111e4039": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(384, 576, 1, False, 64, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, swizzle_panel=4, trigger_after_loop=True)",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "e35b39620371": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(512, 384, 6, True, 64, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, fuse_swiglu=True, swiglu_limit=10.0, trigger_after_loop=True)",
+   "writes": [
+    "C",
+    "C_sf",
+    "Narrow",
+    "SFBase",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "5712 to 5712 instructions"
+   },
+   "timed": 1
+  },
+  "03cdd0c0b325": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(384, 256, 1, False, 64, num_stages=2, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=True)",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "160a81317bd5": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(512, 384, 6, True, 128, block_N=128, num_stages=2, threads=256, out_dtype=dtype('bfloat16'), coded_scales=True, narrow_codes=True, trigger_after_loop=True, swizzle_panel=4, eviction_policy=None, fuse_swiglu=True, swiglu_limit=10.0, route_output=False, n_bands=1, slot_map=False, strip_N=None)",
+   "writes": [
+    "C",
+    "C_sf",
+    "Narrow",
+    "SFBase",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "5680 to 5680 instructions"
+   },
+   "timed": 1
+  },
+  "ceef1fef7eb0": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(384, 256, 1, False, 128, block_N=128, num_stages=2, threads=256, out_dtype=dtype('bfloat16'), coded_scales=True, narrow_codes=True, trigger_after_loop=True, swizzle_panel=4, eviction_policy=None, fuse_swiglu=False, swiglu_limit=None, route_output=True, n_bands=1, slot_map=False, strip_N=None)",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "a82da290c0c3": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(1152, 384, 6, True, 64, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, fuse_swiglu=True, swiglu_limit=10.0, trigger_after_loop=True)",
+   "writes": [
+    "C",
+    "C_sf",
+    "Narrow",
+    "SFBase",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "5712 to 5712 instructions"
+   },
+   "timed": 1
+  },
+  "5d0bd05600d1": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(384, 576, 1, False, 64, num_stages=2, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=True)",
+   "writes": [
+    "BT",
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "c3a8fd0cdd1d": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(1152, 384, 6, True, 128, block_N=128, num_stages=2, threads=256, out_dtype=dtype('bfloat16'), coded_scales=True, narrow_codes=True, trigger_after_loop=True, swizzle_panel=4, eviction_policy=None, fuse_swiglu=True, swiglu_limit=10.0, route_output=False, n_bands=1, slot_map=False, strip_N=None)",
+   "writes": [
+    "C",
+    "C_sf",
+    "Narrow",
+    "SFBase",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "5808 to 5808 instructions"
+   },
+   "timed": 1
+  },
+  "7603ffda677e": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(384, 576, 1, False, 128, block_N=128, num_stages=2, threads=256, out_dtype=dtype('bfloat16'), coded_scales=True, narrow_codes=True, trigger_after_loop=True, swizzle_panel=4, eviction_policy=None, fuse_swiglu=False, swiglu_limit=None, route_output=True, n_bands=1, slot_map=False, strip_N=None)",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "f47fa978d0d7": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(1152, 5120, 6, True, 16, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=False)",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "2a91430d86e7": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(5120, 576, 1, False, 16, num_stages=2, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=False)",
+   "writes": [
+    "BT",
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "9c1e409c5e3e": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(1152, 5120, topk=6, block_M=16, block_N=128, num_stages=2, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3240 to 3240 instructions"
+   },
+   "timed": 1
+  },
+  "aa84775cfdeb": {
+   "name": "moe_mega_decode_1bit_kernel",
+   "call": "mega_decode_moe_1bit(5120, 576, topk=6, num_sms=72, w2_slabs_per_task=1, swiglu_limit=10.0, slot_map=False)",
+   "writes": [
+    "BT2",
+    "Ctrl",
+    "DoneCnt",
+    "ExcData13",
+    "ExcData2",
+    "ExpDone",
+    "HQ",
+    "HQ_SF",
+    "HQ_SF32",
+    "Out",
+    "ReadyQ",
+    "RoutePos",
+    "SFB13_1",
+    "SFB2_1",
+    "Scratch",
+    "Shared",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "5688 to 5688 instructions"
+   },
+   "timed": 1
+  },
+  "084bf2281454": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(1152, 5120, topk=6, block_M=16, block_N=128, num_stages=3, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3680 to 3680 instructions"
+   },
+   "timed": 7
+  },
+  "fa3ec912e1b3": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(1152, 5120, 6, True, 16, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, fuse_swiglu=True, swiglu_limit=10.0, trigger_after_loop=True)",
+   "writes": [
+    "C",
+    "C_sf",
+    "Narrow",
+    "SFBase",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3536 to 3536 instructions"
+   },
+   "timed": 2
+  },
+  "dc23b24994a5": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(5120, 576, 1, False, 16, num_stages=2, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=True)",
+   "writes": [
+    "BT",
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "373d9b69a18c": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(1536, 5120, 6, True, 16, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=False)",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "2a6bb2e06bae": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(5120, 768, 1, False, 16, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=False)",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "731a47bff85c": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(1536, 5120, topk=6, block_M=16, block_N=128, num_stages=2, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3240 to 3240 instructions"
+   },
+   "timed": 1
+  },
+  "5fcdc0564d07": {
+   "name": "moe_mega_decode_1bit_kernel",
+   "call": "mega_decode_moe_1bit(5120, 768, topk=6, num_sms=72, w2_slabs_per_task=1, swiglu_limit=10.0, slot_map=False)",
+   "writes": [
+    "Ctrl",
+    "DoneCnt",
+    "ExcData13",
+    "ExcData2",
+    "ExpDone",
+    "HQ",
+    "HQ_SF",
+    "HQ_SF32",
+    "Out",
+    "ReadyQ",
+    "RoutePos",
+    "SFB13_1",
+    "SFB2_1",
+    "Scratch",
+    "Shared",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "5992 to 5992 instructions"
+   },
+   "timed": 1
+  },
+  "79c4cd59d22f": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(1536, 5120, topk=6, block_M=16, block_N=128, num_stages=3, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3680 to 3680 instructions"
+   },
+   "timed": 7
+  },
+  "0bc2b74cc85a": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(1536, 5120, 6, True, 16, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, fuse_swiglu=True, swiglu_limit=10.0, trigger_after_loop=True)",
+   "writes": [
+    "C",
+    "C_sf",
+    "Narrow",
+    "SFBase",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3536 to 3536 instructions"
+   },
+   "timed": 2
+  },
+  "cb15ec9449ec": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(5120, 768, 1, False, 16, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=True)",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "843234201131": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(640, 5120, 6, True, 16, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=False)",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "a6e24ece0244": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(5120, 320, 1, False, 16, num_stages=2, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=False)",
+   "writes": [
+    "BT",
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "95f45ab91864": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(640, 5120, topk=6, block_M=16, block_N=128, num_stages=2, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3240 to 3240 instructions"
+   },
+   "timed": 1
+  },
+  "7b3c85e02a15": {
+   "name": "moe_mega_decode_1bit_kernel",
+   "call": "mega_decode_moe_1bit(5120, 320, topk=6, num_sms=72, w2_slabs_per_task=1, swiglu_limit=10.0, slot_map=False)",
+   "writes": [
+    "BT2",
+    "Ctrl",
+    "DoneCnt",
+    "ExcData13",
+    "ExcData2",
+    "ExpDone",
+    "HQ",
+    "HQ_SF",
+    "HQ_SF32",
+    "Out",
+    "ReadyQ",
+    "RoutePos",
+    "SFB13_1",
+    "SFB2_1",
+    "Scratch",
+    "Shared",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "5224 to 5224 instructions"
+   },
+   "timed": 1
+  },
+  "0354a60ca492": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(640, 5120, topk=6, block_M=16, block_N=128, num_stages=3, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3680 to 3680 instructions"
+   },
+   "timed": 7
+  },
+  "5611dcba208d": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(640, 5120, 6, True, 16, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, fuse_swiglu=True, swiglu_limit=10.0, trigger_after_loop=True)",
+   "writes": [
+    "C",
+    "C_sf",
+    "Narrow",
+    "SFBase",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3536 to 3536 instructions"
+   },
+   "timed": 1
+  },
+  "e6424d39fcc7": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(5120, 320, 1, False, 16, num_stages=2, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=True)",
+   "writes": [
+    "BT",
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "79bdff486410": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(256, 5120, 6, True, 16, num_stages=3, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=False)",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "3f9e44fb2213": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(5120, 128, 1, False, 16, num_stages=2, block_N=128, coded_scales=True, narrow_codes=True, slot_map=False, trigger_after_loop=False)",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "0586779aa2c7": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(256, 5120, topk=6, block_M=16, block_N=128, num_stages=2, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3248 to 3248 instructions"
+   },
+   "timed": 1
+  },
+  "46a0d1ce5f44": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(256, 5120, topk=6, block_M=16, block_N=128, num_stages=3, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3688 to 3688 instructions"
+   },
+   "timed": 8
+  },
+  "26912113f56f": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(4608, 5120, topk=6, block_M=16, block_N=128, num_stages=2, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3240 to 3240 instructions"
+   },
+   "timed": 1
+  },
+  "fd578df3f851": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(4608, 5120, topk=6, block_M=16, block_N=128, num_stages=2, swiglu_limit=10.0, slot_map=True, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3248 to 3248 instructions"
+   },
+   "timed": 1
+  },
+  "e281380f6f3e": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(4608, 5120, topk=6, block_M=16, block_N=128, num_stages=3, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3680 to 3680 instructions"
+   },
+   "timed": 2
+  },
+  "07f9206ccf4d": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(4608, 5120, topk=6, block_M=16, block_N=128, num_stages=3, swiglu_limit=10.0, slot_map=True, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3680 to 3680 instructions"
+   },
+   "timed": 2
+  },
+  "fa9717556b23": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(5120, 2304, 1, False, 96, block_N=256, coded_scales=True, narrow_codes=True, slot_map=False, swizzle_panel=4, strip_N=1280, num_stages=2, threads=256, route_output=True, trigger_after_loop=True, eviction_policy='evict_first')",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "f0aa7d4541d6": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(5120, 2304, 1, False, 96, block_N=256, coded_scales=True, narrow_codes=True, slot_map=True, swizzle_panel=4, strip_N=2560, num_stages=2, threads=256, route_output=True, trigger_after_loop=True, eviction_policy='evict_first')",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "f7023ed5a9d0": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(2304, 5120, topk=6, block_M=16, block_N=128, num_stages=2, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3240 to 3240 instructions"
+   },
+   "timed": 1
+  },
+  "759d4f3ae5b7": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(2304, 5120, topk=6, block_M=16, block_N=128, num_stages=2, swiglu_limit=10.0, slot_map=True, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3248 to 3248 instructions"
+   },
+   "timed": 1
+  },
+  "5bb36ce64bdd": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(2304, 5120, topk=6, block_M=16, block_N=128, num_stages=3, swiglu_limit=10.0, slot_map=False, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3680 to 3680 instructions"
+   },
+   "timed": 2
+  },
+  "839dd8727c93": {
+   "name": "moe_w13_fused_swiglu_1bit_kernel",
+   "call": "w13_fused_swiglu_1bit(2304, 5120, topk=6, block_M=16, block_N=128, num_stages=3, swiglu_limit=10.0, slot_map=True, packed_b=False)",
+   "writes": [
+    "C",
+    "C_sf",
+    "ExcData",
+    "SFB1",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "3688 to 3688 instructions"
+   },
+   "timed": 2
+  },
+  "516b63ce0780": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(5120, 1152, 1, False, 96, block_N=256, coded_scales=True, narrow_codes=True, slot_map=False, swizzle_panel=4, strip_N=1280, num_stages=2, threads=256, route_output=True, trigger_after_loop=True, eviction_policy='evict_first')",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  },
+  "0d8f2bc853c1": {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "call": "_grouped_fp8_fp4_gemm(5120, 1152, 1, False, 96, block_N=256, coded_scales=True, narrow_codes=True, slot_map=True, swizzle_panel=4, strip_N=2560, num_stages=2, threads=256, route_output=True, trigger_after_loop=True, eviction_policy='evict_first')",
+   "writes": [
+    "C",
+    "Narrow",
+    "SFBase"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['Weights'] is marked constant"
+   },
+   "timed": 0
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "9620a23c352f",
+    [
+     [
+      1,
+      384
+     ],
+     [
+      1,
+      3
+     ],
+     [
+      864,
+      128,
+      64
+     ],
+     [
+      864,
+      64
+     ],
+     [
+      865
+     ],
+     [
+      160621
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      96
+     ],
+     [
+      6
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      576
+     ],
+     [
+      96,
+      20
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 20.022,
+      "with_us": 20.008,
+      "launches": 6,
+      "faster_pct": 0.26,
+      "spread_pct": [
+       -0.58,
+       0.99
+      ]
+     },
+     "warm": {
+      "plain_us": 8.72,
+      "with_us": 8.726,
+      "launches": 4,
+      "faster_pct": 0.41,
+      "spread_pct": [
+       -2.37,
+       1.47
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "6929bbe593f9",
+    [
+     [
+      12,
+      384
+     ],
+     [
+      12,
+      3
+     ],
+     [
+      864,
+      128,
+      64
+     ],
+     [
+      864,
+      64
+     ],
+     [
+      865
+     ],
+     [
+      160621
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      544
+     ],
+     [
+      34
+     ],
+     [
+      544
+     ],
+     [
+      544,
+      576
+     ],
+     [
+      544,
+      20
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 89.383,
+      "with_us": 89.109,
+      "launches": 2,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -0.28,
+       4.31
+      ]
+     },
+     "warm": {
+      "plain_us": 44.329,
+      "with_us": 44.218,
+      "launches": 1,
+      "faster_pct": 0.67,
+      "spread_pct": [
+       -2.46,
+       3.1
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "6929bbe593f9",
+    [
+     [
+      300,
+      384
+     ],
+     [
+      300,
+      3
+     ],
+     [
+      864,
+      128,
+      64
+     ],
+     [
+      864,
+      64
+     ],
+     [
+      865
+     ],
+     [
+      160621
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      2272
+     ],
+     [
+      142
+     ],
+     [
+      2272
+     ],
+     [
+      2272,
+      576
+     ],
+     [
+      2272,
+      20
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 227.632,
+      "with_us": 227.951,
+      "launches": 1,
+      "faster_pct": -0.05,
+      "spread_pct": [
+       -0.52,
+       0.37
+      ]
+     },
+     "warm": {
+      "plain_us": 163.6,
+      "with_us": 163.815,
+      "launches": 1,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.05,
+       0.07
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_grouped_fp8_fp4_gemm_kernel",
+    "e35b39620371",
+    [
+     [
+      128,
+      384
+     ],
+     [
+      128,
+      3
+     ],
+     [
+      192,
+      128,
+      64
+     ],
+     [
+      192,
+      64
+     ],
+     [
+      193
+     ],
+     [
+      35676
+     ],
+     [
+      16,
+      512
+     ],
+     [
+      1728
+     ],
+     [
+      27
+     ],
+     [
+      1728
+     ],
+     [
+      1728,
+      256
+     ],
+     [
+      1728,
+      8
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 46.664,
+      "with_us": 46.702,
+      "launches": 3,
+      "faster_pct": -0.07,
+      "spread_pct": [
+       -0.84,
+       0.35
+      ]
+     },
+     "warm": {
+      "plain_us": 26.317,
+      "with_us": 26.842,
+      "launches": 2,
+      "faster_pct": 0.18,
+      "spread_pct": [
+       -12.18,
+       4.3
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_grouped_fp8_fp4_gemm_kernel",
+    "160a81317bd5",
+    [
+     [
+      128,
+      384
+     ],
+     [
+      128,
+      3
+     ],
+     [
+      192,
+      128,
+      64
+     ],
+     [
+      192,
+      64
+     ],
+     [
+      193
+     ],
+     [
+      35676
+     ],
+     [
+      16,
+      512
+     ],
+     [
+      2688
+     ],
+     [
+      21
+     ],
+     [
+      2688
+     ],
+     [
+      2688,
+      256
+     ],
+     [
+      2688,
+      8
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 45.754,
+      "with_us": 45.564,
+      "launches": 3,
+      "faster_pct": 0.09,
+      "spread_pct": [
+       -0.49,
+       3.32
+      ]
+     },
+     "warm": {
+      "plain_us": 23.384,
+      "with_us": 23.382,
+      "launches": 2,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -0.01,
+       0.05
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_grouped_fp8_fp4_gemm_kernel",
+    "a82da290c0c3",
+    [
+     [
+      128,
+      384
+     ],
+     [
+      128,
+      3
+     ],
+     [
+      432,
+      128,
+      64
+     ],
+     [
+      432,
+      64
+     ],
+     [
+      433
+     ],
+     [
+      80281
+     ],
+     [
+      16,
+      1152
+     ],
+     [
+      1728
+     ],
+     [
+      27
+     ],
+     [
+      1728
+     ],
+     [
+      1728,
+      576
+     ],
+     [
+      1728,
+      20
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 74.723,
+      "with_us": 74.636,
+      "launches": 2,
+      "faster_pct": 0.22,
+      "spread_pct": [
+       -0.31,
+       0.55
+      ]
+     },
+     "warm": {
+      "plain_us": 47.905,
+      "with_us": 47.858,
+      "launches": 1,
+      "faster_pct": 0.49,
+      "spread_pct": [
+       -1.72,
+       2.07
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_grouped_fp8_fp4_gemm_kernel",
+    "c3a8fd0cdd1d",
+    [
+     [
+      128,
+      384
+     ],
+     [
+      128,
+      3
+     ],
+     [
+      432,
+      128,
+      64
+     ],
+     [
+      432,
+      64
+     ],
+     [
+      433
+     ],
+     [
+      80281
+     ],
+     [
+      16,
+      1152
+     ],
+     [
+      2688
+     ],
+     [
+      21
+     ],
+     [
+      2688
+     ],
+     [
+      2688,
+      576
+     ],
+     [
+      2688,
+      20
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 71.284,
+      "with_us": 71.381,
+      "launches": 2,
+      "faster_pct": -0.04,
+      "spread_pct": [
+       -0.5,
+       0.58
+      ]
+     },
+     "warm": {
+      "plain_us": 36.644,
+      "with_us": 36.775,
+      "launches": 1,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -3.0,
+       0.06
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "9c1e409c5e3e",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      1,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      11521
+     ],
+     [
+      2724566
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      96
+     ],
+     [
+      6
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      576
+     ],
+     [
+      96,
+      20
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 193.152,
+      "with_us": 189.589,
+      "launches": 1,
+      "faster_pct": 0.26,
+      "spread_pct": [
+       -0.46,
+       15.55
+      ]
+     },
+     "warm": {
+      "plain_us": 89.996,
+      "with_us": 89.572,
+      "launches": 1,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -1.72,
+       2.74
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_mega_decode_1bit_kernel",
+    "aa84775cfdeb",
+    [
+     [
+      2,
+      5120
+     ],
+     [
+      2,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      11521
+     ],
+     [
+      2724566
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      5120,
+      128,
+      64
+     ],
+     [
+      1280,
+      128,
+      32
+     ],
+     [
+      6400,
+      64
+     ],
+     [
+      6401
+     ],
+     [
+      1142474
+     ],
+     [
+      32,
+      5120
+     ],
+     [
+      192
+     ],
+     [
+      12
+     ],
+     [
+      2,
+      6
+     ],
+     [
+      192
+     ],
+     [
+      1
+     ],
+     [
+      192,
+      576
+     ],
+     [
+      192,
+      20
+     ],
+     [
+      192,
+      5
+     ],
+     [
+      2,
+      6,
+      5120
+     ],
+     [
+      2,
+      40
+     ],
+     [
+      4
+     ],
+     [
+      12
+     ],
+     [
+      12
+     ],
+     [
+      2,
+      5120
+     ],
+     [
+      2,
+      5120
+     ],
+     1
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 406.938,
+      "with_us": 407.571,
+      "launches": 1,
+      "faster_pct": -0.15,
+      "spread_pct": [
+       -0.46,
+       0.32
+      ]
+     },
+     "warm": {
+      "plain_us": 280.91,
+      "with_us": 281.405,
+      "launches": 1,
+      "faster_pct": 0.03,
+      "spread_pct": [
+       -2.19,
+       0.99
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "084bf2281454",
+    [
+     [
+      3,
+      5120
+     ],
+     [
+      3,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      11521
+     ],
+     [
+      2724566
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      288
+     ],
+     [
+      18
+     ],
+     [
+      288
+     ],
+     [
+      288,
+      576
+     ],
+     [
+      288,
+      20
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 507.851,
+      "with_us": 507.121,
+      "launches": 1,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -0.23,
+       0.43
+      ]
+     },
+     "warm": {
+      "plain_us": 241.018,
+      "with_us": 240.786,
+      "launches": 1,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -0.92,
+       0.63
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "084bf2281454",
+    [
+     [
+      4,
+      5120
+     ],
+     [
+      4,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      11521
+     ],
+     [
+      2724566
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      384
+     ],
+     [
+      24
+     ],
+     [
+      384
+     ],
+     [
+      384,
+      576
+     ],
+     [
+      384,
+      20
+     ]
+    ]
+   ],
+   "launches": 3,
+   "compared": 3,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 636.834,
+      "with_us": 635.392,
+      "launches": 1,
+      "faster_pct": 0.06,
+      "spread_pct": [
+       -0.38,
+       2.82
+      ]
+     },
+     "warm": {
+      "plain_us": 299.669,
+      "with_us": 294.267,
+      "launches": 1,
+      "faster_pct": -0.08,
+      "spread_pct": [
+       -0.47,
+       21.82
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "084bf2281454",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      6,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      11521
+     ],
+     [
+      2724566
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      512
+     ],
+     [
+      32
+     ],
+     [
+      512
+     ],
+     [
+      512,
+      576
+     ],
+     [
+      512,
+      20
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 656.835,
+      "with_us": 657.312,
+      "launches": 1,
+      "faster_pct": -0.1,
+      "spread_pct": [
+       -0.37,
+       0.24
+      ]
+     },
+     "warm": {
+      "plain_us": 308.536,
+      "with_us": 308.732,
+      "launches": 1,
+      "faster_pct": -0.09,
+      "spread_pct": [
+       -0.68,
+       0.71
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "084bf2281454",
+    [
+     [
+      12,
+      5120
+     ],
+     [
+      12,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      11521
+     ],
+     [
+      2724566
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      544
+     ],
+     [
+      34
+     ],
+     [
+      544
+     ],
+     [
+      544,
+      576
+     ],
+     [
+      544,
+      20
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 978.107,
+      "with_us": 978.479,
+      "launches": 1,
+      "faster_pct": -0.05,
+      "spread_pct": [
+       -0.2,
+       0.15
+      ]
+     },
+     "warm": {
+      "plain_us": 476.47,
+      "with_us": 476.853,
+      "launches": 1,
+      "faster_pct": 0.06,
+      "spread_pct": [
+       -0.63,
+       0.22
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "084bf2281454",
+    [
+     [
+      16,
+      5120
+     ],
+     [
+      16,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      11521
+     ],
+     [
+      2724566
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      576
+     ],
+     [
+      36
+     ],
+     [
+      576
+     ],
+     [
+      576,
+      576
+     ],
+     [
+      576,
+      20
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 994.939,
+      "with_us": 994.995,
+      "launches": 1,
+      "faster_pct": 0.02,
+      "spread_pct": [
+       -0.15,
+       0.2
+      ]
+     },
+     "warm": {
+      "plain_us": 503.345,
+      "with_us": 503.964,
+      "launches": 1,
+      "faster_pct": -0.14,
+      "spread_pct": [
+       -0.78,
+       0.51
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_grouped_fp8_fp4_gemm_kernel",
+    "fa3ec912e1b3",
+    [
+     [
+      64,
+      5120
+     ],
+     [
+      64,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      11521
+     ],
+     [
+      2724566
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      672
+     ],
+     [
+      42
+     ],
+     [
+      672
+     ],
+     [
+      672,
+      576
+     ],
+     [
+      672,
+      20
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 912.63,
+      "with_us": 912.629,
+      "launches": 1,
+      "faster_pct": 0.13,
+      "spread_pct": [
+       -0.36,
+       2.21
+      ]
+     },
+     "warm": {
+      "plain_us": 460.644,
+      "with_us": 459.85,
+      "launches": 1,
+      "faster_pct": 0.07,
+      "spread_pct": [
+       -0.21,
+       0.69
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "084bf2281454",
+    [
+     [
+      32,
+      5120
+     ],
+     [
+      32,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      11521
+     ],
+     [
+      2724566
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      672
+     ],
+     [
+      42
+     ],
+     [
+      672
+     ],
+     [
+      672,
+      576
+     ],
+     [
+      672,
+      20
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 1000.402,
+      "with_us": 996.141,
+      "launches": 1,
+      "faster_pct": 0.06,
+      "spread_pct": [
+       -0.13,
+       3.36
+      ]
+     },
+     "warm": {
+      "plain_us": 505.039,
+      "with_us": 504.507,
+      "launches": 1,
+      "faster_pct": 0.2,
+      "spread_pct": [
+       -0.18,
+       0.46
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_grouped_fp8_fp4_gemm_kernel",
+    "fa3ec912e1b3",
+    [
+     [
+      64,
+      5120
+     ],
+     [
+      64,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      11521
+     ],
+     [
+      2724566
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      864
+     ],
+     [
+      54
+     ],
+     [
+      864
+     ],
+     [
+      864,
+      576
+     ],
+     [
+      864,
+      20
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 1019.406,
+      "with_us": 1019.11,
+      "launches": 1,
+      "faster_pct": 0.04,
+      "spread_pct": [
+       -0.13,
+       0.17
+      ]
+     },
+     "warm": {
+      "plain_us": 493.238,
+      "with_us": 493.644,
+      "launches": 1,
+      "faster_pct": -0.09,
+      "spread_pct": [
+       -0.51,
+       0.24
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "084bf2281454",
+    [
+     [
+      64,
+      5120
+     ],
+     [
+      64,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      11521
+     ],
+     [
+      2724566
+     ],
+     [
+      32,
+      1152
+     ],
+     [
+      864
+     ],
+     [
+      54
+     ],
+     [
+      864
+     ],
+     [
+      864,
+      576
+     ],
+     [
+      864,
+      20
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 1118.935,
+      "with_us": 1118.999,
+      "launches": 1,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.16,
+       0.11
+      ]
+     },
+     "warm": {
+      "plain_us": 541.491,
+      "with_us": 542.265,
+      "launches": 1,
+      "faster_pct": -0.12,
+      "spread_pct": [
+       -0.4,
+       0.17
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "731a47bff85c",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      1,
+      40
+     ],
+     [
+      15360,
+      128,
+      64
+     ],
+     [
+      15360,
+      64
+     ],
+     [
+      15361
+     ],
+     [
+      3633792
+     ],
+     [
+      32,
+      1536
+     ],
+     [
+      96
+     ],
+     [
+      6
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      768
+     ],
+     [
+      96,
+      24
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 207.988,
+      "with_us": 208.434,
+      "launches": 1,
+      "faster_pct": -0.15,
+      "spread_pct": [
+       -0.71,
+       0.29
+      ]
+     },
+     "warm": {
+      "plain_us": 118.549,
+      "with_us": 117.27,
+      "launches": 1,
+      "faster_pct": 0.74,
+      "spread_pct": [
+       -1.22,
+       7.59
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_mega_decode_1bit_kernel",
+    "5fcdc0564d07",
+    [
+     [
+      2,
+      5120
+     ],
+     [
+      2,
+      40
+     ],
+     [
+      15360,
+      128,
+      64
+     ],
+     [
+      15360,
+      64
+     ],
+     [
+      15361
+     ],
+     [
+      3633792
+     ],
+     [
+      32,
+      1536
+     ],
+     [
+      7680,
+      128,
+      64
+     ],
+     [
+      7680,
+      64
+     ],
+     [
+      7681
+     ],
+     [
+      1582514
+     ],
+     [
+      32,
+      5120
+     ],
+     [
+      192
+     ],
+     [
+      12
+     ],
+     [
+      2,
+      6
+     ],
+     [
+      192
+     ],
+     [
+      1
+     ],
+     [
+      192,
+      768
+     ],
+     [
+      192,
+      24
+     ],
+     [
+      192,
+      6
+     ],
+     [
+      2,
+      6,
+      5120
+     ],
+     [
+      2,
+      40
+     ],
+     [
+      4
+     ],
+     [
+      12
+     ],
+     [
+      12
+     ],
+     [
+      2,
+      5120
+     ],
+     [
+      2,
+      5120
+     ],
+     1
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 503.253,
+      "with_us": 504.165,
+      "launches": 1,
+      "faster_pct": -0.08,
+      "spread_pct": [
+       -2.29,
+       0.48
+      ]
+     },
+     "warm": {
+      "plain_us": 387.26,
+      "with_us": 387.605,
+      "launches": 1,
+      "faster_pct": -0.19,
+      "spread_pct": [
+       -0.7,
+       0.76
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "79c4cd59d22f",
+    [
+     [
+      3,
+      5120
+     ],
+     [
+      3,
+      40
+     ],
+     [
+      15360,
+      128,
+      64
+     ],
+     [
+      15360,
+      64
+     ],
+     [
+      15361
+     ],
+     [
+      3633792
+     ],
+     [
+      32,
+      1536
+     ],
+     [
+      288
+     ],
+     [
+      18
+     ],
+     [
+      288
+     ],
+     [
+      288,
+      768
+     ],
+     [
+      288,
+      24
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 675.837,
+      "with_us": 673.353,
+      "launches": 1,
+      "faster_pct": 0.06,
+      "spread_pct": [
+       -0.34,
+       4.77
+      ]
+     },
+     "warm": {
+      "plain_us": 316.914,
+      "with_us": 316.819,
+      "launches": 1,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.67,
+       0.65
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "79c4cd59d22f",
+    [
+     [
+      4,
+      5120
+     ],
+     [
+      4,
+      40
+     ],
+     [
+      15360,
+      128,
+      64
+     ],
+     [
+      15360,
+      64
+     ],
+     [
+      15361
+     ],
+     [
+      3633792
+     ],
+     [
+      32,
+      1536
+     ],
+     [
+      384
+     ],
+     [
+      24
+     ],
+     [
+      384
+     ],
+     [
+      384,
+      768
+     ],
+     [
+      384,
+      24
+     ]
+    ]
+   ],
+   "launches": 3,
+   "compared": 3,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 793.644,
+      "with_us": 793.941,
+      "launches": 1,
+      "faster_pct": -0.05,
+      "spread_pct": [
+       -0.22,
+       0.15
+      ]
+     },
+     "warm": {
+      "plain_us": 363.265,
+      "with_us": 363.646,
+      "launches": 1,
+      "faster_pct": -0.09,
+      "spread_pct": [
+       -0.39,
+       0.28
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "79c4cd59d22f",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      6,
+      40
+     ],
+     [
+      15360,
+      128,
+      64
+     ],
+     [
+      15360,
+      64
+     ],
+     [
+      15361
+     ],
+     [
+      3633792
+     ],
+     [
+      32,
+      1536
+     ],
+     [
+      512
+     ],
+     [
+      32
+     ],
+     [
+      512
+     ],
+     [
+      512,
+      768
+     ],
+     [
+      512,
+      24
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 837.648,
+      "with_us": 837.477,
+      "launches": 1,
+      "faster_pct": 0.04,
+      "spread_pct": [
+       -0.31,
+       0.24
+      ]
+     },
+     "warm": {
+      "plain_us": 400.596,
+      "with_us": 402.596,
+      "launches": 1,
+      "faster_pct": 0.03,
+      "spread_pct": [
+       -5.2,
+       2.79
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "79c4cd59d22f",
+    [
+     [
+      12,
+      5120
+     ],
+     [
+      12,
+      40
+     ],
+     [
+      15360,
+      128,
+      64
+     ],
+     [
+      15360,
+      64
+     ],
+     [
+      15361
+     ],
+     [
+      3633792
+     ],
+     [
+      32,
+      1536
+     ],
+     [
+      544
+     ],
+     [
+      34
+     ],
+     [
+      544
+     ],
+     [
+      544,
+      768
+     ],
+     [
+      544,
+      24
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 1288.88,
+      "with_us": 1288.885,
+      "launches": 1,
+      "faster_pct": 0.03,
+      "spread_pct": [
+       -0.21,
+       0.23
+      ]
+     },
+     "warm": {
+      "plain_us": 676.824,
+      "with_us": 676.473,
+      "launches": 1,
+      "faster_pct": 0.08,
+      "spread_pct": [
+       -0.33,
+       0.29
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "79c4cd59d22f",
+    [
+     [
+      16,
+      5120
+     ],
+     [
+      16,
+      40
+     ],
+     [
+      15360,
+      128,
+      64
+     ],
+     [
+      15360,
+      64
+     ],
+     [
+      15361
+     ],
+     [
+      3633792
+     ],
+     [
+      32,
+      1536
+     ],
+     [
+      576
+     ],
+     [
+      36
+     ],
+     [
+      576
+     ],
+     [
+      576,
+      768
+     ],
+     [
+      576,
+      24
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 1314.402,
+      "with_us": 1314.721,
+      "launches": 1,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -0.37,
+       0.2
+      ]
+     },
+     "warm": {
+      "plain_us": 743.331,
+      "with_us": 749.24,
+      "launches": 1,
+      "faster_pct": -0.14,
+      "spread_pct": [
+       -16.11,
+       12.75
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_grouped_fp8_fp4_gemm_kernel",
+    "0bc2b74cc85a",
+    [
+     [
+      64,
+      5120
+     ],
+     [
+      64,
+      40
+     ],
+     [
+      15360,
+      128,
+      64
+     ],
+     [
+      15360,
+      64
+     ],
+     [
+      15361
+     ],
+     [
+      3633792
+     ],
+     [
+      32,
+      1536
+     ],
+     [
+      672
+     ],
+     [
+      42
+     ],
+     [
+      672
+     ],
+     [
+      672,
+      768
+     ],
+     [
+      672,
+      24
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 1201.518,
+      "with_us": 1202.748,
+      "launches": 1,
+      "faster_pct": -0.0,
+      "spread_pct": [
+       -0.34,
+       0.19
+      ]
+     },
+     "warm": {
+      "plain_us": 685.181,
+      "with_us": 685.934,
+      "launches": 1,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -0.91,
+       0.43
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "79c4cd59d22f",
+    [
+     [
+      32,
+      5120
+     ],
+     [
+      32,
+      40
+     ],
+     [
+      15360,
+      128,
+      64
+     ],
+     [
+      15360,
+      64
+     ],
+     [
+      15361
+     ],
+     [
+      3633792
+     ],
+     [
+      32,
+      1536
+     ],
+     [
+      672
+     ],
+     [
+      42
+     ],
+     [
+      672
+     ],
+     [
+      672,
+      768
+     ],
+     [
+      672,
+      24
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 1319.529,
+      "with_us": 1321.288,
+      "launches": 1,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.19,
+       0.37
+      ]
+     },
+     "warm": {
+      "plain_us": 726.663,
+      "with_us": 725.912,
+      "launches": 1,
+      "faster_pct": 0.11,
+      "spread_pct": [
+       -0.39,
+       0.35
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_grouped_fp8_fp4_gemm_kernel",
+    "0bc2b74cc85a",
+    [
+     [
+      64,
+      5120
+     ],
+     [
+      64,
+      40
+     ],
+     [
+      15360,
+      128,
+      64
+     ],
+     [
+      15360,
+      64
+     ],
+     [
+      15361
+     ],
+     [
+      3633792
+     ],
+     [
+      32,
+      1536
+     ],
+     [
+      864
+     ],
+     [
+      54
+     ],
+     [
+      864
+     ],
+     [
+      864,
+      768
+     ],
+     [
+      864,
+      24
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 1303.621,
+      "with_us": 1303.203,
+      "launches": 1,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -0.11,
+       0.21
+      ]
+     },
+     "warm": {
+      "plain_us": 767.217,
+      "with_us": 774.786,
+      "launches": 1,
+      "faster_pct": -0.16,
+      "spread_pct": [
+       -5.36,
+       0.55
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "79c4cd59d22f",
+    [
+     [
+      64,
+      5120
+     ],
+     [
+      64,
+      40
+     ],
+     [
+      15360,
+      128,
+      64
+     ],
+     [
+      15360,
+      64
+     ],
+     [
+      15361
+     ],
+     [
+      3633792
+     ],
+     [
+      32,
+      1536
+     ],
+     [
+      864
+     ],
+     [
+      54
+     ],
+     [
+      864
+     ],
+     [
+      864,
+      768
+     ],
+     [
+      864,
+      24
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 1434.659,
+      "with_us": 1435.298,
+      "launches": 1,
+      "faster_pct": -0.04,
+      "spread_pct": [
+       -0.29,
+       0.21
+      ]
+     },
+     "warm": {
+      "plain_us": 800.914,
+      "with_us": 801.219,
+      "launches": 1,
+      "faster_pct": -0.05,
+      "spread_pct": [
+       -0.67,
+       0.47
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "95f45ab91864",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      1,
+      40
+     ],
+     [
+      6400,
+      128,
+      64
+     ],
+     [
+      6400,
+      64
+     ],
+     [
+      6401
+     ],
+     [
+      1514150
+     ],
+     [
+      32,
+      640
+     ],
+     [
+      96
+     ],
+     [
+      6
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      320
+     ],
+     [
+      96,
+      12
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 171.424,
+      "with_us": 172.639,
+      "launches": 1,
+      "faster_pct": -0.0,
+      "spread_pct": [
+       -9.05,
+       0.36
+      ]
+     },
+     "warm": {
+      "plain_us": 76.032,
+      "with_us": 76.063,
+      "launches": 1,
+      "faster_pct": 0.17,
+      "spread_pct": [
+       -1.29,
+       0.92
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_mega_decode_1bit_kernel",
+    "7b3c85e02a15",
+    [
+     [
+      2,
+      5120
+     ],
+     [
+      2,
+      40
+     ],
+     [
+      6400,
+      128,
+      64
+     ],
+     [
+      6400,
+      64
+     ],
+     [
+      6401
+     ],
+     [
+      1514150
+     ],
+     [
+      32,
+      640
+     ],
+     [
+      2560,
+      128,
+      64
+     ],
+     [
+      1280,
+      128,
+      32
+     ],
+     [
+      3840,
+      64
+     ],
+     [
+      3841
+     ],
+     [
+      573850
+     ],
+     [
+      32,
+      5120
+     ],
+     [
+      192
+     ],
+     [
+      12
+     ],
+     [
+      2,
+      6
+     ],
+     [
+      192
+     ],
+     [
+      1
+     ],
+     [
+      192,
+      320
+     ],
+     [
+      192,
+      12
+     ],
+     [
+      192,
+      3
+     ],
+     [
+      2,
+      6,
+      5120
+     ],
+     [
+      2,
+      40
+     ],
+     [
+      4
+     ],
+     [
+      12
+     ],
+     [
+      12
+     ],
+     [
+      2,
+      5120
+     ],
+     [
+      2,
+      5120
+     ],
+     1
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 269.941,
+      "with_us": 269.851,
+      "launches": 1,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.81,
+       1.15
+      ]
+     },
+     "warm": {
+      "plain_us": 208.345,
+      "with_us": 207.748,
+      "launches": 1,
+      "faster_pct": 0.35,
+      "spread_pct": [
+       -1.62,
+       2.01
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "0354a60ca492",
+    [
+     [
+      3,
+      5120
+     ],
+     [
+      3,
+      40
+     ],
+     [
+      6400,
+      128,
+      64
+     ],
+     [
+      6400,
+      64
+     ],
+     [
+      6401
+     ],
+     [
+      1514150
+     ],
+     [
+      32,
+      640
+     ],
+     [
+      288
+     ],
+     [
+      18
+     ],
+     [
+      288
+     ],
+     [
+      288,
+      320
+     ],
+     [
+      288,
+      12
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 336.711,
+      "with_us": 337.038,
+      "launches": 1,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -1.79,
+       0.1
+      ]
+     },
+     "warm": {
+      "plain_us": 150.511,
+      "with_us": 150.65,
+      "launches": 1,
+      "faster_pct": -0.2,
+      "spread_pct": [
+       -0.68,
+       0.62
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "0354a60ca492",
+    [
+     [
+      4,
+      5120
+     ],
+     [
+      4,
+      40
+     ],
+     [
+      6400,
+      128,
+      64
+     ],
+     [
+      6400,
+      64
+     ],
+     [
+      6401
+     ],
+     [
+      1514150
+     ],
+     [
+      32,
+      640
+     ],
+     [
+      384
+     ],
+     [
+      24
+     ],
+     [
+      384
+     ],
+     [
+      384,
+      320
+     ],
+     [
+      384,
+      12
+     ]
+    ]
+   ],
+   "launches": 3,
+   "compared": 3,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 340.005,
+      "with_us": 342.086,
+      "launches": 1,
+      "faster_pct": -0.03,
+      "spread_pct": [
+       -7.83,
+       0.4
+      ]
+     },
+     "warm": {
+      "plain_us": 153.169,
+      "with_us": 153.267,
+      "launches": 1,
+      "faster_pct": -0.03,
+      "spread_pct": [
+       -0.49,
+       0.18
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "0354a60ca492",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      6,
+      40
+     ],
+     [
+      6400,
+      128,
+      64
+     ],
+     [
+      6400,
+      64
+     ],
+     [
+      6401
+     ],
+     [
+      1514150
+     ],
+     [
+      32,
+      640
+     ],
+     [
+      512
+     ],
+     [
+      32
+     ],
+     [
+      512
+     ],
+     [
+      512,
+      320
+     ],
+     [
+      512,
+      12
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 532.231,
+      "with_us": 534.827,
+      "launches": 1,
+      "faster_pct": -0.11,
+      "spread_pct": [
+       -9.58,
+       6.55
+      ]
+     },
+     "warm": {
+      "plain_us": 211.713,
+      "with_us": 211.243,
+      "launches": 1,
+      "faster_pct": 0.22,
+      "spread_pct": [
+       -0.48,
+       0.71
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "0354a60ca492",
+    [
+     [
+      12,
+      5120
+     ],
+     [
+      12,
+      40
+     ],
+     [
+      6400,
+      128,
+      64
+     ],
+     [
+      6400,
+      64
+     ],
+     [
+      6401
+     ],
+     [
+      1514150
+     ],
+     [
+      32,
+      640
+     ],
+     [
+      544
+     ],
+     [
+      34
+     ],
+     [
+      544
+     ],
+     [
+      544,
+      320
+     ],
+     [
+      544,
+      12
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 635.21,
+      "with_us": 635.502,
+      "launches": 1,
+      "faster_pct": -0.04,
+      "spread_pct": [
+       -0.27,
+       0.22
+      ]
+     },
+     "warm": {
+      "plain_us": 287.794,
+      "with_us": 287.794,
+      "launches": 1,
+      "faster_pct": 0.04,
+      "spread_pct": [
+       -0.23,
+       0.35
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "0354a60ca492",
+    [
+     [
+      16,
+      5120
+     ],
+     [
+      16,
+      40
+     ],
+     [
+      6400,
+      128,
+      64
+     ],
+     [
+      6400,
+      64
+     ],
+     [
+      6401
+     ],
+     [
+      1514150
+     ],
+     [
+      32,
+      640
+     ],
+     [
+      576
+     ],
+     [
+      36
+     ],
+     [
+      576
+     ],
+     [
+      576,
+      320
+     ],
+     [
+      576,
+      12
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 640.546,
+      "with_us": 640.225,
+      "launches": 1,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -0.2,
+       0.34
+      ]
+     },
+     "warm": {
+      "plain_us": 290.427,
+      "with_us": 290.722,
+      "launches": 1,
+      "faster_pct": -0.06,
+      "spread_pct": [
+       -0.9,
+       0.34
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "0354a60ca492",
+    [
+     [
+      32,
+      5120
+     ],
+     [
+      32,
+      40
+     ],
+     [
+      6400,
+      128,
+      64
+     ],
+     [
+      6400,
+      64
+     ],
+     [
+      6401
+     ],
+     [
+      1514150
+     ],
+     [
+      32,
+      640
+     ],
+     [
+      672
+     ],
+     [
+      42
+     ],
+     [
+      672
+     ],
+     [
+      672,
+      320
+     ],
+     [
+      672,
+      12
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 641.045,
+      "with_us": 641.161,
+      "launches": 1,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.32,
+       0.24
+      ]
+     },
+     "warm": {
+      "plain_us": 291.27,
+      "with_us": 291.202,
+      "launches": 1,
+      "faster_pct": -0.02,
+      "spread_pct": [
+       -0.4,
+       0.59
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_grouped_fp8_fp4_gemm_kernel",
+    "5611dcba208d",
+    [
+     [
+      64,
+      5120
+     ],
+     [
+      64,
+      40
+     ],
+     [
+      6400,
+      128,
+      64
+     ],
+     [
+      6400,
+      64
+     ],
+     [
+      6401
+     ],
+     [
+      1514150
+     ],
+     [
+      32,
+      640
+     ],
+     [
+      864
+     ],
+     [
+      54
+     ],
+     [
+      864
+     ],
+     [
+      864,
+      320
+     ],
+     [
+      864,
+      12
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 595.303,
+      "with_us": 593.448,
+      "launches": 1,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -0.28,
+       2.54
+      ]
+     },
+     "warm": {
+      "plain_us": 261.585,
+      "with_us": 261.579,
+      "launches": 1,
+      "faster_pct": -0.03,
+      "spread_pct": [
+       -0.57,
+       0.64
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "0354a60ca492",
+    [
+     [
+      64,
+      5120
+     ],
+     [
+      64,
+      40
+     ],
+     [
+      6400,
+      128,
+      64
+     ],
+     [
+      6400,
+      64
+     ],
+     [
+      6401
+     ],
+     [
+      1514150
+     ],
+     [
+      32,
+      640
+     ],
+     [
+      864
+     ],
+     [
+      54
+     ],
+     [
+      864
+     ],
+     [
+      864,
+      320
+     ],
+     [
+      864,
+      12
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 714.533,
+      "with_us": 716.977,
+      "launches": 1,
+      "faster_pct": -0.83,
+      "spread_pct": [
+       -4.71,
+       19.99
+      ]
+     },
+     "warm": {
+      "plain_us": 296.938,
+      "with_us": 297.134,
+      "launches": 1,
+      "faster_pct": -0.11,
+      "spread_pct": [
+       -0.25,
+       0.45
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "0586779aa2c7",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      1,
+      40
+     ],
+     [
+      2560,
+      128,
+      64
+     ],
+     [
+      2560,
+      64
+     ],
+     [
+      2561
+     ],
+     [
+      605356
+     ],
+     [
+      32,
+      256
+     ],
+     [
+      96
+     ],
+     [
+      6
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      128
+     ],
+     [
+      96,
+      4
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 160.873,
+      "with_us": 159.999,
+      "launches": 1,
+      "faster_pct": 0.11,
+      "spread_pct": [
+       -0.2,
+       5.67
+      ]
+     },
+     "warm": {
+      "plain_us": 73.387,
+      "with_us": 73.395,
+      "launches": 1,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.04,
+       0.03
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "46a0d1ce5f44",
+    [
+     [
+      2,
+      5120
+     ],
+     [
+      2,
+      40
+     ],
+     [
+      2560,
+      128,
+      64
+     ],
+     [
+      2560,
+      64
+     ],
+     [
+      2561
+     ],
+     [
+      605356
+     ],
+     [
+      32,
+      256
+     ],
+     [
+      192
+     ],
+     [
+      12
+     ],
+     [
+      192
+     ],
+     [
+      192,
+      128
+     ],
+     [
+      192,
+      4
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 169.783,
+      "with_us": 167.025,
+      "launches": 1,
+      "faster_pct": 0.29,
+      "spread_pct": [
+       -0.43,
+       9.9
+      ]
+     },
+     "warm": {
+      "plain_us": 75.424,
+      "with_us": 75.433,
+      "launches": 1,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.04,
+       0.48
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "46a0d1ce5f44",
+    [
+     [
+      3,
+      5120
+     ],
+     [
+      3,
+      40
+     ],
+     [
+      2560,
+      128,
+      64
+     ],
+     [
+      2560,
+      64
+     ],
+     [
+      2561
+     ],
+     [
+      605356
+     ],
+     [
+      32,
+      256
+     ],
+     [
+      288
+     ],
+     [
+      18
+     ],
+     [
+      288
+     ],
+     [
+      288,
+      128
+     ],
+     [
+      288,
+      4
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 194.37,
+      "with_us": 195.184,
+      "launches": 1,
+      "faster_pct": -0.11,
+      "spread_pct": [
+       -10.21,
+       19.47
+      ]
+     },
+     "warm": {
+      "plain_us": 86.131,
+      "with_us": 89.024,
+      "launches": 1,
+      "faster_pct": -1.3,
+      "spread_pct": [
+       -16.61,
+       16.91
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "46a0d1ce5f44",
+    [
+     [
+      4,
+      5120
+     ],
+     [
+      4,
+      40
+     ],
+     [
+      2560,
+      128,
+      64
+     ],
+     [
+      2560,
+      64
+     ],
+     [
+      2561
+     ],
+     [
+      605356
+     ],
+     [
+      32,
+      256
+     ],
+     [
+      384
+     ],
+     [
+      24
+     ],
+     [
+      384
+     ],
+     [
+      384,
+      128
+     ],
+     [
+      384,
+      4
+     ]
+    ]
+   ],
+   "launches": 3,
+   "compared": 3,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 175.23,
+      "with_us": 176.604,
+      "launches": 1,
+      "faster_pct": -0.14,
+      "spread_pct": [
+       -6.65,
+       0.37
+      ]
+     },
+     "warm": {
+      "plain_us": 77.328,
+      "with_us": 77.387,
+      "launches": 1,
+      "faster_pct": -0.1,
+      "spread_pct": [
+       -0.53,
+       0.9
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "46a0d1ce5f44",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      6,
+      40
+     ],
+     [
+      2560,
+      128,
+      64
+     ],
+     [
+      2560,
+      64
+     ],
+     [
+      2561
+     ],
+     [
+      605356
+     ],
+     [
+      32,
+      256
+     ],
+     [
+      512
+     ],
+     [
+      32
+     ],
+     [
+      512
+     ],
+     [
+      512,
+      128
+     ],
+     [
+      512,
+      4
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 182.571,
+      "with_us": 179.67,
+      "launches": 1,
+      "faster_pct": 0.06,
+      "spread_pct": [
+       -0.54,
+       22.68
+      ]
+     },
+     "warm": {
+      "plain_us": 80.019,
+      "with_us": 80.063,
+      "launches": 1,
+      "faster_pct": 0.19,
+      "spread_pct": [
+       -0.75,
+       1.22
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "46a0d1ce5f44",
+    [
+     [
+      12,
+      5120
+     ],
+     [
+      12,
+      40
+     ],
+     [
+      2560,
+      128,
+      64
+     ],
+     [
+      2560,
+      64
+     ],
+     [
+      2561
+     ],
+     [
+      605356
+     ],
+     [
+      32,
+      256
+     ],
+     [
+      544
+     ],
+     [
+      34
+     ],
+     [
+      544
+     ],
+     [
+      544,
+      128
+     ],
+     [
+      544,
+      4
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 325.635,
+      "with_us": 325.586,
+      "launches": 1,
+      "faster_pct": 0.07,
+      "spread_pct": [
+       -0.48,
+       0.29
+      ]
+     },
+     "warm": {
+      "plain_us": 144.871,
+      "with_us": 144.997,
+      "launches": 1,
+      "faster_pct": -0.09,
+      "spread_pct": [
+       -0.61,
+       0.41
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "46a0d1ce5f44",
+    [
+     [
+      16,
+      5120
+     ],
+     [
+      16,
+      40
+     ],
+     [
+      2560,
+      128,
+      64
+     ],
+     [
+      2560,
+      64
+     ],
+     [
+      2561
+     ],
+     [
+      605356
+     ],
+     [
+      32,
+      256
+     ],
+     [
+      576
+     ],
+     [
+      36
+     ],
+     [
+      576
+     ],
+     [
+      576,
+      128
+     ],
+     [
+      576,
+      4
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 325.949,
+      "with_us": 326.002,
+      "launches": 1,
+      "faster_pct": -0.09,
+      "spread_pct": [
+       -0.32,
+       0.57
+      ]
+     },
+     "warm": {
+      "plain_us": 145.415,
+      "with_us": 145.326,
+      "launches": 1,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -0.61,
+       0.84
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "46a0d1ce5f44",
+    [
+     [
+      32,
+      5120
+     ],
+     [
+      32,
+      40
+     ],
+     [
+      2560,
+      128,
+      64
+     ],
+     [
+      2560,
+      64
+     ],
+     [
+      2561
+     ],
+     [
+      605356
+     ],
+     [
+      32,
+      256
+     ],
+     [
+      672
+     ],
+     [
+      42
+     ],
+     [
+      672
+     ],
+     [
+      672,
+      128
+     ],
+     [
+      672,
+      4
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 326.746,
+      "with_us": 327.394,
+      "launches": 1,
+      "faster_pct": -0.16,
+      "spread_pct": [
+       -0.46,
+       0.1
+      ]
+     },
+     "warm": {
+      "plain_us": 146.193,
+      "with_us": 146.184,
+      "launches": 1,
+      "faster_pct": 0.03,
+      "spread_pct": [
+       -0.39,
+       0.58
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "46a0d1ce5f44",
+    [
+     [
+      64,
+      5120
+     ],
+     [
+      64,
+      40
+     ],
+     [
+      2560,
+      128,
+      64
+     ],
+     [
+      2560,
+      64
+     ],
+     [
+      2561
+     ],
+     [
+      605356
+     ],
+     [
+      32,
+      256
+     ],
+     [
+      864
+     ],
+     [
+      54
+     ],
+     [
+      864
+     ],
+     [
+      864,
+      128
+     ],
+     [
+      864,
+      4
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 329.38,
+      "with_us": 329.636,
+      "launches": 1,
+      "faster_pct": -0.11,
+      "spread_pct": [
+       -0.36,
+       0.47
+      ]
+     },
+     "warm": {
+      "plain_us": 145.893,
+      "with_us": 146.163,
+      "launches": 1,
+      "faster_pct": -0.19,
+      "spread_pct": [
+       -0.63,
+       0.35
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "26912113f56f",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      1,
+      40
+     ],
+     [
+      34560,
+      128,
+      64
+     ],
+     [
+      34560,
+      64
+     ],
+     [
+      34561
+     ],
+     [
+      650726
+     ],
+     [
+      24,
+      4608
+     ],
+     [
+      96
+     ],
+     [
+      6
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      2304
+     ],
+     [
+      96,
+      72
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 301.761,
+      "with_us": 304.137,
+      "launches": 1,
+      "faster_pct": -0.19,
+      "spread_pct": [
+       -1.67,
+       0.6
+      ]
+     },
+     "warm": {
+      "plain_us": 263.355,
+      "with_us": 263.486,
+      "launches": 1,
+      "faster_pct": -0.07,
+      "spread_pct": [
+       -0.46,
+       0.48
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "fd578df3f851",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      1,
+      40
+     ],
+     [
+      23040,
+      128,
+      64
+     ],
+     [
+      23040,
+      64
+     ],
+     [
+      34561
+     ],
+     [
+      650726
+     ],
+     [
+      16,
+      4608
+     ],
+     [
+      96
+     ],
+     [
+      6
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      2304
+     ],
+     [
+      96,
+      72
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 297.109,
+      "with_us": 297.036,
+      "launches": 1,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -0.61,
+       0.51
+      ]
+     },
+     "warm": {
+      "plain_us": 261.426,
+      "with_us": 260.479,
+      "launches": 1,
+      "faster_pct": 0.15,
+      "spread_pct": [
+       -0.32,
+       1.74
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "e281380f6f3e",
+    [
+     [
+      3,
+      5120
+     ],
+     [
+      3,
+      40
+     ],
+     [
+      34560,
+      128,
+      64
+     ],
+     [
+      34560,
+      64
+     ],
+     [
+      34561
+     ],
+     [
+      650726
+     ],
+     [
+      24,
+      4608
+     ],
+     [
+      288
+     ],
+     [
+      18
+     ],
+     [
+      288
+     ],
+     [
+      288,
+      2304
+     ],
+     [
+      288,
+      72
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 506.953,
+      "with_us": 506.736,
+      "launches": 1,
+      "faster_pct": 0.11,
+      "spread_pct": [
+       -0.47,
+       0.44
+      ]
+     },
+     "warm": {
+      "plain_us": 464.377,
+      "with_us": 463.68,
+      "launches": 1,
+      "faster_pct": -0.06,
+      "spread_pct": [
+       -1.08,
+       1.04
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "07f9206ccf4d",
+    [
+     [
+      3,
+      5120
+     ],
+     [
+      3,
+      40
+     ],
+     [
+      23040,
+      128,
+      64
+     ],
+     [
+      23040,
+      64
+     ],
+     [
+      34561
+     ],
+     [
+      650726
+     ],
+     [
+      16,
+      4608
+     ],
+     [
+      288
+     ],
+     [
+      18
+     ],
+     [
+      288
+     ],
+     [
+      288,
+      2304
+     ],
+     [
+      288,
+      72
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 504.194,
+      "with_us": 504.797,
+      "launches": 1,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.67,
+       0.37
+      ]
+     },
+     "warm": {
+      "plain_us": 463.464,
+      "with_us": 464.705,
+      "launches": 1,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.36,
+       0.22
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "e281380f6f3e",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      6,
+      40
+     ],
+     [
+      34560,
+      128,
+      64
+     ],
+     [
+      34560,
+      64
+     ],
+     [
+      34561
+     ],
+     [
+      650726
+     ],
+     [
+      24,
+      4608
+     ],
+     [
+      384
+     ],
+     [
+      24
+     ],
+     [
+      384
+     ],
+     [
+      384,
+      2304
+     ],
+     [
+      384,
+      72
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 713.313,
+      "with_us": 712.826,
+      "launches": 1,
+      "faster_pct": 0.15,
+      "spread_pct": [
+       -0.31,
+       0.4
+      ]
+     },
+     "warm": {
+      "plain_us": 665.996,
+      "with_us": 666.302,
+      "launches": 1,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -0.41,
+       0.24
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "07f9206ccf4d",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      6,
+      40
+     ],
+     [
+      23040,
+      128,
+      64
+     ],
+     [
+      23040,
+      64
+     ],
+     [
+      34561
+     ],
+     [
+      650726
+     ],
+     [
+      16,
+      4608
+     ],
+     [
+      384
+     ],
+     [
+      24
+     ],
+     [
+      384
+     ],
+     [
+      384,
+      2304
+     ],
+     [
+      384,
+      72
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 713.255,
+      "with_us": 713.013,
+      "launches": 1,
+      "faster_pct": 0.12,
+      "spread_pct": [
+       -0.43,
+       0.56
+      ]
+     },
+     "warm": {
+      "plain_us": 663.459,
+      "with_us": 663.62,
+      "launches": 1,
+      "faster_pct": -0.06,
+      "spread_pct": [
+       -0.27,
+       0.26
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "f7023ed5a9d0",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      1,
+      40
+     ],
+     [
+      17280,
+      128,
+      64
+     ],
+     [
+      17280,
+      64
+     ],
+     [
+      17281
+     ],
+     [
+      325761
+     ],
+     [
+      24,
+      2304
+     ],
+     [
+      96
+     ],
+     [
+      6
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      1152
+     ],
+     [
+      96,
+      36
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 180.869,
+      "with_us": 184.42,
+      "launches": 1,
+      "faster_pct": -1.67,
+      "spread_pct": [
+       -13.35,
+       7.5
+      ]
+     },
+     "warm": {
+      "plain_us": 144.614,
+      "with_us": 141.587,
+      "launches": 1,
+      "faster_pct": 0.09,
+      "spread_pct": [
+       -5.73,
+       10.26
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "759d4f3ae5b7",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      1,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      17281
+     ],
+     [
+      325761
+     ],
+     [
+      16,
+      2304
+     ],
+     [
+      96
+     ],
+     [
+      6
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      1152
+     ],
+     [
+      96,
+      36
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 169.543,
+      "with_us": 169.55,
+      "launches": 1,
+      "faster_pct": -0.31,
+      "spread_pct": [
+       -1.95,
+       4.96
+      ]
+     },
+     "warm": {
+      "plain_us": 135.109,
+      "with_us": 135.672,
+      "launches": 1,
+      "faster_pct": -0.19,
+      "spread_pct": [
+       -0.72,
+       0.15
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "5bb36ce64bdd",
+    [
+     [
+      3,
+      5120
+     ],
+     [
+      3,
+      40
+     ],
+     [
+      17280,
+      128,
+      64
+     ],
+     [
+      17280,
+      64
+     ],
+     [
+      17281
+     ],
+     [
+      325761
+     ],
+     [
+      24,
+      2304
+     ],
+     [
+      288
+     ],
+     [
+      18
+     ],
+     [
+      288
+     ],
+     [
+      288,
+      1152
+     ],
+     [
+      288,
+      36
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 304.084,
+      "with_us": 304.178,
+      "launches": 1,
+      "faster_pct": 0.02,
+      "spread_pct": [
+       -1.28,
+       2.98
+      ]
+     },
+     "warm": {
+      "plain_us": 263.038,
+      "with_us": 262.546,
+      "launches": 1,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -0.43,
+       1.13
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "839dd8727c93",
+    [
+     [
+      3,
+      5120
+     ],
+     [
+      3,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      17281
+     ],
+     [
+      325761
+     ],
+     [
+      16,
+      2304
+     ],
+     [
+      288
+     ],
+     [
+      18
+     ],
+     [
+      288
+     ],
+     [
+      288,
+      1152
+     ],
+     [
+      288,
+      36
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 298.564,
+      "with_us": 298.638,
+      "launches": 1,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -0.88,
+       0.45
+      ]
+     },
+     "warm": {
+      "plain_us": 260.896,
+      "with_us": 261.51,
+      "launches": 1,
+      "faster_pct": -0.04,
+      "spread_pct": [
+       -0.64,
+       0.35
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "5bb36ce64bdd",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      6,
+      40
+     ],
+     [
+      17280,
+      128,
+      64
+     ],
+     [
+      17280,
+      64
+     ],
+     [
+      17281
+     ],
+     [
+      325761
+     ],
+     [
+      24,
+      2304
+     ],
+     [
+      384
+     ],
+     [
+      24
+     ],
+     [
+      384
+     ],
+     [
+      384,
+      1152
+     ],
+     [
+      384,
+      36
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 460.336,
+      "with_us": 459.005,
+      "launches": 1,
+      "faster_pct": 0.06,
+      "spread_pct": [
+       -1.51,
+       1.15
+      ]
+     },
+     "warm": {
+      "plain_us": 414.651,
+      "with_us": 414.149,
+      "launches": 1,
+      "faster_pct": 0.08,
+      "spread_pct": [
+       -0.29,
+       0.64
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "moe_w13_fused_swiglu_1bit_kernel",
+    "839dd8727c93",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      6,
+      40
+     ],
+     [
+      11520,
+      128,
+      64
+     ],
+     [
+      11520,
+      64
+     ],
+     [
+      17281
+     ],
+     [
+      325761
+     ],
+     [
+      16,
+      2304
+     ],
+     [
+      384
+     ],
+     [
+      24
+     ],
+     [
+      384
+     ],
+     [
+      384,
+      1152
+     ],
+     [
+      384,
+      36
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 454.447,
+      "with_us": 454.859,
+      "launches": 1,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.59,
+       0.26
+      ]
+     },
+     "warm": {
+      "plain_us": 413.74,
+      "with_us": 415.387,
+      "launches": 1,
+      "faster_pct": -0.12,
+      "spread_pct": [
+       -2.0,
+       0.25
+      ]
+     }
+    }
+   }
+  }
+ ]
+}
