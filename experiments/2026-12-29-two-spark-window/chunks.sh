@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# chunks.sh [END]: on dgx1, in the window's checkout, after window.sh has ended well: prompt chunks of 32,768 tokens against 16,384, two boots each, about
+# chunks.sh [END [HOLDER]]: on dgx1, in the window's checkout, after window.sh has ended well: prompt chunks of 32,768 tokens against 16,384, two boots each, about
 # nine minutes a boot. END is UTC, 2026-12-29T07:55:00Z if not given. Same hold, image and package as the arm `plan`. Results: ~/two-spark-out/chunks.
 # Runs only if 32K chunks fit: the README calculates that they leave at most 2.1 GiB less than 16K, and 2.5 GiB have to stay available on both nodes.
 set -uo pipefail
-holder="one-spark work: two-spark-window" end=$(date -d "${1:-2026-12-29T07:55:00Z}" +%s) first=~/two-spark-out out=~/two-spark-out/chunks here=experiments/2026-12-29-two-spark-window
+holder=${2:-one-spark work: two-spark-window} end=$(date -d "${1:-2026-12-29T07:55:00Z}" +%s) first=~/two-spark-out out=~/two-spark-out/chunks here=experiments/2026-12-29-two-spark-window
 far() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 swank@dgx2-internal "$@"; }
 stop() { echo "STOP $(date -u +%T): $*"; exit 1; }
 left() { echo $(( (end - $(date +%s)) / 60 )); }

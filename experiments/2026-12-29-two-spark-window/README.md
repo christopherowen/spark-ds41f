@@ -227,6 +227,21 @@ engine, and a client would have waited up to 20 minutes for an engine that hung.
 
 It says nothing about the real image, the engine's start, the direct link's speed or the paths on the nodes. `window.sh` checks the image, the files and the holds on both nodes before its first test.
 
+## After the window: eviction by expert pairs with its repair
+
+**State: prepared, waits for the repair.** `exp/2026-12-29-pair-eviction-for-candidate-91` gets one value that holds prompts' experts more firmly, chosen by a replay. Planned for about 11:45 UTC; without a value by 09:00 the boots with chunks of 32,768 tokens take that time.
+
+    experiments/2026-12-29-two-spark-window/pairs.sh COMMIT HOLDER END      # on dgx1: pairs-1 plan-2 pairs-2, 28 minutes
+
+Compared with `plan`, round four with the prompt plan. The rule, set before the boots:
+
+1. Four prose questions at once, which come right after code, get their first token no later than in the later of the two `plan` boots (0.712 s in `plan-1`; 0.819 s with pairs before the repair).
+2. One request is not slower than the slower `plan` boot in either text (43.8 and 61.3 tokens a second in `plan-1`).
+3. Four requests in code and two copies beside two answers stay faster than both `plan` boots.
+4. All 109 answers are the same.
+
+If 1 or 2 fails, pairs stay a matter of one Spark for now and the cause is looked for again; if 3 fails, the repair costs what the pairs bring.
+
 ## After the window: prompt chunks of 32,768 tokens
 
 **State: prepared, not run.** The boots stand on round four's package with the plan (`263b46c2805`, the arm `plan`), not on `all` as first planned: that is the code that goes into the candidate. They are planned for about 11:45 UTC, after the shared boot on the same nodes. `chunks.sh END` boots
