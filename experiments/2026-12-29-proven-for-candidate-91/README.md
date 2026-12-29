@@ -111,6 +111,16 @@ Hand a tip over only after the experts' list has run on it. The last one is `ccf
 | `packages/`, `patches/`, `scripts/`, `config/`, `spark_ds41f/` against the plan's boot on two Sparks (`263b46c2805`) | the idle thread's two files and the new test `test_host_memory_for_kernels.py` |
 | The same against round four (`d6743208faf`) | the plan's files and the same test |
 
+| Check on `8705c124767`, rounds four to six, 29 December | Result |
+| --- | --- |
+| `doctor`, all 12 shapes of `config/cluster.json` | OK |
+| `doctor`, the 14 profiles of candidate-91 | `tp1`, `tp1-4k` OK; the other 12 stop at SparkNet's tree and only there, as on `ccfd78ff9b5` |
+| `render_docs.py --check` | OK |
+| Repository tests, 1,392 | OK, two skipped; the test that failed on `ccfd78ff9b5` is repaired here |
+| Each merge of round six against its branch | adds exactly the branch's change |
+| The release's list of tests | two new files are not named in it: `test_deepseek_v41_tilelang_head_halves.py` and `test_host_memory_for_kernels.py`. `release_tests.py check` stops there, by reading. Two lines on `fix/2026-12-29-two-tests-in-the-release-list` (`8f36b29031b`) name them; with them all 197 package test files are classified |
+| Tests of the head and of copied text, starts on one and four Sparks | to come |
+
 **Next in line** (proof under way on 29 December): the eviction rules.
 
 ## Cluster shapes
