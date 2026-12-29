@@ -1,0 +1,13 @@
+2026-12-28T20:17:48Z
+dgx3
+experiments/2026-12-28-weights-in-the-l2/dgx-one-before.json at 882f8c04e123c209f8b7773fc06e69394324818c
+localhost: prefetch kernel 711d7d1d984ac853, this checkout's is e95ca4ff719e24cc
+2026-12-28T20:18:13.748157134Z (APIServer pid=1) INFO 12-28 20:18:13 [startup.py:96] non-default args: {'model_tag': '/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f477ea07125394e8be834696f6f9b13cfe', 'enable_auto_tool_choice': True, 'tool_call_parser': 'deepseek_v41', 'enable_prompt_tokens_details': True, 'enable_per_request_metrics': True, 'host': '0.0.0.0', 'model': '/hub/models--deepseek-ai--
+2026-12-28T20:18:44.218618787Z (EngineCore pid=83) INFO 12-28 20:18:44 [l2_prefetch_base.py:59] [l2_prefetch] TileLang kernel ready (grid=4 block=32 chunk=65536)
+2026-12-28T20:18:44.218862738Z (EngineCore pid=83) INFO 12-28 20:18:44 [model.py:682] [l2_prefetch] layer 0 WO 1 segs 15.0 MB: wo_a.weight[head]:15.0MB [17-32 rows: 12.0 MB] | COMP - | FFN 5 segs 12.0 MB: mhc.hc_ffn_fn:2.0MB, mhc.hc_ffn_base:0.0MB, ffn_norm.weight:0.0MB, gate.weight:2.9MB, gate_up_proj.weight[head]:7.1MB | NEXT 6 segs 12.0 MB: mhc.hc_attn_fn:2.0MB, mhc.hc_attn_base:0.0MB, attn_norm.weight:0.0MB, wqa_
+2026-12-28T20:18:44.222579417Z (EngineCore pid=83) INFO 12-28 20:18:44 [model.py:682] [l2_prefetch] layer 39 WO 1 segs 15.0 MB: wo_a.weight[head]:15.0MB [17-32 rows: 12.0 MB] | COMP - | FFN 5 segs 12.0 MB: mhc.hc_ffn_fn:2.0MB, mhc.hc_ffn_base:0.0MB, ffn_norm.weight:0.0MB, gate.weight:2.9MB, gate_up_proj.weight[head]:7.1MB | NEXT - | ENGRAM -
+2026-12-28T20:18:49.209089683Z (EngineCore pid=83) INFO 12-28 20:18:49 [model.py:682] [l2_prefetch] layer 40 WO 1 segs 15.0 MB: wo_a.weight[head]:15.0MB [17-32 rows: 12.0 MB] | COMP - | FFN 5 segs 12.0 MB: mhc.hc_ffn_fn:2.0MB, mhc.hc_ffn_base:0.0MB, ffn_norm.weight:0.0MB, gate.weight:1.0MB, gate_up_proj.weight[head]:9.0MB | NEXT 6 segs 12.0 MB: mhc.hc_attn_fn:2.0MB, mhc.hc_attn_base:0.0MB, attn_norm.weight:0.0MB, wqa
+2026-12-28T20:18:49.209137523Z (EngineCore pid=83) INFO 12-28 20:18:49 [model.py:682] [l2_prefetch] layer 42 WO 1 segs 15.0 MB: wo_a.weight[head]:15.0MB [17-32 rows: 12.0 MB] | COMP - | FFN 5 segs 12.0 MB: mhc.hc_ffn_fn:2.0MB, mhc.hc_ffn_base:0.0MB, ffn_norm.weight:0.0MB, gate.weight:1.0MB, gate_up_proj.weight[head]:9.0MB | NEXT - | ENGRAM -
+2026-12-28T20:18:59.676240499Z (EngineCore pid=83) INFO 12-28 20:18:59 [core.py:460] init engine (profile, create kv cache, warmup model) took 19.36 s
+2026-12-28T20:19:00.721873972Z INFO:     Application startup complete.
+MemAvailable:    4159040 kB

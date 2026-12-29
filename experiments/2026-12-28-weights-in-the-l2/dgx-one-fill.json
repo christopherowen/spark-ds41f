@@ -1,0 +1,35 @@
+{
+  "notes": "dgx-one-before.json, and the two prefetch files of this checkout over the image's.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/weights-in-the-l2/kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/tilelang/l2_prefetch_base.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/l2_prefetch_base.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/tilelang/l2_prefetch_kernel.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/l2_prefetch_kernel.py",
+          "ro"
+        ]
+      ]
+    },
+    "kv_offload": {
+      "capacity_gb": 32
+    }
+  }
+}

@@ -1,0 +1,257 @@
+[   0.3s] sampler
+    {'near': [300, 329, 361], 'far': [840, 880, 934], 'limit': 604, 'near_wrong': 0.0, 'far_wrong': 0.00937500037252903}
+[   0.3s] set-aside the driver starts with, bytes
+    4718592
+[   0.4s] held after two reads, by class and size
+    loaded=no hint  mb=4  held=0.75
+    loaded=no hint  mb=9  held=0.36
+    loaded=no hint  mb=12  held=0.28
+    loaded=no hint  mb=16  held=0.23
+    loaded=no hint  mb=20  held=0.20
+    loaded=no hint  mb=24  held=0.18
+    loaded=evict_first  mb=4  held=0.76
+    loaded=evict_first  mb=9  held=0.36
+    loaded=evict_first  mb=12  held=0.28
+    loaded=evict_first  mb=16  held=0.25
+    loaded=evict_first  mb=20  held=0.20
+    loaded=evict_first  mb=24  held=0.18
+    loaded=evict_normal  mb=4  held=1.00
+    loaded=evict_normal  mb=9  held=1.00
+    loaded=evict_normal  mb=12  held=1.00
+    loaded=evict_normal  mb=16  held=1.00
+    loaded=evict_normal  mb=20  held=0.99
+    loaded=evict_normal  mb=24  held=0.94
+    loaded=evict_last  mb=4  held=1.00
+    loaded=evict_last  mb=9  held=1.00
+    loaded=evict_last  mb=12  held=1.00
+    loaded=evict_last  mb=16  held=1.00
+    loaded=evict_last  mb=20  held=0.99
+    loaded=evict_last  mb=24  held=0.94
+[   0.4s] left after other reads
+    12 MB by=prefetch evict_last  then 96 MB of=evict_normal  held before=0.49  held after=0.35
+    12 MB by=prefetch evict_last  then 96 MB of=evict_first  held before=0.44  held after=0.45
+    12 MB by=prefetch evict_normal  then 96 MB of=evict_normal  held before=0.48  held after=0.00
+    12 MB by=prefetch evict_normal  then 96 MB of=evict_first  held before=0.48  held after=0.49
+    12 MB by=prefetch evict_first  then 96 MB of=evict_normal  held before=0.48  held after=0.00
+    12 MB by=prefetch evict_first  then 96 MB of=evict_first  held before=0.51  held after=0.51
+    12 MB by=read evict_last  then 96 MB of=evict_normal  held before=1.00  held after=0.40
+    12 MB by=read evict_last  then 96 MB of=evict_first  held before=1.00  held after=0.98
+    12 MB by=read no hint  then 96 MB of=evict_normal  held before=0.27  held after=0.00
+    12 MB by=read no hint  then 96 MB of=evict_first  held before=0.27  held after=0.02
+[   0.5s] a window beside expert reads
+    window mb=8  expert mb read since=0  held=0.52
+    window mb=8  expert mb read since=50  held=0.52
+    window mb=8  expert mb read since=150  held=0.53
+    window mb=8  expert mb read since=300  held=0.52
+    window mb=12  expert mb read since=0  held=0.50
+    window mb=12  expert mb read since=50  held=0.49
+    window mb=12  expert mb read since=150  held=0.49
+    window mb=12  expert mb read since=300  held=0.49
+    window mb=16  expert mb read since=0  held=0.47
+    window mb=16  expert mb read since=50  held=0.46
+    window mb=16  expert mb read since=150  held=0.49
+    window mb=16  expert mb read since=300  held=0.48
+    window mb=18  expert mb read since=0  held=0.47
+    window mb=18  expert mb read since=50  held=0.46
+    window mb=18  expert mb read since=150  held=0.47
+    window mb=18  expert mb read since=300  held=0.47
+    window mb=20  expert mb read since=0  held=0.46
+    window mb=20  expert mb read since=50  held=0.48
+    window mb=20  expert mb read since=150  held=0.47
+    window mb=20  expert mb read since=300  held=0.49
+    window mb=22  expert mb read since=0  held=0.46
+    window mb=22  expert mb read since=50  held=0.46
+    window mb=22  expert mb read since=150  held=0.44
+    window mb=22  expert mb read since=300  held=0.46
+[   0.6s] does a reader release a prefetched line
+    set-aside=as started  read by=nobody  with=-  held before=0.49  held after 96 MB=0.34
+    set-aside=as started  read by=load  with=no hint  held before=0.61  held after 96 MB=0.34
+    set-aside=as started  read by=load  with=evict_first  held before=0.61  held after 96 MB=0.36
+    set-aside=as started  read by=load  with=evict_normal  held before=1.00  held after 96 MB=0.00
+    set-aside=as started  read by=load  with=evict_last  held before=1.00  held after 96 MB=0.39
+    set-aside=as started  read by=load  with=evict_unchanged  held before=1.00  held after 96 MB=0.35
+    set-aside=as started  read by=cp.async  with=no hint  held before=1.00  held after 96 MB=0.36
+    set-aside=as started  read by=cp.async  with=evict_first  held before=0.62  held after 96 MB=0.35
+    set-aside=as started  read by=cp.async  with=evict_normal  held before=1.00  held after 96 MB=0.00
+    set-aside=as started  read by=cp.async  with=evict_last  held before=1.00  held after 96 MB=0.40
+    set-aside=as started  read by=cp.async  with=evict_unchanged  held before=1.00  held after 96 MB=0.35
+    set-aside=0  read by=nobody  with=-  held before=0.49  held after 96 MB=0.13
+    set-aside=0  read by=load  with=no hint  held before=0.56  held after 96 MB=0.13
+    set-aside=0  read by=load  with=evict_first  held before=0.56  held after 96 MB=0.13
+    set-aside=0  read by=load  with=evict_normal  held before=1.00  held after 96 MB=0.00
+    set-aside=0  read by=load  with=evict_last  held before=1.00  held after 96 MB=0.13
+    set-aside=0  read by=load  with=evict_unchanged  held before=1.00  held after 96 MB=0.14
+    set-aside=0  read by=cp.async  with=no hint  held before=1.00  held after 96 MB=0.13
+    set-aside=0  read by=cp.async  with=evict_first  held before=0.55  held after 96 MB=0.13
+    set-aside=0  read by=cp.async  with=evict_normal  held before=1.00  held after 96 MB=0.00
+    set-aside=0  read by=cp.async  with=evict_last  held before=1.00  held after 96 MB=0.13
+    set-aside=0  read by=cp.async  with=evict_unchanged  held before=1.00  held after 96 MB=0.12
+    set-aside=12582912  read by=nobody  with=-  held before=0.48  held after 96 MB=0.49
+    set-aside=12582912  read by=load  with=no hint  held before=0.68  held after 96 MB=0.49
+    set-aside=12582912  read by=load  with=evict_first  held before=0.67  held after 96 MB=0.48
+    set-aside=12582912  read by=load  with=evict_normal  held before=1.00  held after 96 MB=0.00
+    set-aside=12582912  read by=load  with=evict_last  held before=1.00  held after 96 MB=0.87
+    set-aside=12582912  read by=load  with=evict_unchanged  held before=1.00  held after 96 MB=0.51
+    set-aside=12582912  read by=cp.async  with=no hint  held before=1.00  held after 96 MB=0.50
+    set-aside=12582912  read by=cp.async  with=evict_first  held before=0.68  held after 96 MB=0.49
+    set-aside=12582912  read by=cp.async  with=evict_normal  held before=1.00  held after 96 MB=0.00
+    set-aside=12582912  read by=cp.async  with=evict_last  held before=1.00  held after 96 MB=0.87
+    set-aside=12582912  read by=cp.async  with=evict_unchanged  held before=1.00  held after 96 MB=0.49
+[   0.6s] three windows
+    window mb=8  first read with=not read  first, done=0.50  second, still needed=0.66  third=0.69
+    window mb=8  first read with=evict_first  first, done=0.46  second, still needed=0.51  third=0.53
+    window mb=8  first read with=evict_normal  first, done=0.99  second, still needed=0.52  third=0.53
+    window mb=8  first read with=no hint  first, done=0.99  second, still needed=0.52  third=0.52
+    window mb=10  first read with=not read  first, done=0.50  second, still needed=0.52  third=0.53
+    window mb=10  first read with=evict_first  first, done=0.40  second, still needed=0.51  third=0.53
+    window mb=10  first read with=evict_normal  first, done=0.97  second, still needed=0.49  third=0.52
+    window mb=10  first read with=no hint  first, done=0.97  second, still needed=0.52  third=0.53
+    window mb=12  first read with=not read  first, done=0.48  second, still needed=0.51  third=0.52
+    window mb=12  first read with=evict_first  first, done=0.34  second, still needed=0.47  third=0.48
+    window mb=12  first read with=evict_normal  first, done=0.87  second, still needed=0.49  third=0.50
+    window mb=12  first read with=no hint  first, done=0.87  second, still needed=0.48  third=0.49
+[   0.6s] beside old lines
+    old evict_last mb=0  9.2 MB read with=evict_first  us=40.71  held=0.40  old held=0.00
+    old evict_last mb=0  9.2 MB read with=no hint  us=6.20  held=1.00  old held=0.00
+    old evict_last mb=4  9.2 MB read with=evict_first  us=40.85  held=0.40  old held=0.61
+    old evict_last mb=4  9.2 MB read with=no hint  us=6.18  held=1.00  old held=0.62
+    old evict_last mb=8  9.2 MB read with=evict_first  us=40.94  held=0.39  old held=0.53
+    old evict_last mb=8  9.2 MB read with=no hint  us=6.22  held=1.00  old held=0.51
+    old evict_last mb=12  9.2 MB read with=evict_first  us=42.48  held=0.39  old held=0.40
+    old evict_last mb=12  9.2 MB read with=no hint  us=6.17  held=1.00  old held=0.49
+    old evict_last mb=16  9.2 MB read with=evict_first  us=40.64  held=0.39  old held=0.46
+    old evict_last mb=16  9.2 MB read with=no hint  us=6.18  held=1.00  old held=0.47
+    old evict_last mb=20  9.2 MB read with=evict_first  us=40.66  held=0.40  old held=0.47
+    old evict_last mb=20  9.2 MB read with=no hint  us=6.16  held=1.00  old held=0.43
+    old evict_last mb=24  9.2 MB read with=evict_first  us=40.76  held=0.39  old held=0.46
+    old evict_last mb=24  9.2 MB read with=no hint  us=6.16  held=1.00  old held=0.44
+[   0.6s] written data
+    old evict_last mb=0  written mb=0.25  held=1.00  after 4 MB no hint=1.00  after 20 MB evict_first=1.00
+    old evict_last mb=0  written mb=1  held=1.00  after 4 MB no hint=1.00  after 20 MB evict_first=1.00
+    old evict_last mb=0  written mb=4  held=1.00  after 4 MB no hint=1.00  after 20 MB evict_first=1.00
+    old evict_last mb=24  written mb=0.25  held=1.00  after 4 MB no hint=1.00  after 20 MB evict_first=1.00
+    old evict_last mb=24  written mb=1  held=1.00  after 4 MB no hint=1.00  after 20 MB evict_first=1.00
+    old evict_last mb=24  written mb=4  held=1.00  after 4 MB no hint=1.00  after 20 MB evict_first=1.00
+2026-12-28 16:51:38  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 16:51:40  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+2026-12-28 16:51:41  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `gemm_mxfp8` with `out_idx=None`
+2026-12-28 16:51:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `gemm_mxfp8`
+[   8.0s] fused Q-A/KV by layer, 5 rows
+    hint=evict_first  layer=0  address=0x34b156000  clean us=31.60  clean held=0.61  old lines us=40.51  old lines held=0.40  after the reset us=40.15
+    hint=evict_first  layer=1  address=0x355086000  clean us=40.52  clean held=0.41  old lines us=40.44  old lines held=0.40  after the reset us=40.27
+    hint=evict_first  layer=2  address=0x35efb6000  clean us=41.47  clean held=0.41  old lines us=41.42  old lines held=0.43  after the reset us=41.06
+    hint=evict_first  layer=3  address=0x368ee6000  clean us=40.74  clean held=0.41  old lines us=40.74  old lines held=0.41  after the reset us=40.75
+    hint=evict_first  layer=4  address=0x372e16000  clean us=40.67  clean held=0.38  old lines us=41.13  old lines held=0.38  after the reset us=40.62
+    hint=evict_first  layer=5  address=0x37cd46000  clean us=41.62  clean held=0.42  old lines us=46.07  old lines held=0.41  after the reset us=41.90
+    hint=evict_first  layer=6  address=0x386c76000  clean us=41.13  clean held=0.39  old lines us=40.79  old lines held=0.38  after the reset us=41.87
+    hint=evict_first  layer=7  address=0x390ba6000  clean us=40.09  clean held=0.41  old lines us=40.14  old lines held=0.38  after the reset us=40.06
+    hint=evict_first  layer=8  address=0x39aad6000  clean us=40.73  clean held=0.40  old lines us=40.74  old lines held=0.40  after the reset us=40.72
+    hint=evict_first  layer=9  address=0x3a4a06000  clean us=40.55  clean held=0.40  old lines us=40.51  old lines held=0.40  after the reset us=42.49
+    hint=evict_first  layer=10  address=0x3ae936000  clean us=42.38  clean held=0.40  old lines us=47.11  old lines held=0.41  after the reset us=46.94
+    hint=evict_first  layer=11  address=0x3b8866000  clean us=42.18  clean held=0.39  old lines us=43.25  old lines held=0.39  after the reset us=41.46
+    hint=evict_first  layer=12  address=0x3c2796000  clean us=40.59  clean held=0.41  old lines us=40.78  old lines held=0.40  after the reset us=40.53
+    hint=evict_first  layer=13  address=0x3cc6c6000  clean us=41.02  clean held=0.41  old lines us=41.02  old lines held=0.40  after the reset us=41.14
+    hint=evict_first  layer=14  address=0x3d65f6000  clean us=40.72  clean held=0.39  old lines us=40.63  old lines held=0.38  after the reset us=40.69
+    hint=evict_first  layer=15  address=0x3e0526000  clean us=40.23  clean held=0.39  old lines us=40.24  old lines held=0.39  after the reset us=40.30
+    hint=evict_first  layer=16  address=0x3ea456000  clean us=40.43  clean held=0.40  old lines us=40.31  old lines held=0.39  after the reset us=40.40
+    hint=evict_first  layer=17  address=0x3f4386000  clean us=39.65  clean held=0.39  old lines us=39.67  old lines held=0.39  after the reset us=39.57
+    hint=evict_first  layer=18  address=0x3fe2b6000  clean us=40.89  clean held=0.41  old lines us=40.88  old lines held=0.40  after the reset us=40.80
+    hint=evict_first  layer=19  address=0x4081e6000  clean us=40.54  clean held=0.41  old lines us=40.34  old lines held=0.41  after the reset us=40.33
+    hint=evict_first  layer=20  address=0x412116000  clean us=46.76  clean held=0.39  old lines us=41.23  old lines held=0.40  after the reset us=40.51
+    hint=evict_first  layer=21  address=0x41c046000  clean us=42.03  clean held=0.42  old lines us=44.97  old lines held=0.39  after the reset us=41.41
+    hint=evict_first  layer=22  address=0x425f76000  clean us=40.68  clean held=0.39  old lines us=40.60  old lines held=0.38  after the reset us=40.56
+    hint=evict_first  layer=23  address=0x42fea6000  clean us=40.67  clean held=0.40  old lines us=40.62  old lines held=0.42  after the reset us=40.46
+    hint=evict_first  layer=24  address=0x439dd6000  clean us=41.11  clean held=0.40  old lines us=41.34  old lines held=0.40  after the reset us=41.05
+    hint=evict_first  layer=25  address=0x443d06000  clean us=41.32  clean held=0.39  old lines us=41.65  old lines held=0.41  after the reset us=41.77
+    hint=evict_first  layer=26  address=0x44dc36000  clean us=46.42  clean held=0.42  old lines us=42.44  old lines held=0.39  after the reset us=44.57
+    hint=evict_first  layer=27  address=0x457b66000  clean us=43.72  clean held=0.40  old lines us=46.81  old lines held=0.40  after the reset us=45.38
+    hint=evict_first  layer=28  address=0x461a96000  clean us=48.97  clean held=0.40  old lines us=45.35  old lines held=0.40  after the reset us=46.74
+    hint=evict_first  layer=29  address=0x46b9c6000  clean us=50.32  clean held=0.39  old lines us=50.22  old lines held=0.39  after the reset us=51.51
+    hint=evict_first  layer=30  address=0x4758f6000  clean us=43.49  clean held=0.41  old lines us=46.37  old lines held=0.40  after the reset us=42.31
+    hint=evict_first  layer=31  address=0x47f826000  clean us=44.91  clean held=0.38  old lines us=42.20  old lines held=0.38  after the reset us=42.36
+    hint=evict_first  layer=32  address=0x489756000  clean us=43.17  clean held=0.41  old lines us=46.27  old lines held=0.41  after the reset us=45.74
+    hint=evict_first  layer=33  address=0x493686000  clean us=45.58  clean held=0.40  old lines us=48.80  old lines held=0.40  after the reset us=45.01
+    hint=evict_first  layer=34  address=0x49d5b6000  clean us=46.59  clean held=0.41  old lines us=45.60  old lines held=0.40  after the reset us=46.26
+    hint=evict_first  layer=35  address=0x4a74e6000  clean us=42.67  clean held=0.39  old lines us=46.50  old lines held=0.39  after the reset us=45.54
+    hint=evict_first  layer=36  address=0x4b1416000  clean us=41.32  clean held=0.40  old lines us=41.26  old lines held=0.40  after the reset us=41.57
+    hint=evict_first  layer=37  address=0x4bb346000  clean us=45.84  clean held=0.41  old lines us=45.13  old lines held=0.38  after the reset us=45.55
+    hint=evict_first  layer=38  address=0x4c5276000  clean us=45.33  clean held=0.39  old lines us=47.65  old lines held=0.39  after the reset us=45.58
+    hint=evict_first  layer=39  address=0x4cf1a6000  clean us=45.93  clean held=0.41  old lines us=41.81  old lines held=0.41  after the reset us=41.49
+    hint=no hint  layer=0  address=0x34b156000  clean us=13.81  clean held=1.00  old lines us=13.79  old lines held=1.00  after the reset us=13.78
+    hint=no hint  layer=1  address=0x355086000  clean us=13.78  clean held=1.00  old lines us=13.81  old lines held=1.00  after the reset us=14.35
+    hint=no hint  layer=2  address=0x35efb6000  clean us=13.72  clean held=1.00  old lines us=13.75  old lines held=1.00  after the reset us=13.71
+    hint=no hint  layer=3  address=0x368ee6000  clean us=14.01  clean held=1.00  old lines us=16.62  old lines held=0.99  after the reset us=15.71
+    hint=no hint  layer=4  address=0x372e16000  clean us=13.80  clean held=1.00  old lines us=13.77  old lines held=1.00  after the reset us=13.74
+    hint=no hint  layer=5  address=0x37cd46000  clean us=13.91  clean held=1.00  old lines us=14.48  old lines held=0.99  after the reset us=16.59
+    hint=no hint  layer=6  address=0x386c76000  clean us=14.02  clean held=1.00  old lines us=15.40  old lines held=0.99  after the reset us=14.35
+    hint=no hint  layer=7  address=0x390ba6000  clean us=13.91  clean held=1.00  old lines us=13.89  old lines held=1.00  after the reset us=13.87
+    hint=no hint  layer=8  address=0x39aad6000  clean us=13.81  clean held=1.00  old lines us=13.88  old lines held=1.00  after the reset us=13.87
+    hint=no hint  layer=9  address=0x3a4a06000  clean us=13.89  clean held=1.00  old lines us=13.90  old lines held=1.00  after the reset us=13.87
+    hint=no hint  layer=10  address=0x3ae936000  clean us=13.77  clean held=1.00  old lines us=13.79  old lines held=1.00  after the reset us=13.78
+    hint=no hint  layer=11  address=0x3b8866000  clean us=13.70  clean held=1.00  old lines us=13.81  old lines held=1.00  after the reset us=13.75
+    hint=no hint  layer=12  address=0x3c2796000  clean us=13.81  clean held=1.00  old lines us=13.92  old lines held=1.00  after the reset us=13.85
+    hint=no hint  layer=13  address=0x3cc6c6000  clean us=13.78  clean held=1.00  old lines us=13.84  old lines held=1.00  after the reset us=13.78
+    hint=no hint  layer=14  address=0x3d65f6000  clean us=13.87  clean held=1.00  old lines us=13.90  old lines held=1.00  after the reset us=13.87
+    hint=no hint  layer=15  address=0x3e0526000  clean us=13.87  clean held=1.00  old lines us=13.91  old lines held=1.00  after the reset us=13.80
+    hint=no hint  layer=16  address=0x3ea456000  clean us=13.85  clean held=1.00  old lines us=13.81  old lines held=1.00  after the reset us=13.83
+    hint=no hint  layer=17  address=0x3f4386000  clean us=13.87  clean held=1.00  old lines us=13.88  old lines held=1.00  after the reset us=13.84
+    hint=no hint  layer=18  address=0x3fe2b6000  clean us=16.84  clean held=0.98  old lines us=14.45  old lines held=1.00  after the reset us=13.77
+    hint=no hint  layer=19  address=0x4081e6000  clean us=13.89  clean held=1.00  old lines us=13.87  old lines held=1.00  after the reset us=13.81
+    hint=no hint  layer=20  address=0x412116000  clean us=13.90  clean held=1.00  old lines us=13.95  old lines held=1.00  after the reset us=13.89
+    hint=no hint  layer=21  address=0x41c046000  clean us=13.78  clean held=1.00  old lines us=13.83  old lines held=1.00  after the reset us=13.82
+    hint=no hint  layer=22  address=0x425f76000  clean us=13.81  clean held=1.00  old lines us=13.89  old lines held=1.00  after the reset us=13.83
+    hint=no hint  layer=23  address=0x42fea6000  clean us=13.92  clean held=1.00  old lines us=13.93  old lines held=1.00  after the reset us=13.87
+    hint=no hint  layer=24  address=0x439dd6000  clean us=13.98  clean held=1.00  old lines us=14.00  old lines held=1.00  after the reset us=13.94
+    hint=no hint  layer=25  address=0x443d06000  clean us=16.00  clean held=1.00  old lines us=13.91  old lines held=1.00  after the reset us=15.40
+    hint=no hint  layer=26  address=0x44dc36000  clean us=13.67  clean held=1.00  old lines us=13.73  old lines held=1.00  after the reset us=13.59
+    hint=no hint  layer=27  address=0x457b66000  clean us=14.32  clean held=1.00  old lines us=15.32  old lines held=1.00  after the reset us=13.93
+    hint=no hint  layer=28  address=0x461a96000  clean us=15.37  clean held=1.00  old lines us=14.46  old lines held=1.00  after the reset us=13.80
+    hint=no hint  layer=29  address=0x46b9c6000  clean us=13.74  clean held=1.00  old lines us=13.73  old lines held=1.00  after the reset us=13.77
+    hint=no hint  layer=30  address=0x4758f6000  clean us=13.89  clean held=1.00  old lines us=13.85  old lines held=1.00  after the reset us=13.88
+    hint=no hint  layer=31  address=0x47f826000  clean us=13.84  clean held=1.00  old lines us=13.86  old lines held=1.00  after the reset us=13.83
+    hint=no hint  layer=32  address=0x489756000  clean us=13.82  clean held=1.00  old lines us=13.78  old lines held=1.00  after the reset us=13.79
+    hint=no hint  layer=33  address=0x493686000  clean us=13.75  clean held=1.00  old lines us=13.73  old lines held=1.00  after the reset us=13.74
+    hint=no hint  layer=34  address=0x49d5b6000  clean us=14.04  clean held=1.00  old lines us=14.03  old lines held=1.00  after the reset us=14.03
+    hint=no hint  layer=35  address=0x4a74e6000  clean us=13.84  clean held=1.00  old lines us=13.90  old lines held=1.00  after the reset us=13.84
+    hint=no hint  layer=36  address=0x4b1416000  clean us=13.81  clean held=1.00  old lines us=13.83  old lines held=1.00  after the reset us=13.85
+    hint=no hint  layer=37  address=0x4bb346000  clean us=13.91  clean held=1.00  old lines us=13.89  old lines held=1.00  after the reset us=13.87
+    hint=no hint  layer=38  address=0x4c5276000  clean us=13.86  clean held=1.00  old lines us=13.80  old lines held=1.00  after the reset us=13.83
+    hint=no hint  layer=39  address=0x4cf1a6000  clean us=13.79  clean held=1.00  old lines us=13.77  old lines held=1.00  after the reset us=14.39
+[   8.6s] fused Q-A/KV by rows, clean cache
+    hint=evict_first  rows=1  warm us=41.70  from memory us=41.48
+    hint=evict_first  rows=2  warm us=40.82  from memory us=41.23
+    hint=evict_first  rows=3  warm us=40.36  from memory us=40.45
+    hint=evict_first  rows=4  warm us=40.30  from memory us=41.56
+    hint=evict_first  rows=5  warm us=45.05  from memory us=40.49
+    hint=evict_first  rows=6  warm us=40.38  from memory us=40.46
+    hint=evict_first  rows=7  warm us=40.31  from memory us=40.46
+    hint=evict_first  rows=8  warm us=40.33  from memory us=40.42
+    hint=evict_first  rows=9  warm us=40.50  from memory us=40.45
+    hint=evict_first  rows=10  warm us=40.36  from memory us=40.45
+    hint=evict_first  rows=11  warm us=40.31  from memory us=40.49
+    hint=evict_first  rows=12  warm us=40.40  from memory us=40.53
+    hint=evict_first  rows=13  warm us=40.34  from memory us=40.50
+    hint=evict_first  rows=14  warm us=40.33  from memory us=40.50
+    hint=evict_first  rows=15  warm us=40.32  from memory us=40.54
+    hint=evict_first  rows=16  warm us=40.35  from memory us=40.54
+    hint=no hint  rows=1  warm us=15.82  from memory us=40.59
+    hint=no hint  rows=2  warm us=15.50  from memory us=40.55
+    hint=no hint  rows=3  warm us=14.87  from memory us=40.54
+    hint=no hint  rows=4  warm us=15.04  from memory us=40.59
+    hint=no hint  rows=5  warm us=13.75  from memory us=40.53
+    hint=no hint  rows=6  warm us=13.29  from memory us=40.53
+    hint=no hint  rows=7  warm us=12.81  from memory us=40.55
+    hint=no hint  rows=8  warm us=12.90  from memory us=40.52
+    hint=no hint  rows=9  warm us=12.10  from memory us=40.55
+    hint=no hint  rows=10  warm us=11.87  from memory us=40.58
+    hint=no hint  rows=11  warm us=11.65  from memory us=40.55
+    hint=no hint  rows=12  warm us=11.39  from memory us=40.60
+    hint=no hint  rows=13  warm us=10.46  from memory us=40.56
+    hint=no hint  rows=14  warm us=10.35  from memory us=40.59
+    hint=no hint  rows=15  warm us=10.31  from memory us=40.57
+    hint=no hint  rows=16  warm us=9.87  from memory us=40.56
+[   8.7s] does the projection release its prefetched weight
+    hint=evict_first  prefetched, held=0.52  after the projection=0.68  after 96 MB more=0.41
+    hint=no hint  prefetched, held=0.52  after the projection=1.00  after 96 MB more=0.40
+[   8.7s] seconds
+2184 MHz, 56, 0x0000000000000000, 580.196.07

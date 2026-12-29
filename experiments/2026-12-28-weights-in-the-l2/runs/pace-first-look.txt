@@ -1,0 +1,13 @@
+spark-0015, 2026-12-28 16:53 UTC, spark-ds41f:exp-candidate-91-r6. A script typed for this one look; tools/prefetch_pace.py asks the same again.
+"engine's prefetch" is l2_prefetch_kernel(4, 32, 65536) of the package; the delays are those of l2_probe.cu's copy of it. The L2 is filled with evict_normal lines first.
+engine's own prefetch, 12 MB: held 0.980 (first launch in the process); twice: held 0.944; the copy twice: held 0.939
+delay     0 ns: held 0.51, kernel 23.9 us (repeated)
+delay   200 ns: held 0.50, kernel 23.8 us (repeated)
+delay   400 ns: held 0.50, kernel 23.4 us (repeated)
+delay   800 ns: held 0.83, kernel 40.4 us (repeated)
+delay  1600 ns: held 1.00, kernel 76.8 us (repeated)
+delay  3200 ns: held 1.00, kernel 149.3 us (repeated)
+12 MB by cp.async evict_first after cold               median 60.2 us  (58.1 to 83.2)
+12 MB by cp.async evict_first after engine's prefetch  median 36.4 us  (34.0 to 68.2)
+12 MB by cp.async evict_first after twice              median 19.4 us  (15.5 to 41.5)
+12 MB by cp.async evict_first after read evict_last    median 15.6 us  (14.1 to 17.4)

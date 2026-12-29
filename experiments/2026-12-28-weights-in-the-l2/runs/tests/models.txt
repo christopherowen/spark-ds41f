@@ -1,0 +1,22 @@
+........................................................................ [ 13%]
+........................................................................ [ 26%]
+...................................................................s.... [ 39%]
+........................................................................ [ 52%]
+........................................................................ [ 65%]
+........................................................................ [ 78%]
+................................................s....................... [ 91%]
+...............................................                          [100%]
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/models/test_deepseek_v4_1_attention.py: 57 warnings
+tests/models/test_deepseek_v4_1_sp_prefill.py: 9 warnings
+tests/model_executor/test_tensor_parallel_padding.py: 3 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+tests/models/test_deepseek_v4_1_sp_prefill.py::test_embedding_reduce_scatter_has_one_owner_per_token
+  /usr/local/lib/python3.14/dist-packages/triton/knobs.py:504: UserWarning: TRITON_DEFAULT_FP_FUSION is unset: defaulting to FP fusion ENABLED for backward compatibility in Triton 3.9. The default will change to DISABLED in Triton 3.10; set TRITON_DEFAULT_FP_FUSION=1 to keep fusion enabled or =0 to adopt the new default early and silence this warning.
+    warn_once(FP_FUSION_DEFAULT_WARNING)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+549 passed, 2 skipped, 84 warnings in 310.55s (0:05:10)

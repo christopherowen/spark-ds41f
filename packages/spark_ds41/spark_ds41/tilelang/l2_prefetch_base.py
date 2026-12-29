@@ -21,15 +21,11 @@ logger = init_logger(__name__)
 
 _SLICE_BYTES = 4096
 _CHUNK_BYTES = 65536
-_BURST_CHUNKS = 2
-_PACE_DELAY_NS = 200
 _BLOCK = 32
 DEFAULT_MAX_TOKENS = 64
 _MAX_TOKENS = DEFAULT_MAX_TOKENS
 
-# Issuing CTA count with 64 KiB bulk-prefetch chunks and %globaltimer pacing
-# avoids overflowing GB10's hardware TMA prefetch FIFO while leaving device-memory
-# headroom for latency-bound kernels running beside the prefetch.
+# Issuing CTAs. They share one schedule, so their number does not change the fill's rate.
 _GRID = 4
 
 # Decode weights fit the prefetch windows of GB10's 24 MB L2, and no other part's.

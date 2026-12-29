@@ -1,0 +1,25 @@
+{
+  "notes": "candidate-91 r12 on the ring of four. Saved prompts go to a small folder of its own, so that those of the served release stay as they are.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp4-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/weights-in-the-l2/kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ]
+      ]
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    }
+  }
+}
