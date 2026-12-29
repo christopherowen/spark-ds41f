@@ -33,6 +33,7 @@ def _pool(held: int = 40):
     pool._n_target_views, pool.bg_inflight_map = LAYERS, {}
     pool._names, pool._named = slot_cache.collections.deque(), set()
     pool._names_offered, pool._layer_tick = False, 0
+    pool._names_landed, pool.names_read, pool.names_used = {}, 0, 0
     pool.pair_gain = np.ones((LAYERS, EXPERTS), dtype=np.float32)
     pool.slot_owner_layer = np.repeat(np.arange(LAYERS, dtype=np.int32), held)
     pool.slot_last_call = np.zeros(LAYERS * held, dtype=np.int64)
@@ -136,6 +137,15 @@ def test_the_namer_is_asked_once_a_step():
     assert len(asked) == 2 and pool.asked == [(2, 41), (2, 42)]
 
 
+def test_a_named_expert_counts_as_used_once():
+    pool = _pool()
+    pool._names_landed = {(1, 0): 20, (1, 1): 20, (1, 50): 20}  # used, not yet, gone
+    pool.slot_last_call[[40, 41]] = 25, 20
+    for _ in range(2):
+        pool._count_used_names()
+        assert pool.names_used == 1 and list(pool._names_landed) == [(1, 1)]
+
+
 def test_named_are_the_most_used_that_are_worth_more_than_what_goes():
     pool = _pool()
     for layer, view in enumerate(pool.views):
@@ -205,6 +215,8 @@ def test_a_named_expert_is_there_when_its_layer_runs(tmp_path: Path):
         misses = views[1].misses
         run(1, [[9, 10], [10, 0]])
         assert views[1].misses == misses
+        pool._count_used_names()
+        assert pool.names_used == 2 and list(pool._names_landed) == [(0, 11)]
 
         # One is wanted before it has landed, one is dropped before it has.
         _offer(pool, [(1, 7, 0.6), (1, 8, 0.5)])

@@ -2764,7 +2764,8 @@ class GlobalExpertSlotPool:
         self._named: set[tuple[int, int]] = set()  # asked for, perhaps landed since
         self._names_offered = False  # for the next step to run
         self._layer_tick = 0  # of the last layer that asked for names
-        self.names_read = 0
+        self._names_landed: dict[tuple[int, int], int] = {}  # and the call; not seen used yet
+        self.names_read = self.names_used = 0
         if self.pair_gain is not None:
             self.namer = MostUsedExperts()
         _prior_la = np.array(
@@ -3474,6 +3475,8 @@ class GlobalExpertSlotPool:
             "guess_judged": int(judged),
             "guess_needed": int(needed),
             "guess_expected": int(expected),
+            "names_read": self.names_read,
+            "names_used": self.names_used,
             "decode_steps": int(self.decode_steps),
             "host_sync_ns": int(self.host_sync_ns),
             "host_route_evict_ns": int(self.host_route_evict_ns),
@@ -3625,7 +3628,7 @@ class GlobalExpertSlotPool:
             "(bg_busy=%.2f [%d] bg_idle=%.2f [%d]) w2_wait=%.2f ms/step "
             "hit_rate=%.1f%% misses=%.2f/step la_hits=%.2f/%.2f/step "
             "draft_misses=%.2f/%.2f/step MiB=%.1f/step bg_MiB=%.1f/step prom=%d cancel=%d/%d "
-            "guesses: %d experts, %d needed, %d expected",
+            "guesses: %d experts, %d needed, %d expected names: %d read, %d used",
             int(cur["decode_steps"]),
             ds,
             d["host_sync_ns"] / (ds * 1e6),
@@ -3650,6 +3653,8 @@ class GlobalExpertSlotPool:
             d["guess_judged"],
             d["guess_needed"],
             d["guess_expected"],
+            d["names_read"],
+            d["names_used"],
         )
 
     def enqueue_deferred_nowait(
@@ -3812,6 +3817,7 @@ class GlobalExpertSlotPool:
                     v = self.views[vid]
                     if named:  # nothing has used it
                         self._named.discard(key)
+                        self._names_landed[key] = self.call_counter
                         self.names_read += 1
                     else:
                         v.expert_scores[exp] = min(
@@ -3877,8 +3883,10 @@ class GlobalExpertSlotPool:
         """Ask the drive for the likeliest names. Called while the CPU waits for the routes of
         layer ``view_id``, and, without a ``tick``, when the drafter starts (``view_id`` 0)."""
         first = view_id == 0
-        if first and not self._names_offered and self.namer is not None:
-            self.offer_names(*self.namer.names(self))
+        if first and not self._names_offered:
+            self._count_used_names()
+            if self.namer is not None:
+                self.offer_names(*self.namer.names(self))
         # The GPU may still run the experts of the last layer before this one, and the
         # drafter's: their slots stay.
         used_since = self._layer_tick
@@ -3914,6 +3922,14 @@ class GlobalExpertSlotPool:
                 return
             self._named.add((layer, expert))
             room -= 1
+
+    def _count_used_names(self) -> None:
+        for (layer, expert), landed in list(self._names_landed.items()):
+            slot = int(self.views[layer].expert_to_slot_np[expert])
+            used = slot >= 0 and self.slot_last_call[slot] > landed
+            self.names_used += used
+            if used or slot < 0:
+                del self._names_landed[layer, expert]
 
     def drop_names(self) -> None:
         """Forget the names. The slots of those that were asked for go back."""
