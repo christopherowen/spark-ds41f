@@ -21,7 +21,9 @@ ROWS = (48, 64, 86, 128, 192, 256, 384, 512, 640, 768, 896, 1023, 1024, 1280, 15
 
 
 def real_experts(inter, layer=int(os.environ.get("EXPERT_LAYER", "20"))):
-    """One layer's experts from the checkpoint in MODEL_DIR, the first Spark's share: ``(w13, scale, w2, scale)``."""
+    """One layer's experts from the checkpoint in MODEL_DIR, the first Spark's share: ``(w13, scale, w2, scale)``.
+
+    Copied to ordinary memory first: on 64 KiB pages a copy to the GPU from file pages that are not mapped yet can hang (2026-12-28-fix-gpu-host-reads)."""
     folder = pathlib.Path(os.environ["MODEL_DIR"])
     names = json.loads((folder / "model.safetensors.index.json").read_text())["weight_map"]
     prefix = f"layers.{layer}.ffn.experts."
@@ -35,10 +37,10 @@ def real_experts(inter, layer=int(os.environ.get("EXPERT_LAYER", "20"))):
                 expert, which, kind = name[len(prefix):].split(".")
                 t, scale = f.get_tensor(name).view(torch.uint8), kind == "scale"
                 if which == "w2":
-                    made[2 + scale][int(expert)] = t[:, : inter // (32 if scale else 2)].to(DEVICE)
+                    made[2 + scale][int(expert)] = t[:, : inter // (32 if scale else 2)].clone().to(DEVICE)
                 else:
                     start = inter if which == "w3" else 0
-                    made[scale][int(expert), start: start + inter] = t[:inter].to(DEVICE)
+                    made[scale][int(expert), start: start + inter] = t[:inter].clone().to(DEVICE)
     return made
 
 

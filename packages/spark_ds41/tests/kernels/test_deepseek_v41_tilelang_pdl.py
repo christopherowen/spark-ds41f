@@ -295,7 +295,10 @@ def test_native_cast_norm_gate_match_the_reference():
 def test_reader_waits_for_its_producer(early, launch, n=48 * THREADS):
     """A reader starts beside its producer, in a CUDA graph and launched eagerly: one
     that loads before its wait reads the producer's buffer unwritten; one that waits
-    first reads what the producer wrote, every time."""
+    first reads what the producer wrote, every time.
+
+    The early cases need a GPU without other work: with kernels of other programs
+    between them the reader may never overlap its producer, and the case fails."""
     src = torch.arange(n, dtype=torch.float32, device=DEVICE)
     dst = torch.empty_like(src)
     out = torch.empty_like(src)
@@ -322,7 +325,7 @@ def test_reader_waits_for_its_producer(early, launch, n=48 * THREADS):
         early_reads += stale
     if early:
         # Without this the edges are not programmatic and PDL does nothing.
-        assert early_reads > 0, "the early reader never ran beside its producer"
+        assert early_reads > 0, "the early reader never ran beside its producer; is other work on the GPU?"
 
 
 @pytest.mark.usefixtures("default_vllm_config")
