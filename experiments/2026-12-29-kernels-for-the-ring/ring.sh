@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boots on the ring of four, from dgx1 and outside the checkout:   ring.sh COMMIT LAST ARM=COMMIT ... -- BOOT ...
-#   ring.sh COMMIT 15:25 base=ac488f6223c kernels=9f03018a846 strips=… -- base-1 kernels-1 strips-1 kernels-2 base-2
-# COMMIT: this folder's published commit, whose tp4.json names the image. ARM=COMMIT: whose spark_ds41 a boot runs. LAST (hh:mm UTC): no boot begins with less than
+#   ring.sh COMMIT 16:15 base=COMMIT kernels=COMMIT fill=COMMIT -- fill-1 base-1 kernels-1 kernels-2 base-2 fill-2
+# COMMIT: this folder's published commit, whose tp4.json names the image. ARM=COMMIT: whose spark_ds41 a boot runs. Full names, all 40 digits: git fetches no others. LAST (hh:mm UTC): no boot begins with less than
 # 20 minutes before it, and what still runs then is stopped. A boot: start, ring-suite.json (about 14 minutes, the suite of 2026-12-28-weights-in-the-l2) and short_prompts.py.
 # Every node needs a hold whose holder names kernels-for-the-ring, and no container. Puts the shared checkouts on COMMIT and afterwards back. PLAN=1: looks, and starts nothing.
 # Results: ~/kernels-for-the-ring/out. A boot that is done is not run again. The first one that fails ends the series; ~/kernels-for-the-ring/stop ends it before the next one.
@@ -27,6 +27,7 @@ ready='python3 -c "import json, os; h = json.load(open(os.path.expanduser(\"~/sp
 every "$ready"'
     cd ~/projects/spark-ds41f && [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "the checkout is not clean"; exit 1; }' || { echo "nothing started"; exit 1; }
 for boot in "${boots[@]}"; do [[ -n ${arms[${boot%-*}]:-} ]] || { echo "no commit for $boot"; exit 1; }; done
+for id in "$commit" "${arms[@]}"; do [[ $id =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit name: $id"; exit 1; }; done
 [[ -d $source ]] || { echo "the texts for short_prompts.py are missing"; exit 1; }
 git fetch -q origin "$commit" "${arms[@]}" || { echo "a commit is missing"; exit 1; }
 for arm in "${!arms[@]}"; do
@@ -66,6 +67,8 @@ for boot in "${boots[@]}"; do
     timeout $(($(left) - 60)) bin/spark --cluster-config $profile cluster start --apply > "$to/start.txt" 2>&1; code=$?
     say "$boot start exit $code after $(($(date +%s) - from)) s: $(grep -m1 '^ *code:' "$to/start.txt")"
     (( code == 0 )) || { grep -nE "ERROR|FAIL|refus|Traceback" "$to/start.txt" | head -20 | tee -a "$to/summary.txt"; exit 1; }
+    package=$(git rev-parse "${arms[$arm]}:packages/spark_ds41/spark_ds41" | cut -c1-12)
+    grep -qE "^ *code: +spark_ds41 $package " "$to/start.txt" || { say "$boot does not run the package $package"; exit 1; }
     timeout $(($(left) - 30)) bin/spark --cluster-config $profile bench --suite $here/ring-suite.json --compare none --label "$boot" --output "$to/suite" > "$to/bench.txt" 2>&1; code=$?
     say "$boot suite exit $code: $(tail -1 "$to/bench.txt" | cut -c1-200)"
     (( code == 0 )) || exit 1
