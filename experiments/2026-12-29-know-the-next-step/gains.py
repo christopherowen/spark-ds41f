@@ -122,6 +122,8 @@ if __name__ == "__main__":
         if part == "idle":  # reads in the pause before every question: today's list and one by the rate in the rows of recent prompts
             now = dict(near=NEAR1); pol |= {"today's list in the pause": Policy(c, .3, idle=(0, .5, 16, .25), **now)} | {f"rate, {r} rows, from {lo}, {m} a layer, keep {k}": Policy(c, .3, idle=(r, lo, m, k), **now) for r, lo, m, k in ((20, .3, 64, .2), (20, .3, 16, .2), (20, .5, 64, .3), (20, .2, 64, .15), (40, .3, 64, .2), (10, .3, 64, .2))}
             pol |= {f"share, from {lo}, {m} a layer, keep {k}": Policy(c, .3, idle=(0, lo, m, k), **now) for lo, m, k in ((.5, 64, .25), (.3, 64, .2), (.3, 64, .3))}
+        if part == "idle04":  # the lists between which the pause's rule is chosen, for both shapes
+            now = dict(near=NEAR1); pol |= {"today's list in the pause": Policy(c, .3, idle=(0, .5, 16, .25), **now), "share from 0.3, keep 0.2": Policy(c, .3, idle=(0, .3, 64, .2), **now), "share from 0.4, keep 0.2": Policy(c, .3, idle=(0, .4, 64, .2), **now), "mean from 0.3, keep 0.2": Policy(c, .3, idle=(20, .3, 64, .2, 1), **now), "mean from 0.4, keep 0.2": Policy(c, .3, idle=(20, .4, 64, .2, 1), **now)}
         if part == "idlemean":  # the same with the mean of the chance and the share
             now = dict(near=NEAR1); pol |= {"today's list in the pause": Policy(c, .3, idle=(0, .5, 16, .25), **now)} | {f"mean of both, {r} rows, from {lo}, {m} a layer, keep {k}": Policy(c, .3, idle=(r, lo, m, k, 1), **now) for r, lo, m, k in ((20, .3, 64, .2), (20, .2, 64, .15), (20, .4, 64, .25), (20, .3, 32, .2))}
         if part == "first":  # the first layers, named before the step: by the token's own past (token_names.py), and by true names as the limit
