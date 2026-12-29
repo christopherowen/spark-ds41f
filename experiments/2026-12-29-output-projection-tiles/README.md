@@ -1,6 +1,6 @@
 # The output projection of a prompt: is the 128-row tile the fastest?
 
-**Status: timed on 29 December 2026. In split prompts (two Sparks and more) the 64-row tile now serves up to 192 rows of a Spark's share instead of 128: 1.4 to 3.0% faster there, about 5 us a layer, same bytes. On one Spark no other tile
+**Status: timed on 29 December 2026. In split prompts (two Sparks and more) the 64-row tile now serves up to 192 rows of a Spark's share instead of 128: 1.4 to 3.0% faster there, 3 to 6 us a layer, same bytes. On one Spark no other tile
 is faster at any row count: closed there.** Base commit: `27efa145f7f` (`exp/2026-12-29-kernel-limits-for-candidate-91`).
 
 ## How it came up
@@ -75,12 +75,12 @@ The tile of WO-A's kernel by rows. All tiles add the same four parts in the same
 | 16,384 | 6,970 | -20.3 | -10.1 |
 
 1. **The limit of 128 rows was too low.** The 64-row tile wins at every timed count up to 192 and loses from 208 on. The limit is now 192 (`_SP_WO_A_SMALL_ROWS` in `wo.py`). No kernel is added.
-   Two of 14 values between 130 and 192 rows have a block of pairs that lost (130 rows: 0.5 and 0.9%); the other 12 have none.
+   Two of the 12 values between 130 and 192 rows have a block of pairs that lost (both at 130 rows, by 0.5 and 0.9%); the other ten have none.
 2. **Why the edge is there, calculated:** eight groups of 1,024 columns make 64 blocks for each row of tiles. Three rows of tiles are 192 blocks, four full rounds on 48 SMs; with a fourth the last round is a third full. For the 64-row tile that happens above 192 rows, for the
    96-row tile above 288, which is where each of them drops, by 7 and 9 points.
-3. **Left over:** from 193 to 288 rows the 96-row tile is 1.0 to 2.0% faster (2 to 5 us). That needs a third kernel at the start of every engine, so it is not built. Used alone for everything up to 288 rows it would be 0.4 to 1.0 points slower than the 64-row tile up to 64 rows.
+3. **Left over:** from 193 to 288 rows the 96-row tile is 0.8 to 2.0% faster (2 to 5 us). That needs a third kernel at the start of every engine, so it is not built. Used alone for everything up to 288 rows it would be 0.4 to 1.0 points slower than the 64-row tile up to 64 rows.
 
-**What the change brings, calculated:** 4 to 6 us for each of the 40 layers, about 0.2 ms of the first token, for prompts whose uncached part has 257 to 384 rows on two Sparks, 385 to 576 on three and 513 to 768 on four. No boot.
+**What the change brings, calculated:** 3 to 6 us for each of the 40 layers, 0.1 to 0.2 ms of the first token, for prompts whose uncached part has 257 to 384 rows on two Sparks, 385 to 576 on three and 513 to 768 on four. No boot.
 
 ## Test
 
