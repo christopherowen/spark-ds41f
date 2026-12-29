@@ -13,7 +13,8 @@ Faults it names:
 - a row "next" whose branch does not merge with the candidate's tip, has unsafe memory code or a commit of FAULTS without its cure, or
   that lacks a step, a person or a time, or whose time has passed. A row `handed over` more than 12 hours
   ago gets a warning. A branch for one Spark without 16c1ccecd16 gets a warning;
-- a row "parked" without what it lacks, or "dropped" without a reason.
+- a row "parked" without what it lacks, or "dropped" without a reason;
+- a row "parked" whose code is in one of BUILDS, our best builds of one Spark, but not in the candidate, unless it says "Stays parked:" and why;
 - a commit of a "next" row that is not on the row's branch, unless queue-commits.tsv calls it `older`: its newer form is there.
 Merge commits count when they add at least 5 lines that no parent has. It reads Git and changes no branch.
 """
@@ -38,6 +39,8 @@ FAULTS = [  # commits with a known fault, by the start of their titles; what cur
 UNSAFE_CLASS, LOCKED_CLASS, LOCK = "class MappedTable", "class (HostRows|PositionTable)", "lock_for_kernels"
 # Late moves overwrite experts just read (one Spark). r15 and r16 have the fault, 16c1ccecd16 cures it.
 MOVES = "Read new experts into a slot only after a move has filled it"
+BUILDS = ("bc9c20312fd", "f9426257f90")  # the recorded stack and the test build of one Spark, 29 December
+STAYS = "Stays parked:"
 HANDED_OVER = datetime.timedelta(hours=12)  # a row handed over longer ago and not in the candidate gets a warning
 HERE = Path(__file__).resolve().parent
 STATES = ("next", "parked", "dropped", "in the candidate")
@@ -179,6 +182,8 @@ def main() -> int:
     for row in rows:
         if row["state"] == "next" and row["branches"]:
             tip = f"origin/exp/{row['branches'][0]}"
+            if run("rev-parse", "-q", "--verify", tip).returncode:
+                continue  # check_next says that it is not on origin
             held = set(run("log", "--format=%s", f"{CANDIDATE}..{tip}").stdout.splitlines())
             for commit, title in current.get(row["key"], []):
                 if title not in held and run("merge-base", "--is-ancestor", commit, tip).returncode:
@@ -201,6 +206,16 @@ def main() -> int:
                 faults.append(f"in the candidate without a commit: {row['key']}")
         if row["state"] in ("parked", "dropped") and row["lacks"] in ("", "-"):
             faults.append(f"{row['state']} without {'what it lacks' if row['state'] == 'parked' else 'a reason'}: {row['key']}")
+
+    for build_tip in BUILDS:
+        held_patches = set(patches(build_tip).values())
+        held = set(git("log", *SINCE, "--format=%H%n%s", build_tip, *CODE).splitlines())
+        for row in rows:
+            if row["state"] == "parked" and STAYS not in row["lacks"]:
+                own = [commit for commit in outside if known.get(commit[:11]) == row["key"]]
+                own = [commit for commit in own if commit in held or titles[commit] in held or outside[commit] in held_patches]
+                if own:
+                    faults.append(f"parked, {row['key']}: its code is in our build {build_tip}, not in the candidate, and it does not say why: {', '.join(commit[:11] for commit in own[:3])}")
 
     if "--write" in sys.argv:
         tip = git("rev-parse", "--short=11", CANDIDATE).strip()
