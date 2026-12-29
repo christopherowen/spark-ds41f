@@ -1,6 +1,6 @@
 # Two Sparks: memory that one Spark already frees becomes expert slots
 
-**Status, 29 December, 08:15 UTC:** written; **nothing measured yet.** All sizes below are arithmetic or one Spark's figures unless they say otherwise. Open: unit tests in the image, the boots.
+**Status, 29 December, 08:35 UTC: unfinished; how to go on is in `HANDOFF.md`.** Written; **nothing measured yet.** All sizes below are arithmetic or one Spark's figures unless they say otherwise. Open: unit tests in the image, the boots.
 
 - **Base:** `691166b5d36`, rounds four to six for candidate-91; candidate-91 r19 (`60eac444d41`), which holds it, is merged. **Branch:** `exp/2026-12-29-two-spark-memory-to-slots`, one commit for each part.
 - **Why:** two Sparks hold 10,240 of their 15,360 half experts and read the others from the drive. Four ways to free memory acted on one Spark only.
