@@ -4502,7 +4502,13 @@ class GlobalExpertSlotPool:
         self.pair_ends = np.cumsum(rows, dtype=np.int32)
 
     def update_pair_gain(
-        self, view_id: int, ids: np.ndarray, *, weigh: bool = True, count: bool = True
+        self,
+        view_id: int,
+        ids: np.ndarray,
+        *,
+        weigh: bool = True,
+        count: bool = True,
+        weighed: bool = False,
     ) -> None:
         """Weigh a layer's experts by how often they were used together with the
         experts ``ids`` ([rows, top-k], -1 for a dead row) of this decode step, then
@@ -4520,7 +4526,8 @@ class GlobalExpertSlotPool:
         Counting takes longer than weighing, and the layer's own victims do not need it.
         A layer that has to choose them weighs first and counts (``count``) when its reads and
         kernels are under way; the counts are its own, and it is weighed again only in the next
-        step, by the same thread."""
+        step, by the same thread. ``weighed`` says that the weights are this step's already: they
+        stay as they are, also where the copied text has raised them since."""
         if self.pair_gain is None:
             return
         v = self.views[view_id]
@@ -4540,7 +4547,8 @@ class GlobalExpertSlotPool:
         else:
             if n_rows < self.pair_ends[-1:].sum() and self.pair_ends.size > 1:
                 # A layer that runs some of the prompts' rows: whose is not known.
-                self.pair_gain[view_id].fill(1.0)  # no old weights
+                if not weighed:
+                    self.pair_gain[view_id].fill(1.0)  # no old weights
                 return
             # Rows past the last request's are padding.
             ends, seats = np.minimum(self.pair_ends, n_rows), self.pair_seats
@@ -7046,7 +7054,10 @@ class PooledLayerSlotView:
             if p.pair_gain is not None:
                 # Without a miss nothing was weighed yet: only later layers' victims need it.
                 p.update_pair_gain(
-                    self.view_id, routes.reshape(rows, topk), weigh=n_misses == 0
+                    self.view_id,
+                    routes.reshape(rows, topk),
+                    weigh=n_misses == 0,
+                    weighed=n_misses > 0,
                 )
                 if n_misses == 0:
                     p.hold_copied_text(self.view_id)

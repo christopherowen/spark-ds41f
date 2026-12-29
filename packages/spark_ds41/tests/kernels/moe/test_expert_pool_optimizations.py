@@ -613,6 +613,23 @@ def test_pair_gain_is_the_same_in_c_and_python():
         np.testing.assert_array_equal(a.pair_past, b.pair_past)
 
 
+def test_a_later_count_leaves_raised_weights_alone():
+    """Copied text raises weights between the weighing and the count. Also where a layer runs
+    some rows of several prompts, which are neither weighed nor counted."""
+    for native in (_load_native(), None):
+        pool = _pair_pool(native)
+        ids = _routes(np.random.default_rng(6), 8)
+        for rows in ([4, 4], [6, 6]):  # all rows of both requests, and some of them
+            pool.set_step_requests(["a", "b"], np.array(rows))
+            pool.update_pair_gain(0, ids, count=False)
+            pool.pair_gain[0, 5:9] *= 4.0
+            raised = pool.pair_gain.copy()
+            pool.update_pair_gain(0, ids, weigh=False, weighed=True)
+            np.testing.assert_array_equal(pool.pair_gain, raised)
+        pool.update_pair_gain(0, ids, weigh=False)  # a prompt step: no old weights
+        assert (pool.pair_gain[0] == 1.0).all()
+
+
 @pytest.mark.parametrize("in_c", [False, True])
 def test_pair_counts_are_halved_after_many_rows_and_never_overflow(in_c: bool):
     """A table of 16-bit counts: rows of rare experts halve it after PAIR_HALVE_ROWS, one expert

@@ -1,6 +1,6 @@
 # Count the pairs behind the launch
 
-**State: unit tests passed, parts timed. Open: two boots with it and two without on one Spark.**
+**State: joined with round six (`exp/2026-12-29-pair-counts-on-round-six`), whose unit tests are open. The change alone: unit tests passed, parts timed. Open: two boots with it and two without on one Spark, on round six.**
 
 With `pair_eviction`, a layer weighs its experts by how often they ran together with the step's experts, and then counts the step's rows into the table from which the next step's weights come. Both happened between the layer's
 routes and its reads and kernels. Only the weights are needed there. So the counting now runs when the layer's first read and first kernels are under way, together with the other counts that wait for that (`count_routes`).
@@ -35,10 +35,22 @@ the look-ahead's reads come after it.
 
 The path without the C reader (`_run_resident_first_decode`) weighs and counts in one call as before.
 
+## Joined with the copied text of round six
+
+`8705c124767` (`exp/2026-12-29-rounds-four-to-six`) raises weights for the experts that a copied text will need (`hold_copied_text`). Both changes touch the same lines of `cache.py`, so the merge needs these rules:
+
+- **Weigh, raise, choose slots, count.** The weights are raised once a layer and step, directly after the weighing: before the choice of the slots in a layer with a missing expert, behind the kernels in one without. In the first layer this also raises the weights of all later layers,
+  and none of them chooses a slot in between.
+- **The later count leaves the weights alone** (`weighed`). In a layer that runs only some rows of several prompts, `update_pair_gain` sets the weights back to 1; called a second time for the count, it would have wiped what the copied text had raised.
+- **A prompt step** raises nothing. What it keeps of the copied text stays before its kernels, only the pair count moves behind them.
+
+One bound is new in a decode step with a missing expert: the count takes at most the last 256 rows of a request, as in a prompt step. A request never has more in a decode step (31 with 30 copied drafts), so the counts stay the same.
+
 ## Tests
 
 - `test_the_first_read_leaves_before_the_slots_are_chosen`: the order above, for layers with all, some and none of the experts in memory, and for a prompt step.
 - `test_pair_gain_is_the_same_in_c_and_python`: weighing first and counting later leaves the same weights and counts as one call, in C and in Python.
+- With round six: the first test also checks where the copied text raises the weights, and `test_a_later_count_leaves_raised_weights_alone` that a later count keeps them.
 
 Run on dgx1 on 29 December at `d15a2567887` in the image of r12: `test_expert_pool_optimizations.py`, `test_expert_pool_fast_decode.py`, `test_expert_idle_reads.py` and `test_native_reader_failures.py`, 75 passed, none failed.
 
