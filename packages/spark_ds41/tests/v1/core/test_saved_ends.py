@@ -263,16 +263,7 @@ class Engine:
             prompt = request.num_prompt_tokens
             if state.computed is None:
                 state.computed = start = self.starts[request.request_id]
-                known = self.cached_from[request.request_id]
-                # It goes on from cached decoder rows only where they reach past its own
-                # replay. Otherwise its last REPLAY rows are computed from nothing.
-                assert (known is not None) == (start > max(prompt - REPLAY, 0))
-                prefix = start if known is None else max(known, start - HALF)
-                floors, _ = replay_rows(
-                    [1], [start], [prompt], [prefix], [False], continued=[known is not None]
-                )
-                state.floor = floors[0]
-                state.began = floors[0] if known is None else known
+                self.begin(request, state, start)
             start = state.computed
             if restored is not None:
                 self.restore(restored, state, prompt, tables)
@@ -322,6 +313,20 @@ class Engine:
             self.append(request, computed)
         while self.deferred and self.deferred[0][0] <= self.done:
             self.pool.free_blocks(self.deferred.pop(0)[1])
+
+    def begin(self, request, state, start):
+        """A request's first step: from where on its decoder rows see each other
+        (``floor``), and from where on the cached ones did (``began``)."""
+        known, prompt = self.cached_from[request.request_id], request.num_prompt_tokens
+        # It goes on from cached decoder rows only where they reach past its own
+        # replay. Otherwise its last REPLAY rows are computed from nothing.
+        assert (known is not None) == (start > max(prompt - REPLAY, 0))
+        prefix = start if known is None else max(known, start - HALF)
+        floors, _ = replay_rows(
+            [1], [start], [prompt], [prefix], [False], continued=[known is not None]
+        )
+        state.floor = floors[0]
+        state.began = floors[0] if known is None else known
 
     def restore(self, row, state, prompt, tables):
         """The step's workers run no layer: everything a model pass would have left
