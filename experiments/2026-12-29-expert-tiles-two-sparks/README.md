@@ -1,6 +1,6 @@
 # Two Sparks: taller expert tiles from fewer rows
 
-**Status: kernels timed and tested on one node on 28 December 2026; no engine yet.**
+**Status: kernels timed on 28 December 2026, tests passed on this base on 29 December; no engine yet.**
 
 **One variable:** from how many rows a step on two Sparks uses the 32-, 64- and 96-row expert tiles: 205, 568 and 1,280 instead of 512, 1,024 and 2,048.
 Base: `exp/2026-12-29-expert-tiles-one-spark-for-candidate-91`, whose limits by rows this change also uses; below it lie the kernel limits and candidate-91 r16 at `3d00bb63515`.
@@ -67,7 +67,10 @@ The timing tool is on `exp/2026-12-28-kernel-limits-next`; the table ran at `ebe
 
 ## Tests
 
-On dgx1 in image `spark-ds41f:exp-candidate-91-r12`:
+This branch, `59a210b3f49`, on dgx2 on 29 December in image `spark-ds41f:exp-candidate-91-r15-locked`: expert kernels, column strips, slots and pool, 239 passed in two runs. Ten tests of the drive reader had failed
+before because the container did not allow io_uring; with `--security-opt seccomp=unconfined` they pass.
+
+Before the merge, on dgx1 in image `spark-ds41f:exp-candidate-91-r12`:
 
 - With the 64-row tiles from 768 rows (`53f0ebdcbd9`): expert kernels, slots, pool, router, prepared kernels and split steps, 797 passed, 1 skipped.
 - From 568 rows (`7ff2b194177`): column strips and slots 87 passed, 1 skipped; of the expert kernels' file 148 passed and 1 failed, a test that still named 768.
