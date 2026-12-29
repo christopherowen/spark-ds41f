@@ -6,7 +6,7 @@
     check_queue.py --no-fetch take the branches as they are in this clone
 
 Faults it names:
-- a commit under packages/ or patches/ since 27 December, on any branch origin/exp/*, that is not in the candidate (neither by hash nor
+- a commit under packages/ or patches/ since 27 December, on any branch origin/exp/* or origin/fix/*, that is not in the candidate (neither by hash nor
   by patch) and belongs to no row. queue-commits.tsv says which commit belongs to which row; the same patch or the same title elsewhere
   belongs to that row too;
 - a row "in the candidate" whose commit is not in it;
@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 CANDIDATE = "origin/exp/2026-12-27-candidate-91"
+BRANCHES = ("--remotes=origin/exp", "--remotes=origin/fix")
 SINCE = ["--no-merges", "--since-as-filter=2026-12-27T00:00:00Z"]
 CODE = ["--", "packages", "patches"]
 IDLE = "Read the idle time's experts also after an answer that read ahead"
@@ -70,6 +71,11 @@ def git(*args: str, stdin: str | None = None) -> str:
     return done.stdout
 
 
+def ref(branch: str) -> str:
+    """A branch as the rows name it: under exp/ unless it says fix/."""
+    return f"origin/{branch}" if branch.startswith("fix/") else f"origin/exp/{branch}"
+
+
 def patches(*revisions: str) -> dict[str, str]:
     """Commit -> id of its patch."""
     log = git("log", "-p", *SINCE, "--format=commit %H", *revisions, *CODE)
@@ -78,7 +84,7 @@ def patches(*revisions: str) -> dict[str, str]:
 
 def own_merges() -> dict[str, str]:
     """Merge commit outside the candidate -> title, for those that add lines which none of their parents has."""
-    log = git("log", "--merges", "--since-as-filter=2026-12-27T00:00:00Z", "--remerge-diff", "--format=commit %H%x09%s", "--remotes=origin/exp", "--not", CANDIDATE, *CODE)
+    log = git("log", "--merges", "--since-as-filter=2026-12-27T00:00:00Z", "--remerge-diff", "--format=commit %H%x09%s", *BRANCHES, "--not", CANDIDATE, *CODE)
     added, titles, commit, file = {}, {}, "", ""
     for line in log.splitlines():
         if match := re.match(r"commit ([0-9a-f]{40})\t(.*)", line):
@@ -108,7 +114,7 @@ def read_rows(text: str) -> list[dict]:
                 sys.exit(f"row {cells[0]} has {len(cells)} columns instead of {len(COLUMNS)}")
             row: dict = dict(zip(COLUMNS, cells))
             row["key"] = re.match(r"`([a-z0-9-]+)`", row["name"])[1]
-            row["branches"] = re.findall(r"`(20\d\d-\d\d-\d\d-[^`]+)`", row["branch"])
+            row["branches"] = re.findall(r"`((?:fix/)?20\d\d-\d\d-\d\d-[^`]+)`", row["branch"])
             row["commits"] = re.findall(r"`([0-9a-f]{7,40})`", row["branch"])
             rows.append(row)
     return rows
@@ -144,7 +150,7 @@ def check_next(row: dict, warnings: list[str], unmoved: list[str]) -> list[str]:
     if not row["branches"] and not reading:
         faults.append("no clean branch")
     for branch in row["branches"][:1]:
-        tip = f"origin/exp/{branch}"
+        tip = ref(branch)
         if run("rev-parse", "-q", "--verify", tip).returncode:
             faults.append(f"{branch} is not on origin")
             continue
@@ -166,7 +172,7 @@ def check_next(row: dict, warnings: list[str], unmoved: list[str]) -> list[str]:
 
 def main() -> int:
     if "--no-fetch" not in sys.argv:
-        git("fetch", "-q", "--no-tags", "origin", "+refs/heads/exp/*:refs/remotes/origin/exp/*")
+        git("fetch", "-q", "--no-tags", "origin", "+refs/heads/exp/*:refs/remotes/origin/exp/*", "+refs/heads/fix/*:refs/remotes/origin/fix/*")
     page = HERE / "queue.md"
     text = page.read_text()
     rows = read_rows(text)
@@ -174,8 +180,8 @@ def main() -> int:
     faults = [f"two rows: {key}" for key in sorted({key for key in keys if keys.count(key) > 1})]
     faults += [f"unknown state: {row['key']}: {row['state']}" for row in rows if row["state"] not in STATES]
 
-    inside, outside = patches(CANDIDATE), patches("--remotes=origin/exp", "--not", CANDIDATE)
-    titles = dict(line.split("\t", 1) for line in git("log", *SINCE, "--format=%H%x09%s", "--remotes=origin/exp", *CODE).splitlines())
+    inside, outside = patches(CANDIDATE), patches(*BRANCHES, "--not", CANDIDATE)
+    titles = dict(line.split("\t", 1) for line in git("log", *SINCE, "--format=%H%x09%s", *BRANCHES, *CODE).splitlines())
     known, known_titles, current = {}, {}, {}
     for line in (HERE / "queue-commits.tsv").read_text().splitlines():
         key, commit, form, title = line.split("\t")
@@ -190,12 +196,16 @@ def main() -> int:
         if patch not in in_candidate and patch not in known_patches and titles[commit] not in known_titles:
             faults.append(f"no row: {commit[:11]} {titles[commit]}")
 
+    for branch in git("branch", "-r", "--list", "origin/fix/20*", "--no-merged", CANDIDATE, "--format=%(refname:lstrip=3)").split():
+        if branch >= "fix/2026-12-26" and f"`{branch}`" not in text:
+            faults.append(f"no row: the branch {branch}")
+
     for commit, title in own_merges().items():
         if commit[:11] not in known and title not in known_titles:
             faults.append(f"no row: {commit[:11]} {title} (a merge with code of its own)")
     for row in rows:
         if row["state"] == "next" and row["branches"]:
-            tip = f"origin/exp/{row['branches'][0]}"
+            tip = ref(row["branches"][0])
             if run("rev-parse", "-q", "--verify", tip).returncode:
                 continue  # check_next says that it is not on origin
             held = set(run("log", *SINCE, "--format=%s", tip).stdout.splitlines())
@@ -244,7 +254,7 @@ def main() -> int:
         if run("rev-parse", "-q", "--verify", planned).returncode or run("merge-base", "--is-ancestor", planned, CANDIDATE).returncode == 0:
             continue
         for row in rows:
-            tip = f"origin/exp/{row['branches'][0]}" if row["state"] == "next" and row["branches"] and row["key"] not in warned else ""
+            tip = ref(row["branches"][0]) if row["state"] == "next" and row["branches"] and row["key"] not in warned else ""
             if not tip or run("rev-parse", "-q", "--verify", tip).returncode or run("merge-base", "--is-ancestor", tip, planned).returncode == 0:
                 continue
             merged = run("merge-tree", "--write-tree", "--name-only", "--no-messages", planned, tip)
