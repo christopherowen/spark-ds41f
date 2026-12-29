@@ -41,6 +41,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -132,6 +133,7 @@ typedef struct {
     bool verify_crc;
 
     char *bounce_mem;
+    bool mem_locked;
     bool cuda_registered;
     struct iovec *iovecs;
 
@@ -1278,6 +1280,10 @@ static void engine_close(kv_uring_engine_t *eng) {
         cudaHostUnregister(eng->bounce_mem);
         eng->cuda_registered = false;
     }
+    if (eng->mem_locked && eng->bounce_mem != NULL) {
+        munlock(eng->bounce_mem, (size_t)eng->bounce_slots * eng->bounce_slot_bytes);
+        eng->mem_locked = false;
+    }
     free(eng->bounce_mem);
     eng->bounce_mem = NULL;
     free(eng->iovecs);
@@ -1422,6 +1428,12 @@ static PyObject *py_create(PyObject *self, PyObject *args) {
         return NULL;
     }
     memset(eng->bounce_mem, 0, bounce_total);
+    if (mlock(eng->bounce_mem, bounce_total) != 0) {
+        PyErr_SetFromErrno(PyExc_OSError);
+        engine_destroy(eng);
+        return NULL;
+    }
+    eng->mem_locked = true;
 
     if (cudaSetDevice(eng->device) != cudaSuccess) {
         PyErr_SetString(PyExc_RuntimeError, "cudaSetDevice failed");
