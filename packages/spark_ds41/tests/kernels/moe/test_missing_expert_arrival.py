@@ -35,6 +35,12 @@ def _parts(role):
     return [part for part in role if part is not None and part.numel() > 0]
 
 
+def _moved(part):
+    """The same bytes at other places. ``roll`` has no kernel for uint16."""
+    signed = {torch.uint16: torch.int16, torch.uint32: torch.int32}.get(part.dtype)
+    return part.roll(1, 0) if signed is None else part.view(signed).roll(1, 0).view(part.dtype)
+
+
 def _routes(generator):
     """Rows of four different experts out of twelve that have a slot; the last two rows are dead."""
     ids = torch.stack([torch.randperm(SLOTS, generator=generator)[:TOPK] for _ in range(ROWS)])
@@ -54,7 +60,7 @@ def test_no_kernel_reads_the_second_half_before_its_wait(layer):
 
     def fill(wrong):
         for part, right in zip(_parts(weights[1]), held, strict=True):
-            part.copy_(right.roll(1, 0) if wrong else right)
+            part.copy_(_moved(right) if wrong else right)
 
     def outputs(ids, slots, **waits):
         _, layout, y = plan.run_routed(x, ids, topk_weights, weights, expert_to_slot=slots, **waits)
