@@ -1,7 +1,7 @@
 # Queue for candidate-91
 
 <!-- counts -->
-**In the candidate 44, next 20, parked 53, dropped 26.** Counted against candidate-91 r19 (`8a85b519856`).
+**In the candidate 44, next 20, parked 53, dropped 26.** Counted against candidate-91 r20 (`8a85b519856`).
 <!-- /counts -->
 
 ## The plan

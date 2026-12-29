@@ -258,7 +258,7 @@ def main() -> int:
 
     warnings: list[str] = []
     unmoved: list[str] = []
-    build = max(int(number) for number in re.findall(r"candidate-91 r(\d+)", git("log", "-30", "--format=%s", CANDIDATE)))
+    build = max(int(number) for number in re.findall(r"candidate-91 \(?r(\d+)", git("log", "-30", "--format=%s", CANDIDATE)))
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         for found in pool.map(lambda row: check_next(row, warnings, unmoved), [row for row in rows if row["state"] == "next"]):
             faults += found
