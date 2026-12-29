@@ -9,6 +9,7 @@ import pathlib
 import subprocess
 import sys
 import time
+import types
 
 import pytest
 import torch
@@ -43,6 +44,53 @@ def _model(device: str) -> torch.nn.Module:
     model.drafter = torch.nn.Module()
     model.drafter.lm_head = model.lm_head  # aliased, like the DSpark drafter
     return model
+
+
+class _Reserve:
+    """A pretended display reserve: contiguous blocks only, around what the screen holds."""
+
+    def __init__(self, nbytes: int, screen: tuple[int, int] | None = None):
+        self.nbytes = nbytes
+        self.used = [] if screen is None else [screen]
+
+    def piece(self, nbytes, *, device_index, cacheable):
+        start = 0
+        for first, end in sorted([*self.used, (self.nbytes, self.nbytes)]):
+            if first - start >= nbytes:
+                break
+            start = end
+        else:
+            raise OSError(errno.ENOMEM, "NV_ESC_RM_ALLOC failed: status=0x51")
+        block = (start, start + nbytes)
+        piece = display_carveout._ordinary_piece(nbytes, device_index=device_index)
+        piece.reserve = True
+        give_back = piece.release
+
+        def release():
+            if block in self.used:
+                self.used.remove(block)
+            give_back()
+
+        piece.release = release
+        self.used.append(block)
+        return piece
+
+
+def _pack(weight: torch.Tensor, *, in_place: bool = True):
+    """Stands for pack_bf16_weight: three quarters of the bytes, in place."""
+    assert in_place
+    rows, cols = weight.shape
+    width = cols + cols // 2
+    values = weight.view(torch.uint8).reshape(-1)[: rows * width].view(rows, width)
+    values.copy_(torch.arange(width, device=weight.device).to(torch.uint8).expand(rows, width))
+    return types.SimpleNamespace(
+        values=values,
+        exception_rows=torch.empty((0,), dtype=torch.int32, device=weight.device),
+        exception_entries=torch.empty((0,), dtype=torch.int32, device=weight.device),
+        row_offsets=torch.zeros((rows + 1,), dtype=torch.int32, device=weight.device),
+        exponent_base=120,
+        exceptions=0,
+    )
 
 
 def _open_fds_for(path: str) -> list[str]:
@@ -279,29 +327,37 @@ def test_integrity_check_is_off_by_default(required, monkeypatch):
 @needs_cuda
 @needs_rm
 @pytest.mark.parametrize("cacheable", [True, False])
-def test_compact_shrinks_packed_carveout_buffer_in_place_preserving_cacheable(
-    required, cacheable
-):
-    # 96 MiB unpacked BF16 table packed in-place into 64 MiB.
-    unpacked = display_carveout.allocate(
-        (12288, 4096), torch.bfloat16, "cuda", cacheable=cacheable
+def test_compact_gives_back_the_last_quarter(required, cacheable):
+    table = display_carveout.allocate(
+        (12288, 4096), torch.bfloat16, "cuda", cacheable=cacheable, packed=True
     )
-    assert unpacked is not None
     assert display_carveout.total_bytes() == 96 << 20
-    old_carveout = display_carveout._carveouts[0]
-    assert old_carveout.cacheable is cacheable
-    packed_view = unpacked.view(torch.uint8).reshape(-1)[: 64 << 20].clone()
-    in_place_prefix = unpacked.view(torch.uint8).reshape(-1)[: 64 << 20]
-    in_place_prefix.copy_(packed_view)
-    del unpacked
-    compacted = display_carveout.compact(in_place_prefix)
-    del in_place_prefix
-    assert display_carveout.total_bytes() == 64 << 20
-    assert len(display_carveout._carveouts) == 1
-    assert old_carveout._closed
-    assert display_carveout._carveouts[0] is not old_carveout
-    assert display_carveout._carveouts[0].cacheable is cacheable
-    assert torch.equal(compacted, packed_view)
+    carveout = display_carveout._carveouts[0]
+    assert carveout.cacheable is cacheable
+    address = table.data_ptr()
+    head = table.view(torch.uint8).reshape(-1)[: 72 << 20]
+    head.random_(0, 255)
+    before = head.clone()
+    del table
+    compacted = display_carveout.compact(head)
+    del head
+    # The same memory at the same address, and nothing behind it.
+    assert compacted.data_ptr() == address
+    assert compacted.untyped_storage().nbytes() == 72 << 20
+    assert display_carveout.total_bytes() == 72 << 20
+    assert display_carveout._carveouts == [carveout]
+    assert torch.equal(compacted, before)
+
+
+@needs_cuda
+@needs_rm
+def test_compact_leaves_other_buffers_alone(required):
+    table = display_carveout.allocate((12288, 4096), torch.bfloat16, "cuda")
+    head = table.view(torch.uint8).reshape(-1)[: 72 << 20]
+    assert display_carveout.compact(head) is head
+    ordinary = torch.zeros(4 << 20, dtype=torch.uint8, device="cuda")
+    assert display_carveout.compact(ordinary) is ordinary
+    assert display_carveout.total_bytes() == 96 << 20
 
 
 @needs_cuda
@@ -485,7 +541,7 @@ def test_tiny_carveout_below_128mib_skips_completely(required, monkeypatch):
             raise OSError(errno.ENOMEM, "NV_ESC_RM_ALLOC failed: status=0x51")
         raise AssertionError(f"unexpected tiny carve-out alloc of {nbytes} bytes")
 
-    monkeypatch.setattr(display_carveout, "_Carveout", _tiny_reserve)
+    monkeypatch.setattr(display_carveout, "_reserve_piece", _tiny_reserve)
     model = _model("cuda")
     assert display_carveout._reserve_over_reserved is False
     assert display_carveout.usable_capacity_bytes() == 0
@@ -507,14 +563,14 @@ def test_best_effort_0acum028_probe_and_drafter_heads_tracking(required, monkeyp
     """On BIOS 0ACUM028 (~496 MiB free), best-effort probe claims up to 432 MiB
     (leaving 64 MiB console floor), falls back cleanly when oversized vocab tables
     exceed 432 MiB, and tracks Track 2 drafter heads in carve-out."""
-    real_carveout = display_carveout._Carveout
+    real_piece = display_carveout._reserve_piece
 
     def _cap_496m(nbytes, *, device_index, cacheable=True):
         if nbytes > (496 << 20):
             raise OSError(errno.ENOMEM, "NV_ESC_RM_ALLOC failed: status=0x51")
-        return real_carveout(nbytes, device_index=device_index, cacheable=cacheable)
+        return real_piece(nbytes, device_index=device_index, cacheable=cacheable)
 
-    monkeypatch.setattr(display_carveout, "_Carveout", _cap_496m)
+    monkeypatch.setattr(display_carveout, "_reserve_piece", _cap_496m)
 
     # Oversized 600 MiB mandatory vocab table falls back cleanly to None (ordinary CUDA)
     big = display_carveout.allocate((600 << 20,), torch.uint8, "cuda", optional=False)
@@ -547,75 +603,19 @@ def test_best_effort_0acum028_probe_and_drafter_heads_tracking(required, monkeyp
 @pytest.mark.parametrize("compact_embedding", [True, False])
 def test_deferred_lm_head_after_compaction(required, monkeypatch, compact_embedding):
     """TP1 promotes a packed head when it fits and verifies genuine overflow."""
-    from types import SimpleNamespace
-
     from spark_ds41.worker.packed_bf16 import PackedBf16LmHeadMethod
 
     # Scaled pool: limit=240 MiB, embed=128->96 MiB, lm_head=128->96 MiB,
     # markov_w1=16 MiB, markov_w2=16->12 MiB (pre=288 > 240, post=220 <= 240).
     pool_limit = (240 if compact_embedding else 200) << 20
-    pool_used = [0]
-
-    class _FakeCarveout:
-        def __init__(
-            self, nbytes: int, *, device_index: int = 0, cacheable: bool = True
-        ):
-            if pool_used[0] + nbytes > pool_limit:
-                raise OSError(errno.ENOMEM, "fake scanout pool full")
-            self.nbytes = nbytes
-            self.device_index = device_index
-            self.cacheable = cacheable
-            self._closed = False
-            self._buf = torch.empty(
-                (nbytes,), dtype=torch.uint8, device=f"cuda:{device_index}"
-            )
-            self.pointer = ctypes.c_ulonglong(self._buf.data_ptr())
-            pool_used[0] += nbytes
-
-        def close(self) -> None:
-            if not self._closed:
-                self._closed = True
-                pool_used[0] -= self.nbytes
-                self._buf = None
-
-        @property
-        def __cuda_array_interface__(self):
-            return {
-                "shape": (self.nbytes,),
-                "typestr": "|i1",
-                "data": (self.pointer.value, False),
-                "version": 3,
-                "strides": None,
-            }
-
-    def _fake_pack_bf16(weight: torch.Tensor, *, in_place: bool = True):
-        assert in_place
-        rows, cols = weight.shape
-        packed_cols = cols + cols // 2
-        packed_nbytes = rows * packed_cols
-        raw = weight.view(torch.uint8).reshape(-1)[:packed_nbytes].view(rows, packed_cols)
-        raw.copy_(
-            torch.arange(packed_cols, dtype=torch.uint8, device=weight.device)
-            .unsqueeze(0)
-            .expand(rows, packed_cols)
-        )
-        return SimpleNamespace(
-            values=raw,
-            exception_rows=torch.empty((0,), dtype=torch.int32, device=weight.device),
-            exception_entries=torch.empty((0,), dtype=torch.int32, device=weight.device),
-            row_offsets=torch.zeros((rows + 1,), dtype=torch.int32, device=weight.device),
-            exponent_base=120,
-            exceptions=0,
-        )
-
-    monkeypatch.setattr(display_carveout, "_Carveout", _FakeCarveout)
+    monkeypatch.setattr(display_carveout, "_reserve_piece", _Reserve(pool_limit).piece)
     monkeypatch.setattr(display_carveout, "_MAX_TOTAL_BYTES", pool_limit)
     monkeypatch.setattr(display_carveout, "_MIN_WEIGHT_BYTES", 16 << 20)
     monkeypatch.setattr(display_carveout, "_probe_carveout_capacity", lambda _: pool_limit)
     monkeypatch.setitem(
         sys.modules,
         "spark_ds41.tilelang.vocab",
-        SimpleNamespace(pack_bf16_weight=_fake_pack_bf16),
+        types.SimpleNamespace(pack_bf16_weight=_pack),
     )
 
     class _VocabModule(torch.nn.Module):
@@ -629,7 +629,9 @@ def test_deferred_lm_head_after_compaction(required, monkeypatch, compact_embedd
     # The two uncompressed tables exceed either capacity.
     model = torch.nn.Module()
     model.embed_tokens = _VocabModule()
-    embed_data = display_carveout.allocate((16384, 4096), torch.bfloat16, "cuda:0")
+    embed_data = display_carveout.allocate(
+        (16384, 4096), torch.bfloat16, "cuda:0", packed=True
+    )
     assert embed_data is not None
     model.embed_tokens.weight = torch.nn.Parameter(embed_data, requires_grad=False)
     assert display_carveout.total_bytes() == 128 << 20
@@ -671,7 +673,7 @@ def test_deferred_lm_head_after_compaction(required, monkeypatch, compact_embedd
         return
 
     # 2) embed_tokens compacts 128 -> 96 MiB, freeing 32 MiB back to the pool.
-    packed_embed = _fake_pack_bf16(model.embed_tokens.weight.data, in_place=True)
+    packed_embed = _pack(model.embed_tokens.weight.data)
     compacted_embed = display_carveout.compact(packed_embed.values)
     model.embed_tokens.weight = torch.nn.Parameter(compacted_embed, requires_grad=False)
     assert display_carveout.holds(model.embed_tokens.weight)
@@ -709,6 +711,79 @@ def test_deferred_lm_head_after_compaction(required, monkeypatch, compact_embedd
 
     # 5) Confirmation succeeds with all 4 tables held in carve-out buffers.
     display_carveout.confirm_streamed_weights(model, torch.device("cuda:0"), drafter)
+
+
+@needs_cuda
+@pytest.mark.parametrize("screen_mib", [0, 2, 24])
+def test_a_screen_costs_no_more_than_it_holds(required, monkeypatch, screen_mib):
+    """One Spark's three tables at an eighth of their size, with a screen in the reserve.
+
+    The packed embedding takes the first 96 of 256 MiB. The screen begins at 176, so neither
+    side of it has the 96 MiB for the packed head in one block.
+    """
+    from spark_ds41.worker.packed_bf16 import PackedBf16LmHeadMethod
+
+    mib = 1 << 20
+    screen = (176 * mib, (176 + screen_mib) * mib) if screen_mib else None
+    reserve = _Reserve(256 * mib, screen)
+    monkeypatch.setattr(display_carveout, "_reserve_piece", reserve.piece)
+    monkeypatch.setattr(display_carveout, "_MAX_TOTAL_BYTES", 248 * mib)
+    monkeypatch.setattr(display_carveout, "_MIN_WEIGHT_BYTES", 16 * mib)
+    monkeypatch.setattr(display_carveout, "_MIN_OVER_RESERVED_BYTES", 64 * mib)
+    monkeypatch.setitem(
+        sys.modules,
+        "spark_ds41.tilelang.vocab",
+        types.SimpleNamespace(pack_bf16_weight=_pack),
+    )
+    warnings = []
+    monkeypatch.setattr(
+        display_carveout.logger, "warning", lambda text, *args: warnings.append(text % args)
+    )
+    class _Layer(torch.nn.Module):
+        pass
+
+    monkeypatch.setattr(display_carveout, "VocabParallelEmbedding", _Layer)
+    method = object.__new__(PackedBf16LmHeadMethod)
+    method.tilelang = False
+
+    model = torch.nn.Module()
+    model.embed_tokens = _Layer()
+    embedding = display_carveout.allocate(
+        (16384, 4096), torch.bfloat16, "cuda:0", packed=True
+    )
+    model.lm_head = _Layer()
+    with torch.device("cuda:0"):
+        method.create_weights(model.lm_head, 4096, [16384], 4096, 16384, torch.bfloat16)
+    assert not display_carveout.holds(model.lm_head.weight)  # 128 + 128 > 248
+    model.embed_tokens.weight = torch.nn.Parameter(
+        display_carveout.compact(_pack(embedding).values), requires_grad=False
+    )
+    del embedding
+    method.process_weights_after_loading(model.lm_head)
+    drafter = torch.nn.Module()
+    table = display_carveout.allocate(
+        (28672, 1024), torch.bfloat16, "cuda:0", optional=True, spill=True
+    )
+    table.fill_(3)
+    drafter.markov_w1 = torch.nn.Embedding(28672, 1024, _weight=table, _freeze=True)
+    drafter.markov_w1._display_carveout_required = True
+
+    row = torch.arange(6144, device="cuda:0").to(torch.uint8)
+    assert bool((model.embed_tokens.weight == row).all())
+    assert bool((model.lm_head.weight == row).all())
+    assert bool((drafter.markov_w1.weight == 3).all())
+    missing = max(0, 96 + 96 + 56 + screen_mib - 256)
+    assert display_carveout.total_bytes() == (248 - missing) * mib
+    display_carveout.confirm_streamed_weights(model, torch.device("cuda:0"), drafter)
+    if missing:
+        assert len(warnings) == 1
+        assert warnings[0].startswith(f"{missing}.0 MiB of vocabulary tables are in ordinary")
+        assert f"markov_w1.weight {missing}.0 MiB" in warnings[0]
+    else:
+        assert not warnings
+    for carveout in list(display_carveout._carveouts):
+        carveout.close()
+    assert reserve.used == ([screen] if screen else [])
 
 
 def test_allow_deferred_respects_required_flag_and_fails_loud_on_broken_rm(

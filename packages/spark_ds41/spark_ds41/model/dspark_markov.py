@@ -69,6 +69,7 @@ class DSparkMarkovHead(nn.Module):
                     torch.get_default_dtype(),
                     torch.get_default_device(),
                     optional=True,
+                    spill=True,
                 )
                 if display_carveout.required()
                 else None

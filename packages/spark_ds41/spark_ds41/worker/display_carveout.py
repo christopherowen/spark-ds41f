@@ -5,7 +5,9 @@
 DGX Spark firmware reserves about 2 GiB at the top of physical memory for
 display scanout surfaces (the DISPLAY_FRM carve-out). Linux and ordinary CUDA
 allocations never use it, so on a headless node it sits idle; a text console
-takes only its framebuffer (8 MiB at 1920x1080). Calling NVIDIA's Resource
+takes only its framebuffer (8 MiB at 1920x1080). The framebuffer can lie in the
+middle of the reserve, and the driver gives out contiguous blocks only, so a
+table can consist of several blocks behind one address. Calling NVIDIA's Resource
 Manager directly on /dev/nvidiactl (NV_ESC_RM_ALLOC with
 NV01_MEMORY_SYSTEM, NVOS32_ATTR2_ISO_YES, and 2 MiB huge pages),
 exporting the RM handle via NV0000_CTRL_CMD_OS_UNIX_EXPORT_OBJECT_TO_FD,
@@ -145,6 +147,7 @@ _NVOS32_ATTR2_GPU_CACHEABLE_NO = 2 << 2
 
 _CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR = 1
 _CU_MEM_LOCATION_TYPE_DEVICE = 1
+_CU_MEM_ALLOCATION_TYPE_PINNED = 1
 _CU_MEM_ACCESS_FLAGS_PROT_READWRITE = 3
 
 _HANDLE_DEVICE = 0x10001
@@ -291,6 +294,19 @@ class _CUmemAccessDesc(ctypes.Structure):
     _fields_ = [("location", _CUmemLocation), ("flags", ctypes.c_int)]
 
 
+class _CUmemAllocationProp(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("requestedHandleTypes", ctypes.c_int),
+        ("location", _CUmemLocation),
+        ("win32HandleMetaData", ctypes.c_void_p),
+        ("compressionType", ctypes.c_ubyte),
+        ("gpuDirectRDMACapable", ctypes.c_ubyte),
+        ("usage", ctypes.c_ushort),
+        ("reserved", ctypes.c_ubyte * 4),
+    ]
+
+
 _libcuda = None
 
 
@@ -395,126 +411,215 @@ def _resolve_device_instance(
     )
 
 
-class _Carveout:
-    """One RM scanout allocation mapped via CUDA VMM; alive for the process.
+class _Piece:
+    """Physical memory of one block: of the display's reserve, or ordinary GPU memory."""
+
+    def __init__(self, handle: ctypes.c_uint64, nbytes: int, *, reserve: bool = True):
+        self.handle = handle
+        self.nbytes = nbytes
+        self.reserve = reserve
+
+    def release(self) -> None:
+        if self.handle.value:
+            _cuda().cuMemRelease(self.handle)
+            self.handle = ctypes.c_uint64()
+
+
+def _reserve_piece(nbytes: int, *, device_index: int, cacheable: bool) -> _Piece:
+    """One contiguous block of the display's reserve, or OSError(ENOMEM).
 
     /dev/nvidiactl and all RM handles (client, device, memory, and export
     fd) close right after cuMemImportFromShareableHandle retains its own
     kernel reference to the exported object.
     """
+    cuda = _cuda()
+    handle = ctypes.c_uint64()
+    ctl_fd = os.open(_RM_NODE, os.O_RDWR | os.O_CLOEXEC)
+    hclient = 0
+    hdev = 0
+    hmem = 0
+    export_fd = -1
+    try:
+        root_params = _Nv0000AllocParams()
+        # Kernel upgrades NV01_ROOT allocation hObjectNew cleanly when 0.
+        req = _NvOs21Params(
+            hRoot=0,
+            hObjectParent=0,
+            hObjectNew=0,
+            hClass=_NV01_ROOT,
+            pAllocParms=ctypes.addressof(root_params),
+            paramsSize=ctypes.sizeof(root_params),
+        )
+        fcntl.ioctl(ctl_fd, _iowr(_NV_ESC_RM_ALLOC, ctypes.sizeof(req)), req)
+        if req.status != 0:
+            raise OSError(
+                errno.EIO,
+                f"NV_ESC_RM_ALLOC(NV01_ROOT) failed: status={req.status:#x}",
+            )
+        hclient = req.hObjectNew
+
+        attach = _Nv0000AttachIdsParams()
+        attach.gpuIds[0] = _NV0000_CTRL_GPU_ATTACH_ALL_PROBED_IDS
+        attach.gpuIds[1] = _NV0000_CTRL_GPU_INVALID_ID
+        _rm_control(
+            ctl_fd, hclient, hclient, _NV0000_CTRL_CMD_GPU_ATTACH_IDS, attach
+        )
+
+        device_instance = _resolve_device_instance(
+            ctl_fd, hclient, cuda, device_index
+        )
+        dev_params = _Nv0080AllocParams(
+            deviceId=device_instance, hClientShare=hclient
+        )
+        hdev = _rm_alloc(
+            ctl_fd, hclient, hclient, _HANDLE_DEVICE, _NV01_DEVICE_0, dev_params
+        )
+
+        cache_attr = (
+            _NVOS32_ATTR2_GPU_CACHEABLE_YES
+            if cacheable
+            else _NVOS32_ATTR2_GPU_CACHEABLE_NO
+        )
+        mem_params = _NvMemoryAllocationParams(
+            owner=_RM_OWNER,
+            type=_NVOS32_TYPE_IMAGE,
+            flags=_NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE,
+            attr=_NVOS32_ATTR,
+            attr2=_NVOS32_ATTR2_BASE | cache_attr,
+            size=nbytes,
+            alignment=_GRANULE,
+        )
+        hmem = _rm_alloc(
+            ctl_fd, hclient, hdev, _HANDLE_MEMORY, _NV01_MEMORY_SYSTEM, mem_params
+        )
+
+        export_fd = os.open(_RM_NODE, os.O_RDWR | os.O_CLOEXEC)
+        export_params = _Nv0000CtrlOsUnixExportObjectToFdParams(
+            type=_NV0000_CTRL_OS_UNIX_EXPORT_OBJECT_TYPE_RM,
+            hDevice=hdev,
+            hParent=hdev,
+            hObject=hmem,
+            fd=export_fd,
+            flags=0,
+        )
+        _rm_control(
+            ctl_fd,
+            hclient,
+            hclient,
+            _NV0000_CTRL_CMD_OS_UNIX_EXPORT_OBJECT_TO_FD,
+            export_params,
+        )
+        _check(
+            cuda,
+            cuda.cuMemImportFromShareableHandle(
+                ctypes.byref(handle),
+                ctypes.c_void_p(export_fd),
+                _CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR,
+            ),
+            "cuMemImportFromShareableHandle",
+        )
+    finally:
+        if export_fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(export_fd)
+        if hmem:
+            _rm_free(ctl_fd, hclient, hdev, hmem)
+        if hdev:
+            _rm_free(ctl_fd, hclient, hclient, hdev)
+        if hclient:
+            _rm_free(ctl_fd, hclient, 0, hclient)
+        os.close(ctl_fd)
+    return _Piece(handle, nbytes)
+
+
+def _ordinary_piece(nbytes: int, *, device_index: int) -> _Piece:
+    """Ordinary GPU memory that can be mapped behind a piece of the reserve."""
+    properties = _CUmemAllocationProp(
+        type=_CU_MEM_ALLOCATION_TYPE_PINNED,
+        location=_CUmemLocation(type=_CU_MEM_LOCATION_TYPE_DEVICE, id=device_index),
+    )
+    cuda, handle = _cuda(), ctypes.c_uint64()
+    _check(
+        cuda,
+        cuda.cuMemCreate(
+            ctypes.byref(handle),
+            ctypes.c_size_t(nbytes),
+            ctypes.byref(properties),
+            ctypes.c_ulonglong(0),
+        ),
+        "cuMemCreate",
+    )
+    return _Piece(handle, nbytes, reserve=False)
+
+
+def _reserve_pieces(
+    nbytes: int, *, device_index: int, cacheable: bool, spill: bool
+) -> list[_Piece]:
+    """``nbytes`` of the display's reserve: one block, or several around what the display holds.
+
+    The driver gives out contiguous blocks only, and a connected screen can hold a few MiB in the
+    middle of the reserve. With ``spill`` what the reserve has no room for is ordinary memory;
+    without it that is OSError(ENOMEM), and nothing stays allocated.
+    """
+    pieces: list[_Piece] = []
+    left = size = nbytes
+    try:
+        while left:
+            size = min(size, left)
+            try:
+                pieces.append(
+                    _reserve_piece(size, device_index=device_index, cacheable=cacheable)
+                )
+                left -= size
+            except OSError as error:
+                if error.errno != errno.ENOMEM:
+                    raise
+                if size > _GRANULE:
+                    size = -(-size // 2 // _GRANULE) * _GRANULE
+                elif spill:
+                    pieces.append(_ordinary_piece(left, device_index=device_index))
+                    left = 0
+                else:
+                    raise
+    except Exception:
+        for piece in pieces:
+            piece.release()
+        raise
+    return pieces
+
+
+class _Carveout:
+    """GPU memory at one address, in the display's reserve; alive for the process.
+
+    It ends in ordinary memory if ``spill`` is set and the reserve has no room for all of it.
+    ``shrink`` can later keep only the first ``keep`` bytes.
+    """
 
     def __init__(
-        self, nbytes: int, *, device_index: int = 0, cacheable: bool = True
+        self,
+        nbytes: int,
+        *,
+        device_index: int = 0,
+        cacheable: bool = True,
+        keep: int | None = None,
+        spill: bool = False,
     ):
-        self.nbytes = nbytes
+        self.nbytes = self._address_bytes = nbytes
         self.device_index = device_index
         self.cacheable = cacheable
         self._closed = True
-        self.handle = ctypes.c_uint64()
         self.pointer = ctypes.c_ulonglong()
-        self._mapped = False
+        self.pieces: list[_Piece] = []
+        self._mapped: list[_Piece] = []
 
         cuda = _cuda()
         torch.cuda.init()
-
-        ctl_fd = os.open(_RM_NODE, os.O_RDWR | os.O_CLOEXEC)
-        hclient = 0
-        hdev = 0
-        hmem = 0
-        export_fd = -1
-        try:
-            root_params = _Nv0000AllocParams()
-            # Kernel upgrades NV01_ROOT allocation hObjectNew cleanly when 0.
-            req = _NvOs21Params(
-                hRoot=0,
-                hObjectParent=0,
-                hObjectNew=0,
-                hClass=_NV01_ROOT,
-                pAllocParms=ctypes.addressof(root_params),
-                paramsSize=ctypes.sizeof(root_params),
-            )
-            fcntl.ioctl(ctl_fd, _iowr(_NV_ESC_RM_ALLOC, ctypes.sizeof(req)), req)
-            if req.status != 0:
-                raise OSError(
-                    errno.EIO,
-                    f"NV_ESC_RM_ALLOC(NV01_ROOT) failed: status={req.status:#x}",
-                )
-            hclient = req.hObjectNew
-
-            attach = _Nv0000AttachIdsParams()
-            attach.gpuIds[0] = _NV0000_CTRL_GPU_ATTACH_ALL_PROBED_IDS
-            attach.gpuIds[1] = _NV0000_CTRL_GPU_INVALID_ID
-            _rm_control(
-                ctl_fd, hclient, hclient, _NV0000_CTRL_CMD_GPU_ATTACH_IDS, attach
-            )
-
-            device_instance = _resolve_device_instance(
-                ctl_fd, hclient, cuda, device_index
-            )
-            dev_params = _Nv0080AllocParams(
-                deviceId=device_instance, hClientShare=hclient
-            )
-            hdev = _rm_alloc(
-                ctl_fd, hclient, hclient, _HANDLE_DEVICE, _NV01_DEVICE_0, dev_params
-            )
-
-            cache_attr = (
-                _NVOS32_ATTR2_GPU_CACHEABLE_YES
-                if cacheable
-                else _NVOS32_ATTR2_GPU_CACHEABLE_NO
-            )
-            mem_params = _NvMemoryAllocationParams(
-                owner=_RM_OWNER,
-                type=_NVOS32_TYPE_IMAGE,
-                flags=_NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE,
-                attr=_NVOS32_ATTR,
-                attr2=_NVOS32_ATTR2_BASE | cache_attr,
-                size=nbytes,
-                alignment=_GRANULE,
-            )
-            hmem = _rm_alloc(
-                ctl_fd, hclient, hdev, _HANDLE_MEMORY, _NV01_MEMORY_SYSTEM, mem_params
-            )
-
-            export_fd = os.open(_RM_NODE, os.O_RDWR | os.O_CLOEXEC)
-            export_params = _Nv0000CtrlOsUnixExportObjectToFdParams(
-                type=_NV0000_CTRL_OS_UNIX_EXPORT_OBJECT_TYPE_RM,
-                hDevice=hdev,
-                hParent=hdev,
-                hObject=hmem,
-                fd=export_fd,
-                flags=0,
-            )
-            _rm_control(
-                ctl_fd,
-                hclient,
-                hclient,
-                _NV0000_CTRL_CMD_OS_UNIX_EXPORT_OBJECT_TO_FD,
-                export_params,
-            )
-            _check(
-                cuda,
-                cuda.cuMemImportFromShareableHandle(
-                    ctypes.byref(self.handle),
-                    ctypes.c_void_p(export_fd),
-                    _CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR,
-                ),
-                "cuMemImportFromShareableHandle",
-            )
-        finally:
-            if export_fd >= 0:
-                with contextlib.suppress(OSError):
-                    os.close(export_fd)
-            if hmem:
-                _rm_free(ctl_fd, hclient, hdev, hmem)
-            if hdev:
-                _rm_free(ctl_fd, hclient, hclient, hdev)
-            if hclient:
-                _rm_free(ctl_fd, hclient, 0, hclient)
-            os.close(ctl_fd)
-
         self._closed = False
         try:
+            for part in (nbytes,) if keep is None else (keep, nbytes - keep):
+                self.pieces += _reserve_pieces(
+                    part, device_index=device_index, cacheable=cacheable, spill=spill
+                )
             _check(
                 cuda,
                 cuda.cuMemAddressReserve(
@@ -526,18 +631,21 @@ class _Carveout:
                 ),
                 "cuMemAddressReserve",
             )
-            _check(
-                cuda,
-                cuda.cuMemMap(
-                    self.pointer,
-                    ctypes.c_size_t(nbytes),
-                    ctypes.c_size_t(0),
-                    self.handle,
-                    ctypes.c_ulonglong(0),
-                ),
-                "cuMemMap",
-            )
-            self._mapped = True
+            address = self.pointer.value
+            for piece in self.pieces:
+                _check(
+                    cuda,
+                    cuda.cuMemMap(
+                        ctypes.c_ulonglong(address),
+                        ctypes.c_size_t(piece.nbytes),
+                        ctypes.c_size_t(0),
+                        piece.handle,
+                        ctypes.c_ulonglong(0),
+                    ),
+                    "cuMemMap",
+                )
+                self._mapped.append(piece)
+                address += piece.nbytes
             access = _CUmemAccessDesc(
                 location=_CUmemLocation(
                     type=_CU_MEM_LOCATION_TYPE_DEVICE, id=device_index
@@ -558,20 +666,41 @@ class _Carveout:
             self.close()
             raise
 
+    @property
+    def reserve_bytes(self) -> int:
+        """How much of it lies in the display's reserve."""
+        return sum(piece.nbytes for piece in self.pieces if piece.reserve)
+
+    def shrink(self, nbytes: int) -> bool:
+        """Give back what lies behind ``nbytes``, if a piece ends there. The GPU must be idle."""
+        end, count = 0, 0
+        while end < nbytes:
+            end += self.pieces[count].nbytes
+            count += 1
+        if end != nbytes or count == len(self.pieces):
+            return False
+        self._drop(count)
+        self.nbytes = nbytes
+        return True
+
+    def _drop(self, count: int) -> None:
+        """Unmap and free all pieces but the first ``count``."""
+        address = self.pointer.value + sum(piece.nbytes for piece in self._mapped)
+        while len(self._mapped) > count:
+            piece = self._mapped.pop()
+            address -= piece.nbytes
+            _cuda().cuMemUnmap(ctypes.c_ulonglong(address), ctypes.c_size_t(piece.nbytes))
+        while len(self.pieces) > count:
+            self.pieces.pop().release()
+
     def close(self) -> None:
         if getattr(self, "_closed", True):
             return
         self._closed = True
-        cuda = _cuda()
-        if getattr(self, "_mapped", False) and getattr(self, "pointer", None) and self.pointer.value:
-            cuda.cuMemUnmap(self.pointer, ctypes.c_size_t(self.nbytes))
-            self._mapped = False
-        if getattr(self, "pointer", None) and self.pointer.value:
-            cuda.cuMemAddressFree(self.pointer, ctypes.c_size_t(self.nbytes))
+        self._drop(0)
+        if self.pointer.value:
+            _cuda().cuMemAddressFree(self.pointer, ctypes.c_size_t(self._address_bytes))
             self.pointer = ctypes.c_ulonglong()
-        if getattr(self, "handle", None) and self.handle.value:
-            cuda.cuMemRelease(self.handle)
-            self.handle = ctypes.c_uint64()
 
     @property
     def __cuda_array_interface__(self):
@@ -623,23 +752,22 @@ def _probe_carveout_capacity(device_index: int) -> int:
     if _probed_usable_bytes is not None:
         return _probed_usable_bytes
     try:
-        probe = _Carveout(
-            _MIN_OVER_RESERVED_BYTES,
-            device_index=device_index,
-            cacheable=True,
-        )
+        _reserve_piece(
+            _MIN_OVER_RESERVED_BYTES, device_index=device_index, cacheable=True
+        ).release()
     except OSError as error:
         if error.errno != errno.ENOMEM:
             raise
         _reserve_over_reserved = False
         for cand in _PROBE_CANDIDATES_BYTES:
             try:
-                p2 = _Carveout(cand, device_index=device_index, cacheable=True)
+                _reserve_piece(
+                    cand, device_index=device_index, cacheable=True
+                ).release()
             except OSError as err2:
                 if err2.errno == errno.ENOMEM:
                     continue
                 raise
-            p2.close()
             usable = max(0, ((cand - _CONSOLE_HEADROOM_BYTES) // _GRANULE) * _GRANULE)
             _probed_usable_bytes = usable
             _best_effort_carveout = usable > 0
@@ -660,7 +788,6 @@ def _probe_carveout_capacity(device_index: int) -> int:
             _RM_NODE,
         )
         return 0
-    probe.close()
     _reserve_over_reserved = True
     _best_effort_carveout = False
     _probed_usable_bytes = _MAX_TOTAL_BYTES
@@ -687,6 +814,8 @@ def allocate(
     optional: bool = False,
     cacheable: bool = True,
     allow_deferred: bool = False,
+    packed: bool = False,
+    spill: bool = False,
 ) -> torch.Tensor | None:
     """A vocabulary-sized weight created in its own carve-out buffer, or None.
 
@@ -700,6 +829,11 @@ def allocate(
     returns None so the caller can load into an independent CUDA storage and
     promote into the carve-out after compaction, while still failing loudly if
     the carve-out RM path itself is unavailable or broken when required.
+
+    ``packed`` marks a table that is packed into its first three quarters after
+    loading, so that ``compact`` can give back the last one. With ``spill`` a
+    table within the limit is placed in any case: what the reserve has no room
+    for, because a screen or another program holds some of it, is ordinary memory.
     """
     device = torch.device(device)
     nbytes = math.prod(shape) * dtype.itemsize
@@ -743,13 +877,20 @@ def allocate(
             f"({cap >> 20} MiB) cannot hold a {nbytes >> 20} MiB weight"
         )
     try:
-        carveout = _Carveout(rounded, device_index=device_index, cacheable=cacheable)
+        carveout = _Carveout(
+            rounded,
+            device_index=device_index,
+            cacheable=cacheable,
+            keep=-(-nbytes * 3 // 4 // _GRANULE) * _GRANULE if packed else None,
+            spill=spill,
+        )
     except OSError as error:
         # A successful probe cannot reserve space for this allocation.
         # Deferred callers can retry promotion after weight compaction.
         if optional or _best_effort_carveout or (
             allow_deferred and error.errno == errno.ENOMEM
         ):
+            _warn_refused(rounded, error)
             return None
         raise RuntimeError(
             f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out cannot "
@@ -763,99 +904,39 @@ def allocate(
 
 def total_bytes() -> int:
     """Total bytes currently reserved across all active carve-out buffers."""
-    return sum(carveout.nbytes for carveout in _carveouts)
+    return sum(carveout.reserve_bytes for carveout in _carveouts)
+
+
+def _warn_refused(nbytes: int, error: OSError) -> None:
+    logger.warning(
+        "The display's reserve had no room for %d MiB, with %d MiB in use here (%s)",
+        nbytes >> 20,
+        total_bytes() >> 20,
+        error,
+    )
 
 
 def compact(tensor: torch.Tensor) -> torch.Tensor:
-    """Shrink a carve-out buffer to fit tensor after in-place packing.
+    """Give back what a table no longer needs of its buffer after in-place packing.
 
-    12-bit vocabulary packing shrinks an unpacked BF16 table to 75% of its
-    bytes in place. Reallocating a tight scanout buffer and closing the unpacked
-    one reclaims carve-out space (at 2 MiB granularity) without touching
-    ordinary memory.
+    12-bit vocabulary packing leaves a table in the first three quarters of its
+    buffer. A table created with ``packed=True`` has the last quarter in pieces
+    of their own, so they go back to the reserve and nothing is copied. Any other
+    tensor is returned as it is.
 
-    The old buffer is closed, so tensor must be the only live view of it:
-    a caller that keeps other data in the same buffer (the TileLang packed
-    head's screening table) must not compact it.
+    tensor must be the only live view of the buffer: a caller that keeps other
+    data behind it (the TileLang packed head's screening table) must not compact it.
     """
     nbytes = _nbytes(tensor)
-    if (
-        not _carveouts
-        or not tensor.is_cuda
-        or not tensor.is_contiguous()
-        or nbytes <= 0
-    ):
+    if not tensor.is_cuda or not tensor.is_contiguous() or nbytes <= 0:
         return tensor
-    rounded = -(-nbytes // _GRANULE) * _GRANULE
-    for index, carveout in enumerate(_carveouts):
-        if not _holds(carveout, tensor):
-            continue
-        if rounded >= carveout.nbytes:
-            return tensor
-        device = tensor.device
-        dtype = tensor.dtype
-        shape = tensor.shape
-        device_index = carveout.device_index
-        cacheable = carveout.cacheable
-        staging: _Carveout | None = None
-        cuda_staging: torch.Tensor | None = None
-        try:
-            staging = _Carveout(
-                rounded,
-                device_index=device_index,
-                cacheable=cacheable,
-            )
-            staging_view = (
-                torch.as_tensor(staging, device=device)[:nbytes]
-                .view(dtype)
-                .view(shape)
-            )
-            staging_view.copy_(tensor)
-            torch.cuda.synchronize(device)
-        except OSError:
-            # On TP=1 an unpacked table (e.g. 1,264 MiB) plus its 75%
-            # compacted copy (948 MiB) exceeds the 2,032 MiB scanout reserve.
-            # Stage briefly in ordinary CUDA memory so the unpacked carve-out
-            # can close before allocating the tight shrunk buffer.
-            if staging is not None:
-                staging.close()
-                staging = None
-            try:
-                cuda_staging = tensor.clone()
-                torch.cuda.synchronize(device)
-            except (RuntimeError, torch.OutOfMemoryError):
+    for carveout in _carveouts:
+        if tensor.data_ptr() == carveout.pointer.value:
+            torch.cuda.synchronize(tensor.device)
+            if not carveout.shrink(-(-nbytes // _GRANULE) * _GRANULE):
                 return tensor
-        del tensor
-        carveout.close()
-        # Reallocate at the bottom of the scanout heap now that carveout is
-        # closed so compacted vocabulary tables leave no hole between them.
-        try:
-            shrunk = _Carveout(
-                rounded, device_index=device_index, cacheable=cacheable
-            )
-        except OSError:
-            if staging is not None:
-                _carveouts[index] = staging
-                return staging_view
-            assert cuda_staging is not None
-            _carveouts.pop(index)
-            return cuda_staging
-        backing = torch.as_tensor(shrunk, device=device)
-        assert backing.data_ptr() == shrunk.pointer.value
-        out = backing[:nbytes].view(dtype).view(shape)
-        if staging is not None:
-            out.copy_(staging_view)
-            torch.cuda.synchronize(device)
-            del staging_view
-            staging.close()
-        else:
-            assert cuda_staging is not None
-            out.copy_(cuda_staging)
-            torch.cuda.synchronize(device)
-            del cuda_staging
-            torch.cuda.empty_cache()
-        _carveouts[index] = shrunk
-        return out
+            backing = torch.as_tensor(carveout, device=tensor.device)
+            return backing[:nbytes].view(tensor.dtype).view(tensor.shape)
     return tensor
 
 
@@ -889,7 +970,8 @@ def move(tensor: torch.Tensor, *, cacheable: bool = False) -> torch.Tensor:
         if cap <= 0 or total_bytes() + rounded > cap:
             return tensor
         carveout = _Carveout(rounded, device_index=device_index, cacheable=cacheable)
-    except OSError:
+    except OSError as error:
+        _warn_refused(rounded, error)
         return tensor
     _carveouts.append(carveout)
     backing = torch.as_tensor(carveout, device=tensor.device)
@@ -1121,15 +1203,19 @@ def confirm_streamed_weights(
     cap = min(_probed_usable_bytes or _MAX_TOTAL_BYTES, _MAX_TOTAL_BYTES)
     remaining = max(0, cap - total_bytes())
     held_weights: list[tuple[str, torch.nn.Parameter]] = []
-    overflow_names: list[str] = []
+    overflowed: list[tuple[str, int]] = []
     outside: list[str] = []
     for name, weight in weights:
-        if any(_holds(carveout, weight.data) for carveout in _carveouts):
+        held_by = next((c for c in _carveouts if _holds(c, weight.data)), None)
+        if held_by is not None:
             held_weights.append((name, weight))
+            if held_by.nbytes > held_by.reserve_bytes:
+                overflowed.append((name, held_by.nbytes - held_by.reserve_bytes))
         else:
             rounded = -(-_nbytes(weight) // _GRANULE) * _GRANULE
             if (_carveouts or _best_effort_carveout) and rounded > remaining:
-                overflow_names.append(name)
+                # The storage: a head packed in ordinary memory keeps all of it.
+                overflowed.append((name, weight.data.untyped_storage().nbytes()))
             else:
                 outside.append(name)
     if outside:
@@ -1158,17 +1244,21 @@ def confirm_streamed_weights(
         torch.cuda.synchronize(device)
         expected = [int(_checksum(weight)) for _, weight in held]
         _integrity = _IntegrityCheck(held, expected, device, _CHECK_SECONDS)
-    overflow_note = (
-        f"; overflowed {cap >> 20} MiB cap ({', '.join(overflow_names)})"
-        if overflow_names
-        else ""
-    )
     logger.info(
-        "Display carve-out holds %.1f MiB of streamed weights in %d buffers, "
-        "loaded in place (%s)%s; debug integrity check %s",
-        sum(_nbytes(weight) for _, weight in held_weights) / (1 << 20),
+        "Display carve-out holds %.1f MiB of streamed weights in %d buffers "
+        "(%d pieces), loaded in place (%s); debug integrity check %s",
+        total_bytes() / (1 << 20),
         len(_carveouts),
+        sum(len(carveout.pieces) for carveout in _carveouts),
         ", ".join(name for name, _ in held_weights),
-        overflow_note,
         f"every {_CHECK_SECONDS:g} s" if checking else "off",
     )
+    if overflowed:
+        logger.warning(
+            "%.1f MiB of vocabulary tables are in ordinary memory, because the display's "
+            "reserve (%d MiB usable, %d MiB in use) had no room for them: %s",
+            sum(nbytes for _, nbytes in overflowed) / (1 << 20),
+            cap >> 20,
+            total_bytes() >> 20,
+            ", ".join(f"{name} {nbytes / (1 << 20):.1f} MiB" for name, nbytes in overflowed),
+        )
