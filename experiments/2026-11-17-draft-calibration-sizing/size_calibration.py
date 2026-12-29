@@ -55,7 +55,7 @@ def device_name() -> str:
 def load_tensors(ckpt: str, device: str):
     index = json.load(open(os.path.join(ckpt, "model.safetensors.index.json")))["weight_map"]
     with safe_open(os.path.join(ckpt, index["head.weight"]), "pt", device="cpu") as f:
-        head = f.get_tensor("head.weight").float().to(device)
+        head = f.get_tensor("head.weight").clone().float().to(device)
     out = {"head": head}
     names = {
         "norm": "mtp.2.norm.weight",
@@ -69,7 +69,7 @@ def load_tensors(ckpt: str, device: str):
     for key, name in names.items():
         src = extract if os.path.exists(extract) else os.path.join(ckpt, index[name])
         with safe_open(src, "pt", device="cpu") as f:
-            out[key] = f.get_tensor(name).float().to(device)
+            out[key] = f.get_tensor(name).clone().float().to(device)
     config = json.load(open(os.path.join(ckpt, "config.json")))
     eps = float(config.get("text_config", config).get("rms_norm_eps", 1e-6))
     return out, eps
@@ -267,7 +267,7 @@ def fit_probe(x_mm, z, rows_fit, y_fit, pos_fit, rows_all, pos_all, dev, epochs=
     xs = torch.from_numpy(x_mm[sample].astype(np.float32))
     mu, sd = xs.mean(0).to(dev), (xs.std(0) + 1e-6).to(dev)
     del xs
-    xt = torch.from_numpy(x_mm[rows_fit]).to(dev)  # float16 on device
+    xt = torch.from_numpy(np.array(x_mm[rows_fit], copy=True)).to(dev)  # float16 on device
     yt = torch.from_numpy(y_fit.astype(np.float32)).to(dev)
     pt = torch.from_numpy(pos_fit.astype(np.int64)).to(dev)
     zt = torch.from_numpy(z[rows_fit].astype(np.float32)).to(dev)
@@ -304,7 +304,7 @@ def fit_probe(x_mm, z, rows_fit, y_fit, pos_fit, rows_all, pos_all, dev, epochs=
     za = torch.from_numpy(z[rows_all].astype(np.float32)).to(dev)
     with torch.no_grad():
         for s in range(0, rows_all.size, 32768):
-            xq = torch.from_numpy(x_mm[rows_all[s : s + 32768]]).to(dev)
+            xq = torch.from_numpy(np.array(x_mm[rows_all[s : s + 32768]], copy=True)).to(dev)
             out[s : s + 32768] = (best_s * za[s : s + 32768] + ((xq.float() - mu) / sd) @ best_w + best_b[pa[s : s + 32768]]).cpu().numpy()
     return out, best
 

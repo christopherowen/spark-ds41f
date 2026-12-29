@@ -69,8 +69,8 @@ def load_heads(modules: dict) -> dict:
     snapshot = Path(os.environ["DS41F_SNAPSHOT"])
     files = json.loads((snapshot / "model.safetensors.index.json").read_text())["weight_map"]
     name = next(key for key in ("head.weight", "lm_head.weight") if key in files)
-    with safe_open(snapshot / files[name], framework="pt", device=DEVICE) as shard:
-        weight = shard.get_tensor(name).bfloat16()
+    with safe_open(snapshot / files[name], framework="pt", device="cpu") as shard:
+        weight = shard.get_tensor(name).clone().to(device=DEVICE, dtype=torch.bfloat16)
     if tuple(weight.shape) != (RANKS * WORDS, K):
         raise SystemExit(f"unexpected head {tuple(weight.shape)}")
     heads = {side: [] for side in modules}

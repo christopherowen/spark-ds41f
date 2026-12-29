@@ -51,7 +51,7 @@ def main():
     failures, report = [], {}
     with safe_open(f"{SNAPSHOT}/model-00043-of-00048.safetensors", "pt", device="cpu") as handle:
         full = handle.get_slice("head.weight")
-        weights = {name: full[a:b].to(device) for name, (a, b) in SHARDS.items()}
+        weights = {name: full[a:b].clone().to(device) for name, (a, b) in SHARDS.items()}
     for name in list(weights):
         weight = weights.pop(name)
         n, k = weight.shape

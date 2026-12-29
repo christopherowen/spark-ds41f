@@ -359,7 +359,7 @@ def unpack(planes, escapes, offsets, n, k):
 def tensor(name):
     index = json.load(open(f"{SNAPSHOT}/model.safetensors.index.json"))["weight_map"]
     with safe_open(f"{SNAPSHOT}/{index[name]}", framework="pt", device="cpu") as f:
-        return f.get_tensor(name)
+        return f.get_tensor(name).clone()
 
 
 def weight(names, rows):

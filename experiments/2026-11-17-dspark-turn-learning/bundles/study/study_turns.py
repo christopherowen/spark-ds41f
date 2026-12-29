@@ -45,7 +45,7 @@ def load_tensors(snapshot: str, device: str) -> tuple[dict, float]:
     out = {}
     for key, name in H_TENSORS.items():
         with safe_open(os.path.join(snapshot, index[name]), "pt", device="cpu") as f:
-            out[key] = f.get_tensor(name).to(device)
+            out[key] = f.get_tensor(name).clone().to(device)
     config = json.load(open(os.path.join(snapshot, "config.json")))
     eps = float(config.get("text_config", config).get("rms_norm_eps", 1e-6))
     return out, eps

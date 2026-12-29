@@ -14,8 +14,8 @@ from safetensors import safe_open
 root = glob.glob("/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/*")[0]
 index = json.load(open(f"{root}/model.safetensors.index.json"))["weight_map"]
 name = next(n for n in index if n.endswith("head.weight") and "markov" not in n)
-with safe_open(f"{root}/{index[name]}", "pt", device="cuda") as f:
-    weight = f.get_tensor(name)
+with safe_open(f"{root}/{index[name]}", "pt", device="cpu") as f:
+    weight = f.get_tensor(name).clone().to("cuda")
 print(name, tuple(weight.shape), weight.dtype)
 bits = weight.view(torch.int16).int() & 0xFFFF
 exponent = (bits >> 7) & 0xFF

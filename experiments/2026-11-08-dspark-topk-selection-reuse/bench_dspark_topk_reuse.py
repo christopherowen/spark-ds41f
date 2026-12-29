@@ -150,7 +150,7 @@ def load_real_checkpoint_subset(device: torch.device) -> dict:
     for shard_name, keys in shards.items():
         with safe_open(str(SNAP_DIR / shard_name), framework="pt", device="cpu") as f:
             for k in keys:
-                loaded[k] = f.get_tensor(k).to(device=device)
+                loaded[k] = f.get_tensor(k).clone().to(device=device)
     weights = {
         "l36_idx_wqb": dequant_block32_fp8(
             loaded["layers.36.attn.indexer.wq_b.weight"],
@@ -207,7 +207,7 @@ def load_real_checkpoint_subset(device: torch.device) -> dict:
         str(SNAP_DIR / wm["head.weight"]), framework="pt", device="cpu"
     ) as f:
         s = f.get_slice("head.weight")
-        weights["lm_head"] = s[:16384, :].to(device=device, dtype=torch.bfloat16)
+        weights["lm_head"] = s[:16384, :].clone().to(device=device, dtype=torch.bfloat16)
     return weights
 
 

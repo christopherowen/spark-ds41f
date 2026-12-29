@@ -32,8 +32,8 @@ def shards():
     snapshot = Path(os.environ["DS41F_SNAPSHOT"])
     files = json.loads((snapshot / "model.safetensors.index.json").read_text())["weight_map"]
     name = next(key for key in ("head.weight", "lm_head.weight") if key in files)
-    with safe_open(snapshot / files[name], framework="pt", device=DEVICE) as shard:
-        head = shard.get_tensor(name).bfloat16()
+    with safe_open(snapshot / files[name], framework="pt", device="cpu") as shard:
+        head = shard.get_tensor(name).clone().to(device=DEVICE, dtype=torch.bfloat16)
     for weight in head.chunk(RANKS):
         packed = vocab.pack_bf16_weight(weight.clone())
         layer = SimpleNamespace(

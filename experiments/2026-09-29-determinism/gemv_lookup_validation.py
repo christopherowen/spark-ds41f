@@ -66,8 +66,8 @@ def old_cap(rows):
 
 def checkpoint(name):
     index = json.load(open("/models/model.safetensors.index.json"))["weight_map"]
-    with safe_open(f"/models/{index[name]}", framework="pt", device="cuda") as f:
-        return f.get_tensor(name).to(torch.bfloat16).contiguous()
+    with safe_open(f"/models/{index[name]}", framework="pt", device="cpu") as f:
+        return f.get_tensor(name).clone().to(device="cuda", dtype=torch.bfloat16).contiguous()
 
 
 compressor2 = torch.cat([checkpoint("layers.2.attn.compressor.wkv.weight"),
@@ -114,8 +114,8 @@ for label, (weight, out_dtype) in SHAPES.items():
 
 def checkpoint_raw(name):
     index = json.load(open("/models/model.safetensors.index.json"))["weight_map"]
-    with safe_open(f"/models/{index[name]}", framework="pt", device="cuda") as f:
-        return f.get_tensor(name)
+    with safe_open(f"/models/{index[name]}", framework="pt", device="cpu") as f:
+        return f.get_tensor(name).clone().to("cuda")
 
 
 wq_b = checkpoint_raw("layers.0.attn.wq_b.weight")[:11264].contiguous()

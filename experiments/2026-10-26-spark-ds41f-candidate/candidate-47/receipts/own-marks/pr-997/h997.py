@@ -58,8 +58,8 @@ def main():
     use_carveout = os.environ.get("SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS", "0") == "1"
     out = {"label": LABEL, "carveout": use_carveout, "device": torch.cuda.get_device_name(0),
            "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "shapes": {}}
-    with safe_open("/weights/head.safetensors", framework="pt", device="cuda") as f:
-        full_w = f.get_tensor("head.weight")
+    with safe_open("/weights/head.safetensors", framework="pt", device="cpu") as f:
+        full_w = f.get_tensor("head.weight").clone().to("cuda")
     for shape_name, n, vocab, vocab_start in [("tp4-ring", 32320, 32320, 0), ("tp3-triangle", 43136, 43094, 0)]:
         w = torch.zeros((n, 5120), dtype=torch.bfloat16, device=DEV)
         w[:vocab].copy_(full_w[vocab_start: vocab_start + vocab])
