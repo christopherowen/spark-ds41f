@@ -125,7 +125,7 @@ class Pieces:
 
 @pytest.fixture
 def recorder(monkeypatch, tmp_path):
-    fresh = dict(_dry=None, _step=None, _steps=0, _file=None, _names=None, _weights=None, _keep=None, _keep_check=None, _more=[], _cache_at=None, _routes_file=None, _whole=False, MODE=True)
+    fresh = dict(_dry=None, _step=None, _steps=0, _file=None, _names=None, _weights=None, _keep=None, _keep_check=None, _more=[], _cache_at=None, _routes_file=None, _whole=False)
     for name, value in fresh.items():
         monkeypatch.setattr(names_ahead, name, value)
     monkeypatch.setattr(names_ahead, "DIR", str(tmp_path))
@@ -292,8 +292,9 @@ def test_a_failed_dry_run_does_not_leave_the_mode_on(recorder, monkeypatch):
     assert names_ahead._dry is None and names_ahead._step is None
 
 
-def test_whole_conversations_are_kept_while_they_are_asked_for(recorder, tmp_path):
+def test_whole_conversations_are_kept_while_they_are_asked_for(recorder, monkeypatch, tmp_path):
     """Layers and sources land in routes.pkl, from the first layer of a step on, only while the file ``routes`` is there."""
+    monkeypatch.setattr(names_ahead, "MODE", True)
     view = lambda k: SimpleNamespace(view_id=k, num_experts=8, nowait_decode=False, expert_to_slot_np=np.array([0, -1, 1, -1, -1, 2, 3, 4]))
     ids = np.array([[0, 1, 2], [1, 3, 5], [-1, -1, -1]])
     states = SimpleNamespace(
