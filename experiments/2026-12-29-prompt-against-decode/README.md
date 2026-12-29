@@ -160,6 +160,12 @@ In the second boot MemAvailable sank from 4.1 to 2.1 GiB in 9 minutes, in steps,
 requests, it rose from 3.3 to 4.3 GiB after the start and stayed there. Both engines were ended by a SIGKILL through Docker, most likely by the memory guard at 2 GiB. Its log does not say so: `node.sh` stopped the guard before it could write. Requests with
 `prompt_logprobs` can end a one-Spark engine this way; that is being looked into apart from this record. `reference.py` asks its longest one first.
 
+## Next: one boot with both repairs in and out
+
+`one-boot.sh` on the branch `exp/2026-12-29-continued-turns-one-boot`, about 27 minutes on one Spark. That branch is the proven changes for candidate-91 with two switches for this comparison
+only: while a file lies in the mounted package, the build follows the old rule for the window, or for start tokens. So both builds share one boot. `reference.py` says what it asks. What to expect if
+both repairs are right: in the conversations that begin with at most 128 tokens the distance to the reference is at the floor with the repairs, and above it with either old rule.
+
 ## Cluster shapes
 
 - **Acts on:** every shape. All of them go on from cached decoder rows, with the same rule for their window; nothing in the repair knows how many
