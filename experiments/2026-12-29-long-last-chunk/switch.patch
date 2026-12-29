@@ -1,0 +1,28 @@
+diff --git a/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py b/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py
+index 5c25d694156..0536833f64d 100644
+--- a/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py
++++ b/packages/spark_ds41/spark_ds41/scheduler/long_chunks.py
+@@ -33,6 +33,14 @@ PAUSE_STEPS = 4
+ _SPARE_BLOCKS = 256
+ 
+ 
++def _switched_on() -> bool:
++    """Measurement only: /tmp/long with "off" in it leaves every chunk as it was."""
++    try:
++        return "off" not in open("/tmp/long").read()
++    except OSError:
++        return True
++
++
+ class LongChunks:
+     """When a prompt's last chunk takes the rest along, and what others may do beside it."""
+ 
+@@ -56,7 +64,7 @@ class LongChunks:
+             self.running = None
+         if len(scheduler.requests) == 1:
+             (request,) = scheduler.requests.values()
+-            if self._may_run_long(request):
++            if _switched_on() and self._may_run_long(request):
+                 self.longest = self._room(scheduler, self.sizes.long)
+                 left = request.num_tokens - request.num_computed_tokens
+                 if (
