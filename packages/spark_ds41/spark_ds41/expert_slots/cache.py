@@ -2494,6 +2494,10 @@ BORROW_MIN_ROWS = 1024
 # under way, if this much stays available. After a refusal they ask again that many steps later.
 MEMORY_BACK_STEPS = 4
 MEMORY_BACK_MIN_AVAILABLE = 3 << 30
+# What other processes may take before the pool looks at the available memory again, which it
+# cannot do while a step runs. Counting the tokens of a text of a full context takes 0.46 GiB in the
+# API server. The rest keeps the memory guard at a distance.
+OTHERS_MEMORY = 820 << 20
 MEMORY_BACK_RETRY_STEPS = 256
 
 
@@ -2626,6 +2630,7 @@ class GlobalExpertSlotPool:
         self._idle_thread: threading.Thread | None = None
         self._idle_stop = threading.Event()
         self._idle_filling = False
+        self._idle_reads_failed = False
         self.idle_reads = 0
         self.counts_prompt = False  # this step's rows are all of prompts
         self.views: list[PooledLayerSlotView] = []
@@ -2850,7 +2855,7 @@ class GlobalExpertSlotPool:
                         "No more experts are read while nothing runs: %r", self._first_fill_error
                     )
                     self._first_fill_error = None
-                    self._idle_stop.set()
+                    self._idle_reads_failed = True
         first_fill_error = getattr(self, "_first_fill_error", None)
         if first_fill_error is not None:
             raise RuntimeError("reading the first experts failed") from first_fill_error
@@ -2923,7 +2928,7 @@ class GlobalExpertSlotPool:
 
     def read_while_idle(self) -> None:
         """From now on, read the experts that most prompts use whenever no step has run for
-        a while.
+        a while, and see that enough memory stays available.
 
         A new chat's prompt needs them first, and the last answers have pushed them out.
         """
@@ -2936,12 +2941,12 @@ class GlobalExpertSlotPool:
 
     def _watch_idle(self) -> None:
         try:
-            self._read_in_idle_times()
+            self._work_in_idle_times()
         except Exception:
             # The engine goes on without: a step reads what it needs itself.
-            logger.exception("No more experts are read while nothing runs: the thread has ended")
+            logger.exception("Nothing more is done while no step runs: the thread has ended")
 
-    def _read_in_idle_times(self) -> None:
+    def _work_in_idle_times(self) -> None:
         if self.device.type == "cuda":
             torch.cuda.set_device(0 if self.device.index is None else self.device.index)
         filled_after = 0.0  # the last step before the idle time that has had its reads
@@ -2950,12 +2955,24 @@ class GlobalExpertSlotPool:
                 last = self._last_step
                 if (
                     self._steps_running == 0
+                    and self.memory_slots > 0
+                    and time.monotonic() - last >= IDLE_SECONDS / 4
+                ):
+                    self._watch_cache()  # other processes take memory at any time
+                if (
+                    self._steps_running == 0
+                    and not self._idle_reads_failed
                     and self._first_fill is None
                     and last != filled_after
                     and time.monotonic() - last >= IDLE_SECONDS
                 ):
                     filled_after = last
-                    reads = self._plan_idle_reads()
+                    try:
+                        reads = self._plan_idle_reads()
+                    except Exception:
+                        logger.exception("No more experts are read while nothing runs")
+                        self._idle_reads_failed = True
+                        continue
                     if reads:
                         self._idle_filling = True
                         self._start_first_fill(reads, IDLE_BATCH)
@@ -4028,15 +4045,15 @@ class GlobalExpertSlotPool:
         if prompt and self.mapped_slots == self.total_slots:
             self._cache_step = rows, torch.cuda.memory_reserved(self.device)
 
-    def _watch_cache(self, rows: int) -> None:
-        """Before the next step, of ``rows`` prompt tokens or of none: does what PyTorch keeps of
-        earlier prompt steps bring the memory guard near?
+    def _watch_cache(self, rows: int = 0) -> None:
+        """Before a step, of ``rows`` prompt tokens or of none, and now and then while none runs:
+        is too little memory available to keep what PyTorch holds of earlier prompt steps?
 
         PyTorch keeps every block it once got. A prompt step of another length fits few of them
         and gets its own beside them, up to about 1 GiB in all. That is worth keeping while there
-        is enough. So the limit is what the guard keeps plus the most that one prompt step has
-        taken from the driver so far, twice that for a step with more rows than any before. Then
-        neither the next step nor a process that takes as much while no step runs meets the guard.
+        is enough. The limit is what the guard keeps, plus ``OTHERS_MEMORY``, plus the most that one
+        prompt step has taken from the driver so far, twice that for a step with more rows than any
+        before. Then neither the next step nor a process that takes memory during it meets the guard.
         """
         if self._cache_step is not None:
             step_rows, reserved = self._cache_step
@@ -4046,7 +4063,8 @@ class GlobalExpertSlotPool:
             self._cache_rows = max(self._cache_rows, step_rows)
         if not self._cached:
             return
-        limit = self.guard_bytes + self._cache_need * (2 if rows > self._cache_rows else 1)
+        need = self._cache_need * (2 if rows > self._cache_rows else 1)
+        limit = self.guard_bytes + OTHERS_MEMORY + need
         available = _mem_available_bytes()
         if available < limit:
             self._cached = False  # until the next prompt step there is nothing more to give
