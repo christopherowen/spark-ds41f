@@ -45,9 +45,11 @@ rsync -a --include='*.txt' --exclude='*' "$peer:two-spark-tests/" "$out/tests-dg
 
 boots=()
 # base-2 also sends the prompts of rising length at its end, four minutes. If time runs short the last arms fall away, no-plan-1 first, never that test.
-if (( $(left) >= 122 )); then usual="base-1 base-2 proven-1 proven-2 base-3 all-1 all-2 no-pairs-1 no-plan-1"; else usual="base-1 base-2 proven-1 proven-2"; fi
+if (( $(left) >= 122 )); then usual="base-1 base-2 proven-1 proven-2 all-1 all-2 base-3 no-pairs-1 no-plan-1"; else usual="base-1 base-2 proven-1 proven-2"; fi
 echo "$(date -u +%T) boots: ${ARMS:=$usual}"
-for name in $ARMS; do
+queue=($ARMS)
+while (( ${#queue[@]} )); do
+    name=${queue[0]} queue=("${queue[@]:1}")
     [[ -e $out/stop ]] && stop "told to stop"
     (( $(left) >= 23 + ($([[ $name == base-2 ]] && echo 4 || echo 0)) )) || { echo "$(date -u +%T) no time left for $name"; break; }
     both "$ours" || stop "a hold has changed"
@@ -55,6 +57,11 @@ for name in $ARMS; do
     [[ $name == base-2 ]] && rising=1 || rising=
     RISING=$rising $here/arm.sh "$name" "$engine" "$out" < /dev/null || stop "$name did not finish, see $out/$name"
     boots+=("$name")
+    # The third boot of base matters more than the one without pairs only if the first two are apart.
+    if [[ $name == base-2 && " ${boots[*]} " == *" base-1 "* ]]; then
+        python3 $here/apart.py "$out" base-1 base-2 || { rest="${queue[*]}"; queue=(${rest/base-3 no-pairs-1/no-pairs-1 base-3}); }
+        echo "$(date -u +%T) then: ${queue[*]}"
+    fi
     python3 $here/compare.py "$out" $(printf '%s\n' "${boots[@]}" | grep ^base) $(printf '%s\n' "${boots[@]}" | grep -v ^base) > "$out/compare.txt"  # after every boot: the window can end early
 done
 cat "$out/compare.txt"

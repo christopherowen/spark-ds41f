@@ -36,10 +36,10 @@ fused expert kernel stay without `__restrict__`, as in r15.
 
 ## Order
 
-`base-1 base-2 proven-1 proven-2 base-3 all-1 all-2 no-pairs-1 no-plan-1`: finished work first.
+`base-1 base-2 proven-1 proven-2 all-1 all-2`, then `base-3 no-pairs-1` or `no-pairs-1 base-3`, then `no-plan-1`: finished work first. What does not fit before 07:30 falls away from the end.
 
 - `base` comes first, because the locked host memory waits only for its two boots to go into candidate-91.
-- `proven` is what goes into the candidate next. It acts on two Sparks and has run on one only. The third boot of `base` after it shows a drift of the nodes.
+- `proven` is what goes into the candidate next. It acts on two Sparks and has run on one only. The third boot of `base` shows a drift of the nodes. It comes before `no-pairs-1` only if `base-1` and `base-2` differ by more than 2% in the decode rate of any kind of answer (`apart.py`, set before the first boot).
 - `all` was built before `537981faad1` and does not have what came to the proven branch after `f56dd19caed`, so it is compared with `base`, not with `proven`.
 - `all`, with the prompt plan and the eviction by pairs, follows. The last two arms have one boot each and no spread: a hint at what a part does, not a result.
 - If fewer than 122 minutes are left after the unit tests, only `base-1 base-2 proven-1 proven-2`.
