@@ -65,6 +65,12 @@ scheduler moved it once in 20 prompts between freeing and taking. 0.67 GiB staye
 
 ## What this means for the engine
 
+**Corrected on 2026-12-29: in the real engine the thread that moves this memory does not change CPUs while it serves.** `worker/cpu_affinity.py` keeps the main
+thread on one CPU (19 on one Spark, 18 on several) from the end of the start on, since 2026-12-10. The calls are in the vLLM patches, which this record
+had not looked at. Read from `/proc` of three running engines: CPU 19 only. The moves between CPUs described here happen in the test programs, which
+do not have that rule, and in the engine only during its start. There the lists do matter: up to 1.3 GiB at the lowest point of free memory
+(`2026-12-29-memory-on-one-cpu`). What follows is the text of 2026-12-28.
+
 One Spark gives the memory of its last 526 expert slots to a long prompt and takes it back after it. Before that it checks `MemAvailable`, which has to stay above
 3 GiB. The memory guard stops the engine below 2 GiB. With 64 KiB pages the lowest `MemAvailable` in earlier boots was 3.13 to 3.27 GiB
 (`experiments/2026-12-28-tp1-64k-slots`), so 0.7 GiB on another CPU's list is enough for a refusal, and two such moves within some minutes could make the guard stop
@@ -115,7 +121,8 @@ The failure in between was in the test: its reading before the moves left out wh
 empties PyTorch's cache first. Two earlier forms of the change, which passed on `dgx4`, are in the history of this branch (`b45bd65e9fc`, `4919afb64c4`).
 
 Not covered: PyTorch takes its part of a long prompt's memory after the thread is free again, and `prepare_memory` empties PyTorch's cache before steps of 1,024 to
-4,095 rows. If the thread changes CPUs there, a list can still hide up to 788 MiB. `exp/2026-12-29-memory-on-one-cpu` closes this in code.
+4,095 rows. If the thread changes CPUs there, a list can still hide up to 788 MiB. (2026-12-29: it does not, see the correction above. The memory
+that such a step takes is PyTorch's own, see `2026-12-29-memory-of-middle-prompts`.)
 
 ## Change 2: a limit for the lists (not taken)
 
