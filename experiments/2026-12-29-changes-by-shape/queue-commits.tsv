@@ -64,6 +64,7 @@ many-prompt-lengths	6c2dd3f20a8	-	Measure a prompt step at the start where the s
 many-prompt-lengths	77d677a29b8	-	Take the block after the start has measured its prompt steps, not before
 many-prompt-lengths	a3704f41146	-	Say when no prompt step was measured
 many-prompt-lengths	d63ddff56a0	-	Take the memory of prompt steps from one block, whatever their length
+prompt-scores-in-pieces	8a04d7281bc	-	Make prompt scores in pieces of 256 rows, so that longer prompts find the same memory
 display-reserve	5e13a3d8015	-	Wait for the GPU before a buffer in the display's reserve is unmapped
 display-reserve	60801177304	-	Record the display's reserve in pieces and the test with a screen
 display-reserve	75989dd1482	-	Keep one block of the display's reserve free for a picture
@@ -150,10 +151,12 @@ two-pass-head	52820df0c5d	-	Ask the head for one candidate a row where nothing r
 two-pass-head	6265fcda949	-	Test the first pass's scores before the next kernel writes over them
 two-pass-head	71b001ca403	-	Test limit of the second half from the real head
 two-pass-head	72808f6bc9f	-	Score drafts from the head's upper halves on one Spark, without a second 4-bit copy
+two-pass-head	731ad222926	-	Read the whole head's screening copy in two halves, and ask for one candidate a row
 two-pass-head	7577fe590ac	-	Leave the cut column out of the score test
 two-pass-head	78c3d97921c	-	Decode both halves without a macro; sweep the one-pass kernel's settings too
 two-pass-head	9118bb5bd1a	-	Bound the halves' rest by groups of directions
 two-pass-head	94c676b5d11	-	Read steps of more than 64 rows in one pass; time wide steps with held-out directions
+two-pass-head	96e45aeb9f1	-	Do not read the products of the directions as constant memory
 two-pass-head	a2f46a34cb8	-	Certify the best four only as far down as relaxed acceptance looks
 two-pass-head	ade798ecaec	-	One pass over the merged halves for the best few of many rows, two passes for the rest
 two-pass-head	ba771c68513	-	Store the upper halves by tiles
