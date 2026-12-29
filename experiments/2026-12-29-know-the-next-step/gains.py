@@ -55,8 +55,8 @@ if __name__ == "__main__":
     F_ = lambda: files(names_dir, "far+use"); N1 = lambda: tuple(x[None] for x in files(names_dir, "near1+far"))
     if what == "evict":
         dense = np.load(f"{names_dir}/far+use-all.npy", mmap_mode="r"); pol = {"engine, cut 0.3": Policy(c, .3, near=NEAR1)} | {f"named rows count {g_}": Policy(c, .3, near=NEAR1, need=dense, g_now=g_) for g_ in (1., 4., 16.)}
-        for tag in ("soon-counts", "soon"): soon = np.load(f"{names_dir}/{tag}.npy", mmap_mode="r"); pol |= {f"{tag} counts {g_}": Policy(c, .3, near=NEAR1, soon=soon, g_soon=g_) for g_ in (1., 3., 10., 30.)}
-        pol |= {f"both, {a}, {b}": Policy(c, .3, near=NEAR1, need=dense, g_now=a, soon=soon, g_soon=b) for a in (4.,) for b in (3., 10.)}
+        for tag in ("soon-counts", "soon"): soon = np.load(f"{names_dir}/{tag}.npy", mmap_mode="r"); pol |= {f"{tag} counts {g_}": Policy(c, .3, near=NEAR1, soon=soon, g_soon=g_) for g_ in (3., 10., 30., 100.)}
+        pol |= {f"both, {a}, {b}": Policy(c, .3, near=NEAR1, need=dense, g_now=a, soon=soon, g_soon=b) for a in (16.,) for b in (10., 30.)}
         t = compare(pol, "engine, cut 0.3")
         for h in ("named rows", "soon-counts", "soon counts", "both"): verdict(t, best(t, h), "engine, cut 0.3", h)
     if what == "all":
