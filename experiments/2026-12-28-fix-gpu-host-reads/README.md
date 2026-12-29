@@ -1,15 +1,15 @@
 # Host memory that kernels read must not be aged
 
-**Status: ready for the candidate. An engine on two Sparks has started and answered with it twice; three and four Sparks have not run it.** It needs a new image. Base commit: `9f61dd05632`
+**Status: ready for the candidate. An engine on two Sparks has run three boots with it and one without: the same answers, and no cost beyond 0.4% in decode. Three and four Sparks have not run it.** It needs a new image. Base commit: `9f61dd05632`
 (candidate-91 r14). This branch, `exp/2026-12-29-locked-host-memory-r16`, has the candidate at `50d5ef3e3d9` (r17) merged in and differs from it only by this change.
 
 | Question | Answer | On which code |
 |---|---|---|
 | Is the fault real, and does the lock stop it? | Kernels read wrong words from memory that is only registered, and none from locked memory (table below) | a test program on one node, no engine |
 | Do the tests pass? | The new code's own tests and all 133 of SparkNet's CPU tests, in the built image. One limit in SparkNet's simulation failed now and then on slow cores, with and without this change; patch 0017 repairs it (see "The simulation that failed") | r15 with this change, `5a3b86bea1e` |
-| Does an engine start and serve with it? | Yes, on two Sparks, two boots: no error and no hang in 218 requests and 46 prompts of rising length, 109 of 109 answers the same in both boots, the memory really locked on both nodes, no memory used up by the prompts (see "Two Sparks") | r15 with this change, image `spark-ds41f:exp-candidate-91-r15-locked` |
-| What does it cost? | Reading is as fast as before, 0 to 1% slower for scattered rows | a test program on one node. A boot on two Sparks without the lock, to compare with, is planned for 29 December, 05:35 UTC |
-| What is open? | Any run on three or four Sparks, any run on r18's code, and answers and speed against an engine without it | SparkNet is the same there, tree `1a74aef1ff11`; vLLM and our package differ from r15 |
+| Does an engine start and serve with it? | Yes, on two Sparks, three boots: no error and no hang, 109 of 109 answers the same in all three and in the boot without it, the memory really locked on both nodes, no memory used up by the prompts (see "Two Sparks") | r15 with this change, image `spark-ds41f:exp-candidate-91-r15-locked` |
+| What does it cost? | Reading is as fast as before, 0 to 1% slower for scattered rows. On two Sparks the first token is level, and decode is 0.2 to 0.6% behind the one boot without the lock; the boots with it differ by 0.1 to 0.7% | a test program on one node; four boots on r15's code (see "With and without the lock") |
+| What is open? | Any run on three or four Sparks, and any run on r18's code | SparkNet is the same there, tree `1a74aef1ff11`; vLLM and our package differ from r15 |
 
 **One variable:** how SparkNet takes the host memory that kernels read: private memory registered with CUDA (r14), or the same memory locked with `mlock` first.
 
@@ -139,7 +139,30 @@ the window.
 | Decode between the two boots | 0.1 to 0.7% apart |
 | Pinned for the network card and the drive (Linux's `VmPin`) | 1,238,892,544 bytes; 1,239,023,616 on dgx2 in the first boot. Linux does not list what CUDA registers. That the memory is registered follows only from the starts: the engine does not start if a registration of memory that kernels read fails |
 
-So the lock holds in an engine and does not get in the way of a start. Not shown: the cost, and whether the answers equal those without the change, because no boot ran without it.
+So the lock holds in an engine and does not get in the way of a start.
+
+### With and without the lock
+
+A third boot with the lock (`base-3`) and one without (`no-lock-1`, 05:23 to 05:31 UTC), same nodes, package `5a3b86bea1e` and settings. Without the lock the engine ran in `spark-ds41f:exp-candidate-91-r12`, whose
+SparkNet has the 14 patches of the candidate; vLLM and TileLang are the same trees in both images. In that boot 6,684,672 bytes were locked on each node: the region of 335,609,856 bytes was only registered.
+
+| tok/s | With the lock, three boots | Without, one boot | Without, against the mean with it |
+|---|---:|---:|---:|
+| One request, prose | 41.65, 41.73, 41.80 | 41.86 | +0.3% |
+| One request, code | 58.21, 58.61, 58.61 | 58.74 | +0.4% |
+| Four, prose | 76.10, 76.05, 75.85 | 76.31 | +0.4% |
+| Four, code | 98.95, 99.49, 99.47 | 99.58 | +0.3% |
+| Eight | 102.87, 103.14, 103.19 | 103.65 | +0.6% |
+| Two copies beside two answers | 137.21, 137.77, 137.41 | 137.96 | +0.4% |
+| Asked again, prose | 42.18, 42.35, 42.33 | 42.37 | +0.2% |
+| Asked again, code | 55.39, 55.41, 55.38 | 55.64 | +0.4% |
+
+- **Answers:** 109 of 109 the same in all four boots.
+- **First token:** level from 300 to 100,000 tokens: 9.02, 9.01, 9.02 s with the lock and 9.01 s without at 40,000 tokens; 17.23, 17.26, 17.29 and 17.25 s at 100,000. These prompts are what uses the region.
+- **Decode:** the boot without the lock is the fastest in all eight groups, by 0.05 to 0.45% against the fastest boot with it. The region serves prompts, and no way is known in which the lock would act on
+  decode. One boot cannot tell a cost of up to about 0.4% from the difference between two starts. The limit for a second boot was 1%, so there was none.
+- **Log:** no errors, as many warnings as with the lock.
+
 They ran on r15. SparkNet with this change is the same tree on r15, r17 and r18, `1a74aef1ff11`; vLLM and our package have changed since.
 
 ## Cluster shapes
@@ -147,7 +170,7 @@ They ran on r15. SparkNet with this change is the same tree on r15, r17 and r18,
 | Shape | Acts | Measured | Left to test |
 |---|---|---|---|
 | One Spark | no: it has no exchange region. Only a trace file, with tracing on | - | nothing |
-| Two | the exchange region of long prompts | the memory's speed and the tests, on one node; two boots of the pair with prompts of up to 100,000 tokens | the same prompts without the change: answers and first token |
+| Two | the exchange region of long prompts | the memory's speed and the tests, on one node; three boots of the pair with it and one without, prompts of up to 100,000 tokens: same answers, first token level | nothing |
 | Three | the same | the memory's speed and the tests, on one node | prompts above 2,048 tokens with and without it, answers and first token |
 | Four | the same | as three | **the ring first:** boots without, with, with, without; prompts of about 3,000 and 20,000 tokens, answers and first token |
 | Six and more | the same code | nothing | as four |
