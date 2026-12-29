@@ -1,8 +1,9 @@
 """ring_compare.py OUT [BASE [ARM ...]]   The boots of ring.sh, OUT/ARM-N: every boot's value, and whether all boots of an arm lie on one side of all boots of the base (default: base against the rest).
 ring_compare.py pairs DIR DIR [DIR DIR ...]   Boots of the same build, two by two: by how much they differ in each group. DIR holds grid.json, c1.json, c4.json, prefill.json, those that there are.
 
+First the answers of the model step (128 prompts at temperature 0): their tokens, and the probabilities of the 20 best at every place, compared with the first boot of the base.
 The grid's step is `step_ms_floor`, the mean without the slow outliers, and its groups go by rows. A group's difference between two boots is the mean over its shapes."""
-import json, os, sys
+import gzip, json, os, sys
 
 GROUPS = ((2, 6), (8, 16), (24, 48), (72, 96))
 
@@ -24,6 +25,30 @@ def load(folder):
         for r in prefill["prefill"]:
             found[f"prefill, {r['size'] // 1024}K, ms for 1,000"] = {"prefill": 1e6 / r["tps"]["mean"]}
     return found
+
+
+def answers(folder):
+    """{prompt: (tokens, their probabilities and those of the best)}"""
+    files = [f for f in (os.path.join(folder, n) for n in ("model.json.gz", "model.json")) if os.path.exists(f)]
+    if not files:
+        return None
+    run = json.load((gzip.open if files[0].endswith(".gz") else open)(files[0], "rt"))
+    tokens = {r["id"]: r["output_ids"] for r in run["generation"]["sequences"]}
+    return {r["id"]: (tokens[r["id"]], [r["logprob"], r["top_ids"], r["top_logprobs"]]) for r in run["scores"]}
+
+
+def differ(a, b):
+    """how many answers, and how many probabilities, are not the same"""
+    if not a or not b:
+        return "no answers recorded"
+    if a.keys() != b.keys():
+        return f"NOT THE SAME PROMPTS: {len(a)} and {len(b)}"
+    text = [i for i in a if a[i][0] != b[i][0]]
+    odds = [i for i in a if a[i][0] == b[i][0] and a[i][1] != b[i][1]]
+    if not text and not odds:
+        return f"{len(a)} the same, probabilities too"
+    first = min((next((n for n, (x, y) in enumerate(zip(a[i][0], b[i][0])) if x != y), min(len(a[i][0]), len(b[i][0]))) for i in text), default=None)
+    return f"{len(text)} of {len(a)} ANSWERS DIFFER" + (f", the first at token {first}" if text else "") + f"; same answer but other probabilities: {len(odds)}"
 
 
 def change(a, b):
@@ -48,6 +73,10 @@ if __name__ == "__main__":
         if os.path.exists(os.path.join(out, name, "suite")):
             boots.setdefault(name.rsplit("-", 1)[0], {})[name] = load(os.path.join(out, name, "suite"))
     base = sys.argv[2] if len(sys.argv) > 2 else "base"
+    first = sorted(boots[base])[0]
+    want = answers(os.path.join(out, first, "suite"))
+    for name in sorted(n for arm in boots.values() for n in arm):
+        print(f"answers of {name} against {first}: {differ(want, answers(os.path.join(out, name, 'suite')))}")
     for arm in sys.argv[3:] or [a for a in boots if a != base]:
         print(f"\n{arm} against {base}, change in per cent, less is faster")
         for group in next(iter(boots[base].values())):

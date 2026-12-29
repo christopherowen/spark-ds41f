@@ -97,6 +97,15 @@ If that branch is ever merged again, the two commits that took it out have to be
    Needs the image with rounds four to six on all four nodes and in `tp4.json`. Not run yet; its frame is that of `2026-12-29-four-spark-start/run.sh`, which has started and served.
    **One visit for two changes:** fill, base, kernels, kernels, base, fill, about 2 hours. `fill` is the prefetch's rate and is judged in its own record; the base boots serve both. In this order every arm has the same mean place, so a slow
    drift counts for none, and this branch's comparison is complete after five boots. `ring_compare.py OUT base kernels` prints it.
+   Ready with candidate-91 r19 (`60eac444d41`, merged here), whose image has rounds four to six and whose package is the base's:
+
+   | Arm | Commit | Package |
+   |---|---|---|
+   | base | `ac488f6223c997cb6e553a2b226fe721001a21e7` | `449a6f22c489` |
+   | kernels | `0da2b26b84a` and later commits of this branch without a change of the package | `f0520015f827` |
+   | fill | `fbcfb3ada0ead6a6e72724b8468503660f7e477c` | `dde281b492e1` |
+
+   If the candidate's package changes before the visit, for example by the read-ahead, all three arms need the new tip, or the comparison mixes two changes.
    `short_prompts.py URL SOURCE_DIR OUT.json` asks for one token of prompts of exact lengths, 12 texts three times in the same drawn order, about 100 seconds; `short_prompts.py compare BASE.json NEW.json` pairs two engines request by request.
    It will also show what `exp/2026-12-29-prompt-tiles-in-strips` does from 258 rows on, which builds on this branch and comes to the ring with a later visit.
 
@@ -116,7 +125,13 @@ Written before the first one. All figures are calculated from kernel times.
 - The answers at temperature 0 are the same in all boots. If not, nothing goes in before the cause is known.
 - Decode with one request, decode with four, the grid's steps by rows and the first token by length are each judged for themselves. A gain or a loss is a kind in which every boot of one arm lies on one side of every boot of the other.
 - For short prompts the comparison is by request, and the range of the redrawn texts has to stay clear of zero as well.
+- `ring_compare.py` prints the answers first: the tokens of the 128 prompts at temperature 0 and the probabilities at every place, all boots against the first of the base. The second base boot shows whether the ring repeats itself at all.
 - A loss in any kind: the change that acts there is found with the grid (`5109a5996f5` is this branch without 6, 7 and 8) and comes out alone, or keeps to the rows where it wins.
+
+**The two `fill` boots are evaluated here too,** with `ring_compare.py OUT base fill` and by the rule in the record of that change (`experiments/2026-12-28-weights-in-the-l2`, "The ring boots", on `exp/2026-12-29-prefetch-rate-on-the-ring`):
+- It goes in with a gain in one kind and a loss in none, and also if everything is level, for the 0.9% it gives one Spark with four requests. With a loss in any kind it stays out for the ring until 180 and 200 GB/s have been tried there. With other answers it does not go in.
+- 72 to 96 rows and prefill at 32K are its controls: above 64 rows no prefetch is issued, so if they move, the boots differ for another reason.
+- To merge is only `f673afb8e80`. What `fill` and `kernels` do together is not measured by this series: the kernels change `wo.py`, which reads the prefetched weights. The first candidate with both gets one look at both together.
 
 **How far two boots of one build lay apart before,** in per cent, the largest of the pairs (`ring_compare.py pairs`). A difference below these says little, even if the boots of the arms do not overlap.
 
