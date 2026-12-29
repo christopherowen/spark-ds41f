@@ -115,13 +115,8 @@ class _Cache(nn.Module, AttentionLayerBase):
             if explicit_swa:
                 self.block_size = explicit_swa
             else:
-                from spark_ds41.cluster_features import get_sparse_kv_pool_config
-
-                sp_cfg = get_sparse_kv_pool_config(config)
-                self.block_size = (
-                    sp_cfg.swa_block_size
-                    if sp_cfg.enabled
-                    else getattr(CacheConfig, "DEFAULT_DS41_SWA_BLOCK_SIZE", 128)
+                self.block_size = getattr(
+                    CacheConfig, "DEFAULT_DS41_SWA_BLOCK_SIZE", 128
                 )
         else:
             self.block_size = config.cache_config.block_size
@@ -780,14 +775,6 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 k_cache=k_cache,
                 ratio=self.compress_ratio,
             )
-        from spark_ds41.cluster_features import get_sparse_kv_pool_config
-
-        self._sparse_kv_pool_cfg = get_sparse_kv_pool_config(vllm_config)
-        self._uses_sparse_kv_pool = bool(
-            self._sparse_kv_pool_cfg.enabled
-            and not self.is_draft
-            and self.compress_ratio
-        )
         self.topk_indices_buffer = topk_indices_buffer
         self._ready = False
 
@@ -802,7 +789,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         return FullAttentionManager.layer_config(spec)
 
     def get_kv_cache_spec(self, config):
-        if not self.is_kv_source or getattr(self, "_uses_sparse_kv_pool", False):
+        if not self.is_kv_source:
             return None
         return MLAAttentionSpec(
             block_size=config.cache_config.block_size,
@@ -1053,7 +1040,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
     def _owned_caches(self) -> list:
         """The cache layers this layer allocates: one per KV-cache group it joins."""
         caches = [self.swa_cache_layer]
-        if self.is_kv_source and not getattr(self, "_uses_sparse_kv_pool", False):
+        if self.is_kv_source:
             caches.append(self)
         if self.indexer is not None and self.indexer.owns_k:
             caches.append(self.indexer.k_cache)
@@ -1216,13 +1203,6 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             self._active.fill_(self._index_width * self._index_page)
         if torch.device(device).type == "cuda":
             aux_stream()
-        if getattr(self, "_uses_sparse_kv_pool", False) and self.is_kv_source:
-            from spark_ds41.kv_offload.sparse_pool import GlobalSparseKVPool
-
-            pool = GlobalSparseKVPool.get_or_create_for_vllm_config(
-                self.config, device
-            )
-            self.kv_cache = pool.kv_tensor_for_layer(self.layer_id)
         self._ready = True
 
     def _rope(self, x, positions, role: str):
@@ -1341,19 +1321,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         rows = hidden_states.shape[0] if sp_rows is None else sp_rows.num_tokens
         sp_kwargs = {} if sp_rows is None else {"sp_rows": sp_rows}
         # These are deliberately original metadata, never the decoder views.
-        if getattr(self, "_uses_sparse_kv_pool", False):
-            from spark_ds41.kv_offload.sparse_pool import GlobalSparseKVPool
-
-            pool = GlobalSparseKVPool.get_active_pool()
-            if pool is None:
-                raise RuntimeError(
-                    "GlobalSparseKVPool must be initialized before _prepare_global_kv"
-                )
-            main = pool.prepare_write_metadata(
-                self.layer_id, metadata[indexer.k_cache.prefix], rows
-            )
-        else:
-            main = metadata[self._owner().prefix]
+        main = metadata[self._owner().prefix]
         state = (
             metadata[self.compressor.state_cache.prefix]
             if self.compressor.state_cache is not None
@@ -1539,7 +1507,6 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             or rows == 0
             or rows > self.DECODE_CHUNK
             or is_breakable_cudagraph_enabled()
-            or getattr(self, "_uses_sparse_kv_pool", False)
             or not self.rotary_emb.cos_sin_cache.is_cuda
         ):
             return False
@@ -1574,8 +1541,6 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         """
         if sp_rows is not None and not swa.is_decode:
             return sp_rows
-        if sp_rows is None and getattr(self, "_uses_sparse_kv_pool", False):
-            return None
         if (
             sp_rows is None
             and swa is not None
@@ -1982,7 +1947,6 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             or min(getattr(swa, "num_decode_tokens", 0), sp_rows.num_tokens) != 0
             or _INDEX_SPLIT_CHECK
             or is_breakable_cudagraph_enabled()
-            or getattr(self, "_uses_sparse_kv_pool", False)
         ):
             return False
         if (
@@ -3118,21 +3082,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             if self.compress_ratio
             else self
         )
-        if getattr(self, "_uses_sparse_kv_pool", False):
-            if wait_selected is not None and self.is_kv_source:
-                wait_selected()
-                self.topk_indices_buffer[:rows].copy_(gathered_selected)
-                del gathered_selected
-                wait_selected = None
-            main = self._resolve_sparse_pool_main_metadata(
-                metadata, owner, rows=local_real, row_lo=local_start
-            )
-        else:
-            main = (
-                self._query_metadata(metadata[self._owner().prefix])
-                if self.compress_ratio
-                else None
-            )
+        main = (
+            self._query_metadata(metadata[self._owner().prefix])
+            if self.compress_ratio
+            else None
+        )
         if decode_rows:
             if wait_selected is not None:
                 wait_selected()
@@ -3796,21 +3750,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             if self.compress_ratio
             else self
         )
-        if getattr(self, "_uses_sparse_kv_pool", False):
-            if wait_selected is not None and self.is_kv_source:
-                wait_selected()
-                self.topk_indices_buffer[:rows].copy_(gathered_selected)
-                gathered_selected = None
-                wait_selected = None
-            main = self._resolve_sparse_pool_main_metadata(
-                metadata, owner, rows=rows, row_lo=0
-            )
-        else:
-            main = (
-                self._query_metadata(metadata[self._owner().prefix])
-                if self.compress_ratio
-                else None
-            )
+        main = (
+            self._query_metadata(metadata[self._owner().prefix])
+            if self.compress_ratio
+            else None
+        )
         prefetched = False
 
         def attend_tile(lo: int, hi: int):
@@ -4437,44 +4381,6 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if getattr(self, "_draft_replays", False):
             return self._draft_replay_start
         return None
-
-    def _resolve_sparse_pool_main_metadata(
-        self, metadata, owner, *, rows: int, row_lo: int = 0
-    ):
-        if not self.compress_ratio:
-            return None
-        from spark_ds41.kv_offload.sparse_pool import GlobalSparseKVPool
-
-        pool = GlobalSparseKVPool.get_active_pool()
-        if pool is None:
-            raise RuntimeError(
-                "GlobalSparseKVPool must be initialized when sparse_kv_pool is enabled"
-            )
-        kv_owner = self._owner()
-        cache = get_forward_context().__dict__.setdefault(
-            "_ds41_sparse_read_meta", {}
-        )
-        if not self.is_kv_source:
-            cached = cache.get(kv_owner.prefix)
-            if cached is not None:
-                return cached
-        q_idx_meta = self._query_metadata(metadata[kv_owner.indexer.k_cache.prefix])
-        if kv_owner.layer_id == self.candidate_source_layer and hasattr(
-            kv_owner, "_candidates"
-        ):
-            remapped = pool.prepare_l20_superset(
-                q_idx_meta, kv_owner._candidates, rows, row_lo=row_lo
-            )
-        else:
-            remapped = pool.prepare_encoder_superset(
-                kv_owner.layer_id,
-                q_idx_meta,
-                owner.topk_indices_buffer,
-                rows,
-                row_lo=row_lo,
-            )
-        cache[kv_owner.prefix] = remapped
-        return remapped
 
     def _write_decode_metadata(
         self, buffers, swa, main, rows, *, offset: int = 0, is_padding=None

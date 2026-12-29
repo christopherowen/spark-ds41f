@@ -1,5 +1,8 @@
 # Page-size and context profiles
 
+How the engine uses a Spark's memory, and what can go wrong with it, is in
+[memory-management.md](memory-management.md).
+
 The serving image and model arithmetic are identical in every shape of the
 recipe (`config/cluster.json`). Each shape records its required running
 kernel; launch refuses a mismatch. `tp4-ring` (the default shape) serves a

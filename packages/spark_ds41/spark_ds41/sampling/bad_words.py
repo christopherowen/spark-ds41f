@@ -5,9 +5,10 @@ import torch
 
 import vllm.envs as envs
 from vllm.sampling_params import SamplingParams
-from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor, UvaBackedTensor
+from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor
 from spark_ds41.sampling import tilelang_auxiliary
 from vllm.v1.worker.gpu.states import RequestState
+from spark_ds41.sampling.step_buffers import UvaBackedTensor
 
 
 class BadWordsState:

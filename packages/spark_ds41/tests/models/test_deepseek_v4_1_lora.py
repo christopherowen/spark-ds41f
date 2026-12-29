@@ -673,14 +673,8 @@ def test_wo_mxfp8_and_bf16_lora_composition(monkeypatch):
 def test_model_state_cudagraph_specialization_with_lora_and_steering():
     from spark_ds41.model.model_state import DeepseekV41ModelState
 
-    class _NoPool:
-        @staticmethod
-        def get_active_pool():
-            return None
-
     def _make_state(has_steer: bool, has_lora: bool, has_lite: bool = False):
         st = DeepseekV41ModelState.__new__(DeepseekV41ModelState)
-        st._sparse_kv_pool_cls = _NoPool
         st.steering = (
             SimpleNamespace(capture_enabled=None, step_active=False, rows=torch.zeros(8, dtype=torch.int32))
             if has_steer
