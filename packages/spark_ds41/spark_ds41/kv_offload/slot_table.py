@@ -680,41 +680,27 @@ class FlatSlotLRUTable:
         if 0 <= slot < self._capacity:
             heapq.heappush(self._free_heap, int(slot))
 
-    def acquire_one_slot(
-        self, *, eviction_policy: str = "lru", require_ready_to_evict: bool = True
-    ) -> tuple[int | None, Any]:
-        """Pop lowest-offset free slot or evict one unpinned slab in O(1) amortized."""
+    def acquire_one_slot(self) -> tuple[int | None, Any]:
+        """Take the lowest free slot, or evict one stored, unpinned block in O(1) amortized.
+
+        The longest unused end of a chain goes first, so what is left of a conversation
+        still reads from its start. When every end is in use (the only ones are still
+        being written or read), the longest unused block goes, wherever it is."""
         free_slot = self.pop_free_slot()
         if free_slot >= 0:
             return free_slot, None
 
-        if eviction_policy == "leaf_first":
-            cur = self.leaf_head
-            while cur >= 0:
-                nxt = self.leaf_next[cur]
-                if self.slot_pin_count[cur] == 0 and (
-                    not require_ready_to_evict
-                    or (self.slot_flags[cur] & SLOT_FLAG_READY) != 0
+        for slot, following, is_leaf in (
+            (self.leaf_head, self.leaf_next, True),
+            (self.lru_head, self.lru_next, False),
+        ):
+            while slot >= 0:
+                if (
+                    self.slot_pin_count[slot] == 0
+                    and (self.slot_flags[slot] & SLOT_FLAG_READY) != 0
                 ):
-                    evicted_key = self.unlink_slot(
-                        cur, promote_parent_front=True, return_to_free=False
-                    )
-                    return cur, evicted_key
-                cur = nxt
-
-        cur = self.lru_head
-        while cur >= 0:
-            nxt = self.lru_next[cur]
-            if self.slot_pin_count[cur] == 0 and (
-                not require_ready_to_evict
-                or (self.slot_flags[cur] & SLOT_FLAG_READY) != 0
-            ):
-                evicted_key = self.unlink_slot(
-                    cur, promote_parent_front=False, return_to_free=False
-                )
-                return cur, evicted_key
-            cur = nxt
-
+                    return slot, self.unlink_slot(slot, promote_parent_front=is_leaf)
+                slot = following[slot]
         return None, None
 
     def ordered_occupied_keys(self) -> list[Any]:

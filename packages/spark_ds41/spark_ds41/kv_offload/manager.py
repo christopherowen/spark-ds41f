@@ -171,9 +171,7 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         evicted_keys: list[OffloadKey] = []
         table = self._table
         for _ in range(count):
-            slot_id, evicted_key = table.acquire_one_slot(
-                eviction_policy="leaf_first", require_ready_to_evict=True
-            )
+            slot_id, evicted_key = table.acquire_one_slot()
             if slot_id is None:
                 break
             acquired_slots.append(slot_id)

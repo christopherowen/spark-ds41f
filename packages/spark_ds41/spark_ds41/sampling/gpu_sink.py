@@ -480,46 +480,6 @@ class SinkSampler:
             self.num_candidates,
         )
 
-    def alternates_of_greedy_top_candidates(
-        self,
-        row_topk: torch.Tensor,
-        cu_num_logits: torch.Tensor,
-        num_sampled: torch.Tensor,
-        sampled: torch.Tensor,
-        tp_size: int,
-    ) -> torch.Tensor:
-        """``alternates_of_greedy_shards`` from per-row top-``num_candidates``
-        shard projections (``[num_logits, 2 * num_candidates * tp_size]`` FP32
-        already gathered in Collective #1, or legacy ungathered
-        ``[num_logits, 2 * num_candidates]`` FP32)."""
-        from spark_ds41.sampling import tilelang_sampling
-
-        if row_topk.shape[-1] == 2 * self.num_candidates * tp_size:
-            return tilelang_sampling.sink_merge_rows(
-                row_topk,
-                cu_num_logits,
-                sampled,
-                num_sampled,
-                self.num_alternates,
-                self.num_candidates,
-            )
-        packed = tilelang_sampling.sink_select_top_rows(
-            row_topk,
-            cu_num_logits,
-            num_sampled,
-            self.num_candidates,
-        )
-        if tp_size > 1:
-            packed = tensor_model_parallel_all_gather(packed, dim=-1)
-        return tilelang_sampling.sink_merge(
-            packed,
-            None,
-            sampled,
-            num_sampled,
-            self.num_alternates,
-            self.num_candidates,
-        )
-
     def alternate_logprobs_of(
         self,
         logits: torch.Tensor,

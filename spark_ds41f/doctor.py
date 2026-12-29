@@ -640,8 +640,8 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
         problems.append("host.memguard_warn_gib must exceed host.memguard_gib")
     if not isinstance(host.get("fan_control", True), bool):
         problems.append("host.fan_control must be a boolean")
-    if not isinstance(host.get("defragment_before_start", True), bool):
-        problems.append("host.defragment_before_start must be a boolean")
+    if host.get("defragment_before_start", True) is not True:
+        problems.append("host.defragment_before_start can only be true: every start defragments; drop the setting")
     if "display_carveout_weights" in host and not isinstance(host["display_carveout_weights"], bool):
         problems.append("host.display_carveout_weights must be a boolean")
     for key in ("memguard_interval_seconds", "startup_memguard_interval_seconds"):
@@ -2142,11 +2142,10 @@ def memory_block_warnings(node_name: str, facts: dict[str, str]) -> list[str]:
     """Warn when an idle node's free memory is no longer in its largest blocks.
 
     A node whose GPU a process holds is not judged: its free memory is what the engine
-    left. ``cluster start`` drops caches and compacts before a launch
-    (``host.defragment_before_start``), which does not rebuild blocks that kernel
-    allocations have split; a reboot does. The warning is about timings taken on the
-    node, not a reason to reboot a serving node: the engine's loader places its weights
-    in blocks of 2 MiB or more either way.
+    left. ``cluster start`` drops caches and compacts before a launch, which does not
+    rebuild blocks that kernel allocations have split; a reboot does. The warning is about
+    timings taken on the node, not a reason to reboot a serving node: the engine's loader
+    places its weights in blocks of 2 MiB or more either way.
     """
     if facts.get("gpu_apps", "0") not in ("", "0"):
         return []

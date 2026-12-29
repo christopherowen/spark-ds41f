@@ -90,17 +90,14 @@ def vocab_parallel_pairs_from_head(
     tp_size: int,
     *,
     cut_cols: torch.Tensor | None = None,
-    top_k: int = 1,
-) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+) -> torch.Tensor:
     """Every rank's ``(max, global index)`` pair of each row, all-gathered
     ([rows, PAIR_WIDTH * tp_size] FP32, in rank order), projected and reduced
     directly from a prepared packed vocabulary head without materializing the
-    shard's logits. When ``top_k > 1``, performs a single all-gather of
-    ``row_topk`` (``[rows, 2 * top_k * tp_size]`` FP32) and derives ``pairs``
-    from it without a second collective."""
+    shard's logits."""
     from spark_ds41.tilelang.vocab import project_head_greedy_pairs
 
-    out = project_head_greedy_pairs(
+    pairs = project_head_greedy_pairs(
         head,
         hidden_states,
         vocab=vocab,
@@ -108,24 +105,7 @@ def vocab_parallel_pairs_from_head(
         pair_width=PAIR_WIDTH,
         scratch_pairs=tp_size > 1,
         cut_cols=cut_cols,
-        top_k=top_k,
     )
-    if top_k > 1:
-        pairs, row_topk = out
-        if tp_size > 1:
-            row_topk = tensor_model_parallel_all_gather(row_topk, dim=-1)
-            rows = row_topk.shape[0]
-            rt = row_topk.view(rows, tp_size, 2 * top_k)
-            pairs = torch.empty(
-                (rows, tp_size, PAIR_WIDTH),
-                dtype=torch.float32,
-                device=row_topk.device,
-            )
-            pairs[..., 0] = rt[..., 0]
-            pairs[..., 1] = rt[..., top_k]
-            pairs = pairs.view(rows, tp_size * PAIR_WIDTH)
-        return pairs, row_topk
-    pairs = out
     if tp_size > 1:
         pairs = tensor_model_parallel_all_gather(pairs, dim=-1)
     return pairs

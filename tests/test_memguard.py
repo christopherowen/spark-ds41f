@@ -464,7 +464,7 @@ fi
         for bad in (-1, 4.5, True, "4"):
             self.assertEqual(findings(bad), ["host.memguard_warn_gib must be a non-negative integer"], bad)
 
-    def test_doctor_validates_the_defragmentation_switch(self) -> None:
+    def test_doctor_refuses_a_start_without_defragmentation(self) -> None:
         nodes = json.loads((ROOT / "config/nodes.example.json").read_text(encoding="utf-8"))
         lock = spark.read_json("upstreams.lock.json")
 
@@ -475,10 +475,11 @@ fi
             with mock.patch.object(spark, "tracked_secret_problems", return_value=[]):
                 return [f for f in spark.local_doctor(cluster, nodes, lock) if "defragment_before_start" in f]
 
-        for good in (None, True, False):
+        for good in (None, True):
             self.assertEqual(findings(good), [], good)
-        for bad in (0, 1, "false"):
-            self.assertEqual(findings(bad), ["host.defragment_before_start must be a boolean"], bad)
+        for bad in (False, 0, 1, "true"):
+            self.assertEqual(findings(bad), ["host.defragment_before_start can only be true: every start "
+                                             "defragments; drop the setting"], bad)
 
     def test_doctor_refuses_a_container_key_nothing_reads(self) -> None:
         nodes = json.loads((ROOT / "config/nodes.example.json").read_text(encoding="utf-8"))

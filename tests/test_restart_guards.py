@@ -579,8 +579,7 @@ class FakeNodes:
     CLUSTER = {
         "container": {"name": "c", "image": "img"},
         "host": {"startup_memguard_gib": 5, "startup_memguard_interval_seconds": 1,
-                 "startup_memguard_wait_seconds": 60, "memguard_gib": 2, "memguard_interval_seconds": 1,
-                 "defragment_before_start": False},
+                 "startup_memguard_wait_seconds": 60, "memguard_gib": 2, "memguard_interval_seconds": 1},
         "deployment": {"launch_enabled": True, "path": "/r", "ready_url": "u", "ready_timeout_seconds": 600},
     }
 
@@ -658,6 +657,7 @@ class FakeNodes:
                 mock.patch.object(spark, "start_findings", return_value=[]), \
                 mock.patch.object(spark, "record_operation_failure"), \
                 mock.patch.object(spark, "preserve_failed_start_logs", return_value=None), \
+                mock.patch.object(spark, "defragment_buddy_memory"), \
                 mock.patch.object(spark, "run_ssh", side_effect=self.run_ssh), \
                 mock.patch.object(spark.time, "sleep"), \
                 mock.patch.object(spark, "MEMORY_SETTLE_INTERVAL_SECONDS", 0), \
@@ -1005,19 +1005,11 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
         return events, out.getvalue()
 
     def test_cluster_start_defragments_after_stop_and_before_launch(self) -> None:
-        for cluster in (CLUSTER, {**CLUSTER, "host": {"defragment_before_start": True}}):
-            with self.subTest(host=cluster.get("host")):
-                events, out = self.start(cluster)
-                self.assertEqual(events[0][0], "defrag")
-                self.assertEqual(sorted(events[0][1]), ["dgx1", "dgx2", "dgx3"])
-                self.assertEqual([kind for kind, _ in events].count("defrag"), 1)
-                self.assertIn("every node: drop clean caches, compact memory and put it in order by DRAM half", out)
-
-    def test_a_profile_can_turn_the_defragmentation_off(self) -> None:
-        events, out = self.start({**CLUSTER, "host": {"defragment_before_start": False}})
-        self.assertNotIn("defrag", [kind for kind, _ in events])
-        self.assertIn("launch", [kind for kind, _ in events])
-        self.assertIn("no defragmentation before launch (host.defragment_before_start is false)", out)
+        events, out = self.start(CLUSTER)
+        self.assertEqual(events[0][0], "defrag")
+        self.assertEqual(sorted(events[0][1]), ["dgx1", "dgx2", "dgx3"])
+        self.assertEqual([kind for kind, _ in events].count("defrag"), 1)
+        self.assertIn("every node: drop clean caches, compact memory and put it in order by DRAM half", out)
 
     def test_saved_conversations_are_forgotten_only_on_request_and_before_any_launch(self) -> None:
         events, _ = self.start(CLUSTER)
@@ -1026,6 +1018,27 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
         kinds = [kind for kind, _ in events]
         self.assertEqual(kinds.count("forget"), 1)
         self.assertLess(kinds.index("forget"), kinds.index("launch"))
+
+    def test_memory_worker_pattern_excludes_the_cleanup_shell(self) -> None:
+        from spark_ds41f.cluster import ORDER_WORKER_PATTERN, RELEASE_HELD_HUGEPAGES_SCRIPT
+
+        self.assertRegex("/usr/bin/python3 - --spark-order-free-memory", ORDER_WORKER_PATTERN)
+        self.assertRegex("python3 - --spark-order-free-memory", ORDER_WORKER_PATTERN)
+        self.assertNotRegex("sudo -n sh -c " + RELEASE_HELD_HUGEPAGES_SCRIPT, ORDER_WORKER_PATTERN)
+        self.assertNotRegex("python3 - --spark-order-free-memory-other", ORDER_WORKER_PATTERN)
+
+    def test_preexisting_huge_pages_block_start_but_do_not_block_stop(self) -> None:
+        def fake_ssh(_nodes, node, *argv, stdin=None, timeout=None):
+            self.assertNotIn("RELEASED", " ".join(argv))
+            return subprocess.CompletedProcess(argv, int(stdin is not None), stdout="",
+                                               stderr="huge pages of 2048 KiB are in use")
+
+        with mock.patch.object(spark, "run_ssh", side_effect=fake_ssh):
+            with self.assertRaisesRegex(RuntimeError, "refusing start"):
+                spark.defragment_buddy_memory(NODES3, NODES3["nodes"])
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                spark.defragment_buddy_memory(NODES3, NODES3["nodes"], require_released=False)
+            self.assertIn("are in use", err.getvalue())
 
     def test_a_node_that_releases_huge_pages_after_a_timeout_warns_and_goes_on(self) -> None:
         cleaned = []
@@ -1036,15 +1049,14 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
             if len(argv) >= 5 and "RELEASED" in argv[4]:
                 cleaned.append(node["name"])
                 return subprocess.CompletedProcess(argv, 0, stdout="RELEASED\n", stderr="")
-            refused = stdin is not None and node["name"] == "dgx2"
-            return subprocess.CompletedProcess(argv, int(refused), stdout="", stderr="huge pages of 2048 KiB are in use" if refused else "")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
         err = io.StringIO()
         with mock.patch.object(spark, "run_ssh", side_effect=fake_ssh), contextlib.redirect_stderr(err):
             spark.defragment_buddy_memory(NODES3, NODES3["nodes"])
         self.assertEqual(cleaned, ["dgx1"])
         self.assertIn("WARN: dgx1: free memory not put in order (no answer in 60 s; held huge pages released)", err.getvalue())
-        self.assertIn("WARN: dgx2: free memory not put in order (huge pages of 2048 KiB are in use)", err.getvalue())
+        self.assertNotIn("dgx2", err.getvalue())
         self.assertNotIn("dgx3", err.getvalue())
 
     def test_start_refuses_to_launch_when_tidying_times_out_and_memory_is_still_held(self) -> None:
