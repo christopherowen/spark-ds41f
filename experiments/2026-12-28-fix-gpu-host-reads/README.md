@@ -1,11 +1,11 @@
 # Host memory that kernels read must not be aged
 
-**Status: ready to merge into candidate-91; the image is built and tested on one node, and no engine has run it yet.** Base commit: `9f61dd05632` (candidate-91 r14). The candidate at `ae5f6e51511` (r15) is merged in, so the branch differs from it only by this change.
+**Status: ready to merge into candidate-91; the image is built and tested on one node, and an engine on two Sparks has started and answered with it twice.** Base commit: `9f61dd05632` (candidate-91 r14). The candidate at `ae5f6e51511` (r15) is merged in, so the branch differs from it only by this change.
 
 | Question | Answer |
 |---|---|
 | What is proven | On one node: kernels read wrong words from memory that is only registered, and none from locked memory (table below). The new code's own tests and SparkNet's CPU tests pass. Reading is as fast as before, 0 to 1% slower for scattered rows |
-| What is not proven | No engine and no cluster has run it. Prompts, answers and first token on two or more Sparks are open (see "Cluster shapes") |
+| What is not proven | What it costs or gains in an engine: the two boots on two Sparks had no arm without the change (see "Two Sparks"). Three and more Sparks have not run it (see "Cluster shapes") |
 | What it needs | A new image, because SparkNet and the package are both in it. It is built on dgx2: `spark-ds41f:exp-candidate-91-r15-locked` (see "The image"). The profiles on this branch name it |
 | Which test failed | One limit in SparkNet's simulation, on a Spark's slow cores, with and without this change. Patch 0017 repairs it (see "The simulation that failed") |
 
@@ -121,14 +121,30 @@ Tests inside it (`image-tests.sh`, `runs/image-tests/`), 28 and 29 December:
 
 `memory-old.txt` proves nothing about the fault: the r12 image fails there because it lacks the new module.
 
+## Two Sparks
+
+Two boots on dgx1 and dgx2 on 29 December 2026, 03:50 to 04:10 UTC, with this image. They were the first runs of the two-Spark window, which reported these numbers; its records are in `~/two-spark-out/base-1` and `base-2` on dgx1 and are committed after
+the window.
+
+| | Result |
+|---|---|
+| Starts | two of two on both nodes: the first compiled 250 kernels and was ready after 139 s, the second after about a minute |
+| Errors and hangs | none in 218 requests, nor in 46 prompts of rising length up to 6,000 tokens. Longest wait for a first token: 19.3 s, a prompt of 100,000 tokens |
+| Lowest free memory, start included | dgx1 6.42 and 6.99 GiB, dgx2 8.41 and 8.91 GiB |
+| Answers at temperature 0 | 109 of 109 the same in both boots; four questions asked again at the end of each boot had the same answers |
+| Really locked | 342,294,528 bytes on each node in both boots, in 7 mappings: one of 335,609,856, two of 3,211,264, four small ones |
+| Registered with CUDA | 1,238,892,544 bytes; 1,239,023,616 on dgx2 in the first boot |
+
+So the lock holds in an engine and does not get in the way of a start. Not shown: the cost, and whether the answers equal those without the change, because no boot ran without it.
+
 ## Cluster shapes
 
 | Shape | Acts | Measured | Left to test |
 |---|---|---|---|
 | One Spark | no: it has no exchange region. Only a trace file, with tracing on | - | nothing |
-| Two | the exchange region of long prompts | the memory's speed and the tests, on one node | the pair: a prompt above 2,048 tokens against r14, answers and first token |
-| Three | the same | the same | as two |
-| Four | the same | the same | **the ring first:** boots without, with, with, without; prompts of about 3,000 and 20,000 tokens, answers and first token |
+| Two | the exchange region of long prompts | the memory's speed and the tests, on one node; two boots of the pair with prompts of up to 100,000 tokens | the same prompts without the change: answers and first token |
+| Three | the same | the memory's speed and the tests, on one node | prompts above 2,048 tokens with and without it, answers and first token |
+| Four | the same | as three | **the ring first:** boots without, with, with, without; prompts of about 3,000 and 20,000 tokens, answers and first token |
 | Six and more | the same code | nothing | as four |
 
 The expert-to-slot table of one and two Sparks is not part of this branch. It lies in `cudaHostAlloc` memory, which is safe. Locked memory for it was timed on
