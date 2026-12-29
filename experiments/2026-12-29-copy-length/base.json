@@ -1,0 +1,44 @@
+{
+  "notes": "One Spark, 64 KiB pages, for the combined test build (exp/2026-12-29-one-spark-test-build): candidate-91's profile, the KV cache and slots of that build's record, the fixed price of a drafted row, and a file for saved conversations and a container name of its own. To be brought in line with that build's own profile before the first boot, slots included.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {
+      "path": "{home}/projects/copy-length"
+    },
+    "container": {
+      "name": "spark-ds41f-copy-length",
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/copy-length-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/copy-length/engine",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "sizing": {
+      "kv_cache_memory_bytes": 1148313600
+    },
+    "speculative": {
+      "adaptive_verification_row_cost": 0.2
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    },
+    "expert_offload": {
+      "global_slots": 5904
+    }
+  }
+}
