@@ -3,7 +3,8 @@
   chance   a) the fitted chances of a draft in place of the confidence, each at its own best cut
   stop     rows that stop after a layer when what the layer shows makes them unlikely
   names    b) experts named before the step for its rows, and for the step after it
-  all      d) everything together"""
+  evict    c) the same names, and the uses expected in the next tokens, in the choice of victims
+  all      d) everything together, one after the other, each with the limits that were best before it"""
 from walk import *
 def files(names_dir, tag): v = np.load(f"{names_dir}/{tag}.npz"); return v["e"], v["p"].astype(np.float32)
 def best(t, head): return max((n for n in t if n.startswith(head)), key=lambda n: t[n][3])
@@ -38,3 +39,27 @@ if __name__ == "__main__":
         pol |= {f"next names, from {lo}, {m} wait": Policy(c, .3, near=N1, far=F_, nexts=True, next_low=lo, next_most=m) for lo in (.1, .2, .3, .45, .6) for m in (4, 8, 16)}
         t = compare(pol, "engine, cut 0.3")
         for h in ("better near", "near names two", "near names three", "far names", "next names"): verdict(t, best(t, h), "engine, cut 0.3", h)
+    F_ = lambda: files(names_dir, "far+use"); N1 = lambda: tuple(x[None] for x in files(names_dir, "near1+far"))
+    if what == "evict":
+        dense = np.load(f"{names_dir}/far+use-all.npy", mmap_mode="r"); pol = {"engine, cut 0.3": Policy(c, .3, near=NEAR1)} | {f"named rows count {g_}": Policy(c, .3, near=NEAR1, need=dense, g_now=g_) for g_ in (1., 4., 16.)}
+        for tag in ("soon-counts", "soon"): soon = np.load(f"{names_dir}/{tag}.npy", mmap_mode="r"); pol |= {f"{tag} counts {g_}": Policy(c, .3, near=NEAR1, soon=soon, g_soon=g_) for g_ in (1., 3., 10., 30.)}
+        pol |= {f"both, {a}, {b}": Policy(c, .3, near=NEAR1, need=dense, g_now=a, soon=soon, g_soon=b) for a in (4.,) for b in (3., 10.)}
+        t = compare(pol, "engine, cut 0.3")
+        for h in ("named rows", "soon-counts", "soon counts", "both"): verdict(t, best(t, h), "engine, cut 0.3", h)
+    if what == "all":
+        chance, kind = sys.argv[4], sys.argv[5]; G = C[chance]; some = [l for l in (5, 10, 15, 20, 25) if f"layer {l}{kind}" in C.files]; dense = np.load(f"{names_dir}/far+use-all.npy", mmap_mode="r"); soon = np.load(f"{names_dir}/soon.npy", mmap_mode="r")
+        n1, far = N1(), F_(); kw, chain = dict(near=NEAR1), []
+        def turn(name, grid, chance_, **now):
+            """Tries a grid on fold 0 on top of what is kept, keeps its best."""
+            pol = {"before": Policy(*turn.at[0], **turn.at[1])} | {f"{name} {a}": Policy(*a_, **k_) for a, (a_, k_) in grid.items()}; t = compare(pol, "before", quiet=True); b = best(t, name); verdict(t, b, "before", name); s = grid[b[len(name) + 1:]]
+            if t[b][3] > 0: turn.at = s
+            chain.append(Policy(*turn.at[0], **turn.at[1]))
+        turn.at = ((c, .3), dict(near=NEAR1)); first = Policy(c, .3, near=NEAR1)
+        turn("cut", {str(x): ((c, x), kw) for x in cuts}, c)
+        turn("chance", {str(x): ((G, x), kw) for x in cuts}, G)
+        turn("better near names", {f"{lo} {m}": (turn.at[0], turn.at[1] | dict(near=n1, near_low=lo, near_most=m)) for lo in (.15, .2, .3) for m in (2, 4)}, G)
+        turn("stops", {f"{ls} {x} {y}": ((G, x, 7 if x < .15 else 5, tuple((l, C[f"layer {l}{kind}"], y) for l in ls)), turn.at[1]) for ls in [(l,) for l in some] + [tuple(some)] for x in (.1, .15, .2, .25, .3) for y in (.1, .2, .3, .4)}, G)
+        turn("far names", {f"{lo} {m}": (turn.at[0], turn.at[1] | dict(far=far, far_low=lo, far_most=m)) for lo in (.3, .45, .6, .75) for m in (4, 8, 16)}, G)
+        turn("next names", {f"{lo} {m} {f}": (turn.at[0], turn.at[1] | dict(far=far, nexts=True, next_low=lo, next_most=m, next_from=f)) for lo in (.1, .2, .35, .5) for m in (8, 24) for f in (0, 30)}, G)
+        turn("evict", {f"{a} {b}": (turn.at[0], turn.at[1] | dict(need=dense, soon=soon, g_now=a, g_soon=b)) for a in (0., 4.) for b in (0., 3., 10.) if a or b}, G)
+        t = compare({"engine": first} | {f"{i}": p for i, p in enumerate(chain)}, "engine", off=(0, 2, 4, 6, 8, 10)); print("kept in the end:", turn.at[0][1:2], [(l, y) for l, _, y in (turn.at[0][3] if len(turn.at[0]) > 3 else ())], {k: v for k, v in turn.at[1].items() if isinstance(v, (int, float, bool))}); verdict(t, str(len(chain) - 1), "engine", "all together")

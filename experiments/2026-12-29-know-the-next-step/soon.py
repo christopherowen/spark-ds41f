@@ -1,6 +1,6 @@
-"""usage: soon.py OUT_DIR [TOKENS]    Which experts the next TOKENS (16) tokens of the answer will use, FITTED OFFLINE, three folds by prompt. Judged against what the pool can count while serving. Writes soon.npy, [position, 40, 384] chances x 255."""
+"""usage: soon.py OUT_DIR [TOKENS]    Which experts the next TOKENS (32) tokens of the answer will use, FITTED OFFLINE, three folds by prompt. Judged against what the pool can count while serving. Writes soon.npy, [position, 40, 384] chances x 255."""
 from common import *
-OUT, H = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 16
+OUT, H = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 32
 torch.set_grad_enabled(False); RT = at_(routes[:, :, 0].astype(np.int64)); tfold, inner = at_(fold), at_(ask % 7 == 3)
 use = torch.zeros((P, L, E), dtype=torch.bool, device=DEV); late, slow, last = (torch.zeros((P, L, E), dtype=torch.float16, device=DEV) for _ in range(3)); u = torch.zeros((L, E), device=DEV); v = u.clone()
 one = lambda p: torch.zeros((L, E), device=DEV).scatter_(1, RT[p], 1.0)
