@@ -112,6 +112,8 @@ if __name__ == "__main__":
             now = dict(near=NEAR1); T = files(names_dir, "table"); x = R[:, :, :6, :6].transpose(0, 2, 1, 3).astype(np.int64); true = (x, np.ones(x.shape, np.float32)); PRE = dict(pre_most=200, **now)
             pol |= {f"true names, layers 0 to {n - 1}, {a} and {b} ms before": Policy(c, .3, far=true, pre_low=.5, pre_layers=n, pre_first=a, pre_rest=b, **PRE) for n, a, b in ((1, 0., 0.), (1, 4., 0.), (1, 20., 20.), (4, 0., 0.), (4, 4., 0.), (4, 20., 20.))}
             pol |= {f"token's past, layers 0 to {n - 1}, from {lo}, {a} and {b} ms before": Policy(c, .3, far=T, pre_low=lo, pre_layers=n, pre_first=a, pre_rest=b, **PRE) for n, lo, a, b in ((1, .2, 4., 0.), (1, .35, 4., 0.), (2, .2, 4., 0.), (4, .1, 4., 0.), (4, .2, 4., 0.), (4, .2, 0., 0.), (4, .2, 4., 2.), (4, .35, 4., 0.), (4, .5, 4., 0.), (10, .35, 4., 0.), (40, .35, 4., 0.), (40, .5, 4., 0.))}
+        if part == "fade":  # several requests: the common score fades out as a request gets rows
+            now = dict(near=NEAR1, own=(.5, 24., 0.)); pol |= {"own uses": Policy(c, .3, **now), "own uses x 0.25, common x 1": Policy(c, .3, near=NEAR1, own=(.25, 24., 1.))} | {f"common fades, {r} rows": Policy(c, .3, ramp=r, **now) for r in (48, 96, 192, 384)}
         if part == "layers":  # more slots for the layers whose experts come back soon after they left
             pol |= {f"{a} for each back within {n} steps": Policy(c, .3, near=NEAR1, layers=(a, n)) for n in (2, 4, 8, 16) for a in (.02, .05, .15)}
         if part == "past":  # what past answers used, for the victims: all alike, by likeness, and this answer's own shares as an oracle

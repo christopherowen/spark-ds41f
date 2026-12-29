@@ -27,7 +27,7 @@ def new_pool(slots, hot):
             esc[l, e] = 0.01 + 0.08 * (1 - i / k); ss[s] = esc[l, e]; e2s[l, e] = s; ol[s] = l; oe[s] = e; s += 1
         cnt[l] = k
     return (e2s, esc, ol, oe, ss, lc, pr, cnt, np.ones((L, E), np.float32), np.zeros((L, E, E), np.uint16), np.zeros((L, E), np.int32), np.zeros((L, E), np.uint16), np.array([L, min(48, max(1, slots // (2 * L)))] + [0] * L, np.int64), np.zeros((L, E), np.float32),
-            np.full((L, SEATS, BACK, 6), -1, np.int64), np.full(L, 1 << 60), np.zeros((L, E), np.uint8), np.zeros((SEATS, L, E), np.float32), np.array([0.0, 32.0, 1.0] + [0.0] * (11 + L)), np.zeros((L, E), np.float32),
+            np.full((L, SEATS, BACK, 6), -1, np.int64), np.full(L, 1 << 60), np.zeros((L, E), np.uint8), np.zeros((SEATS, L, E), np.float32), np.array([0.0, 32.0, 1.0] + [0.0] * (11 + L) + [1.0] * SEATS), np.zeros((L, E), np.float32),
             np.full((2, L, E), -1, np.int32), np.full((L, E), NEVER, np.int64), np.zeros(len(SUMS)), np.zeros((L, E + 1)), np.zeros((L, E), np.int32), np.zeros((2, slots), np.int64), np.zeros((L, E), np.float32))
 # own_par[3]: so many rows to come count with each expert's long-run uses a row x its pair weight, in units of past uses, also for an expert that this text has not used yet. own_par[4]: the share of the pair weights' logarithm that
 # stays from step to step (lg [40, 384], and the sum of the shares), so that they rest on the whole answer and not on the last step. own_par[5]: ``when`` knows this answer only: what it still uses goes last, today's rule chooses among the rest
@@ -76,7 +76,8 @@ def weigh_pairs(gain, counts, uses, steps, ids, ends, seats, l, own, own_par, ne
             for r in range(first, end):
                 for k in range(6):
                     if ids[r, k] >= 0: mine[ids[r, k]] += np.float32(1)
-            for e in range(E): need[l, e] += np.float32(own_par[0]) * mine[e] * g[e]
+            part = np.float32(own_par[0] * own_par[14 + L + seats[weighed_at]])  # the last SEATS numbers: how much each request's own uses count
+            for e in range(E): need[l, e] += part * mine[e] * g[e]
     if weighed: gain[:] = total * (np.float32(1) / np.float32(weighed))
 @J
 def count_pairs(counts, uses, past, steps, ids, ends, seats):
