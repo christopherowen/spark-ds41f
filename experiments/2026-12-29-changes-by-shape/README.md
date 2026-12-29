@@ -61,22 +61,24 @@ What decides whether a change can matter on a shape:
 |---|---|---|---|---|---|---|
 | Freed memory for more slots, 11 parts | `2026-12-28-one-spark-gains-64k` | `dc0597a3b74` | the combined one-Spark branch | see below | one, boots under way | see below |
 | The same parts on their own, before the host memory was made safe | `2026-12-28-memory-for-experts-r12` | `569d197ceb2` | r12 | see below | one, 4 KiB pages | do not use with 64 KiB pages |
-| Window blocks shared by layers, ends of conversations on the drive | `2026-12-28-shared-kv-blocks-no-memory` | `7c5b8fb938d` | decode | all | one: a pair with 4 KiB pages, a second with 64 KiB pages is ending | four: `ring.sh four`; two and three have 0.6 to 0.7 GiB to gain |
+| Window blocks shared by layers, ends of conversations on the drive | `2026-12-28-shared-kv-blocks-no-memory` | `7c5b8fb938d` | decode | all | one, 64 KiB pages, two boots each: decode +0.7 to 1.2% with one request, +1.8 to 2.6% with four, first token 1.6 to 2.0% sooner | four: `ring.sh four`; two and three have 0.6 to 0.7 GiB to gain |
 | As many lent slots return as fit | `2026-12-29-memory-of-middle-prompts` | `f23d2c129ac` | candidate-91 fixes | one | not run yet | nothing while no other shape lends slots |
 | Free memory on CPU lists comes back during the start | `2026-12-29-memory-on-one-cpu` | `443f9e94ab8` | candidate-91 fixes | all | not run yet | two to four: lowest free memory of a start |
 
 Parts of the freed memory by shape, each in commits of its own:
 
 - **All shapes:** the row reader's large cache rows wait in its early buffers, its rings share their buffers, the readers share the early buffers for large steps, 16 KiB a read, one vocabulary for the API server's tokenizers.
-- **By profile:** the ends of the packed vocabulary tables where these tables are in ordinary memory, the drafter's token table where `display_carveout_weights` is off.
-- **One Spark only:** one set of secondary graphs, host copies of GPU programs in a file, rotary tables for the rows in use, the row readers' host memory lent to the slots.
+- **By profile:** the ends of the packed vocabulary tables where these tables are in ordinary memory. That is so on `tp4-ring` and the switched shapes, where it is the largest part: 395 MiB a Spark. The drafter's token table where `display_carveout_weights` is off.
+- **One Spark only, by a condition in the code:** host copies of GPU programs in a file (0.83 GiB measured) and rotary tables for the rows in use (448 MiB). Other shapes have both as well, so the condition can go once a boot there has tested it.
+- **One Spark only:** one set of secondary graphs, the row readers' host memory lent to the slots.
 
-Three and four Sparks have no expert slots. What is freed there can go to the KV cache, which nobody has measured.
+Three and four Sparks have no expert slots. What is freed there can go to the KV cache: about 1.8 GiB a Spark on four, a tenth of the cache, once the two conditions are gone.
+It does not get there by itself, `kv_cache_memory_bytes` has a fixed size in every profile. All sizes for other shapes are arithmetic, nothing of this has run on more than one Spark.
 
 Branches that a later one replaced, or whose idea did not work, are not listed. Their records say why.
 
 ## What to try first on other shapes
 
-1. **Four Sparks:** `mma_throughput`, kernel limits, the prefetch's pace, shared window blocks. After the SparkNet part of the host memory fix, since that is a fault there.
+1. **Four Sparks:** `mma_throughput`, kernel limits, the prefetch's pace, shared window blocks, the freed memory for the KV cache. After the SparkNet part of the host memory fix, since that is a fault there.
 2. **Two Sparks:** the prompt plan, 96-row kernels, the decode gains, experts of the step before. After those, `pair_eviction` with the pair counts and copied text.
 3. **Three Sparks:** what gains on four, with its own kernel limits.
