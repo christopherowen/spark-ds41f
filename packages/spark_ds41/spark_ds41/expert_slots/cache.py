@@ -2550,9 +2550,8 @@ class GlobalExpertSlotPool:
     # ``pair_past``. ``None`` before the first step: all rows are one request's.
     pair_ends: np.ndarray | None = None
     pair_seats: np.ndarray | None = None
-    # [layer, expert] uses per chunk of a long prompt, or ``None`` without
-    # ``prefill_next_use``. See ``plan_prefill``.
-    prefill_use: np.ndarray | None = None
+    # [layer, expert] uses per chunk of a long prompt. See ``plan_prefill``.
+    prefill_use: np.ndarray
     prefill_layers: int = 0
     # Whether the step has a prompt's rows. See ``start_prompt``.
     runs_prompt: bool = False
@@ -2595,7 +2594,6 @@ class GlobalExpertSlotPool:
         lookahead_cap: int = 2,
         lru_window_frac: float = 0.5,
         slot_memory: str = "pinned",
-        prefill_next_use: bool = False,
         prefill_scratch_in_slots: bool = False,
         prefill_memory_slots: int = 0,
     ) -> None:
@@ -2692,10 +2690,8 @@ class GlobalExpertSlotPool:
         self._pair_seat_of: dict[str, int] = {}  # by request, the latest used last
         # Long prompts (plan_prefill): how often each layer's experts were used per chunk,
         # and the layers that the prompt's remaining chunks run (0: no plan).
-        self.prefill_use: np.ndarray | None = (
-            np.zeros((self.layer_slot_count.size, meta_template.num_experts), dtype=np.float32)
-            if prefill_next_use
-            else None
+        self.prefill_use = np.zeros(
+            (self.layer_slot_count.size, meta_template.num_experts), dtype=np.float32
         )
         self.prefill_layers: int = 0
         # The share of the recent prompt steps that used each expert, before the correction
@@ -3306,10 +3302,9 @@ class GlobalExpertSlotPool:
         gain = np.ones((new_cap, self.pair_gain.shape[1]), dtype=np.float32)
         gain[: self.pair_gain.shape[0]] = self.pair_gain
         self.pair_gain = gain
-        if self.prefill_use is not None:
-            use = np.zeros((new_cap, self.prefill_use.shape[1]), dtype=np.float32)
-            use[: self.prefill_use.shape[0]] = self.prefill_use
-            self.prefill_use = use
+        use = np.zeros((new_cap, self.prefill_use.shape[1]), dtype=np.float32)
+        use[: self.prefill_use.shape[0]] = self.prefill_use
+        self.prefill_use = use
         for attr in (
             "_prompt_use", "_prompt_steps", "_prompt_need", "_prompt_rate", "_answers_used",
         ):
@@ -3834,8 +3829,6 @@ class GlobalExpertSlotPool:
         costs reads there, so a plan starts only if enough of the prompt follows and nobody
         decodes, and ends when somebody does.
         """
-        if self.prefill_use is None:
-            return
         quiet = alone or self._plan_decode_steps == self.decode_steps
         self._plan_decode_steps = self.decode_steps
         views = self._n_target_views
@@ -3849,10 +3842,9 @@ class GlobalExpertSlotPool:
 
     def count_prefill_use(self, view_id: int, experts: np.ndarray) -> None:
         """Count a chunk's routes (``experts``, one entry per route) for the layer."""
-        if self.prefill_use is not None:
-            row = self.prefill_use[view_id]
-            row *= 0.5
-            row += 0.5 * np.bincount(experts, minlength=row.size)[: row.size]
+        row = self.prefill_use[view_id]
+        row *= 0.5
+        row += 0.5 * np.bincount(experts, minlength=row.size)[: row.size]
 
     def start_answers(self) -> None:
         """A step without a prompt's rows starts."""
@@ -3970,7 +3962,6 @@ class GlobalExpertSlotPool:
         owner, expert = self.slot_owner_layer[cand], self.slot_owner_expert[cand]
         order = np.full(cand.size, 9.0)
         if n > 0:
-            assert self.prefill_use is not None
             planned = (owner >= 0) & (owner < n)
             own, exp = owner[planned], expert[planned]
             chance = 1.0 - np.exp(-self.prefill_use[own, exp].astype(np.float64))
@@ -4121,7 +4112,7 @@ class GlobalExpertSlotPool:
         Called when the layer's own reads are done; the drive would idle until the next
         layer's routes are known. ``finish_read_ahead`` waits for the rest there.
         """
-        if self._reader is None or self._w2_pending or self.prefill_use is None:
+        if self._reader is None or self._w2_pending:
             return 0
         view = self.views[self._next_view]
         use = self.prefill_use[view.view_id, : view.num_experts]
@@ -6226,7 +6217,6 @@ class PooledLayerSlotView:
             if planned:
                 # The likeliest to be used again last: a later wave takes the slots of the
                 # least likely, so what is read first is what goes first.
-                assert p.prefill_use is not None
                 use = p.prefill_use[self.view_id, cold_exps]
                 cold_exps = cold_exps[np.argsort(use, kind="stable")]
 

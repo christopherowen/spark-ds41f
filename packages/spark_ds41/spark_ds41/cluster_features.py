@@ -94,6 +94,7 @@ _SETTLED: dict[str, Any] = {
     "expert_offload.lookahead_topk": 4,
     "expert_offload.lru_window_frac": 0.5,
     "expert_offload.pair_eviction": True,
+    "expert_offload.prefill_next_use": True,
     "l2_prefetch.enabled": True,
     "l2_prefetch.grid": 4,
     "scheduler.idle_burst_coalesce_ms": 20,
@@ -402,8 +403,6 @@ class ExpertOffloadConfig:
     offload_dspark: bool = False
     dspark_slots: int = 48
     slot_memory: str = "pinned"
-    # Give a long prompt's slots to the layers its next chunks run, and read ahead for them.
-    prefill_next_use: bool = False
     # Keep a long prompt's scratch in the memory of the last slots, which hold experts
     # otherwise. Needs ``slot_memory`` ``"device"``.
     prefill_scratch_in_slots: bool = False
@@ -429,7 +428,6 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         offload_dspark=_parse_bool(cfg.get("offload_dspark"), False),
         dspark_slots=max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48,
         slot_memory=str(cfg.get("slot_memory", "pinned")),
-        prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),
         prefill_scratch_in_slots=_parse_bool(cfg.get("prefill_scratch_in_slots"), False),
         prefill_memory_slots=int(cfg.get("prefill_memory_slots", 0) or 0),
     )

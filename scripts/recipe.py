@@ -1034,7 +1034,6 @@ EXPERT_OFFLOAD_KEYS = frozenset({
     "lookahead_cap",
     "lookahead_topk",
     "lru_window_frac",
-    "prefill_next_use",
     "prefill_protect_rows",
     "prefill_scratch_in_slots",
     "prefill_memory_slots",
@@ -1347,7 +1346,6 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
         "global_pool",
         "lookahead",
         "offload_dspark",
-        "prefill_next_use",
         "prefill_scratch_in_slots",
     ):
         if key in offload:
