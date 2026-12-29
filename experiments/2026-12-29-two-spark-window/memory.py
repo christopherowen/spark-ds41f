@@ -24,7 +24,7 @@ for d in dirs:
             line += f"{min(now) / 1048576:13.2f}{after / 1048576:7.2f}  "
         if not short:
             print(line.rstrip())
-    since = [min(free[bisect.bisect(times, ends[0]) - 1:bisect.bisect(times, ends[-1]) + 1]) // 1024 for times, free in nodes]
+    since = [min(free[bisect.bisect(times, ends[0]) - 1:]) // 1024 for times, free in nodes]  # to the last sample, so that a boot that failed shows why
     least += since
     if not short:
         print(f"least after the first prompt: head {since[0]} MiB, peer {since[1]} MiB")
