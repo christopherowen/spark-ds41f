@@ -81,6 +81,8 @@ def test_full_additional_config_schema_resolution() -> None:
     cluster_features.configure_cluster_features(cfg)
 
     assert cluster_features.get_display_carveout_weights(cfg) is False
+    assert cluster_features.get_memory_guard_bytes(cfg) == 3 << 30  # nothing says so
+    assert cluster_features.get_memory_guard_bytes(NS(additional_config={"memguard_gib": 2})) == 2 << 30
 
     eo = cluster_features.get_expert_offload_config(cfg)
     assert eo.enabled is True

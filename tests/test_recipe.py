@@ -1028,6 +1028,7 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         self.assertEqual(add_tp4["dead_rows_tau"], 0.2)
         self.assertNotIn("dead_rows_tau", json.loads(argument(tp4, "--speculative-config")))
         self.assertNotIn("expert_offload", add_tp4)
+        self.assertNotIn("memguard_gib", add_tp4)
 
         tp2_direct = recipe.resolve(c82, "tp2-direct")
         tp2_switched = recipe.resolve(c82, "tp2-switched")
