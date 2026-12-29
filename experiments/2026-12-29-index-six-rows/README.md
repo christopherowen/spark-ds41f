@@ -36,9 +36,12 @@ against the scorer with block maxima after its faults were fixed (`fc121cb62b2`)
 | 96 | 16 of 6 | 6 | **-15 -9** +16 +42 +69 | +11 +5 +31 +57 +70 |
 | 12 | 1 of 12 | 9 | +32 +15 +1 0 0 | +36 +23 +16 +15 +3 |
 | 12 | 1 of 12 | 12 | +21 +1 **-9 -9 -9** | +32 +12 +6 +5 **-6** |
-| 24 | 1 of 24 | 24 | **-3 -12 -18 -20 -25** | +18 +32 **-2 -8 -17** |
+| 24 | 1 of 24 | 24 | **-3 -10 -18 -21 -25** | +18 +7 **-3 -7 -17** |
 | 48 | 2 of 24 | 24 | **-2 -20 -28 -29 -31** | +21 **-7 -12 -14 -18** |
 | 48 | 3 of 16 | 16 | **-1 -18 -23 -26 -28** | +21 **-6 -10 -11 -17** |
+
+The steps of one request with 12 or 24 rows are from the `copied` runs. The first run's cell for 24 rows, 16K, this layer, reads +34 because the base took 57.6 us there against
+37.9 in the four comparisons beside it; the `copied` run gives +7.
 
 **Correction, 29 December 2026:** this table first showed the last row as "48 live rows, eight requests" and concluded that the number of live rows decides. That is wrong. The three
 steps with 48 live rows had the same label in the log, and the last one was taken for the first. The logs in `runs/` give a step's requests by their order only.
