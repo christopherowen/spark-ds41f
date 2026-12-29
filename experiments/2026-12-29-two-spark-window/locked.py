@@ -17,7 +17,7 @@ for pid in pids:
             locked += int(value) << 10
         else:
             pinned += int(value) << 10
-    for size, flags in re.findall(r"^Size:\s+(\d+) kB$.*?^VmFlags: (.*)$", maps, re.M | re.S):
+    for size, flags in re.findall(r"^Size:\s+(\d+) kB$.*?^VmFlags: ([^\n]*)$", maps, re.M | re.S):
         if "lo" in flags.split():
             sizes[int(size) << 10] += 1
 print(f"{len(pids)} processes, {locked} bytes locked, {pinned} bytes pinned; {sum(sizes.values())} locked mappings:",

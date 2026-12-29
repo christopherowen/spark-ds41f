@@ -27,6 +27,10 @@ What `all` has more than `base`:
 | Expert tiles from 205, 568 and 1,280 rows: only the limits by rows | from `baec2492a8f` |
 | Window blocks shared by layers, ends of conversations on the drive | `7c5b8fb938d` |
 
+**Taken back before the window: `5aff3c52cf7`** (reading in idle times also after an answer that read ahead). It let the idle thread start queued reads, but the ring takes reads only from the thread that
+made it. The idle thread ended with "io_uring_submit failed: File exists" about five and a half minutes after the start, and nothing was read in idle times from then on (`338894b2e36`). `base` and `proven`
+never had it.
+
 **Not merged as a whole: `baec2492a8f`.** Its branch also carries the freed memory of `569d197ceb2`, which is not to be used with 64 KiB pages. The tests of the limits came along. Two pointers of the
 fused expert kernel stay without `__restrict__`, as in r15.
 
