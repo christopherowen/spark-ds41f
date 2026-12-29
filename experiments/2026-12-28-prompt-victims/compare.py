@@ -66,6 +66,14 @@ table("decode, tok/s", lambda b, gs: sum(r["out"] - 1 for g in gs for r in g["re
 table("first token, s", lambda b, gs: sum(r["first"] - r["t0"] for g in gs for r in g["requests"]) / sum(len(g["requests"]) for g in gs), ".3f")
 table("GB, first token", lambda b, gs: sum(g["gb_first"] for g in gs), ".1f")
 table("GB, decode", lambda b, gs: sum(g["gb_decode"] for g in gs), ".1f")
+parts = [n for n in names if any("at_60" in g for g in data[boots[0]] if g["name"] == n)]
+if parts:  # the answers after long prompts: up to the 60th token, and from there to the end
+    table("tok/s to the 60th", lambda b, gs: sum(g["at_60"]["tokens"] - g["at_60"]["first_tokens"] for g in gs)
+          / sum(g["at_60"]["t"] - g["first"] for g in gs), ".2f", parts)
+    table("tok/s from the 60th on", lambda b, gs: sum(g["requests"][0]["out"] - g["at_60"]["tokens"] for g in gs)
+          / sum(g["last"] - g["at_60"]["t"] for g in gs), ".2f", parts)
+    table("GB, to the 60th", lambda b, gs: sum(g["at_60"]["gb"] for g in gs), ".1f", parts)
+    table("GB, from the 60th on", lambda b, gs: sum(g["gb_decode"] - g["at_60"]["gb"] for g in gs), ".1f", parts)
 table("whole group, s", lambda b, gs: sum(g["last"] - g["t0"] for g in gs), ".1f")
 for when, title in (("before", "before"), ("during", "prompt"), ("after", "its answer"), ("whole", "all, +4 s")):
     table(f"two answers, {title}"[:24], beside(when), ".2f", rest)

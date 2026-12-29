@@ -1,9 +1,10 @@
 """usage: client.py URL OUT.json [copies]
 
-At temperature 0, on the serving node, about 21 minutes, or 8 with `copies` (only the warm-up and the last line):
+At temperature 0, on the serving node, about 22 minutes, or 8 with `copies` (only the warm-up and the last line):
   prose, code      four prompts each, one at a time, 256 tokens
   four-prose/code  the same four at once
-  alone-N          a prompt of about N tokens after four seconds of rest, 64 tokens; once documentation, once Python source
+  alone-N          a prompt of about N tokens after four seconds of rest, 64 tokens; once documentation, once Python source.
+                   256 tokens after 3,000, 12,000 and 30,000, with the time and the drive's reads when 60 of them had come (`at_60`)
   beside-N         the same sizes while two answers run, with the speed of those two before, during and after it
   copy-four        four requests that repeat 1,000 tokens of source each; after-copies: the four prose prompts after them
   copying-1/2/3    the four requests of ../2026-12-28-pair-counts-by-row/client.py that repeat a file, 900 tokens each, three times in another
@@ -97,11 +98,15 @@ def group(name, jobs, pause=0):
     c0, got = counters(), together(jobs)
     c1, t0, first, last = counters(), min(g["t0"] for g in got), max(g["first"] for g in got), max(g["last"] for g in got)
     time.sleep(0.1)
+    marks = got[0]["marks"]
     for g in got:
         g.pop("answer"); g.pop("marks")
     g = dict(name=name, t0=t0, first=first, last=last, gb_first=round((read_by(first) - read_by(t0)) / 1e9, 2),
              gb_decode=round((read_by(last) - read_by(first)) / 1e9, 2), available_gib=round(available(), 2),
              counters={k: v - c0.get(k, 0) for k, v in c1.items() if v != c0.get(k, 0)}, requests=got)
+    if len(got) == 1 and got[0]["out"] > 200 and name.startswith("alone"):
+        t, n = next((t, n) for t, n in marks if n >= 60)
+        g["at_60"] = dict(t=t, tokens=n, first_tokens=marks[0][1], gb=round((read_by(t) - read_by(first)) / 1e9, 2))
     result["groups"].append(g)
     json.dump(result, open(OUT, "w"))
     tps = sum(r["out"] - 1 for r in got) / max(1e-9, last - min(r["first"] for r in got))
@@ -154,8 +159,9 @@ group("four-prose", [(t, 256) for t in PROSE], 4)
 group("four-code", [(t, 256) for t in CODE], 4)
 sizes = (1500, 2000, 3000, 4000)
 for i, size in enumerate((*sizes, 12000, 30000)):
-    group(f"alone-{size}", [(prompt("docs", i if size < 12000 else 0, size), 64)], 4)
-    group(f"alone-{size}", [(prompt("source", 40 + i, size), 64)], 4)
+    tokens = 256 if size in (3000, 12000, 30000) else 64
+    group(f"alone-{size}", [(prompt("docs", i if size < 12000 else 0, size), tokens)], 4)
+    group(f"alone-{size}", [(prompt("source", 40 + i, size), tokens)], 4)
 
 # Two answers that run on until all the prompts beside them are through.
 end, held = threading.Event(), [None, None]

@@ -217,7 +217,7 @@ after the last prompt of 3,000 tokens.
 
 `2fe5b7949ad` also brings the pair counts by row, and `f56dd19caed` has them not. In their own four boots four copying requests ran 5.2% slower with them (`../2026-12-28-pair-counts-by-row`). The four boots
 here had them in both arms and say nothing about it. So the pair runs the same four requests, 900 tokens each, three times a boot in another order each time (`copying-1` to `-3` in `client.py`), and after the
-two long boots come two short ones with only these groups, arms the other way round: base, victims, victims, base. That is six groups an arm in two boots. `copies.py` makes the table. All in all about 70 minutes.
+two long boots come two short ones with only these groups, arms the other way round: base, victims, victims, base. That is six groups an arm in two boots. `copies.py` makes the table. All in all about 72 minutes.
 If the node is free only after 05:35 UTC, the two short boots are left out, and there are three groups an arm in one boot; "real" then means all three pairs slower and more than 2% in the mean.
 
 - **Is the loss still there? Expected: yes, in some of the groups, 0 to 5% in the mean.** Nothing that made it has changed: the fit of a draft's price is the same code in both arms as in those boots, and the
@@ -233,6 +233,20 @@ If the node is free only after 05:35 UTC, the two short boots are left out, and 
   a change of the price, and the loss with four copies at once is named in the table of the proven branch.
   Settled before the boots: this last is what happens, unless the boots of the draft price, which end earlier, show that the price and `hold-last-step` together remove the loss.
   If it is the pair counts: they stay out for rows of copied text (`exp/2026-12-29-counts-of-copies` is the start of that), and the prompt's order goes in without them if its unit tests and one boot pass so.
+
+### Where in the answer the loss lies, also written before the boots
+
+The four boots on dgx1 gave each prompt an answer of 64 tokens, so they say nothing about the rest of a longer answer. Only a replay says something about that (simulated, two recorded boots, answers of 257 tokens;
+prompts of 12,000 and 30,000 rows put together from recorded rows): with this order an answer misses 4 to 5% more experts in its first 100 tokens after 3,000 and 12,000 rows and 1% more after 30,000. The
+surplus comes in about the first 20 steps, some 55 tokens, and after 257 tokens 1% or less of it is left. No boot has shown that yet.
+
+The pair shows it in the engine: after 3,000, 12,000 and 30,000 tokens the answers have 256 tokens now, and the client notes when 60 of them had come and what the drive had read by then. It is about a
+minute more a boot. `compare.py` gives both parts apart. The speeds of these three sizes over the whole answer no longer compare with the boots on dgx1; the part to the 60th token does.
+
+- **Expected, to the 60th token:** 1 to 6% slower with this order, as on dgx1 (-1.3%, -6.2% and -2.8%).
+- **Expected, from the 60th token on:** level within 2%, each size.
+- **The replay is wrong about the length** if the second part is more than 2% slower in at least two of the three sizes. Then the loss does not end by itself, and the repair
+  (`exp/2026-12-29-prompt-victims-last-step`) has to be judged by whole answers. One boot an arm and two prompts a size: a single size proves nothing.
 
 ## Parked
 

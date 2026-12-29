@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# pair.sh   One boot each of the proven branch without and with the prompt's order of victims, on one dgx node: about 70 minutes, and 3 more if kernels have to be compiled.
-# Then one shorter boot each, the other way round, with four copying requests only (client.py ... copies). BOOTS="base-1 victims-1" leaves them out: 50 minutes.
+# pair.sh   One boot each of the proven branch without and with the prompt's order of victims, on one dgx node: about 72 minutes, and 3 more if kernels have to be compiled.
+# Then one shorter boot each, the other way round, with four copying requests only (client.py ... copies). BOOTS="base-1 victims-1" leaves them out: 52 minutes.
 #   base     f56dd19caed, exp/2026-12-29-proven-for-candidate-91
 #   victims  2fe5b7949ad, exp/2026-12-29-prompt-victims-for-candidate-91
 # Waits up to five hours until the hold names prompt-victims and no container runs. LAST=0555: no boot starts after 05:55 UTC. Stops when an answer differs, and
