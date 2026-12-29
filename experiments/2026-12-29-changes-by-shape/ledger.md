@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 287 in all. **As of 07:32 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 287 in all. **As of 07:34 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -474,7 +474,7 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-freed-memory-on-the-stack` | `6e8d079fe84` | combined | The freed memory on the one-Spark stack, 5,816 slots, with an image name of its own |
 | `2026-12-29-index-and-tiles-boot` | `79f0ba6684f` | combined | The index over all positions and the taller expert tiles on `84301477269`, for a boot of their own. That boot is dropped: both are in `2026-12-29-round-four` |
 | `2026-12-29-kernel-limits-boots` | `136a1a60249` | combined | The three clean kernel branches together against the proven branch, on one Spark (dgx2), one boot each: level. Decode +0.5, -0.1, -0.3 and +0.2%, first token 0.0 to +0.4%, 67 of 67 answers the same |
-| `2026-12-29-kernels-for-the-ring` | `9f03018a846` | combined | `0da2b26b84a`. The kernel limits, the attention limits, the expert tiles of two Sparks, the drafter's head, the output projection's tile, the compiler directive, the bands and the finalize kernel, one merge each, on rounds four to six. The merges resolve what git could not and what it did not see: take them, not the branches one by one. All unit tests of the changed kernels passed. Missing: one boot on one Spark (`one-spark.sh`), then the ring |
+| `2026-12-29-kernels-for-the-ring` | `ae70ea31191` | combined | `0da2b26b84a`. The kernel limits, the attention limits, the expert tiles of two Sparks, the drafter's head, the output projection's tile, the compiler directive, the bands and the finalize kernel, one merge each, on rounds four to six. The merges resolve what git could not and what it did not see: take them, not the branches one by one. All unit tests of the changed kernels passed. Missing: one boot on one Spark (`one-spark.sh`), then the ring |
 | `2026-12-29-lent-slots-come-back-soon` | `f82300bee25` | combined | The memory of middle prompts and `2026-12-29-slots-back-with-all-lists` joined (`d2704b101b8`): both change `_take_memory_back`, and Git finds a conflict. It is in `2026-12-29-memory-round-two`, which goes in after round four as one branch, never in parts. Its unit tests passed; the boots on dgx3 follow |
 | `2026-12-29-many-lengths-boots` | `78d4783484c` | combined | The freed memory on r16, then the same with one block for prompt steps, one boot each. No result yet |
 | `2026-12-29-memory-changes-on-proven` | `790c42b84ae` | combined | The five memory changes on the proven branch |
