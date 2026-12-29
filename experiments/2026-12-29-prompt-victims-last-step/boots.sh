@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# boots.sh   Six boots of one Spark, about 90 minutes: the common tip of the proven changes twice, and twice each with one change on top.
-#   base     84301477269, exp/2026-12-29-proven-next
-#   rows     ce1a1d4dcd0, exp/2026-12-29-prompt-victims-last-step: a prompt keeps for its answer what the next 8 rows use, not the next 60
-#   copied   8e6d528421b, exp/2026-12-29-copied-text-ahead-for-candidate-91: the experts of copied text are read ahead
-# In the order base rows rows base, then copied copied. BOOTS="..." takes others. LAST=0955: no boot starts after 09:55 UTC.
+# boots.sh   Four boots of one Spark, about 65 minutes: rounds four to six without and with one change on top, in the order base rows rows base.
+#   base     8705c124767, exp/2026-12-29-rounds-four-to-six
+#   rows     78aa1eeda33, the same and this branch: a prompt keeps for its answer what the next 8 rows use, not the next 60
+# BASE=... ROWS=... take a later tip. BOOTS="..." takes others. LAST=0955: no boot starts after 09:55 UTC.
 # Only while the hold names prompt-victims and no container runs. Stops when an answer differs. Refreshes the heartbeat, leaves the hold as it is.
-# Results in ~/prompt-victims/six. In a clean checkout of this branch at ~/projects/prompt-victims, from a copy of this file outside it:
-#   setsid -f bash ~/prompt-victims/boots.sh > ~/prompt-victims/six.txt 2>&1 < /dev/null
+# Results in ~/prompt-victims/rows. In a clean checkout of this branch at ~/projects/prompt-victims, from a copy of this file outside it:
+#   setsid -f bash ~/prompt-victims/rows.sh > ~/prompt-victims/rows.txt 2>&1 < /dev/null
 set -uo pipefail
-declare -A version=([base]=84301477269 [rows]=ce1a1d4dcd0 [copied]=8e6d528421b)
-main=~/projects/spark-ds41f repo=~/projects/prompt-victims out=~/prompt-victims/six image=spark-ds41f:exp-candidate-91-r12
+declare -A version=([base]=${BASE:-8705c124767} [rows]=${ROWS:-78aa1eeda33})
+main=~/projects/spark-ds41f repo=~/projects/prompt-victims out=~/prompt-victims/rows image=spark-ds41f:exp-candidate-91-r12
 here=experiments/2026-12-29-prompt-victims-last-step tools=experiments/2026-12-28-pair-counts-by-row name=spark-ds41f-prompt-victims url=http://127.0.0.1:8000
 say() { echo "$(date -u +%T) $*"; }
 stop() { say "STOP: $*"; exit 1; }
@@ -72,7 +71,7 @@ boot() {  # boot NAME COMMIT
 }
 
 say "at $(git log --oneline -1)"; done=()
-for one in ${BOOTS:-base-1 rows-1 rows-2 base-2 copied-1 copied-2}; do
+for one in ${BOOTS:-base-1 rows-1 rows-2 base-2}; do
     if [[ $(tail -1 "$out/$one/client.txt" 2> /dev/null) != ok ]]; then
         mine || stop "the hold names somebody else, before $one"
         [[ -z $(docker ps -q) ]] || stop "a container runs on this node, before $one"

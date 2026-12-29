@@ -3,7 +3,7 @@
 - **Date:** 2026-12-29
 - **Status:** replays done (simulated), unit tests and boots still to come. No measurement in the engine yet.
 - **Change:** `ANSWER_ROWS_FEW_SLOTS = 8` in `expert_slots/cache.py`
-- **Base commit:** written on `47ea3ae06b1` (`exp/2026-12-29-proven-next`), which contains the prompt's order of victims (`exp/2026-12-28-prompt-victims`); merged with its tip `84301477269` in `ce1a1d4dcd0`, the base of the boots
+- **Base commit:** written on `47ea3ae06b1` (`exp/2026-12-29-proven-next`), which contains the prompt's order of victims (`exp/2026-12-28-prompt-victims`); now on `8705c124767` (`exp/2026-12-29-rounds-four-to-six`), merged in `78aa1eeda33`
 - **One variable:** how many rows of an answer a prompt step looks ahead when it chooses which experts of the layers that have run may go: 8 instead of 60 where the slots hold less than half of all experts
 
 ## Question
@@ -75,7 +75,7 @@ token long in all 7 copying requests, but also in 4 of the 7 questions. The sign
 
 ## Expected, written before any boot
 
-Against `84301477269` with 5,869 slots, one Spark, temperature 0:
+Against `8705c124767` with 5,869 slots, one Spark, temperature 0 (written for `84301477269`; the change of the base alters none of it):
 
 - **Answers:** the same, byte for byte. The change only moves which expert is read when.
 - **First token:** 1 to 3% sooner at 3,000 tokens, 2 to 4% at 12,000 and 30,000, level within 1% below 2,000.
@@ -84,10 +84,12 @@ Against `84301477269` with 5,869 slots, one Spark, temperature 0:
 - **One copying request:** 0 to 1% slower. Four: level within 1%.
 - **It goes back** if an answer differs, or if a copying group is more than 2% slower in both boots with it than in both without.
 
-**The boots** (`boots.sh`, about 90 minutes, after 08:00 UTC on 29 December): `84301477269`, this change, this change, `84301477269`, then twice the reading ahead of copied text (`8e6d528421b`,
-`exp/2026-12-29-copied-text-ahead-for-candidate-91`). So each change is measured alone against the same base. `client.py` runs prompts of 1,500 to 30,000 tokens with the first 60 tokens of the answer and the
-rest apart, three single copying requests, one of them with a prompt of 3,000 tokens, and four at once; `compare.py` makes the tables, also the drive's rate while copying. The replays had 5,600 slots; the
-269 more are not expected to change a sign.
+**The pair of boots on dgx4** (`exp/2026-12-28-prompt-victims`, "Results of the pair") has since measured what there is to win back: with 60 rows the first 60 tokens are 1.7% (3,000 tokens), 2.7% (12,000) and 3.1% (30,000) slower than
+without the prompt's order, and the answer after them is level or faster.
+
+**The boots** (`boots.sh`, four, about 65 minutes, after 08:00 UTC on 29 December): `8705c124767`, this change, this change, `8705c124767`. The reading ahead of copied text no longer needs boots here: it is confirmed and part of the base.
+`client.py` runs prompts of 1,500 to 30,000 tokens with the first 60 tokens of the answer and the rest apart, three single copying requests, one of them with a prompt of 3,000 tokens, and four at once; `compare.py` makes the tables. The summary of
+each boot has the drive's rate. The replays had 5,600 slots; the 269 more are not expected to change a sign.
 
 ## Cluster shapes
 
