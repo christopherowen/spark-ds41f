@@ -1365,16 +1365,6 @@ class DeepseekV41ModelState(DefaultModelState):
         if lora_rt is not None:
             lora_rt.capture_enabled = None
 
-    def requires_eager_execution(self, batch_req_state: Any) -> bool:
-        del batch_req_state
-        sparse_cls = getattr(self, "_sparse_kv_pool_cls", None)
-        if sparse_cls is None:
-            from spark_ds41.kv_offload.sparse_pool import GlobalSparseKVPool
-
-            sparse_cls = GlobalSparseKVPool
-            self._sparse_kv_pool_cls = sparse_cls
-        return sparse_cls.get_active_pool() is not None
-
     def cudagraph_dispatch_case(self, batch_req_state: Any) -> int:
         if batch_req_state is None:
             return 0
