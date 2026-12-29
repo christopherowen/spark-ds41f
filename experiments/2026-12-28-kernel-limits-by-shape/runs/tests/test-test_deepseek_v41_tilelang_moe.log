@@ -1,0 +1,434 @@
+........................................................................ [ 46%]
+........................................................................ [ 92%]
+...FFFFFFFF                                                              [100%]
+=================================== FAILURES ===================================
+____________ test_a_split_step_gets_the_one_bit_kernels[1152-2-411] ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe2b818fb5810>
+intermediate = 1152, sparks = 2, rows = 411
+
+    @pytest.mark.parametrize("rows", [411, 768])
+    @pytest.mark.parametrize("intermediate, sparks", [(1152, 2), (768, 3), (576, 4)])
+    def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks, rows):
+        """A step split over the Sparks takes the one-bit kernels up to their row limit, with
+        the bits of the combine that the exchange launches itself: with every shared row, of
+        which the second half is there only once somebody waits for it, with this Spark's
+        shared rows only, and with none."""
+        from spark_ds41.model import kernels
+        from spark_ds41.model.moe import provide_local_sp_shared
+    
+        num_experts, topk, hidden = 32, 6, 5120
+        w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 211)
+        w2_packed, w2_sf, _ = _experts(num_experts, hidden, intermediate, 212)
+        slots = {}
+        if sparks == 2:  # experts in slots, as two Sparks serve them
+            slots["expert_to_slot"] = torch.arange(num_experts, dtype=torch.int32, device=DEVICE)
+        plan = _plan(
+            num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT,
+            out_dtype=torch.float32, slot_map=bool(slots), world_size=sparks,
+        )  # fmt: skip
+        weights = plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
+        x = (torch.randn((rows, hidden), generator=_gen(3), device=DEVICE) * 0.5).bfloat16()
+        shared = torch.randn((rows, hidden), generator=_gen(5), device=DEVICE).bfloat16()
+        ids, route_weights = _routes(rows, num_experts, topk, 4, torch.int32)
+        ids[7], ids[rows - 1, 2:5] = -1, -1
+        tokens = cast_mxfp8(x)
+        calls = []
+        one_bit = plan._run_decode_1bit
+        monkeypatch.setattr(
+            plan, "_run_decode_1bit", lambda *a, **k: calls.append(1) or one_bit(*a, **k)
+        )
+        cuts = [rows * r // sparks for r in range(sparks + 1)]
+    
+        def pieces(combine):
+            out = torch.full((rows, hidden), float("nan"), dtype=torch.bfloat16, device=DEVICE)
+            for start, stop in zip(cuts, cuts[1:]):
+                combine(start, stop, out[start:stop])
+            return out.view(torch.int16)
+    
+        def run(addend, **options):
+            return plan.run(
+                tokens, ids, route_weights, weights, None, shared=addend, **slots, **options
+            )
+    
+        whole = lambda: torch.full(
+            (rows, hidden), float("nan"), dtype=torch.bfloat16, device=DEVICE
+        )
+        want = pieces(run(shared))
+        assert calls == []
+    
+        late, waits = shared.clone(), []
+        late[rows // 2 :] = float("nan")
+    
+        def wait():
+            if not waits:
+                late[rows // 2 :].copy_(shared[rows // 2 :])
+            waits.append(1)
+    
+        state = kernels._AB_FFN_STATE.set((rows // sparks // 2, wait))
+        try:
+            got = pieces(run(late, defer_out=whole()))
+        finally:
+            kernels._AB_FFN_STATE.reset(state)
+        assert waits and torch.equal(got, want)
+    
+        for rank in range(sparks):
+            start, stop = cuts[rank], cuts[rank + 1]
+            local = shared[start:stop].clone()
+            with provide_local_sp_shared(None, local, start, stop):
+                want = pieces(run(local))
+                got = pieces(run(local, defer_out=whole()))
+>           assert torch.equal(got, want)
+                   ^^^^^^^^^^^^^^^^^^^^^^
+E           torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E           Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E           CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E           For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E           The CUDA driver logged these messages, which may provide useful details:
+E           Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamSynchronize
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:1476: AcceleratorError
+----------------------------- Captured stdout call -----------------------------
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:52:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:52:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:52:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:52:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:52:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:52:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:52:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:52:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:52:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:52:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:52:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:52:05  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:52:05  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:52:05  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+------------------------------ Captured log call -------------------------------
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+____________ test_a_split_step_gets_the_one_bit_kernels[1152-2-768] ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe2b81908df30>
+intermediate = 1152, sparks = 2, rows = 768
+
+    @pytest.mark.parametrize("rows", [411, 768])
+    @pytest.mark.parametrize("intermediate, sparks", [(1152, 2), (768, 3), (576, 4)])
+    def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks, rows):
+        """A step split over the Sparks takes the one-bit kernels up to their row limit, with
+        the bits of the combine that the exchange launches itself: with every shared row, of
+        which the second half is there only once somebody waits for it, with this Spark's
+        shared rows only, and with none."""
+        from spark_ds41.model import kernels
+        from spark_ds41.model.moe import provide_local_sp_shared
+    
+        num_experts, topk, hidden = 32, 6, 5120
+>       w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 211)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:1416: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:88: in _experts
+    gen = _gen(seed)
+          ^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+seed = 211
+
+    def _gen(seed):
+>       return torch.Generator(device=DEVICE).manual_seed(seed)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:83: AcceleratorError
+____________ test_a_split_step_gets_the_one_bit_kernels[768-3-411] _____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe2b819095d90>
+intermediate = 768, sparks = 3, rows = 411
+
+    @pytest.mark.parametrize("rows", [411, 768])
+    @pytest.mark.parametrize("intermediate, sparks", [(1152, 2), (768, 3), (576, 4)])
+    def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks, rows):
+        """A step split over the Sparks takes the one-bit kernels up to their row limit, with
+        the bits of the combine that the exchange launches itself: with every shared row, of
+        which the second half is there only once somebody waits for it, with this Spark's
+        shared rows only, and with none."""
+        from spark_ds41.model import kernels
+        from spark_ds41.model.moe import provide_local_sp_shared
+    
+        num_experts, topk, hidden = 32, 6, 5120
+>       w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 211)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:1416: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:88: in _experts
+    gen = _gen(seed)
+          ^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+seed = 211
+
+    def _gen(seed):
+>       return torch.Generator(device=DEVICE).manual_seed(seed)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:83: AcceleratorError
+____________ test_a_split_step_gets_the_one_bit_kernels[768-3-768] _____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe2b7fbbf3bd0>
+intermediate = 768, sparks = 3, rows = 768
+
+    @pytest.mark.parametrize("rows", [411, 768])
+    @pytest.mark.parametrize("intermediate, sparks", [(1152, 2), (768, 3), (576, 4)])
+    def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks, rows):
+        """A step split over the Sparks takes the one-bit kernels up to their row limit, with
+        the bits of the combine that the exchange launches itself: with every shared row, of
+        which the second half is there only once somebody waits for it, with this Spark's
+        shared rows only, and with none."""
+        from spark_ds41.model import kernels
+        from spark_ds41.model.moe import provide_local_sp_shared
+    
+        num_experts, topk, hidden = 32, 6, 5120
+>       w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 211)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:1416: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:88: in _experts
+    gen = _gen(seed)
+          ^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+seed = 211
+
+    def _gen(seed):
+>       return torch.Generator(device=DEVICE).manual_seed(seed)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:83: AcceleratorError
+____________ test_a_split_step_gets_the_one_bit_kernels[576-4-411] _____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe2b7fbbf3680>
+intermediate = 576, sparks = 4, rows = 411
+
+    @pytest.mark.parametrize("rows", [411, 768])
+    @pytest.mark.parametrize("intermediate, sparks", [(1152, 2), (768, 3), (576, 4)])
+    def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks, rows):
+        """A step split over the Sparks takes the one-bit kernels up to their row limit, with
+        the bits of the combine that the exchange launches itself: with every shared row, of
+        which the second half is there only once somebody waits for it, with this Spark's
+        shared rows only, and with none."""
+        from spark_ds41.model import kernels
+        from spark_ds41.model.moe import provide_local_sp_shared
+    
+        num_experts, topk, hidden = 32, 6, 5120
+>       w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 211)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:1416: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:88: in _experts
+    gen = _gen(seed)
+          ^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+seed = 211
+
+    def _gen(seed):
+>       return torch.Generator(device=DEVICE).manual_seed(seed)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:83: AcceleratorError
+____________ test_a_split_step_gets_the_one_bit_kernels[576-4-768] _____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe2b7fbd39050>
+intermediate = 576, sparks = 4, rows = 768
+
+    @pytest.mark.parametrize("rows", [411, 768])
+    @pytest.mark.parametrize("intermediate, sparks", [(1152, 2), (768, 3), (576, 4)])
+    def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks, rows):
+        """A step split over the Sparks takes the one-bit kernels up to their row limit, with
+        the bits of the combine that the exchange launches itself: with every shared row, of
+        which the second half is there only once somebody waits for it, with this Spark's
+        shared rows only, and with none."""
+        from spark_ds41.model import kernels
+        from spark_ds41.model.moe import provide_local_sp_shared
+    
+        num_experts, topk, hidden = 32, 6, 5120
+>       w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 211)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:1416: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:88: in _experts
+    gen = _gen(seed)
+          ^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+seed = 211
+
+    def _gen(seed):
+>       return torch.Generator(device=DEVICE).manual_seed(seed)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:83: AcceleratorError
+______ test_slot_map_1bit_decode_and_l2_ticket_tp1_tp2_bit_exact[2304-1] _______
+
+intermediate = 2304, world_size = 1
+
+    @pytest.mark.parametrize("intermediate, world_size", [(2304, 1), (1152, 2)])
+    def test_slot_map_1bit_decode_and_l2_ticket_tp1_tp2_bit_exact(
+        intermediate: int, world_size: int
+    ):
+        """Architecture-A slot_map=True 1-bit + resident CSR parity at TP1 (I=2304,
+        n_bands=1) and TP2 (I=1152, odd k_full=9, n_bands=5): decode Mega-1bit/2K-1bit
+        (including dead rows, unmapped -1 slots, and CUDA graph replay), tall
+        route_output=True prefill, and L2-ticket direct/banded all match at 0-ULP."""
+        hidden = 5120
+        num_experts = 24
+        num_slots = 16
+        topk = 6
+    
+>       gen = _gen(500 + intermediate)
+              ^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:1496: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+seed = 2804
+
+    def _gen(seed):
+>       return torch.Generator(device=DEVICE).manual_seed(seed)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:83: AcceleratorError
+______ test_slot_map_1bit_decode_and_l2_ticket_tp1_tp2_bit_exact[1152-2] _______
+
+intermediate = 1152, world_size = 2
+
+    @pytest.mark.parametrize("intermediate, world_size", [(2304, 1), (1152, 2)])
+    def test_slot_map_1bit_decode_and_l2_ticket_tp1_tp2_bit_exact(
+        intermediate: int, world_size: int
+    ):
+        """Architecture-A slot_map=True 1-bit + resident CSR parity at TP1 (I=2304,
+        n_bands=1) and TP2 (I=1152, odd k_full=9, n_bands=5): decode Mega-1bit/2K-1bit
+        (including dead rows, unmapped -1 slots, and CUDA graph replay), tall
+        route_output=True prefill, and L2-ticket direct/banded all match at 0-ULP."""
+        hidden = 5120
+        num_experts = 24
+        num_slots = 16
+        topk = 6
+    
+>       gen = _gen(500 + intermediate)
+              ^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:1496: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+seed = 1652
+
+    def _gen(seed):
+>       return torch.Generator(device=DEVICE).manual_seed(seed)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py:83: AcceleratorError
+=============================== warnings summary ===============================
+tests/kernels/moe/test_deepseek_v41_tilelang_moe.py: 33 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_a_split_step_gets_the_one_bit_kernels[1152-2-411]
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_a_split_step_gets_the_one_bit_kernels[1152-2-768]
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_a_split_step_gets_the_one_bit_kernels[768-3-411]
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_a_split_step_gets_the_one_bit_kernels[768-3-768]
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_a_split_step_gets_the_one_bit_kernels[576-4-411]
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_a_split_step_gets_the_one_bit_kernels[576-4-768]
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_slot_map_1bit_decode_and_l2_ticket_tp1_tp2_bit_exact[2304-1]
+FAILED tests/kernels/moe/test_deepseek_v41_tilelang_moe.py::test_slot_map_1bit_decode_and_l2_ticket_tp1_tp2_bit_exact[1152-2]
+8 failed, 147 passed, 33 warnings in 327.03s (0:05:27)
