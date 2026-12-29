@@ -40,16 +40,20 @@ The pair's boots of 29 December left at least 7.31 GiB available on dgx1 and 9.2
 
 ## Boots
 
-Planned for the afternoon of 29 December on dgx1 and dgx2, about 20 minutes each: `base-1 slots-1 slots-2 base-2`. If pair eviction for two Sparks shares the base, `base-1 pairs-1 slots-1 slots-2 pairs-2 base-2`.
+Planned for the afternoon of 29 December on dgx1 and dgx2, about 20 minutes each: `base-1 pairs-1 slots-1 slots-2 pairs-2 base-2`. Pair eviction for two Sparks shares the base; its result is in the record of its own branch.
 
 - `base`: candidate-91 r19 as it is, 10,240 slots.
 - `slots`: everything of this branch, 10,900 slots. The four parts get no pair of their own; what each one frees is read from the logs.
-- `pairs`: `6f0afd828c3` of `exp/2026-12-29-pair-eviction-for-candidate-91`, which also counts the pairs after the launch. The sizes of `base`.
+- `pairs`: `6f0afd828c3` of `exp/2026-12-29-pair-eviction-for-candidate-91`, which also counts the pairs after the launch. The sizes of `base`. Its branch does not hold r19, which adds no code of the package. In `pairs-2` only `client.py` runs.
 
-    setup.sh COMMIT                          # on dgx1, the checkouts; starts nothing
-    HOLDER="..." boot.sh base-1 60eac444d41 ~/two-spark-slots-out
+    ssh dgx1 python3 - take END < hold.py    # and dgx2: the window's hold, only if there is none and nobody asks for a node
+    setup.sh COMMIT                          # on dgx1, both checkouts; starts nothing
+    window.sh COMMIT END                     # in that checkout: every boot with boot.sh, looks at holds and requests before each, releases the holds
 
 `client.py` of the pair's window gives decode and first tokens, with four groups of short questions. `after.py` then sends the three other names of the model, three `/tokenize` of a million tokens, a full context, ten prompts of 366 to 4,050 tokens and two long ones.
+
+- The nodes were restarted on 29 December after the figures above were taken. So `slots` starts only if `base-1` left enough memory on both nodes (`room.py`), and the window ends if a node restarts between two boots.
+- `window.sh` was tried on `storage` with stand-ins for `ssh`, `docker` and the boot: all six boots, too little memory, a failed boot, a request from others, no hold and a foreign one.
 
 **Rules, written before the first boot:**
 
