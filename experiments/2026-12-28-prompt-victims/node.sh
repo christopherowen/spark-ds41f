@@ -14,7 +14,7 @@
 #     && git show FETCH_HEAD:experiments/2026-12-28-prompt-victims/node.sh > ~/prompt-victims/node.sh \
 #     && setsid -f bash ~/prompt-victims/node.sh > ~/prompt-victims/node.txt 2>&1 < /dev/null
 set -uo pipefail
-declare -A version=([without]=5aff3c52cf7 [halved]=602feeb9b19 [weighted]=840ec68f5be [with]=8262b18c686 [beside]=e377bf09193)
+declare -A version=([without]=5aff3c52cf7 [halved]=602feeb9b19 [weighted]=840ec68f5be [with]=8262b18c686 [beside]=df987c886f5)
 work=~/prompt-victims main=~/projects/spark-ds41f repo=~/projects/prompt-victims out=~/prompt-victims/runs
 here=experiments/2026-12-28-prompt-victims tools=experiments/2026-12-28-pair-counts-by-row image=spark-ds41f:exp-candidate-91-r12
 (( $# )) || set -- without-1 with-1 with-2 without-2

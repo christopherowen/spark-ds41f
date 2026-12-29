@@ -22,6 +22,7 @@ the steps to come will miss?
   takes its slot when it is asked for. They go after the guesses for the next layer, one read of 1 MiB a turn with at most 4 MiB on the way, never while a layer waits for experts, and
   not in the last 0.7 ms before the usual time of the next routes. This last limit so far held for guesses only; now it holds for all reads of this kind, also for copied text's
   and the drafter's own experts.
+- **What keeps its slot:** experts that a quarter or more of the recent prompts used, the same limit as for the idle reads.
 - **What stays safe:** the slots of the last layer that ran and all of the drafter's are not given away, since the GPU may still read them. The names are dropped when a prompt starts and
   when the pool fills itself while idle. A name decides what is read early, never a result.
 - A named expert keeps its own score when it lands; only a use raises it.
@@ -29,21 +30,23 @@ the steps to come will miss?
 
 ## Replay
 
-One recorded boot, 5,640 slots, a simulation (`runs/replay.txt`). Missing experts of each answer step:
+The recorded routes of two boots, 5,640 slots, a simulation (`runs/replay.txt`). Missing experts of each answer step, first / second recording:
 
 | read beside a step | one prose | one code | four prose | four code | used in the next step | within eight |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 31.1 | 54.6 | 74.0 | 120.0 | | |
-| 4 | 30.1 | 53.5 | 72.1 | 117.7 | 10% | 38% |
-| 8 | 29.1 | 52.3 | 70.7 | 115.6 | 9% | 35% |
-| 16 | 27.6 | 50.1 | 68.4 | 112.2 | 7% | 31% |
-| 32 | 25.6 | 46.5 | 65.0 | 106.8 | 6% | 27% |
+| 0 | 31.1 / 31.0 | 54.6 / 55.3 | 74.0 / 76.2 | 120.0 / 124.6 | | |
+| 8 | 29.2 / 29.2 | 52.4 / 53.2 | 70.7 / 72.8 | 115.8 / 120.6 | 9% | 35% |
+| 16 | 27.9 / 27.9 | 50.5 / 51.4 | 68.6 / 70.6 | 112.4 / 117.5 | 7% | 31% |
+| 32 | 26.3 / 26.2 | 47.3 / 48.0 | 65.7 / 67.6 | 107.3 / 112.7 | 6% | 28% |
 
-At 16 a step and 1.12 ms for each expert that a step waits for, that is 4 to 5 ms of a step of about 134 ms, before what the reads themselves cost.
+At 16 a step and 1.12 ms for each expert that a step waits for, that is 3.5 to 4.5 ms of a step of about 134 ms, before what the reads themselves cost.
 
-**What gets slower in the replay:** the step that reads a prompt misses more, because the names push out experts that prompts use. At 16 a step: one prose 852 to 898, one
-code 825 to 948, four prose 2,046 to 2,083, four code 1,878 to 1,916. For one code request that is about 0.14 s at the first token, won back after about 28 steps. The replay
+**What gets slower in the replay:** the step that reads a prompt misses more, because the names push out experts that prompts use. At 16 a step, first recording: one prose 852 to 884, one
+code 825 to 885, four prose 2,046 to 2,077, four code 1,878 to 1,891. For one code request that is about 0.07 s at the first token, won back after about 15 steps. The replay
 has no idle reads after an answer (`exp/2026-12-28-idle-reads-after-an-answer`), which fetch those experts back when the node rests between two requests.
+
+**Limits tried:** without sparing what prompts use, the first token of one code request rose twice as much, to 948 experts, for 0.4 fewer misses a step. Asking for 2 or 4 times
+the worth of the expert that goes changes nothing: the names are worth far more than that.
 
 **What it does not count:** the CPU's time for the reads, 12 us to start and about as much to copy each MiB, which falls into waits; the memory bandwidth of 16 experts a step, 285 MB read and
 written; and reads that are still on the way when a layer's own begin.
