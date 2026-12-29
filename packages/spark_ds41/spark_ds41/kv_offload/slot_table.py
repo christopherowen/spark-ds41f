@@ -21,8 +21,6 @@ SLOT_FLAG_OCCUPIED = 0x01
 SLOT_FLAG_READY = 0x02
 SLOT_FLAG_IN_LRU = 0x04
 SLOT_FLAG_IN_LEAF_LRU = 0x08
-SLOT_FLAG_DIRTY_NVME = 0x10
-SLOT_FLAG_ON_NVME = 0x20
 
 DEFAULT_SESSION_SLOTS = 256
 INLINE_SESSION_GROUPS = 16
@@ -183,8 +181,6 @@ class FlatSlotLRUTable:
 
     __slots__ = (
         "_capacity",
-        "_first_slot",
-        "_num_usable_slots",
         "slot_gen",
         "slot_key_hash64",
         "slot_pin_count",
@@ -217,12 +213,10 @@ class FlatSlotLRUTable:
         "_free_heap",
     )
 
-    def __init__(self, num_slots: int, *, reserve_slot_zero: bool = False) -> None:
+    def __init__(self, num_slots: int) -> None:
         if num_slots <= 0:
             raise ValueError(f"num_slots must be positive, got {num_slots}")
-        self._first_slot = 1 if reserve_slot_zero else 0
-        self._num_usable_slots = int(num_slots)
-        cap = self._num_usable_slots + self._first_slot
+        cap = int(num_slots)
         self._capacity = cap
 
         self.slot_gen = _make_u64(cap, 0)
@@ -260,12 +254,12 @@ class FlatSlotLRUTable:
 
         self._next_gen = 1
         self._touch_tick = 0
-        self._free_cursor = self._first_slot
+        self._free_cursor = 0
         self._free_heap: list[int] = []
 
     @property
     def num_slots(self) -> int:
-        return self._num_usable_slots
+        return self._capacity
 
     @property
     def array_capacity(self) -> int:
@@ -638,11 +632,11 @@ class FlatSlotLRUTable:
         A block is always younger than its parent, so the order also rebuilds the causal
         links; one whose parent is gone becomes a root. New generations start above every
         restored one and at or above ``first_generation``."""
-        assert self.num_occupied == 0 and self._free_cursor == self._first_slot
-        last_slot = self._first_slot - 1
+        assert self.num_occupied == 0 and self._free_cursor == 0
+        last_slot = -1
         for block in blocks:
             slot = block.slot
-            if not self._first_slot <= slot < self._capacity or self.is_occupied(slot):
+            if not 0 <= slot < self._capacity or self.is_occupied(slot):
                 continue
             self.insert_slot(
                 slot,
@@ -662,7 +656,7 @@ class FlatSlotLRUTable:
         # Ascending, so already a heap.
         self._free_heap = [
             slot
-            for slot in range(self._first_slot, self._free_cursor)
+            for slot in range(self._free_cursor)
             if not self.is_occupied(slot)
         ]
         self._next_gen = max(self._next_gen, first_generation)
@@ -683,7 +677,7 @@ class FlatSlotLRUTable:
         return -1
 
     def push_free_slot(self, slot: int) -> None:
-        if self._first_slot <= slot < self._capacity:
+        if 0 <= slot < self._capacity:
             heapq.heappush(self._free_heap, int(slot))
 
     def acquire_one_slot(
@@ -767,7 +761,7 @@ class FlatSlotLRUTable:
         self.num_occupied = 0
         self.num_ready = 0
         self.num_pinned_slots = 0
-        self._free_cursor = self._first_slot
+        self._free_cursor = 0
         self._free_heap.clear()
         self.next_generation()
         return removed_keys
