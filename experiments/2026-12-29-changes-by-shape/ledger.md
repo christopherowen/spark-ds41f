@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 288 in all. **As of 07:36 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 288 in all. **As of 07:37 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -15,9 +15,8 @@ Whoever pushes to a branch changes its line, or the script names it.
 | 3. Open | 102 |
 | 4. Replaced | 39 |
 | 5. Did not work, or not taken | 22 |
-| 6. Combined, for tests only | 55 |
+| 6. Combined, for tests only | 56 |
 | 7. Records or data only | 13 |
-| 8. New, not read yet | 1 |
 | All | 288 |
 
 ## Do not merge: unsafe memory code
@@ -476,6 +475,7 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-index-and-tiles-boot` | `79f0ba6684f` | combined | The index over all positions and the taller expert tiles on `84301477269`, for a boot of their own. That boot is dropped: both are in `2026-12-29-round-four` |
 | `2026-12-29-kernel-limits-boots` | `136a1a60249` | combined | The three clean kernel branches together against the proven branch, on one Spark (dgx2), one boot each: level. Decode +0.5, -0.1, -0.3 and +0.2%, first token 0.0 to +0.4%, 67 of 67 answers the same |
 | `2026-12-29-kernels-for-the-ring` | `8b00e6361a7` | combined | `0da2b26b84a`. The kernel limits, the attention limits, the expert tiles of two Sparks, the drafter's head, the output projection's tile, the compiler directive, the bands and the finalize kernel, one merge each, on rounds four to six. The merges resolve what git could not and what it did not see: take them, not the branches one by one. All unit tests of the changed kernels passed. Missing: one boot on one Spark (`one-spark.sh`), then the ring |
+| `2026-12-29-kernels-with-read-ahead` | `4ced920dabe` | combined | `4ced920dabe`. `2026-12-29-kernels-for-the-ring` joined with `2026-12-29-read-ahead-in-attention-for-candidate-91`, the conflict in `mhc.py` solved. The form of the kernels once the read-ahead is in the candidate. Missing: unit tests, from about 08:07 UTC on dgx2 |
 | `2026-12-29-lent-slots-come-back-soon` | `f82300bee25` | combined | The memory of middle prompts and `2026-12-29-slots-back-with-all-lists` joined (`d2704b101b8`): both change `_take_memory_back`, and Git finds a conflict. It is in `2026-12-29-memory-round-two`, which goes in after round four as one branch, never in parts. Its unit tests passed; the boots on dgx3 follow |
 | `2026-12-29-many-lengths-boots` | `78d4783484c` | combined | The freed memory on r16, then the same with one block for prompt steps, one boot each. No result yet |
 | `2026-12-29-memory-changes-on-proven` | `790c42b84ae` | combined | The five memory changes on the proven branch |
@@ -522,11 +522,3 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-memory-writeup` | `4c0cc7cfdff` | records | `docs/memory-management.md`, continued on `2026-12-29-memory-writeup-start` |
 | `2026-12-29-memory-writeup-start` | `1b637e7129a` | records | `docs/memory-management.md` with the results of the start. Not in the candidate, see above |
 | `2026-12-29-prompt-against-decode` | `61efd26fc71` | records | The record of the continued turns: the boots, the positions, the comparison that follows. The repair itself is on `2026-12-29-fix-continued-turns` |
-
-## 8. New, not read yet
-
-They appeared since the last look. The next one gives them their state; until then merge none of them.
-
-| Branch | Tip | State | Reason |
-|---|---|---|---|
-| `2026-12-29-kernels-with-read-ahead` | `4ced920dabe` | not read yet | New. Nobody has read it for this page yet. Its newest commit, 07:36 UTC: Merge exp/2026-12-29-read-ahead-in-attention-for-candidate-91 (aae0007ffbc) into the kernel changes: the marks come off, then the kernel for those rows |
