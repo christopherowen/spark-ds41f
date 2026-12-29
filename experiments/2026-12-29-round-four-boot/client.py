@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""client.py URL OUT.json GROUPS   (GROUPS is there for node.sh; not used)   One Spark, about 20 minutes, everything at temperature 0. In this order:
+"""client.py URL OUT.json GROUPS   (GROUPS is there for node.sh; not used)   One Spark, about 22 minutes, everything at temperature 0. In this order:
 
   recorded   the 36 recorded answers of ../2026-12-28-memory-for-experts/client.py (warm, straight, four)
+  rising     ten prompts of 330 to 1,010 tokens, each longer than the one before, with the scores of their tokens (prompt_logprobs) and nothing between them:
+             does the memory level off? The prompts of 330, 560 and 800 are those of `freed-1`
   41K-first  the prompt of 41,227 tokens as the first long one after the start
   full       a prompt of 1,046,941 tokens, the text of results/boot-2/full.json in ../2026-12-29-window-blocks-and-freed-memory
-  scores     six prompts of 330 to 1,010 tokens with the scores of their tokens (prompt_logprobs), one after another; the first three are those of `freed-1`
+  scores     six of the ten once more, after the full context: the scores must be the same
   mid        the recorded prompts of 366 to 2,955 tokens, which left the least memory after the two above
-  edge       four prompts of 1,900 to 4,050 tokens
+  edge       two prompts of 3,020 and 4,050 tokens
   138K       a prompt of 138,000 tokens that contains the 41,227, then those again (41K-after)
   next turns ../2026-12-29-proven-for-candidate-91/next_turns.py first, if five minutes are left
 
@@ -16,7 +18,7 @@ the boot. Runs on the serving node, in a folder with the docs/ whose text the re
 import glob, hashlib, json, mmap, os, random, re, subprocess, sys, threading, time, urllib.request, uuid
 
 URL, OUT = sys.argv[1].rstrip("/"), sys.argv[2]
-LIMIT_S, STOP_GIB = float(os.environ.get("LIMIT_S", 1400)), float(os.environ.get("STOP_GIB", 2.2))
+LIMIT_S, STOP_GIB = float(os.environ.get("LIMIT_S", 1400)), float(os.environ.get("STOP_GIB", 2.25))
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(os.path.dirname(HERE))
 SLOTS_BACK_GIB = 6.5  # with the lent slots' memory given back, about 3 to 4 GiB are available; without it about 10
 # Where `freed-1` began its three prompts with scores: after 30,000 tokens, 18 rising lengths and ten of them once more.
@@ -27,6 +29,7 @@ get = lambda p: json.loads(urllib.request.urlopen(URL + p, timeout=60).read())
 MODEL = get("/v1/models")["data"][0]["id"]
 result = dict(started=time.strftime("%FT%TZ", time.gmtime()), groups=[], requests=[], stopped=None)
 samples = []  # time, available, with the lists
+curve = []  # the same with the anonymous memory of the API server, the engine and this client in MiB, whenever one has moved by 16 MiB
 
 
 def post(path, body):
@@ -39,6 +42,34 @@ def watch():
         lists = sum(int(n) for n in re.findall(r"cpu: \d+\s+count:\s+(\d+)", open("/proc/zoneinfo").read())) * mmap.PAGESIZE / 2**30
         samples.append((time.perf_counter(), free, free + lists))
         time.sleep(0.05)
+
+
+def serving():
+    """The process IDs of the API server, the engine and this client."""
+    found = dict(client=os.getpid())
+    for p in glob.glob("/proc/[0-9]*/cmdline"):
+        try: line = open(p, "rb").read().replace(b"\0", b" ")
+        except OSError: continue
+        if b"EngineCore" in line: found["engine"] = int(p.split("/")[2])
+        elif b"vllm serve" in line and b"python" in line.split()[0]: found["server"] = int(p.split("/")[2])
+    return found
+
+
+def follow():
+    pids = serving()
+    while True:
+        now = {}
+        for name, pid in pids.items():
+            try: now[name] = next(int(l.split()[1]) // 1024 for l in open(f"/proc/{pid}/status") if l.startswith("RssAnon"))
+            except (OSError, StopIteration): now[name] = 0
+        now.update(available=round(samples[-1][1] * 1024), with_lists=round(samples[-1][2] * 1024))
+        if not curve or any(abs(now[k] - curve[-1].get(k, 0)) >= 16 for k in now): curve.append(dict(at=round(time.time() - began, 2), **now))
+        time.sleep(0.2)
+
+
+def point(name):
+    """The curve's values now, under a name."""
+    time.sleep(0.5); result.setdefault("points", []).append(dict(curve[-1], name=name, at=round(time.time() - began, 2))); print(result["points"][-1], flush=True)
 
 
 def ask(path, body):
@@ -101,7 +132,7 @@ def holders(part):
 
 
 def save():
-    json.dump(dict(result, requests=[{k: v for k, v in r.items() if k != "_first"} for r in result["requests"]]), open(OUT, "w"), indent=1)
+    json.dump(dict(result, curve=curve, requests=[{k: v for k, v in r.items() if k != "_first"} for r in result["requests"]]), open(OUT, "w"), indent=1)
 
 
 def tokens_of(text):
@@ -109,9 +140,11 @@ def tokens_of(text):
 
 
 def full_text():
-    """As in ../2026-12-28-shared-kv-blocks/client.py: nearly the full context."""
+    """As in ../2026-12-28-shared-kv-blocks/client.py: nearly the full context. FULL_CHARS is the length that full_chars.py found, so that the server
+    has not seen the text before the request; without it the server counts the tokens."""
     ask_ = "Say in a few sentences what this text is about.\n\n"
     source = "".join(open(p, errors="replace").read() for p in sorted(glob.glob(REPO + "/experiments/2026-1[01]*/README.md"))) * 3
+    if os.environ.get("FULL_CHARS"): return ask_ + source[: int(os.environ["FULL_CHARS"])]
     text = source[:3_400_000]
     for _ in range(4):
         count = tokens_of(ask_ + text)["count"]
@@ -127,23 +160,32 @@ def main():
     assert code == 0, "the recorded client failed"
     holders("recorded")
     threading.Thread(target=watch, daemon=True).start(); time.sleep(0.2)
-    source = "".join(open(p).read() for p in sorted(glob.glob("docs/*.md")))
-    about = "Say in a few sentences what this text is about.\n\n"
-    long = about + source[5000:][:120000]
-    if not note("41K-first", chat(long, 16)): return
-    holders("41K-first")
-    text = full_text()
-    if time.time() - began > LIMIT_S - 420: result["stopped"] = "no time for the full context"; return
-    if not note("full", chat(text, 64)): return
-    del text; holders("full")
+    threading.Thread(target=follow, daemon=True).start(); time.sleep(0.3)
     docs = "\n".join(open(os.path.join(d, f), errors="replace").read() for d, _, fs in sorted(os.walk("docs")) for f in sorted(fs) if f.endswith(".md"))
     ids = []
     for at in range(0, min(len(docs), 1_600_000), 100_000):
         ids += tokens_of(docs[at : at + 100_000])["tokens"]
-    cursor = SCORES_AT
-    for n in (330, 560, 800, 450, 680, 1010):
-        if not note("scores", scores(ids[cursor : cursor + n])): return
-        cursor += n
+    parts, cursor = {}, SCORES_AT
+    for n in (330, 560, 800, 400, 450, 500, 630, 700, 900, 1010, 3020, 4050):  # no two begin alike
+        parts[n] = ids[cursor : cursor + n]; cursor += n
+        assert len(parts[n]) == n, "not enough text"
+    for n in (330, 400, 450, 500, 560, 630, 700, 800, 900, 1010):
+        if not note("rising", scores(parts[n])): return
+    holders("rising")
+    source = "".join(open(p).read() for p in sorted(glob.glob("docs/*.md")))
+    about = "Say in a few sentences what this text is about.\n\n"
+    long = about + source[5000:][:120000]
+    point("before 41K-first")
+    if not note("41K-first", chat(long, 16)): return
+    point("after 41K-first")
+    holders("41K-first")
+    full = full_text()
+    if time.time() - began > LIMIT_S - 420: result["stopped"] = "no time for the full context"; return
+    point("before the full context")
+    if not note("full", chat(full, 64)): return
+    point("after its answer"); holders("full")
+    for n in (330, 560, 800, 450, 700, 1010):
+        if not note("scores", scores(parts[n])): return
     holders("scores")
     text = "".join(open(f"docs/{name}.md").read() for name in ("methodology", "setup", "switchless-topology"))
     for i, size in enumerate((400, 800, 1200, 1800, 2600, 3500)):
@@ -153,17 +195,17 @@ def main():
         result["groups"].append(dict(name="mid", ttft=r["first_s"], tps=r["tok_s"], requests=[dict(prompt=r["prompt"], out=r["out"], sha=r["sha"])]))
         if not note("mid", r): return
     holders("mid")
-    for n in (1900, 3020, 3580, 4050):
-        if not note("edge", ask("/v1/completions", dict(prompt=ids[cursor : cursor + n], max_tokens=16))): return
-        cursor += n
+    for n in (3020, 4050):
+        if not note("edge", ask("/v1/completions", dict(prompt=parts[n], max_tokens=16))): return
     for group, prompt in (("138K", "Part 0. " + about + source[:480000]), ("41K-after", long)):
         if not note(group, chat(prompt, 16)): return
     holders("41K-after")
+    point("before the server counts the full text's tokens"); tokens_of(full); point("after"); tokens_of(full); point("after once more")
     if time.time() - began > LIMIT_S - 300: print("no time for the next turns"); return
     turns = subprocess.run([sys.executable, REPO + "/experiments/2026-12-29-proven-for-candidate-91/next_turns.py", "first", URL, ".", OUT + ".saved"], capture_output=True, text=True, timeout=400)
     result["next_turns"] = (turns.stdout + turns.stderr[-2000:]).splitlines(); print(turns.stdout + turns.stderr[-2000:], "next turns: exit", turns.returncode, flush=True)
 
 
-main(); save()
+main(); save()  # node.sh writes memory-end.txt once this client has ended
 print(result["stopped"] or "all sent")
 print("ok" if result["stopped"] is None or "GiB left" in result["stopped"] or "time" in result["stopped"] else "failed")
