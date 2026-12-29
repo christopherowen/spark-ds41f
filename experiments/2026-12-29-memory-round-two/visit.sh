@@ -9,6 +9,7 @@
 #   old   the common tip (OLD), 5,869 slots      new   the same with the changes of this branch (NEW, its own tip) and 58 more slots, 5,927
 # new-1 is a first start, with nothing in the kernel cache, and runs all recorded prompts and those with scores: the lowest memory with 58 more slots. The others start with its
 # kernels. The first start of old was measured before (results/first-start-dgx4), and so was its lowest memory with these prompts (2026-12-29-window-blocks-and-freed-memory).
+# With SEED=DIRECTORY, a kernel cache of this node that is only read, new-1 starts with a copy of it and is no first start.
 set -uo pipefail
 holder=${1:?a word in the hold of this node} end=${2:?HHMM}
 work=~/memory-round-two main=~/projects/spark-ds41f out=~/memory-round-two/runs here=experiments/2026-12-29-memory-round-two old=${OLD:-84301477269}
@@ -24,11 +25,15 @@ mkdir -p $out
 cd $work/repo && git fetch -q origin exp/2026-12-29-memory-round-two && git checkout -q --detach FETCH_HEAD && git cat-file -e $old && new=${NEW:-$(git rev-parse HEAD)} || exit 1
 printf '{\n  "schema_version": 1,\n  "ssh_user": "%s",\n  "nodes": [\n    {"name": "%s", "rank": 0, "management_ip": "127.0.0.1", "head": true}\n  ]\n}\n' "$USER" "$(hostname)" > config/nodes-tp1.local.json
 echo "$(date -u +%T) $(git log --oneline -1); old $old, new $new"
+if [[ -n ${SEED:-} && ! -e cache/cold ]]; then
+    mkdir -p cache && cp -r "$SEED" cache/cold || exit 1
+    echo "$(date -u +%T) kernel cache from $SEED: $(du -sh cache/cold | cut -f1), $(find cache/cold -type f | wc -l) files"
+fi
 declare -A parts=([new-1]="speed rest lengths" [old-2]="speed beside" [new-2]="speed beside lengths rest" [old-3]="speed beside")
 for boot in new-1 old-2 new-2 old-3; do  # the memory of the 58 slots first; a stop after the second still leaves one pair
     mine || { echo "the hold names somebody else, stopped before $boot"; exit 3; }
     [[ -e $work/stop ]] && { echo "stopped before $boot"; exit 3; }
-    kind=${boot%-*} cold=; [[ $boot == *-1 ]] && cold=cold
+    kind=${boot%-*} cold=; [[ $boot == *-1 && -z ${SEED:-} ]] && cold=cold
     need=720; [[ $cold ]] && need=1260; (( $(left) > need )) || { echo "no time for $boot"; break; }
     echo "$(date -u +%T) $boot"
     timeout --signal=TERM $(( $(left) - 60 )) env END=$end PARTS="${parts[$boot]}" bash $here/boot.sh $boot "${!kind}" $out $cold > $out/$boot.log 2>&1 ||
