@@ -64,7 +64,9 @@ unpack() {  # unpack COMMIT: what the boot's containers mount
 }
 
 profile() {  # profile SLOTS PROMPT_SLOTS
+    # The r12 image has the 60 vLLM patches before the tokenizers' one, whose two files are mounted.
     jq --argjson s "$1" --argjson p "$2" '.set.expert_offload = {global_slots: $s, prefill_memory_slots: $p}
+        | .set.container.expected_labels += {"local.spark-ds41f.vllm.tree": "61694c53d044b9605394ff9f247eabb2a3bc55aa", "local.spark-ds41f.vllm.patch-head": "7c879988ab981412dbab7c0bc4cb167dba9db762"}
         | if env.TRACE then .set.container.mounts += [[env.TRACE, "/trace", "rw"]]
             | .set.environment = {LD_PRELOAD: "/trace/host_copies.so", HOST_COPIES_OUT: "/trace/host_copies"} else . end
         | if env.TENSORS then .set.container.mounts += [["{home}/one-spark-gains/memory", "/cache/memory", "rw"]]

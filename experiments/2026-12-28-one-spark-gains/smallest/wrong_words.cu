@@ -37,7 +37,12 @@ int main(int argc, char **argv) {
     Found *found;
     if (cudaMallocHost(&found, sizeof *found) != cudaSuccess) { puts("no CUDA device"); return 2; }
     std::atomic<bool> stop{false};
-    std::thread ageing([&] { while (!stop) { madvise(memory, bytes, MADV_COLD); usleep(500); } });
+    std::thread ageing([&] {  // 1 to 256 pages somewhere, every half millisecond; more at once and the kernel hardly gets on
+        while (!stop) {
+            const size_t length = page << rand() % 9, at = rand() % ((bytes - length) / page + 1) * page;
+            madvise((char *)memory + at, length, MADV_COLD); usleep(500);
+        }
+    });
     const auto begin = std::chrono::steady_clock::now();
     long launches = 0, wrong_launches = 0; word wrong_words = 0;
     for (; std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() < seconds; launches++) {
