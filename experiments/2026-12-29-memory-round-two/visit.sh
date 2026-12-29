@@ -28,7 +28,8 @@ for boot in new-1 old-1 old-2 new-2; do
     [[ -e $work/stop ]] && { echo "stopped before $boot"; exit 3; }
     (( $(left) > 420 )) || { echo "no time for $boot"; break; }
     kind=${boot%-*} cold=; [[ $boot == *-1 ]] && cold=cold; echo "$(date -u +%T) $boot"
-    timeout --signal=TERM $(( $(left) - 60 )) $here/boot.sh $boot "${!kind}" $out $cold > $out/$boot.log 2>&1 || { echo "$boot failed: $(tail -3 $out/$boot/start.txt | cut -c1-300)"; break; }
+    timeout --signal=TERM $(( $(left) - 60 )) $here/boot.sh $boot "${!kind}" $out $cold > $out/$boot.log 2>&1 ||
+        { echo "$boot failed: $(tail -3 $out/$boot/start.txt | cut -c1-300)"; docker logs --timestamps memory-round-two > $out/$boot/engine-failed.log 2>&1; docker rm -f memory-round-two > /dev/null 2>&1; break; }
 done
 python3 experiments/2026-12-29-memory-of-middle-prompts/table.py $out | tee $out/table.txt
 echo "$(date -u +%T) all done"
