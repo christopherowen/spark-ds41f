@@ -13,7 +13,7 @@ import ab
 from base import fit, sources
 from expert_tiers import EXPERTS, HIDDEN, TOPK, weights_of
 from spark_ds41.expert_slots.cache import _scatter_valid_routes_bf16
-from spark_ds41.tilelang import moe
+from spark_ds41.tilelang import moe, prepare
 from spark_ds41.tilelang.linear import cast_mxfp8
 from vllm.config import VllmConfig, set_current_vllm_config
 
@@ -59,7 +59,9 @@ def main():
         if mode == "panels":
             make, args, options = used["tall_gate_up"]
             print("served:", options)
-            kernels = {"served": make(*args, **options), **{f"panel{p}": make(*args, **{**options, "swizzle_panel": p}) for p in PANELS}}
+            calls = {"served": options, **{f"panel{p}": {**options, "swizzle_panel": p} for p in PANELS}}
+            prepare.declare(lambda: [prepare.call(make, *args, **o) for o in calls.values()])  # compiled side by side
+            kernels = {name: make(*args, **o) for name, o in calls.items()}
             print(sources(kernels), fit(kernels), flush=True)
         popularity = torch.randn(EXPERTS, device=D, generator=gen)
         for rows in [int(r) for r in sys.argv[2:]] or ROWS[mode]:

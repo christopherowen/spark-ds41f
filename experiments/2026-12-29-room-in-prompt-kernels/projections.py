@@ -11,7 +11,7 @@ import torch
 
 import ab
 from base import fit, sources
-from spark_ds41.tilelang import gemm, linear
+from spark_ds41.tilelang import gemm, linear, prepare
 from vllm.config import VllmConfig, set_current_vllm_config
 
 D = "cuda"
@@ -55,8 +55,9 @@ def main():
             assert make is gemm.mxfp8_gemm, (name, make)
             print(name, "served:", args, options, flush=True)
             four = lambda panel: {**options, "block_K": 64, "num_stages": 4, "swizzle_panel": panel}
-            kernels = {"served": make(*args, **options), "k64_sw4": make(*args, **four(4)), "k64_sw8": make(*args, **four(8)),
-                       "served_mma": fast.mxfp8_gemm(*args, **options), "k64_sw4_mma": fast.mxfp8_gemm(*args, **four(4))}
+            calls = {"served": (make, options), "k64_sw4": (make, four(4)), "k64_sw8": (make, four(8)), "served_mma": (fast.mxfp8_gemm, options), "k64_sw4_mma": (fast.mxfp8_gemm, four(4))}
+            prepare.declare(lambda: [prepare.call(maker, *args, **o) for maker, o in calls.values()])  # compiled side by side
+            kernels = {label: maker(*args, **o) for label, (maker, o) in calls.items()}
             assert all(("mma_throughput" in kernel.kernel_source) == label.endswith("mma") for label, kernel in kernels.items())
             print(sources(kernels), fit(kernels), flush=True)
             layout = (n * k // 128, 128) if options.get("tile_contiguous") else (n, k)
