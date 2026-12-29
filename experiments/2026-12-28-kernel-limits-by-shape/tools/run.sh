@@ -14,7 +14,7 @@ for name in ${BASE_FILES:-indexer sparse_mla vocab gemm front mhc engram expert_
 done
 box=(docker run --rm --name kernel-limits --gpus all --network none --ipc host --ulimit memlock=-1:-1 --security-opt seccomp=unconfined --memory 100g
     -v "$PWD:/w:ro" -v "$PWD/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" -v "$here/tools:/b:ro" -v "$PWD/experiments:/n:ro" -v "$work/base:/base:ro" -v "$(dirname "$out"):/out"
-    ${MODEL_DIR:+-v "$HOME/.cache/huggingface/hub:$HOME/.cache/huggingface/hub:ro" -e MODEL_DIR="$MODEL_DIR" -e EXPERT_LAYER=${EXPERT_LAYER:-20}} -v "$work/tilelang:/c" -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -e TILELANG_CACHE_DIR=/c -e AB_BLOCKS="${AB_BLOCKS:-10}"
+    ${MODEL_DIR:+-v "$HOME/.cache/huggingface/hub:$HOME/.cache/huggingface/hub:ro" -e MODEL_DIR="$MODEL_DIR" -e EXPERT_LAYER=${EXPERT_LAYER:-20}} -v "$work/tilelang:/c" -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -e TILELANG_CACHE_DIR=/c -e AB_BLOCKS="${AB_BLOCKS:-10}" -e TURNS="${TURNS:-}"
     -e PYTHONPATH=/b:/w/packages/spark_ds41:/opt/spark-ds41f/candidate/vllm -w /w/packages/spark_ds41 --entrypoint python3 "$image")
 if [[ $tool == test ]]; then
     "${box[@]}" -m pytest -q -p no:cacheprovider "$@" 2>&1 | tee "$out"

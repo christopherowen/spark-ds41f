@@ -47,11 +47,17 @@ def main():
         plan.declare_kernels()
         return plan
 
-    def without_empty(kernel):
+    def without_empty(kernel, tiled):  # tiled(number of arguments): the arguments with one part a tile, by place; others can have as many rows as there are tiles
         def launch(*args):
-            tiles, used = now["tiles"], now["used"]
-            return kernel(*[a[: used * (a.shape[0] // tiles)] if isinstance(a, torch.Tensor) and a.dim() and a.shape[0] in (tiles, tiles * HEIGHT) else a for a in args])
+            tiles, used, args = now["tiles"], now["used"], list(args)
+            for at in tiled(len(args)):
+                assert args[at].shape[0] in (tiles, tiles * HEIGHT), (at, args[at].shape, tiles)
+                args[at] = args[at][: used * (args[at].shape[0] // tiles)]
+            return kernel(*args)
         return launch
+
+    # w13(x, words, b, scales, ptr, data, base, order, tile_expert, weights, h, h_scales); w2(h, h_words, ..., order, tile_expert, route_pos, scratch, done, shared, out, has_shared)
+    tiled = {"decode_w13_1bit": lambda n: range(7, 12), "decode_w2_1bit": lambda n: (0, 1, n - 8, n - 7)}
 
     ab.BLOCKS, ab.PAIRS, ab.HOST_US = 5, 2, 200
     with set_current_vllm_config(VllmConfig()):
@@ -67,7 +73,7 @@ def main():
             print(kernel, sources(pair), fit(pair), flush=True)
         for name, blocked in (("first", ("decode_w13_1bit",)), ("second", ("decode_w2_1bit",)), ("both", ("decode_w13_1bit", "decode_w2_1bit"))):
             for kernel in blocked:
-                setattr(plans[name], kernel, without_empty(getattr(plans[name], kernel)))
+                setattr(plans[name], kernel, without_empty(getattr(plans[name], kernel), tiled[kernel]))
         weights = plans["base"].prepare_weights(*weights_of(inter, gen))
         torch.cuda.empty_cache()
         for rows, live in cases:
