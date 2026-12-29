@@ -1,6 +1,6 @@
-# Four kernel changes joined with rounds four and five, for the ring boot
+# Kernel changes joined on rounds four to six
 
-Status: joined on 29 December 2026 with rounds four to six. Unit tests: see below. No boot yet. **It acts on one and two Sparks too:** one boot on one Spark and one on the ring, whichever is free first.
+Status: joined on 29 December 2026 with rounds four to six. All unit tests of the changed kernels pass. No boot yet. **It acts on one and two Sparks too:** one boot on one Spark and one on the ring, whichever is free first.
 
 They go into the candidate through the merges on this branch:
 
@@ -11,10 +11,11 @@ They go into the candidate through the merges on this branch:
 | 3 | expert tiles on two Sparks | `0004ef51fe7` | two |
 | 4 | the drafter's head | `d727d577ed5` | three and four |
 | 5 | the output projection's 64-row tile up to 192 rows of a Spark's share | `5109a5996f5` | split prompts: two and more |
-| 6 | the directive for matrix kernels | `70efc9dfbcc` | all |
+| 6 | the directive for matrix kernels, list of today | `70efc9dfbcc`, `3ab9465d114`, `0da2b26b84a` | all |
 | 7 | split steps up to 768 rows go in bands | `4decf17b350` | three and four |
+| 8 | the finalize kernel for short pieces of a prompt | `e5482116f92` | all, prompts of 128 to 207 rows |
 
-Base: `8705c124767` (`exp/2026-12-29-rounds-four-to-six`), merged in at `e5d5b9b216a`. **`5109a5996f5` is everything but 6 and 7,** to compare against. Any one of them comes out with `git revert -m 1` of its merge.
+Base: `e7e50411a50` (`exp/2026-12-29-rounds-four-to-six`; its code is that of `8705c124767`). **`5109a5996f5` is everything but 6, 7 and 8,** to compare against. Any one of them comes out with `git revert -m 1` of its merge.
 The change for dead expert rows (`1118e750bde`, `ef1922e6fc2`) is **out again** (`4870ebc3d8e`, `15cfe9117b6`): it is slower, see below.
 The separate branches stay for review. Taken alone, 1 and 3 conflict with round four in `moe.py`, and the two missing names under "What git did not see" would come back.
 
@@ -31,6 +32,8 @@ The separate branches stay for review. Taken alone, 1 and 3 conflict with round 
 | 7 | `exp/2026-12-29-output-projection-tiles` `cad4e6c7c46` | `5109a5996f5` | nothing |
 | 8 | `exp/2026-12-29-mma-throughput-for-candidate-91` `defe0a6e41c`, which is `exp/2026-12-28-mma-throughput` on line 3 | `70efc9dfbcc` | nothing. Which kernels of today have it, and which were timed again: its own record |
 | 9 | `exp/2026-12-29-split-steps-in-bands` `87ea78a4dab` | `4decf17b350` | one test file: both sides added a test. **I first changed the tile heights that the new test expects, wrongly:** its plan has 64 experts, so its 64-row tiles start at 256 rows, not at 1,536 as in the engine. Three cases failed at that check in `4decf17b350`; the heights are the branch's again |
+| 10 | `exp/2026-12-29-finalize-blocks-alone` `cdee45025ef` | `e5482116f92` | nothing |
+| 11 | the directive's list of today, `1fe2b1bdb87` and `f52eda7f8a6` | `3ab9465d114`, `0da2b26b84a` | nothing |
 
 ## What git did not see
 
@@ -55,13 +58,28 @@ second one. Every plan would have failed when it was made. Taking the three file
 | the same | attention, candidate blocks, the layer's own tests, output projection | 539 passed, 1 skipped |
 | the same | streams, start-up, embeddings, sinks, prepared kernels, the package's own | 1,128 passed |
 | `ef1922e6fc2` | expert tiles, those with a slot map or for decode, with the cure of step 4 | 42 passed, among them the two that had failed |
+| **`3ab9465d114`**, dgx2, 06:48 to 06:54 UTC | the finalize kernel's file, bands, padding | 377 passed |
+| the same | attention, the indexed layers' replay | 185 passed, 1 skipped |
+| the same | launch order, constant reads, prepared kernels, the finalize kernel's file | 303 passed, 218 kernels launched, no finding |
+| `05dae73f902`, the same kernels | the directive's compile check | all 38 have it with the machine code that was timed, no other kernel that one or four Sparks launch has it |
+| **`0da2b26b84a`**, the last commit with code | attention | 135 passed, 1 skipped |
+
+Between `3ab9465d114` and `0da2b26b84a` one line of `sparse_mla.py` changed: kernels without the directive no longer carry its unused header. `4decf17b350` had 3 failures in the bands' tests, from expected values that I had set wrongly (step 9).
 
 **Step 4 is out.** Both faults came from it: a block that took tiles in turn ended at the first one without an expert, which with a slot map can lie in the middle, and its wait stood inside the loop over the tiles, where the check does not accept
 one. The first was cured. Then its timing decided: empty tiles cost nothing at six rows on three and four Sparks (-0.3 to +0.8%), and the change is 1.2 to 5.1% slower. Numbers: its own branch.
 If that branch is ever merged again, the two commits that took it out have to be reverted first, or git leaves its code out without a word.
 
+## What it is worth, by kernels alone
+
+| Change | Where it acts | Kernel faster by |
+|---|---|---|
+| bands, timed again on this branch, twice | three Sparks 205 to 511 rows, four 409 to 511 | 1.7 to 4.6% and 2.2 to 3.4% of a layer's experts; level at 512 and 568 rows, 0.9 to 3.5% from 640 |
+| the directive | see its record | up to 17% on four Sparks' grouped projections, 1 to 5% elsewhere |
+| the finalize kernel | prompts of 128 to 207 rows | 1 to 11%, at most 0.15 ms of the first token |
+| the others | their own records | |
+
 ## Left to do
 
-1. The tests of step 9 and the vocabulary's tests on the tip.
-2. One boot on one Spark: start, recorded answers compared byte for byte, speed with one and four requests against rounds four to six.
-3. One boot on the ring: the same, and the first token of prompts of 256 to 768 tokens, where steps 5, 7 and 9 act.
+1. One boot on one Spark, `one-spark.sh`: start, recorded answers compared byte for byte, speed with one and four requests against rounds four to six. On one Spark this branch changes the kernel limits, the attention limits, the directive and the finalize kernel.
+2. One boot on the ring: the same, and the first token of prompts of 256 to 768 tokens, where 5 and 7 act.
