@@ -1,0 +1,65 @@
+
+tok/s from the first token
+                    base-1    base-2   slots-1   slots-2    change
+warm                 18.21     18.13     18.72     18.76     +3.1%  better
+straight-prose       17.22     17.21     17.53     17.61     +2.1%  better
+straight-code        20.94     20.89     21.57     21.65     +3.3%  better
+lite                 27.65     28.02     28.60     28.54     +2.7%  better
+four-prose           26.15     26.41     27.24     27.72     +4.6%  better
+four-code            26.63     26.74     28.31     28.44     +6.3%  better
+mid                  17.22     17.04     17.42     17.52     +2.0%  better
+long                 17.31     17.27     17.14     17.74     +0.8%  within the spread
+longer               16.81     16.72     16.98     16.84     +0.9%  better
+
+s to the first token
+                    base-1    base-2   slots-1   slots-2    change
+warm                  1.38      1.38      1.31      1.32     -4.6%  better
+straight-prose        1.84      1.84      1.77      1.77     -3.7%  better
+straight-code         1.55      1.56      1.45      1.46     -6.5%  better
+lite                  1.27      1.24      1.15      1.16     -8.0%  better
+four-prose            3.38      3.44      3.30      3.37     -2.2%  better
+four-code             3.43      3.33      3.26      3.27     -3.5%  better
+mid                   7.70      7.73      7.49      7.49     -2.9%  better
+long                 20.64     20.61     20.11     20.05     -2.7%  better
+longer               50.82     51.23     49.80     49.76     -2.4%  better
+
+GB read before the first token
+                    base-1    base-2   slots-1   slots-2    change
+warm                 15.72     15.78     14.96     14.86     -5.3%  better
+straight-prose       22.03     22.13     21.21     21.12     -4.2%  better
+straight-code        18.43     18.51     17.08     17.26     -7.1%  better
+lite                 14.88     14.51     13.29     13.42     -9.1%  better
+four-prose           39.56     40.38     38.49     39.33     -2.7%  better
+four-code            40.20     39.03     38.03     38.35     -3.6%  better
+mid                  91.49     91.58     88.47     88.66     -3.2%  better
+long                183.83    184.12    177.25    177.03     -3.7%  better
+longer              360.88    364.76    349.96    350.31     -3.5%  better
+
+GB read after it
+                    base-1    base-2   slots-1   slots-2    change
+warm                122.56    122.85    118.84    118.87     -3.1%  better
+straight-prose      104.08    103.99     98.88     99.20     -4.8%  better
+straight-code       113.73    113.71    107.12    107.76     -5.5%  better
+lite                 61.20     59.97     55.61     56.69     -7.3%  better
+four-prose          381.23    377.09    357.81    348.20     -6.9%  better
+four-code           440.70    437.96    408.46    405.91     -7.3%  better
+mid                  31.50     32.50     30.58     31.05     -3.7%  better
+long                 63.84     63.59     59.81     60.74     -5.4%  better
+longer               57.50     56.69     57.08     57.80     +0.6%  within the spread
+
+GiB available at the lowest
+                    base-1    base-2   slots-1   slots-2    change
+warm                  4.40      4.41      4.45      4.52     +1.8%  better
+straight-prose        4.44      4.44      4.47      4.55     +1.6%  better
+straight-code         4.45      4.46      4.50      4.57     +1.8%  better
+lite                  4.47      4.44      4.53      4.58     +2.2%  better
+four-prose            4.42      4.43      4.46      4.55     +1.8%  better
+four-code             4.40      4.40      4.43      4.53     +1.8%  better
+mid                   3.93      3.98      4.03      4.08     +2.5%  better
+long                  3.89      3.94      4.02      3.95     +1.8%  better
+longer                3.72      3.74      4.24      4.22    +13.4%  better
+
+answers
+base-2 against base-1: 47 the same, different: lite[20], lite[21], lite[22], lite[23], lite[24]
+slots-1 against base-1: 46 the same, different: lite[20], lite[21], lite[22], lite[23], lite[24], lite[25]
+slots-2 against base-1: 46 the same, different: lite[20], lite[21], lite[22], lite[23], lite[24], lite[25]
