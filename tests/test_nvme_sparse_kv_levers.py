@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for 0-ULP NVMe co-tenant write isolation, L15..L39 next-chunk
 Engram pre-submission, flat slot descriptor exact-LRU + O(1) session generation
-eviction, two-phase prefill-tail selective session recall, and GlobalSparseKVPool.
+eviction, and GlobalSparseKVPool.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from pathlib import Path
 from tests.test_kv_nvme_offload import (
     DS41_BLOCK_BYTES,
     DS41_SLAB_BYTES,
-    _FakeTensor,
     _install_vllm_stubs,
     _TestReqContext,
 )
@@ -28,13 +27,8 @@ from tests.test_kv_nvme_offload import (
 _install_vllm_stubs()
 
 from vllm.v1.kv_offload.base import (  # noqa: E402
-    CanonicalKVCacheRef,
-    CanonicalKVCaches,
-    CanonicalKVCacheTensor,
     CompletedTransfer,
-    DevicePointers,
     LookupResult,
-    ScheduleEndContext,
     StepEndContext,
     StoreTrigger,
     make_offload_key,
@@ -57,24 +51,8 @@ from spark_ds41.kv_offload.sparse_pool import (  # noqa: E402
     L20_PAGE_BYTES,
     GlobalSparseKVPool,
 )
-from spark_ds41.kv_offload.spec import (  # noqa: E402
-    DS41_G0_INDEX_PAYLOAD_BYTES,
-    DS41_G0_INDEX_SEG0_LEN,
-    DS41_G0_INDEX_SEG0_OFF,
-    DS41_G0_INDEX_SEG1_LEN,
-    DS41_G0_INDEX_SEG1_OFF,
-    DS41_G0_INDEX_SLAB_BYTES,
-    DS41_G0_MAIN_PAYLOAD_BYTES,
-    DS41_G0_MAIN_SEG0_LEN,
-    DS41_G0_MAIN_SEG0_OFF,
-    DS41_G0_MAIN_SEG1_LEN,
-    DS41_G0_MAIN_SEG1_OFF,
-    NVMeLoadStoreSpec,
-    SparkNVMeOffloadingSpec,
-)
 from spark_ds41.kv_offload.worker import (  # noqa: E402
     COTENANT_MAX_WRITE_EXTENT_BYTES,
-    SparkNVMeOffloadingWorker,
     _PortableRingEngine,
     compute_cotenant_write_limits,
     extract_selected_gpu_block_ids,
@@ -193,8 +171,6 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
         self.assertIn("#define ABI_VERSION 3", kv_c)
         self.assertIn("COTENANT_MAX_WRITE_EXTENT_BYTES", kv_c)
         self.assertIn("paused_for_demand", kv_c)
-        self.assertIn("KV_SEG_MODE_PACKED_2SEG", kv_c)
-        self.assertIn("KV_SEG_MODE_SCATTER_2SEG", kv_c)
         self.assertIn("set_engram_active_flag", kv_c)
 
         self.assertIn("#define ABI_VERSION 9", engram_c)
@@ -270,306 +246,6 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
         self.assertLess(finish_us, 500.0)
         self.assertLess(total_ms, 250.0)
         self.assertEqual(mgr.num_resident, 2048)
-
-    def test_selective_session_recall_two_phase_0ulp_and_cold_pin_safety(
-        self,
-    ) -> None:
-        self.assertEqual(DS41_G0_INDEX_PAYLOAD_BYTES, 43520)
-        self.assertEqual(DS41_G0_MAIN_PAYLOAD_BYTES, 184320)
-        self.assertEqual(
-            DS41_G0_INDEX_PAYLOAD_BYTES + DS41_G0_MAIN_PAYLOAD_BYTES,
-            DS41_BLOCK_BYTES,
-        )
-        self.assertEqual(DS41_G0_INDEX_SLAB_BYTES, 45056)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            boot_epoch = 0x778899AABBCCDDEE
-            num_g0 = 16  # 16 * 256 = 4,096 prefix tokens
-            num_swa = 4
-            total_blocks = 1 + num_g0 + num_swa  # block 0 unused sentinel
-
-            rng = random.Random(20261220)
-            raw_init = rng.randbytes(total_blocks * DS41_BLOCK_BYTES)
-            gpu_pool = (ctypes.c_uint8 * len(raw_init)).from_buffer_copy(raw_init)
-            golden = bytes(gpu_pool)
-            base_ptr = ctypes.addressof(gpu_pool)
-
-            mgr = SparkNVMeOffloadingManager(
-                num_slots=32,
-                slab_bytes=DS41_SLAB_BYTES,
-                boot_epoch=boot_epoch,
-                min_offload_tokens=0,
-                tokens_per_block=256,
-                selective_recall=True,
-                selective_recall_max_ext_tokens=512,
-                selective_recall_min_blocks=8,
-                selective_recall_tail_blocks=2,
-            )
-            kv_caches = CanonicalKVCaches(
-                tensors=[
-                    CanonicalKVCacheTensor(_FakeTensor(gpu_pool), DS41_BLOCK_BYTES)
-                ],
-                group_data_refs=[
-                    [CanonicalKVCacheRef(0, DS41_BLOCK_BYTES)] for _ in range(5)
-                ],
-            )
-            ring_path = os.path.join(tmp, "kv_ring_r0.bin")
-            idx_ring_path = os.path.join(tmp, "kv_index_r0.bin")
-            worker = SparkNVMeOffloadingWorker(
-                kv_caches=kv_caches,
-                ring_path=ring_path,
-                index_ring_path=idx_ring_path,
-                num_slots=32,
-                boot_epoch=boot_epoch,
-                selective_cold_stream_batch=4,
-                verify_crc=True,
-                use_native=False,
-            )
-            try:
-                g0_keys = [
-                    make_offload_key(f"turn1_g0_{i}".encode(), 0)
-                    for i in range(num_g0)
-                ]
-                swa_keys = [
-                    make_offload_key(f"turn1_swa_{g}".encode(), g + 1)
-                    for g in range(num_swa)
-                ]
-                all_keys = g0_keys + swa_keys
-                phys_blocks = list(range(1, 1 + len(all_keys)))
-
-                ctx_store = _TestReqContext(
-                    "agent-turn1",
-                    num_prompt_tokens=num_g0 * 256,
-                    num_tokens=num_g0 * 256,
-                )
-                store_out = mgr.prepare_store(
-                    all_keys, ctx_store, trigger=StoreTrigger.ON_COMPUTE
-                )
-                assert store_out is not None
-                dptrs = DevicePointers(
-                    ptrs=array.array(
-                        "Q", (base_ptr + b * DS41_BLOCK_BYTES for b in phys_blocks)
-                    ),
-                    sizes=array.array("Q", [DS41_BLOCK_BYTES] * len(phys_blocks)),
-                    group_block_counts=(num_g0, 1, 1, 1, 1),
-                    group_data_ref_counts=(1,) * 5,
-                    block_indices=(0,) * 5,
-                )
-                self.assertTrue(worker.submit_store(1, dptrs, store_out.store_spec))
-                worker.wait({1})
-                done_store = worker.get_finished()
-                self.assertEqual(len(done_store), 1)
-                self.assertTrue(done_store[0].success)
-                self.assertEqual(
-                    done_store[0].transfer_size, len(phys_blocks) * DS41_BLOCK_BYTES
-                )
-                mgr.on_step_end(
-                    StepEndContext(
-                        transfers=(
-                            CompletedTransfer(
-                                keys=tuple(all_keys),
-                                req_context=ctx_store,
-                                trigger=StoreTrigger.ON_COMPUTE,
-                                success=True,
-                            ),
-                        )
-                    )
-                )
-                mgr.on_request_finished(ctx_store)
-
-                # Long extension (L_ext = 2048 > 512) MUST bypass selective recall.
-                ctx_long = _TestReqContext(
-                    "agent-long",
-                    num_prompt_tokens=num_g0 * 256 + 2048,
-                    num_tokens=num_g0 * 256 + 2048,
-                )
-                self.assertIsNotNone(mgr.commit_hits(all_keys, ctx_long))
-                long_spec = mgr.prepare_load(all_keys, ctx_long)
-                assert isinstance(long_spec, NVMeLoadStoreSpec)
-                self.assertFalse(long_spec.selective_recall)
-                mgr.on_step_end(
-                    StepEndContext(
-                        transfers=(
-                            CompletedTransfer(
-                                keys=tuple(all_keys),
-                                req_context=ctx_long,
-                                trigger=None,
-                                success=True,
-                            ),
-                        )
-                    )
-                )
-                mgr.on_request_finished(ctx_long)
-
-                # Evict GPU RAM (fill with 0xCC) and resume for a short tool turn
-                # (L_ext = 128 <= 512): MUST activate two-phase selective recall!
-                ctypes.memset(
-                    base_ptr + DS41_BLOCK_BYTES,
-                    0xCC,
-                    len(phys_blocks) * DS41_BLOCK_BYTES,
-                )
-                ctx_short = _TestReqContext(
-                    "agent-turn2",
-                    num_prompt_tokens=num_g0 * 256 + 128,
-                    num_tokens=num_g0 * 256 + 128,
-                )
-                self.assertIsNotNone(mgr.commit_hits(all_keys, ctx_short))
-                sel_spec = mgr.prepare_load(all_keys, ctx_short)
-                assert isinstance(sel_spec, NVMeLoadStoreSpec)
-                self.assertTrue(sel_spec.selective_recall)
-                self.assertEqual(mgr.selective_recall_plans, 1)
-
-                # Phase 1 load: 7 hot anchors (G0[0], G0[14], G0[15], 4 SWA) +
-                # 13 compact 44 KiB index-only slabs (G0[1..13]).
-                self.assertTrue(worker.submit_load(2, sel_spec, dptrs, expedited=True))
-                worker.wait({2})
-                done_p1 = worker.get_finished()
-                self.assertEqual(len(done_p1), 1)
-                self.assertTrue(done_p1[0].success)
-                self.assertEqual(worker.selective_hot_anchor_blocks_loaded, 7)
-                self.assertEqual(worker.selective_index_blocks_loaded, 13)
-                self.assertTrue(worker.has_pending_selective_recall)
-                self.assertEqual(worker.num_index_only_blocks, 13)
-
-                # Verify Phase 1 transfer volume is < 35% of full load even on 16
-                # blocks (and ~19.3% on 4,096 blocks at 1M context!).
-                full_bytes = len(phys_blocks) * DS41_BLOCK_BYTES
-                self.assertLess(done_p1[0].transfer_size, int(full_bytes * 0.55))
-
-                # Complete Phase 1 in manager: the 13 cold NVMe slots MUST remain
-                # pinned until background cold streaming finishes!
-                mgr.on_step_end(
-                    StepEndContext(
-                        transfers=(
-                            CompletedTransfer(
-                                keys=tuple(all_keys),
-                                req_context=ctx_short,
-                                trigger=None,
-                                success=True,
-                            ),
-                        )
-                    )
-                )
-                self.assertEqual(mgr.num_pinned, 13)
-
-                # Verify all 13 interior Group-0 blocks already have 0-ULP exact
-                # indexer.k_cache sub-planes while main KV is still un-recalled (0xCC).
-                for g0_idx in range(1, num_g0 - 2):
-                    phys_b = phys_blocks[g0_idx]
-                    off = phys_b * DS41_BLOCK_BYTES
-                    cur_blk = bytes(gpu_pool)[off : off + DS41_BLOCK_BYTES]
-                    ref_blk = golden[off : off + DS41_BLOCK_BYTES]
-                    self.assertEqual(
-                        cur_blk[
-                            DS41_G0_INDEX_SEG0_OFF : DS41_G0_INDEX_SEG0_OFF
-                            + DS41_G0_INDEX_SEG0_LEN
-                        ],
-                        ref_blk[
-                            DS41_G0_INDEX_SEG0_OFF : DS41_G0_INDEX_SEG0_OFF
-                            + DS41_G0_INDEX_SEG0_LEN
-                        ],
-                    )
-                    self.assertEqual(
-                        cur_blk[
-                            DS41_G0_INDEX_SEG1_OFF : DS41_G0_INDEX_SEG1_OFF
-                            + DS41_G0_INDEX_SEG1_LEN
-                        ],
-                        ref_blk[
-                            DS41_G0_INDEX_SEG1_OFF : DS41_G0_INDEX_SEG1_OFF
-                            + DS41_G0_INDEX_SEG1_LEN
-                        ],
-                    )
-                    self.assertEqual(
-                        cur_blk[:DS41_G0_MAIN_SEG0_LEN],
-                        b"\xCC" * DS41_G0_MAIN_SEG0_LEN,
-                    )
-
-                # Phase 2: simulate L20._candidates (32 candidate 8-tok blocks per
-                # 256-tok slab) selecting logical G0 blocks 3 and 9 (phys 4 and 10).
-                block_table = [phys_blocks[:num_g0]]
-                req_id_per_token = [0, 0]
-                l20_candidates = [
-                    [3 * 32 + 5, 0 * 32 + 1, -1, -1],
-                    [9 * 32 + 31, 15 * 32 + 0, -1, -1],
-                ]
-                recalled = worker.recall_for_selected_indices(
-                    block_table, req_id_per_token, l20_candidates, 32
-                )
-                self.assertEqual(recalled, 2)
-                self.assertEqual(worker.selective_demand_blocks_loaded, 2)
-                for sel_g0 in (0, 3, 9, 14, 15):
-                    phys_b = phys_blocks[sel_g0]
-                    off = phys_b * DS41_BLOCK_BYTES
-                    self.assertEqual(
-                        bytes(gpu_pool)[off : off + DS41_BLOCK_BYTES],
-                        golden[off : off + DS41_BLOCK_BYTES],
-                    )
-
-                # Phase 3: stream remaining 11 cold blocks asynchronously in batches.
-                loops = 0
-                while worker.has_pending_selective_recall and loops < 16:
-                    worker.pump_background_cold_slabs(max_blocks=4)
-                    time.sleep(0.005)
-                    _ = worker.get_finished()
-                    loops += 1
-                self.assertFalse(worker.has_pending_selective_recall)
-                self.assertEqual(worker.selective_cold_stream_blocks_loaded, 11)
-                self.assertEqual(bytes(gpu_pool), golden)
-
-                # Release background pins once session finishes / streaming completes.
-                self.assertTrue(mgr.release_selective_recall_pins("agent-turn2"))
-                self.assertEqual(mgr.num_pinned, 0)
-
-                # Preemption / cancellation test + index-plane CRC32 fault test:
-                ctypes.memset(
-                    base_ptr + DS41_BLOCK_BYTES,
-                    0x55,
-                    len(phys_blocks) * DS41_BLOCK_BYTES,
-                )
-                ctx_turn3 = _TestReqContext(
-                    "agent-turn3",
-                    num_prompt_tokens=num_g0 * 256 + 64,
-                    num_tokens=num_g0 * 256 + 64,
-                )
-                self.assertIsNotNone(mgr.commit_hits(all_keys, ctx_turn3))
-                spec3 = mgr.prepare_load(all_keys, ctx_turn3)
-                self.assertTrue(worker.submit_load(3, spec3, dptrs, expedited=True))
-                worker.wait({3})
-                _ = worker.get_finished()
-                self.assertEqual(worker.num_index_only_blocks, 13)
-                # Preempt agent-turn3 -> cancels all 13 cold blocks immediately!
-                cancelled = worker.cancel_selective_recall(["agent-turn3"])
-                self.assertEqual(cancelled, 13)
-                self.assertFalse(worker.has_pending_selective_recall)
-                mgr.on_schedule_end(
-                    ScheduleEndContext(
-                        new_req_ids=[],
-                        preempted_req_ids=("agent-turn3",),
-                        live_plan_req_ids=[],
-                    )
-                )
-
-                # Flip 1 bit inside kv_index_r0.bin slab 2 -> Phase 1 MUST fail closed!
-                slot2 = int(store_out.store_spec.slot_ids[2])
-                with open(idx_ring_path, "r+b") as f:
-                    f.seek(slot2 * DS41_G0_INDEX_SLAB_BYTES + 512)
-                    b0 = f.read(1)
-                    f.seek(slot2 * DS41_G0_INDEX_SLAB_BYTES + 512)
-                    f.write(bytes([b0[0] ^ 0x01]))
-                ctx_corrupt = _TestReqContext(
-                    "agent-corrupt",
-                    num_prompt_tokens=num_g0 * 256 + 64,
-                    num_tokens=num_g0 * 256 + 64,
-                )
-                self.assertIsNotNone(mgr.commit_hits(all_keys, ctx_corrupt))
-                spec_bad = mgr.prepare_load(all_keys, ctx_corrupt)
-                self.assertTrue(worker.submit_load(4, spec_bad, dptrs))
-                worker.wait({4})
-                res_bad = worker.get_finished()
-                self.assertEqual(len(res_bad), 1)
-                self.assertFalse(res_bad[0].success)
-            finally:
-                worker.shutdown()
 
     def test_global_sparse_kv_pool_l20_superset_cross_session_lru_and_0ulp(
         self,
@@ -724,19 +400,8 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
         spark = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(spark)
 
-        tp4_rel = "experiments/2026-12-20-nvme-sparse-kv-recall/tp4-selective-recall.json"
         tp1_rel = "experiments/2026-12-20-nvme-sparse-kv-recall/tp1-sparse-pool.json"
         tp2_rel = "experiments/2026-12-20-nvme-sparse-kv-recall/tp2-direct-sparse-pool.json"
-
-        c_tp4 = spark.read_cluster(tp4_rel)
-        args_tp4 = c_tp4["serve_args"]
-        kv_idx = args_tp4.index("--kv-transfer-config")
-        kv_payload = json.loads(args_tp4[kv_idx + 1])
-        extra = kv_payload["kv_connector_extra_config"]
-        self.assertTrue(extra["nvme_selective_recall"])
-        self.assertEqual(extra["nvme_selective_recall_max_ext_tokens"], 512)
-        self.assertEqual(extra["nvme_selective_recall_min_blocks"], 64)
-        self.assertEqual(extra["nvme_selective_recall_tail_blocks"], 2)
 
         for rel_path, expected_l20 in ((tp1_rel, 8192), (tp2_rel, 12288)):
             rendered = spark.read_cluster(rel_path)
@@ -757,7 +422,7 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
             self.assertEqual(parsed.swa_block_size, 64)
             self.assertIn("sparse_kv_pool", provenance_fingerprint(fake_vllm_cfg))
 
-        # Fail-closed validation checks for invalid sparse_kv_pool / selective_recall knobs.
+        # Fail-closed validation checks for invalid sparse_kv_pool knobs.
         base = recipe.resolve(
             json.loads((REPO_ROOT / "config/cluster.json").read_text(encoding="utf-8")),
             "tp4-ring",
@@ -767,19 +432,10 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
                 {"extends": {}, "set": {"sparse_kv_pool": {"bogus_knob": 1}}},
                 base,
             )
-        with self.assertRaises(SystemExit):
-            recipe.overlay(
-                {
-                    "extends": {},
-                    "set": {"kv_offload": {"enabled": True, "selective_recall_min_blocks": 0}},
-                },
-                base,
-            )
 
     def test_model_state_requires_eager_execution_and_cudagraph_case(self) -> None:
         try:
             from spark_ds41.kv_offload.sparse_pool import GlobalSparseKVPool
-            from spark_ds41.kv_offload.worker import SparkNVMeOffloadingWorker
             from spark_ds41.model.model_state import DeepseekV41ModelState
         except ImportError as exc:
             self.skipTest(f"model_state requires runtime deps: {exc}")
@@ -792,84 +448,18 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
         batch = types.SimpleNamespace(req_ids=["req-lite"])
 
         prev_pool = GlobalSparseKVPool._active_pool
-        prev_worker = SparkNVMeOffloadingWorker._active_worker
         try:
             GlobalSparseKVPool._active_pool = None
-            SparkNVMeOffloadingWorker._active_worker = None
             self.assertFalse(fake_state.requires_eager_execution(batch))
             self.assertEqual(fake_state.cudagraph_dispatch_case(batch), 1)
 
-            # Active selective recall forces eager via requires_eager_execution(),
+            # An active sparse KV pool forces eager via requires_eager_execution(),
             # never via cudagraph_dispatch_case returning -1 (which maps to case 0).
-            fake_worker = types.SimpleNamespace(has_pending_selective_recall=True)
-            SparkNVMeOffloadingWorker._active_worker = fake_worker  # type: ignore[assignment]
-            self.assertTrue(fake_state.requires_eager_execution(batch))
-            self.assertEqual(fake_state.cudagraph_dispatch_case(batch), 1)
-
-            # Active sparse KV pool also forces eager without returning -1.
-            SparkNVMeOffloadingWorker._active_worker = None
             GlobalSparseKVPool._active_pool = object()  # type: ignore[assignment]
             self.assertTrue(fake_state.requires_eager_execution(batch))
             self.assertEqual(fake_state.cudagraph_dispatch_case(batch), 1)
         finally:
             GlobalSparseKVPool._active_pool = prev_pool
-            SparkNVMeOffloadingWorker._active_worker = prev_worker
-
-    def test_cancel_selective_recall_drains_inflight_cold_dma_and_aborted_pins(
-        self,
-    ) -> None:
-        from spark_ds41.kv_offload.manager import SparkNVMeOffloadingManager
-        from spark_ds41.kv_offload.worker import SparkNVMeOffloadingWorker
-
-        # 1. Worker cancel_selective_recall must synchronously drain matching
-        #    in-flight background cold-slab DMA jobs even when _index_only_blocks is empty.
-        worker = object.__new__(SparkNVMeOffloadingWorker)
-        worker._index_only_blocks = {}
-        worker._inflight_cold_jobs = {-10: [5, 6], -11: [7]}
-        worker._inflight_cold_job_reqs = {-10: {"req-a"}, -11: {"req-b"}}
-        worker._inflight_cold_blocks = {5: -10, 6: -10, 7: -11}
-        waited: list[set[int]] = []
-        worker._drain_engine_completions = lambda: None  # type: ignore[method-assign]
-
-        def _fake_wait(jids: set[int]):
-            waited.append(set(jids))
-            for jid in jids:
-                blks = worker._inflight_cold_jobs.pop(jid, [])
-                worker._inflight_cold_job_reqs.pop(jid, None)
-                for b in blks:
-                    worker._inflight_cold_blocks.pop(b, None)
-            return []
-
-        worker._wait_internal_main_jobs = _fake_wait  # type: ignore[method-assign]
-        worker.cancel_selective_recall(["req-a"])
-        self.assertEqual(waited, [{-10}])
-        self.assertNotIn(-10, worker._inflight_cold_jobs)
-        self.assertIn(-11, worker._inflight_cold_jobs)
-
-        # 2. Manager on_schedule_end releases selective pins for requests aborted
-        #    before execution (created == _step_counter and not in live) while
-        #    preserving pins for active requests created on an earlier step.
-        mgr = object.__new__(SparkNVMeOffloadingManager)
-        mgr._step_counter = 5
-        mgr._committed_pins = {}
-        mgr._selective_stream_pins = {
-            "req-aborted": (array.array("i", [1]), array.array("Q", [1]), 5),
-            "req-scheduled": (array.array("i", [2]), array.array("Q", [1]), 5),
-            "req-earlier-live": (array.array("i", [3]), array.array("Q", [1]), 3),
-        }
-        released: list[str] = []
-        mgr.release_selective_recall_pins = lambda rid: (  # type: ignore[method-assign]
-            released.append(rid),
-            mgr._selective_stream_pins.pop(rid, None),
-        )
-        ctx = types.SimpleNamespace(
-            live_plan_req_ids=["req-scheduled"],
-            preempted_req_ids=[],
-        )
-        mgr.on_schedule_end(ctx)  # type: ignore[arg-type]
-        self.assertEqual(released, ["req-aborted"])
-        self.assertIn("req-scheduled", mgr._selective_stream_pins)
-        self.assertIn("req-earlier-live", mgr._selective_stream_pins)
 
 
 if __name__ == "__main__":

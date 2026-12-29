@@ -643,7 +643,6 @@ class TestDS41NVMeKVOffload(unittest.TestCase):
         self.assertEqual(spec.min_offload_tokens, 4096)
         self.assertEqual(spec.num_slots, (64 * 1024**3) // DS41_SLAB_BYTES)
         # Restores load whole blocks unless a profile asks for the two-phase recall.
-        self.assertFalse(spec.selective_recall)
         self.assertTrue(spec.get_ring_file_path().endswith("kv_ring_r2.bin"))
         self.assertIsInstance(spec.get_manager(), SparkNVMeOffloadingManager)
 

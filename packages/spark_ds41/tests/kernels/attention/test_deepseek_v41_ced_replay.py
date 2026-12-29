@@ -140,6 +140,58 @@ def model_state_stager(prefix, *, original_prompt_end=None, prefill_end=None):
     return stage
 
 
+def next_turn_stager(start, prompt_end, cached_from):
+    """Stages a next turn that continues at ``start`` from decoder rows computed from
+    ``cached_from`` on, admitted as the scheduler's local lookup sends it."""
+    from spark_ds41.model.model_state import DeepseekV41ModelState
+    from vllm.sampling_params import SamplingParams
+    from vllm.v1.core.sched.output import NewRequestData
+
+    state = DeepseekV41ModelState.__new__(DeepseekV41ModelState)
+    state.ced_state = CEDState(4, 8192, (128, 256, 384, 512, 8192), DEVICE)
+    state._ced_prompt_logprobs, state._ced_prefix_start = set(), {}
+    state._ced_recovery_prompt_end = {}
+    state._ced_streaming_prefix_start = None
+    state.rope_state = state.prompt_embeds_state = None
+    state.steering = state.steered_requests = None
+    state.lite_requests = None
+    state.disk_engram_models, state._prefill_tokens = (), {}
+    state.model_config = SimpleNamespace(
+        hf_config=SimpleNamespace(sliding_window=ATTENTION_WINDOW)
+    )
+    new = NewRequestData(
+        req_id="prompt",
+        prompt_token_ids=list(range(prompt_end)),
+        mm_features=[],
+        sampling_params=SamplingParams(temperature=0),
+        pooling_params=None,
+        block_ids=(),
+        num_computed_tokens=start,
+        lora_request=None,
+        prefill_token_ids=list(range(prompt_end)),
+        replay_start=start,
+    )
+    new.decoder_rows_from = cached_from
+    state.add_request(0, new)
+
+    def stage(first, rows, end, starts, seq):
+        assert end == prompt_end
+        state._stage_ced(
+            SimpleNamespace(
+                num_reqs=1,
+                req_ids=["prompt"],
+                query_start_loc=starts,
+                seq_lens=seq,
+                num_scheduled_tokens=np.array([rows]),
+                num_computed_prefill_tokens_np=np.array([first]),
+                prefill_len_np=np.array([prompt_end]),
+            )
+        )
+        return state.ced_state
+
+    return stage
+
+
 def finite_cone_stager(prefix, original_prompt_end, prefill_end, horizon):
     """Test-only recovery policy, using the real CED staging kernels.
 
@@ -163,6 +215,58 @@ def finite_cone_stager(prefix, original_prompt_end, prefill_end, horizon):
     return stage
 
 
+def empty_records(prompt_end):
+    """The layers' caches, every byte 0xFF: an unwritten row reads as NaN."""
+    rows = (prompt_end // PAGE + 3) * PAGE
+    return [
+        torch.full((rows, RECORD), 0xFF, dtype=torch.uint8, device=DEVICE)
+        for _ in range(LAYERS)
+    ]
+
+
+def decoder_window(stage, start, rows, prompt_end):
+    """The kept rows of a step in the decoder layers: their positions, the cache slots each
+    one attends to in the sliding window, and how many of them. Slot ``PAGE + p`` holds
+    position ``p``: logical page j is physical page j + 1 (page 0 is the null page)."""
+    pages = prompt_end // PAGE + 2
+    table = (torch.arange(pages, dtype=torch.int32, device=DEVICE) + 1)[None]
+    starts = torch.tensor([0, rows], dtype=torch.int32, device=DEVICE)
+    seq = torch.tensor([start + rows], dtype=torch.int32, device=DEVICE)
+    state = stage(start, rows, prompt_end, starts, seq)
+    step = torch.arange(start, start + rows, device=DEVICE)
+    indices = state.get_indices()
+    if indices is None:
+        positions = step
+    else:
+        positions = ced_kernels.token_metadata(
+            indices,
+            step,
+            torch.zeros(rows, dtype=torch.int32, device=DEVICE),
+            step + PAGE,
+            (step + 1).int(),
+        )[0]
+    n = positions.numel()
+    swa = torch.empty((n, ATTENTION_WINDOW), dtype=torch.int32, device=DEVICE)
+    lengths = torch.empty(n, dtype=torch.int32, device=DEVICE)
+    tl_metadata.chunk(
+        positions, torch.zeros(n, dtype=torch.int32, device=DEVICE), table, swa,
+        lengths, torch.empty_like(lengths), (positions + 1).int(), state.starts,
+        state.request_positions, 0, n, page=PAGE, window=ATTENTION_WINDOW, draft=False,
+        replay_start=state.replay_start,
+    )  # fmt: skip
+    return positions, swa, lengths
+
+
+def attended(stage, start, rows, prompt_end):
+    """``{position: the positions its row attends to}`` for a step's rows in the decoder
+    layers."""
+    positions, swa, lengths = decoder_window(stage, start, rows, prompt_end)
+    return {
+        p: sorted(slot - PAGE for slot in row[:length])
+        for p, row, length in zip(positions.tolist(), swa.tolist(), lengths.tolist())
+    }
+
+
 def decoder_stack(
     prompt_end,
     chunks,
@@ -172,9 +276,11 @@ def decoder_stack(
     *,
     capture_state=False,
     query_mode="self",
+    records=None,
 ):
     """The stack's last-layer rows for the kept positions of every step, in
-    ``{position: row}``, the last step's kept row winning.
+    ``{position: row}``, the last step's kept row winning. ``records``: the layers'
+    caches of an earlier run of as many positions, which this one goes on with.
 
     With ``capture_state``, also expose the last 128 KV inputs and actual packed
     cache bytes of every layer. These are the live state needed by subsequent
@@ -187,13 +293,8 @@ def decoder_stack(
     assert encoder.shape == (prompt_end, HEAD_DIM)
     scales = torch.linspace(0.5, 1.5, HEADS, device=DEVICE)
     sinks = torch.linspace(-1.0, 1.0, HEADS, device=DEVICE)
-    pages = prompt_end // PAGE + 2
-    # Logical page j is physical page j + 1 (page 0 is the null page).
-    table = (torch.arange(pages, dtype=torch.int32, device=DEVICE) + 1)[None]
-    records = [
-        torch.full(((pages + 1) * PAGE, RECORD), 0xFF, dtype=torch.uint8, device=DEVICE)
-        for _ in range(LAYERS)
-    ]
+    if records is None:
+        records = empty_records(prompt_end)
     tail_start = prompt_end - ATTENTION_WINDOW
     inputs = (
         [
@@ -211,31 +312,8 @@ def decoder_stack(
     )  # fmt: skip
     outputs = {}
     for start, rows in chunks:
-        starts = torch.tensor([0, rows], dtype=torch.int32, device=DEVICE)
-        seq = torch.tensor([start + rows], dtype=torch.int32, device=DEVICE)
-        state = stage(start, rows, prompt_end, starts, seq)
-        step = torch.arange(start, start + rows, device=DEVICE)
-        indices = state.get_indices()
-        if indices is None:
-            positions = step
-        else:
-            positions = ced_kernels.token_metadata(
-                indices,
-                step,
-                torch.zeros(rows, dtype=torch.int32, device=DEVICE),
-                step + PAGE,
-                (step + 1).int(),
-            )[0]
+        positions, swa, lengths = decoder_window(stage, start, rows, prompt_end)
         n = positions.numel()
-        swa = torch.empty((n, ATTENTION_WINDOW), dtype=torch.int32, device=DEVICE)
-        lengths = torch.empty(n, dtype=torch.int32, device=DEVICE)
-        top = torch.empty_like(lengths)
-        tl_metadata.chunk(
-            positions, torch.zeros(n, dtype=torch.int32, device=DEVICE), table, swa,
-            lengths, top, (positions + 1).int(), state.starts, state.request_positions,
-            0, n, page=PAGE, window=ATTENTION_WINDOW, draft=False,
-            replay_start=state.replay_start,
-        )  # fmt: skip
         x = encoder[positions]
         for layer in range(LAYERS):
             if inputs is not None:
@@ -344,6 +422,78 @@ def test_preempted_decode_rebuilds_original_decoder_history(
     actual = resumed[total - 1]
     assert torch.isfinite(actual).all()
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("answer_rows", [1, 40, 300])
+@pytest.mark.parametrize("new_rows", [2, 15, 80])
+def test_next_turn_rows_are_the_decoded_rows(answer_rows, new_rows):
+    """A next turn gives a token the row that decoding gives it, wherever in the
+    cached rows of the turn before it starts.
+
+    One prompt, its answer and the next turn's new tokens, all computed one row at a
+    time after the prompt, are the reference. The next turn then continues from the
+    answer's end, two rows and up to a block before it, over the cached rows, and
+    computes the rest as a prompt. With the window cut at the next turn's own replay
+    floor, the rows computed twice came out different and so did every row above them.
+    """
+    first_end = 1024
+    cached_from = first_end - REPLAY_TOKENS
+    answer_end = first_end + answer_rows
+    total = answer_end + new_rows
+    positions = torch.arange(total, device=DEVICE, dtype=torch.float32)[:, None]
+    columns = torch.arange(HEAD_DIM, device=DEVICE, dtype=torch.float32)[None, :]
+    encoder = ((positions % 17) - 8) / 512 + ((columns % 11) - 5) / 1024
+    records = empty_records(total)
+    decoded = decoder_stack(
+        total,
+        [(0, first_end), *((p, 1) for p in range(first_end, total))],
+        model_state_stager(0, original_prompt_end=first_end, prefill_end=first_end),
+        encoder=encoder,
+        records=records,
+    )
+    for back in (0, 2, 16, 46):
+        start = answer_end - back
+        if start <= total - REPLAY_TOKENS:
+            continue
+        cached = [record.clone() for record in records]
+        for record in cached:
+            record[start + PAGE :] = 0xFF
+        turn = decoder_stack(
+            total,
+            [(start, total - start)],
+            next_turn_stager(start, total, cached_from),
+            encoder=encoder,
+            records=cached,
+        )
+        expected = replayed(decoded, start, total)
+        assert torch.isfinite(expected).all()
+        assert torch.equal(replayed(turn, start, total), expected), back
+
+
+@pytest.mark.parametrize("answer_rows", [1, 40, 300])
+@pytest.mark.parametrize("new_rows", [2, 15, 80])
+def test_next_turn_rows_attend_to_the_models_window(answer_rows, new_rows):
+    """The model's rule, in every layer: the row at p attends to the 128 positions up to
+    and including p. A next turn's new rows do, however far before them it starts. Only a
+    row that was part of the first prompt sees less: no decoder row was computed before
+    that prompt's own replay floor."""
+    first_end = 1024
+    cached_from = first_end - REPLAY_TOKENS
+    answer_end = first_end + answer_rows
+    total = answer_end + new_rows
+    for back in (0, 2, 16, 46):
+        start = answer_end - back
+        if start <= total - REPLAY_TOKENS:
+            continue
+        seen = attended(
+            next_turn_stager(start, total, cached_from), start, total - start, total
+        )
+        assert list(seen) == list(range(start, total))
+        for p, positions in seen.items():
+            first = p - ATTENTION_WINDOW + 1
+            if p < first_end:
+                first = max(first, cached_from)
+            assert positions == list(range(first, p + 1)), (back, p)
 
 
 @pytest.fixture(scope="module")

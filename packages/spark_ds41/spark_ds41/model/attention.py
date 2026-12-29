@@ -95,13 +95,6 @@ def _source(prefix, layer):
     return re.sub(r"(layers\.)\d+", rf"\g<1>{layer}", prefix)
 
 
-def _has_active_selective_recall() -> bool:
-    from spark_ds41.kv_offload.worker import SparkNVMeOffloadingWorker
-
-    worker = SparkNVMeOffloadingWorker.get_active_worker()
-    return worker is not None and worker.has_pending_selective_recall
-
-
 def _native_linear(layer):
     method = layer.quant_method
     if kernels.is_native_linear_method(method):
@@ -1575,10 +1568,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         """
         if sp_rows is not None and not swa.is_decode:
             return sp_rows
-        if sp_rows is None and (
-            getattr(self, "_uses_sparse_kv_pool", False)
-            or _has_active_selective_recall()
-        ):
+        if sp_rows is None and getattr(self, "_uses_sparse_kv_pool", False):
             return None
         if (
             sp_rows is None
@@ -1987,7 +1977,6 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             or _INDEX_SPLIT_CHECK
             or is_breakable_cudagraph_enabled()
             or getattr(self, "_uses_sparse_kv_pool", False)
-            or _has_active_selective_recall()
         ):
             return False
         if (
@@ -3138,15 +3127,6 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 if self.compress_ratio
                 else None
             )
-        if main is not None and self.is_kv_source and _has_active_selective_recall():
-            if wait_selected is not None:
-                wait_selected()
-                self.topk_indices_buffer[:rows].copy_(gathered_selected)
-                del gathered_selected
-                wait_selected = None
-            self._maybe_recall_selective_kv(
-                main, owner, local_real, row_lo=local_start
-            )
         if decode_rows:
             if wait_selected is not None:
                 wait_selected()
@@ -3825,13 +3805,6 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 if self.compress_ratio
                 else None
             )
-        if main is not None and self.is_kv_source and _has_active_selective_recall():
-            if wait_selected is not None:
-                wait_selected()
-                self.topk_indices_buffer[:rows].copy_(gathered_selected)
-                gathered_selected = None
-                wait_selected = None
-            self._maybe_recall_selective_kv(main, owner, rows, row_lo=0)
         prefetched = False
 
         def attend_tile(lo: int, hi: int):
@@ -4496,38 +4469,6 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             )
         cache[kv_owner.prefix] = remapped
         return remapped
-
-    def _maybe_recall_selective_kv(
-        self, main, owner, rows: int, *, row_lo: int = 0
-    ) -> None:
-        if main is None or rows <= 0 or not self.is_kv_source:
-            return
-        from spark_ds41.kv_offload.worker import SparkNVMeOffloadingWorker
-
-        worker = SparkNVMeOffloadingWorker.get_active_worker()
-        if worker is None or not worker.has_pending_selective_recall:
-            return
-        row_hi = row_lo + rows
-        if self.layer_id == self.candidate_source_layer and hasattr(
-            self, "_candidates"
-        ):
-            worker.recall_for_selected_indices(
-                main.block_table,
-                main.req_id_per_token,
-                self._candidates,
-                32,
-                row_lo=row_lo,
-                row_hi=row_hi,
-            )
-        else:
-            worker.recall_for_selected_indices(
-                main.block_table,
-                main.req_id_per_token,
-                owner.topk_indices_buffer,
-                self._main_page,
-                row_lo=row_lo,
-                row_hi=row_hi,
-            )
 
     def _write_decode_metadata(
         self, buffers, swa, main, rows, *, offset: int = 0, is_padding=None

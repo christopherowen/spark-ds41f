@@ -77,6 +77,22 @@ def test_same_replay_budget_reaches_mixed_prefill_and_cache(monkeypatch):
     assert plan.num_tokens == 5120 and plan.capacity == 8192
 
 
+def test_a_continued_request_sees_its_whole_window():
+    """Rows after cached decoder rows are not cut at the request's own replay floor:
+    they get the bounds of decoded rows. Every other request keeps its floor."""
+    bounds = dict(
+        query_lengths=[15, 15, 5],
+        computed=[6048, 6048, 6063],
+        prefill_lens=[6063] * 3,
+        prefix_start=[5920] * 3,
+        keep_full=[False] * 3,
+    )
+    floors, limits = ced.replay_rows(**bounds)
+    assert floors == [6063 - 128, 6063 - 128, 5920]
+    floors, limits = ced.replay_rows(**bounds, continued=[True, False, False])
+    assert floors == [5920, 6063 - 128, 5920] and limits == [128, 128, 128]
+
+
 @pytest.mark.parametrize("value", ["not-a-count", "64", "-1", "1.5"])
 def test_invalid_replay_names_the_setting_and_value(monkeypatch, value):
     name = "VLLM_DS41_CED_REPLAY_WINDOW"

@@ -1335,6 +1335,10 @@ class SparkSchedulerMixin:
 
     def _spark_after_schedule(self, scheduler_output: SchedulerOutput) -> None:
         self._spark_end_long_prefill_wait(scheduler_output)
+        if getattr(scheduler_output, "scheduled_new_reqs", None):
+            from spark_ds41.model.ced_cache import tell_decoder_rows
+
+            tell_decoder_rows(self, scheduler_output)
         if self._saved_ends is not None:
             self._saved_ends.after_schedule(scheduler_output, self.requests)
         if not getattr(self, "prefill_yield", False):
