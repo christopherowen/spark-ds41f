@@ -194,7 +194,7 @@ __device__ __forceinline__ void vllm_vocab_lower_half_epilogue(
 // are a rounded orthonormal set and the products are rounded: together less than eps of the input's norm in any subspace.
 template <int CHUNKS, int D, int END0, int END1, int THREADS>
 __device__ __forceinline__ void vllm_head_input_norms(
-    const float* __restrict__ products,
+    const float* products,  // the kernel before may still write it: no constant reads
     const float* __restrict__ x_norm,
     float* __restrict__ x_norms,
     float eps, int M, int row, int tx, float* __restrict__ squares, float* __restrict__ sums) {
