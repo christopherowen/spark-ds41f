@@ -102,6 +102,8 @@ kernel-limits	d4c894a7bed	-	Give steps that are split over the Sparks the one-bi
 kernel-limits	d6beb8a1c92	-	Padding rows of the drafter's head and the 8-bit decode tiles are zeros without a read; drivers to time both
 kernel-limits	f6de2f2bbb6	-	Rotations of the index query are read before the multiply; a list of loops that read and store in turn
 kernel-limits	fc121cb62b2	-	Index scorers: padding rows no longer decide how a group reads its keys; chunks sized by the text; timing tools with a control
+index-all-positions	ce14be5467d	-	Score the index over all positions in every decode step
+memory-tests	e5db10e087c	-	Skip a comparison of the node's free memory that another container broke, with the reason
 expert-tiles-one-spark	87fd83fc3e1	older	Name the tile heights of the test's 64 experts
 expert-tiles-one-spark	a6308e22605	-	One Spark: taller expert tiles from 96, 192 and 1,280 rows
 expert-tiles-two-sparks	49d99f4af1c	-	Name the 568-row start in the other test of the tile heights
