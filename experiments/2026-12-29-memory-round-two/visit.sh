@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Less memory for prompts of 1,000 to 4,095 tokens, and 1 GiB for a compile process, on the common tip; one Spark with 64 KiB pages, about 25 minutes:
-#   visit.sh HOLDER END     HOLDER is a word in this node's hold, END (HHMM, UTC): no boot starts later than 7 minutes before it
+# Less memory for prompts of 1,000 to 4,095 tokens, and 1 GiB for a compile process, on the common tip; one Spark with 64 KiB pages, about 45 minutes:
+#   visit.sh HOLDER END     HOLDER is a word in this node's hold, END (HHMM, UTC): no boot starts later than 13 minutes before it
 # Changes no setting under /proc or /sys. Works in ~/memory-round-two with a checkout and a container of its own; leaves the hold in place. Start:
 #   mkdir -p ~/memory-round-two && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-29-memory-round-two \
 #     && git show FETCH_HEAD:experiments/2026-12-29-memory-round-two/visit.sh > ~/memory-round-two/visit.sh \
 #     && setsid -f bash ~/memory-round-two/visit.sh HOLDER END > ~/memory-round-two/visit.txt 2>&1 < /dev/null
 #
-#   old   the common tip (OLD)      new   the same with both changes (NEW, the branch's own tip)
+#   old   the common tip (OLD), 5,869 slots      new   the same with both changes (NEW, the branch's own tip) and 58 more slots, 5,927
 # new-1 and old-1 are first starts, with nothing in the kernel cache: they show what the compile processes gain. old-2 and new-2 start with old-1's kernels.
 set -uo pipefail
 holder=${1:?a word in the hold of this node} end=${2:?HHMM}
@@ -26,10 +26,11 @@ echo "$(date -u +%T) $(git log --oneline -1); old $old, new $new"
 for boot in new-1 old-1 old-2 new-2; do
     mine || { echo "the hold names somebody else, stopped before $boot"; exit 3; }
     [[ -e $work/stop ]] && { echo "stopped before $boot"; exit 3; }
-    (( $(left) > 420 )) || { echo "no time for $boot"; break; }
+    (( $(left) > 780 )) || { echo "no time for $boot"; break; }
     kind=${boot%-*} cold=; [[ $boot == *-1 ]] && cold=cold; echo "$(date -u +%T) $boot"
     timeout --signal=TERM $(( $(left) - 60 )) $here/boot.sh $boot "${!kind}" $out $cold > $out/$boot.log 2>&1 ||
         { echo "$boot failed: $(tail -3 $out/$boot/start.txt | cut -c1-300)"; docker logs --timestamps memory-round-two > $out/$boot/engine-failed.log 2>&1; docker rm -f memory-round-two > /dev/null 2>&1; break; }
 done
 python3 experiments/2026-12-29-memory-of-middle-prompts/table.py $out | tee $out/table.txt
+python3 experiments/2026-12-29-proven-for-candidate-91/speeds.py $(ls $out/{old,new}-{1,2}/speed.json 2> /dev/null) | tee $out/speeds.txt
 echo "$(date -u +%T) all done"

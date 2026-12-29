@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # One boot on this node: boot.sh NAME COMMIT OUTDIR [cold]   cold: a first start, with nothing in the kernel cache
-# Starts the engine with that commit's spark_ds41 and the two tokenizer files of vLLM patch 0061, records the lists of the CPUs ten times a second, runs client.py, stops the engine.
+# Starts the engine with that commit's spark_ds41 and the two tokenizer files of vLLM patch 0061, records the lists of the CPUs ten times a second, runs this round's prompts, then the
+# recorded prose and code prompts with one and four requests, stops the engine. new-* has 58 slots more than old-*.
 set -uo pipefail
 name=$1 version=$2; out=$(realpath -m "$3")/$1
 cd "$(git rev-parse --show-toplevel)"
-here=experiments/2026-12-29-memory-of-middle-prompts profile=experiments/2026-12-29-memory-round-two/tp1.json engine=memory-round-two
+here=experiments/2026-12-29-memory-of-middle-prompts round=experiments/2026-12-29-memory-round-two engine=memory-round-two
+profile=$round/tp1.json; [[ $name == new-* ]] && profile=$round/tp1-more.json  # 5,869 and 5,927 slots
+clients=46cc49111f1 texts=917ff6c7bd0  # the client whose answers are recorded, and the documents it reads
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node"; exit 1; }
 sudo -n rm -rf cache/engine cache/kv
 [[ ${4:-} == cold ]] && sudo -n rm -rf cache/cold
@@ -29,6 +32,11 @@ fi
 if [[ $code == 0 ]]; then
     python3 $here/threads.py $engine > "$out/threads-start.txt" 2>&1
     timeout 360 python3 $here/client.py http://127.0.0.1:8000 "$out/client.json" 2>&1 | tee "$out/client.txt" || code=1
+    sudo -n rm -rf cache/client; mkdir cache/client && git archive $texts docs | tar -x -C cache/client
+    git show $clients:experiments/2026-12-28-memory-for-experts/client.py > cache/client/client.py; git show $clients:experiments/2026-12-28-one-spark-gains/same.py > cache/client/same.py
+    git show $clients:experiments/2026-12-28-one-spark-gains/results/stack/base-2/client.json > "$out/recorded.json"
+    ( cd cache/client && timeout 480 python3 client.py http://127.0.0.1:8000 "$out/speed.json" straight,four ) > "$out/speed.txt" 2>&1 || code=1
+    tail -1 "$out/speed.txt" | tee -a "$out/summary.txt"; python3 cache/client/same.py "$out/recorded.json" "$out/speed.json" | tee -a "$out/summary.txt"
     python3 $here/threads.py $engine > "$out/threads-end.txt" 2>&1
 fi
 docker logs --timestamps $engine > "$out/engine.log" 2>&1
