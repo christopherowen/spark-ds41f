@@ -78,6 +78,7 @@ What decides whether a change can matter on a shape:
 | A group of the index scorer holds the rows of one request | `2026-12-29-index-request-groups` | `1f1e8e416d6` | index scorer | all with 1M context, from two requests on | timed on dgx1: slower than all positions for whole requests. **Not for merging** | nothing |
 | How long a copy may be: 15, 20, 24 or 30 drafts, or no number at all | `2026-12-29-copy-length` | - (a measurement) | the one-Spark test build with the draft price | one; three and more serve 30 already | replays: counted by row, the length costs later work nothing | two: not known what it does there |
 | Every decode step scores the index over all positions | `2026-12-29-index-all-positions-for-candidate-91` | `ce14be5467d` | the proven branch and the kernel limits | all with 1M context | kernels on dgx1: 0.07 to 1.39 ms a step instead of 0.49 to 2.66 with two and four requests; no engine | decode with one, two, four and eight requests at 4K and 32K, on each shape |
+| Every decode step scores the index over all positions | `2026-12-29-index-all-positions-alone-for-candidate-91` | `6df629fb3a5`, `deaadc2aa12` | the proven branch | all with 1M context | kernels on dgx1: 0.07 to 1.39 ms a step instead of 0.49 to 2.66 with two and four requests; no engine | decode with one, two, four and eight requests at 4K and 32K, on each shape |
 
 ## Long prompts
 
