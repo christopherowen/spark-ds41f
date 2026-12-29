@@ -2634,6 +2634,11 @@ class GlobalExpertSlotPool:
         # with a step. See ``_lend_to_step``.
         self._slot_parts: list[int] = [self.mapped_slots]
         self._lent_to_step = False
+        # See ``_watch_cache``.
+        self.guard_bytes = get_memory_guard_bytes()
+        self._cached = False
+        self._cache_step: tuple[int, int] | None = None
+        self._cache_need = self._cache_rows = 0
         self.half_life_steps = float(half_life_steps)
         self._decay = (
             float(0.5 ** (1.0 / self.half_life_steps))
@@ -2676,6 +2681,7 @@ class GlobalExpertSlotPool:
         self._idle_thread: threading.Thread | None = None
         self._idle_stop = threading.Event()
         self._idle_filling = False
+        self._idle_reads_failed = False
         self.idle_reads = 0
         self.counts_prompt = False  # this step's rows are all of prompts
         self.views: list[PooledLayerSlotView] = []
@@ -2907,7 +2913,7 @@ class GlobalExpertSlotPool:
                         "No more experts are read while nothing runs: %r", self._first_fill_error
                     )
                     self._first_fill_error = None
-                    self._idle_stop.set()
+                    self._idle_reads_failed = True
         first_fill_error = getattr(self, "_first_fill_error", None)
         if first_fill_error is not None:
             raise RuntimeError("reading the first experts failed") from first_fill_error
@@ -2983,7 +2989,7 @@ class GlobalExpertSlotPool:
 
     def read_while_idle(self) -> None:
         """From now on, read the experts that most prompts use whenever no step has run for
-        a while.
+        a while, and see that enough memory stays available.
 
         A new chat's prompt needs them first, and the last answers have pushed them out.
         """
@@ -2996,12 +3002,12 @@ class GlobalExpertSlotPool:
 
     def _watch_idle(self) -> None:
         try:
-            self._read_in_idle_times()
+            self._work_in_idle_times()
         except Exception:
             # The engine goes on without: a step reads what it needs itself.
-            logger.exception("No more experts are read while nothing runs: the thread has ended")
+            logger.exception("Nothing more is done while no step runs: the thread has ended")
 
-    def _read_in_idle_times(self) -> None:
+    def _work_in_idle_times(self) -> None:
         if self.device.type == "cuda":
             torch.cuda.set_device(0 if self.device.index is None else self.device.index)
         filled_after = 0.0  # the last step before the idle time that has had its reads
@@ -3010,12 +3016,24 @@ class GlobalExpertSlotPool:
                 last = self._last_step
                 if (
                     self._steps_running == 0
+                    and self.memory_slots > 0
+                    and time.monotonic() - last >= IDLE_SECONDS / 4
+                ):
+                    self._watch_cache()  # other processes take memory at any time
+                if (
+                    self._steps_running == 0
+                    and not self._idle_reads_failed
                     and self._first_fill is None
                     and last != filled_after
                     and time.monotonic() - last >= IDLE_SECONDS
                 ):
                     filled_after = last
-                    reads = self._plan_idle_reads()
+                    try:
+                        reads = self._plan_idle_reads()
+                    except Exception:
+                        logger.exception("No more experts are read while nothing runs")
+                        self._idle_reads_failed = True
+                        continue
                     if reads:
                         self._idle_filling = True
                         self._start_first_fill(reads, IDLE_BATCH)
@@ -4069,9 +4087,9 @@ class GlobalExpertSlotPool:
         self.slot_ready_np[first:end] = 1
         self._free_slots[:0] = range(end - 1, first - 1, -1)
 
-    def prepare_memory(self, rows: int, *, prompt_under_way: bool) -> None:
-        """Before a step of ``rows`` tokens: move the memory of the last slots to where the
-        step needs it.
+    def prepare_memory(self, rows: int, *, prompt_under_way: bool, prompt: bool = False) -> None:
+        """Before a step of ``rows`` tokens, with ``prompt`` if some are a prompt's: move the
+        memory of the last slots to where the step needs it.
 
         A large prompt step needs it for the buffers of ``prompt_memory`` and for its hidden
         states, which PyTorch allocates once the slots have freed it. A smaller one needs a part
@@ -4084,6 +4102,9 @@ class GlobalExpertSlotPool:
         if self.memory_slots == 0 or not self._allocated:
             return
         self.pause_first_fill()
+        # Steps of ``BORROW_MIN_ROWS`` and more get their memory from the slots, below.
+        small_prompt = prompt and rows < BORROW_MIN_ROWS
+        self._watch_cache(rows if small_prompt else 0)
         beside_slots = self._lent_to_step or (
             self.mapped_slots > self.total_slots - self.memory_slots
         )
@@ -4107,6 +4128,54 @@ class GlobalExpertSlotPool:
                 prompt_memory.trim()
             if self._small_steps >= MEMORY_BACK_STEPS and not self._take_memory_back():
                 self._small_steps = MEMORY_BACK_STEPS - MEMORY_BACK_RETRY_STEPS
+        if small_prompt:
+            self._cache_step = rows, torch.cuda.memory_reserved(self.device)
+
+    def _watch_cache(self, rows: int = 0) -> None:
+        """Before a step, of ``rows`` prompt tokens or of none, and now and then while none runs:
+        is too little memory available to keep what PyTorch holds of earlier prompt steps?
+
+        PyTorch keeps every block it once got. A prompt step of another length fits few of them
+        and gets its own beside them, up to about 0.6 GiB in all for steps of fewer than
+        ``BORROW_MIN_ROWS``. That is worth keeping while there is enough. The limit is what the guard
+        keeps, plus ``COUNT_TAKES`` and ``MEMORY_MARGIN``, plus the most that one such step has taken
+        from the driver so far, twice that for a step with more rows than any before. Then neither the
+        next step nor a process that takes memory during it meets the guard.
+        """
+        if self._cache_step is not None:
+            step_rows, reserved = self._cache_step
+            self._cache_step, self._cached = None, True
+            taken = torch.cuda.memory_reserved(self.device) - reserved
+            self._cache_need = max(self._cache_need, taken)
+            self._cache_rows = max(self._cache_rows, step_rows)
+        if not self._cached:
+            return
+        need = self._cache_need * (2 if rows > self._cache_rows else 1)
+        limit = self.guard_bytes + COUNT_TAKES + MEMORY_MARGIN + need
+        available = _mem_available_bytes()
+        if available < limit:
+            self._cached = False  # until the next prompt step there is nothing more to give
+            self._give_cache_back(available, limit)
+
+    def _give_cache_back(self, available: int, limit: int) -> None:
+        """Free what PyTorch keeps without using it. The slots' memory is not PyTorch's."""
+        started = time.perf_counter()
+        torch.cuda.synchronize(self.device)  # a launched step may still use the blocks
+        reserved = torch.cuda.memory_reserved(self.device)
+        with on_one_cpu():
+            torch.cuda.empty_cache()
+        now = _mem_available_bytes()
+        if 0 < limit - now <= cpu_list_bytes():
+            # The guard does not count what waits on the CPUs' lists: some 50 ms.
+            empty_cpu_lists()
+            now = _mem_available_bytes()
+        logger.info(
+            "PyTorch's cache gave %.0f MiB back in %.1f ms: %.2f GiB were available, less than "
+            "%.2f, and %.2f are now",
+            (reserved - torch.cuda.memory_reserved(self.device)) / (1 << 20),
+            1e3 * (time.perf_counter() - started),
+            available / (1 << 30), limit / (1 << 30), now / (1 << 30),
+        )
 
     def _release_memory(self) -> None:
         """Give the memory of the last ``memory_slots`` slots to a long prompt."""
@@ -4184,6 +4253,7 @@ class GlobalExpertSlotPool:
         with on_one_cpu() as cpu:
             prompt_memory.back_workspaces()
             torch.cuda.empty_cache()
+            self._cached, self._cache_step = False, None
             slots = self._slots_that_fit(cpu)
             if slots < self.total_slots:
                 logger.warning(
