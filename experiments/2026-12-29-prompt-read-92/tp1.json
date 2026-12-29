@@ -1,0 +1,19 @@
+{
+  "notes": "Single-node experiment using the r2 build and the exact Python package in the detached checkout on every arm. Native readers stay in the image.",
+  "extends": {
+    "config": "experiments/2026-12-29-candidate-92/tp1.json"
+  },
+  "set": {
+    "deployment": {
+      "path": "{home}/spark-lab/agents/prompt-read-92/spark-ds41f"
+    },
+    "container": {
+      "name": "spark-ds41f-prompt-read-92",
+      "mounts": [
+        ["{home}/projects/spark-ds41f/cache", "/cache", "rw"],
+        ["{checkout}/cache/smoke-kv", "/cache/ds41_kv_nvme", "rw"],
+        ["{checkout}/packages/spark_ds41/spark_ds41", "/usr/local/lib/python3.14/dist-packages/spark_ds41", "ro"]
+      ]
+    }
+  }
+}
