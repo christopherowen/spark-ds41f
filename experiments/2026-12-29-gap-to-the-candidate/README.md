@@ -20,6 +20,8 @@ the measure of whether finished work arrives in the candidate; it is measured ag
 | `round6` | rounds four to six, so `base` with the head and copied text: `8705c124767`, set up like `line2` | its own: 5,869 slots, KV 1148313600 |
 | `head` | line 3 with the output head in two passes and locked host memory: `02867c9c9e5`, set up like `line2` | its own: 5,869 slots, KV 1148313600 |
 
+**Correction, 07:58 UTC:** `steps.py` counted eight requests in every step of the groups with four and eight, also after some answers had ended. All tables of steps are rebuilt; rows a step are 0.3 to 1.5 lower there, times, reads and the order of the builds are unchanged.
+
 ## Results
 
 **Two counted starts each, best against line 2** (`results/best-line2.txt`, steps in `results/best-line2-steps.txt`): decode -1.8 to -4.7% in line 2, clear in every group; first tokens 0.6 to 4.1%
@@ -59,8 +61,25 @@ A copying step, prose / code, of 19.4 / 18.3 ms between line 2 and best:
 - No group is slower than the base beyond the scatter.
 - **This corrects the table of parts above.** While copying, round six reads 9 to 10 experts more a step than its base. With code a step is 6.0 ms shorter, about 4.6 of them from copied text; with prose only 0.9 ms,
   less than the head alone, so copied text gains nothing measurable there. The pair is direct, the table above partly calculated.
-- **A limit set before the run was missed:** eight requests with code should have reached +3.0% against line 2 and reached +1.7%. The base has the same (+1.8%), so it comes with rounds four and five: they check 18.2 rows
-  a step there instead of 17.0. Suspected, not proven: the fixed price for a drafted row (`5c38cdf9a92`).
+- **A limit set before the run was missed:** eight requests with code should have reached +3.0% against line 2 and reached +1.7%. The base has the same (+1.8%), so it comes with rounds four and five: they check 16.9 rows
+  a step there instead of 15.7. The cause is the fixed price for a drafted row (`5c38cdf9a92`); the next section shows it.
+
+**Round six with the former price for a draft** (`db04b99189e`, a branch for this test only; one start, 07:44 UTC, all 28 answers identical; `results/former-price.txt`):
+
+| tokens a second | round six | former price | |
+|---|---:|---:|---:|
+| one, prose | 20.48 | 20.23 | -1.2% |
+| one, code | 25.38 | 24.56 | -3.2% |
+| eight, prose | 31.64 | 31.45 | -0.6% |
+| eight, code | 31.05 | 31.60 | +1.8% |
+| copying prose | 37.31 | 37.28 | -0.1% |
+| copying code | 46.79 | 47.58 | +1.7% |
+
+- The limit set before: from 31.5 with eight requests of code the price is the cause, up to 31.2 it is not. 31.60 is just above it, and one start. A step goes from 17.4 rows and 363 experts back to 15.8 and 330, as in the head.
+- The price is right for one request and costs a little with eight requests of code. 31.60 to 32.31 (best) stays open: best has 35 slots more and reads 10 experts fewer a step.
+- **Would a step lose fewer experts if it kept those of the step before?** Recorded in the same start after the counted requests (`evictions.sh`, `results/price-evictions.txt`), while eight requests of code ran:
+  of the 347 experts a step reads, 35 (10%) had lost their slot in the step before, and only 3 of them had been used shortly before that. After steps of 28 to 32 rows it is 43 of 376 (11%), 13 of them used shortly before.
+  So the reads come from experts that were gone for longer. With the present price this was not recorded.
 
 **Kernels and waits** (`results/steps/`, 20 copying steps and 40 with one prose request, the same steps of the same answers): while copying, best is 16.5 ms a step faster than line 2, its kernels take 2.4 ms more
 and the GPU waits 18.9 ms less. The recorded traces themselves (2 MB a start) are not in the repository.

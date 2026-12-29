@@ -1,0 +1,26 @@
+recorder inside the engine: exit 0
+07:53:36 eight-code   tok/s  34.17  first   4.18 s  prompt [17, 18, 21, 17, 20, 20, 16, 21] out [256, 256, 256, 256, 256, 256, 256, 256] cached [0, 0, 0, 0, 0, 0, 0, 0] GB 49+699  free 4.50  gpu 50, 2431, 3003, 17.34
+07:54:46 eight-prose  tok/s  32.81  first   4.26 s  prompt [16, 15, 19, 16, 13, 16, 16, 15] out [256, 256, 256, 256, 256, 256, 256, 256] cached [0, 0, 0, 0, 0, 0, 0, 0] GB 50+700  free 4.48  gpu 50, 2431, 3003, 17.08
+ok
+recorder: ok
+no faults in the recorder
+
+eight-code: 104 steps while all 8 run, 34.17 tokens a second
+
+| rows of the step | steps | ms | evicted in it | next step: asked on demand | of these evicted by the step | and used shortly before | evicted earlier in the next step itself | asked ahead | of these evicted by the step | next step's rows |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 to 15 | 4 | 363 | 237 | 232.8 | 15.5 (7%) | 0.0 | 3.0 | 74.8 | 5.5 (7%) | 17.0 |
+| 16 to 19 | 29 | 427 | 281 | 262.6 | 22.6 (9%) | 0.0 | 11.8 | 75.9 | 8.0 (10%) | 18.9 |
+| 20 to 23 | 33 | 503 | 335 | 268.2 | 27.2 (10%) | 0.5 | 8.4 | 75.4 | 8.2 (11%) | 20.2 |
+| 24 to 27 | 26 | 588 | 394 | 277.7 | 29.0 (10%) | 7.3 | 8.0 | 75.6 | 9.4 (12%) | 22.5 |
+| 28 to 32 | 11 | 580 | 389 | 299.8 | 32.6 (11%) | 12.8 | 15.4 | 76.5 | 10.1 (13%) | 22.5 |
+| all | 103 | 506 | 337 | 271.0 | 26.5 (10%) | 3.4 | 9.8 | 75.7 | 8.5 (11%) | 20.5 |
+
+eight-prose: 176 steps while all 8 run, 32.81 tokens a second
+
+| rows of the step | steps | ms | evicted in it | next step: asked on demand | of these evicted by the step | and used shortly before | evicted earlier in the next step itself | asked ahead | of these evicted by the step | next step's rows |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 to 15 | 123 | 310 | 198 | 141.0 | 8.8 (6%) | 0.0 | 3.4 | 72.6 | 4.8 (7%) | 12.9 |
+| 16 to 19 | 45 | 361 | 235 | 158.0 | 11.9 (8%) | 0.0 | 6.1 | 73.4 | 5.2 (7%) | 14.0 |
+| 20 to 23 | 7 | 371 | 244 | 139.7 | 5.7 (4%) | 0.0 | 4.3 | 72.4 | 3.0 (4%) | 13.7 |
+| all | 175 | 325 | 209 | 145.3 | 9.5 (7%) | 0.0 | 4.1 | 72.8 | 4.9 (7%) | 13.2 |
