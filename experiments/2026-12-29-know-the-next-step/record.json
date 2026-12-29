@@ -1,0 +1,20 @@
+{
+  "notes": "Candidate 91 r10's tp1 profile and image for a recording on a node with 64 KiB pages, from a checkout, container and KV folder of its own. Not for timing.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "container": {
+      "name": "know-the-next-step",
+      "mounts": [
+        ["{home}/projects/spark-ds41f/cache", "/cache", "rw"],
+        ["{checkout}/cache/kv", "/cache/ds41_kv_nvme", "rw"],
+        ["{checkout}/cache/engine/spark_ds41", "/usr/local/lib/python3.14/dist-packages/spark_ds41", "ro"],
+        ["{checkout}/cache/route-log", "/cache/route-log", "rw"]
+      ]
+    },
+    "kv_offload": {"capacity_gb": 16},
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {"path": "{home}/projects/know-the-next-step"}
+  }
+}
