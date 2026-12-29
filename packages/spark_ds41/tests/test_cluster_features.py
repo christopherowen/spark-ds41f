@@ -91,7 +91,6 @@ def test_full_additional_config_schema_resolution() -> None:
     assert eo.dspark_slots == 48  # 0 resolves to default minimum reserve 48 when unused
     assert eo.prefill_memory_slots == 0
     assert eo.pair_eviction is False
-    assert eo.prefill_next_use is False
     assert eo.prefill_scratch_in_slots is False
 
     fp = cluster_features.provenance_fingerprint(cfg)
@@ -113,6 +112,24 @@ def test_late_admission_runs_wherever_a_step_can_queue(monkeypatch) -> None:
         assert os.environ["VLLM_LATE_ADMISSION_LAYER"] == layer
 
 
+def test_the_start_of_the_former_fit_is_no_price_for_one_spark() -> None:
+    def config(price, *, slots=5640, ranks=1):
+        return NS(
+            additional_config={"expert_offload": {"global_slots": slots}} if slots else {},
+            parallel_config=NS(tensor_parallel_size=ranks),
+            speculative_config=NS(adaptive_verification_row_cost=price),
+        )
+
+    refuse = cluster_features.refuse_fitted_row_cost
+    for served in (config(0.2), config(0.17), config(None), config(0.38, slots=0), config(0.38, ranks=2)):
+        refuse(served)
+    refuse(NS(additional_config={"expert_offload": {"global_slots": 5640}}, speculative_config=None))
+    with pytest.raises(ValueError, match="row_cost is 0.38.*Set 0.2"):
+        refuse(config(0.38))
+    with pytest.raises(ValueError, match="no longer the start of a fit"):
+        cluster_features.configure_cluster_features(config(0.38))
+
+
 def test_a_former_setting_may_only_name_the_path_that_is_left() -> None:
     refuse = cluster_features.refuse_other_paths
     for add_cfg in ({}, {"ced": None}, {"ced": {}}, {"ced": {"prefix_extend": True}}):
@@ -122,6 +139,8 @@ def test_a_former_setting_may_only_name_the_path_that_is_left() -> None:
     for sink in ({"threshold": 70000.0}, {"low_threshold": 40000.0}):
         with pytest.raises(ValueError, match="this runtime only has"):
             refuse(NS(additional_config={"sink": sink}))
+    with pytest.raises(ValueError, match="expert_offload.prefill_next_use is False"):
+        refuse(NS(additional_config={"expert_offload": {"prefill_next_use": False}}))
     other = NS(additional_config={"ced": {"prefix_extend": False}})
     with pytest.raises(ValueError, match="ced.prefix_extend is False"):
         refuse(other)
@@ -143,7 +162,6 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
                 "dspark_slots": 96,
                 "prefill_memory_slots": 200,
                 "pair_eviction": True,
-                "prefill_next_use": True,
                 "slot_memory": "device",
                 "prefill_scratch_in_slots": True,
             }
@@ -156,7 +174,6 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
     assert eo_tp1.dspark_slots == 96
     assert eo_tp1.prefill_memory_slots == 200
     assert eo_tp1.pair_eviction is True
-    assert eo_tp1.prefill_next_use is True
     assert eo_tp1.prefill_scratch_in_slots is True
 
     # A process that has no config at hand sees what it was configured with.

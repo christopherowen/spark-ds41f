@@ -1,9 +1,10 @@
 # Reading the next layer's experts while the GPU computes its attention
 
 - **Date:** 2026-12-29
-- **Status:** taken up again on 2026-12-29 at 03:15 UTC: the cause of the late copies is found (`2026-12-29-l2-marks-in-stream`). The unit tests pass on this branch, an engine has not run yet.
-- **Branch:** `exp/2026-12-29-read-ahead-in-attention-for-candidate-91`: the common boot's tip (1e6f109fa1a), the L2 marks taken off inside the stream, then this change. The first version, on `1ffdec0efaa`
-  (`exp/2026-12-28-even-misses-r13`), is `exp/2026-12-29-read-ahead-in-attention`
+- **Status:** all unit tests pass on this branch alone; an engine has not run yet. The cause of the late copies is found (`2026-12-29-l2-marks-in-stream`).
+- **Branch:** `exp/2026-12-29-read-ahead-in-attention-for-candidate-91`. The change alone, on the common boot's tip and line 3 of the proven changes (84301477269), with the L2 marks taken off inside the stream, ends at cfe81d9cc81. After it the
+  branch contains rounds four and five (ccfd78ff9b5), where a plan for long prompts is the only way: one line met, `read_ahead` no longer asks whether there is a plan. That joined code is what the boots measure. The first version, on
+  `1ffdec0efaa` (`exp/2026-12-28-even-misses-r13`), is `exp/2026-12-29-read-ahead-in-attention`
 - **One variable:** how many of a prompt's next layer's missing experts the drive reads during that layer's attention, and what happens to those that are not there in time.
 
 ## Question
@@ -27,7 +28,8 @@ Three things keep it at 14:
   for the copies each time, as every poll did before. Once, when the layer knows its routes, is enough.
 - When attention ends, nobody waits. What has arrived counts as in memory and runs first. What is on its way or queued, and is used, becomes the layer's next wave, ahead of its other misses. What is not used and
   has not started is dropped, and its slot goes back to the expert that was there.
-- A chunk of 8,192 rows or more reads any missing expert, since it uses about nine of ten. So the first chunk of a prompt reads ahead as well. A smaller one asks for a chance of 0.6 from the chunks before, as today.
+- A prompt's first chunk of 8,192 rows or more reads any missing expert, since it uses about nine of ten. A smaller one, and every later chunk, asks for a chance of 0.6 from the chunks before (`start_chunk`, since 1add62ead3e;
+  until then every chunk of 8,192 rows read any). Why: "Two Sparks" below.
 - A prompt of one chunk does the same for the layers that run all of its rows, but only in slots of waves that are done. The later layers and prompts below 8,192 tokens stay as they are.
 
 Layers 20 to 39 of the last chunk are left out on purpose. A replay of one recording on one Spark (5,114 slots, the victims of `2026-12-28-prompt-victims`, made for that experiment) reads 128 ahead for them: with 4,000 rows 5,932 instead of 5,980
@@ -69,15 +71,42 @@ The runs without the change are `base-1` to `-3` and `even-1`, `-2` of `2026-12-
 - `test_the_answers_do_not_depend_on_what_is_read_ahead`: 384 experts a layer, 0, 60 and 128 read ahead, with a plan and without one, both kinds of slots. The layer finds none, a part or all of them in its slots. Every
   answer is compared bit by bit with one computed from weights in memory.
 
+- `test_after_the_first_chunk_only_what_the_prompt_uses_is_read_ahead`: a first chunk reads any missing expert, also after a pause and also when the start of the prompt was cached; a later one only those that the prompt used.
+
 ## Cluster shapes
 
 | | |
 |---|---|
-| **Acts on** | shapes with `prefill_next_use` whose slots do not hold every expert of the prompt's layers: today one Spark |
+| **Acts on** | shapes that read experts from the drive: one and two Sparks. With `exp/2026-12-29-prompt-plan-for-candidate-91` every long prompt has a plan there, without a setting |
 | **Measured on** | nothing yet |
-| **Two Sparks** | the slots hold all experts of the 20 layers, so only the first chunk has anything to read ahead. To test there: the first token of prompts with one and two chunks. A rank reads half experts, so 128 are half as many bytes |
+| **Two Sparks** | meant for them too, see below; one boot is needed. A rank reads half experts, so 128 are half as many bytes |
 | **Three and four Sparks** | nothing to read, no effect |
 | **To look at elsewhere** | 128 and 8,192 rows come from one Spark's drive (12.5 GB/s) and attention (182 ms for 32K rows) |
+
+### Two Sparks: where there is room
+
+From the boot `plan-1` of `2026-12-29-two-spark-window` (round four of the proven changes with the plan), whose sampler noted the bytes read every 20 ms. For each rest of the drive in the first chunk, the smaller of the rest and of
+the time that the next layer's reads take at 12 GB/s, added up: more than this cannot be saved. Both nodes give the same to within 0.1 s.
+
+| Prompt | First token | Experts read on each node | To save in the first chunk, at most | In the chunks after it |
+|---:|---:|---:|---:|---:|
+| 4,000 (one chunk) | 2.3 to 2.5 s | 2,300 to 2,500 | 0.1 s | - |
+| 14,000 (one chunk) | 3.3 s | 2,600 | 0.7 to 0.8 s, 23% | - |
+| 45,000 | 8.0 s | 3,850 | 0.5 s, 6% | 0.1 s |
+| 100,000 to 110,000 | 15.4 to 17.0 s | 3,750 to 3,900 | 0.5 to 0.6 s, 3 to 4% | 0.3 to 0.4 s |
+
+In the boots before round four, `no-pairs-1`, `all-1` and `all-2`, the first chunk of the longer prompts had more rests: 0.7 to 0.9 s to save at 45,000 and at 100,000.
+
+The 20 bursts counted for a prompt of one chunk may include a few of layers 20 to 39, which this change leaves out. The samples do not name the layer.
+
+**One thing had to change before it runs there.** A chunk of 8,192 rows or more reads any missing expert, because on one Spark it uses nine of ten. On two Sparks that holds for the first chunk only. After it the layers miss
+what the prompt did not use: the second chunk reads about 65 experts in all 20 layers, the later ones about 20. Reading all that is missing would fetch several hundred for these few, and take their slots from
+layers 20 to 39, which the last chunk needs. So "any missing expert" holds for a prompt's first chunk only; from the second one on the chunks before say what is likely, as they already do for small chunks. That is a rule from what the
+pool counts, the same on every shape. On one Spark it should change little, since what a layer misses there was used before. The first boot shows how much: `rare` in `variants.patch` counts the experts read ahead that
+only the first rule asks for, and how many of them are used. "any" in `/tmp/ahead` brings the first rule back for every chunk, and the boot ends with two long prompts that way.
+
+`two.sh` is the boot for it, on dgx1 and dgx2, in the r15-locked image (`two.json`, `two.lock.json`): one engine, prompts of 8,000, 14,000, 45,000 and 100,000 tokens, each three times with 128, with none, with none and the old reset, and
+with 128 of any missing expert in every chunk. The rule for it is the one above, with 8,000 tokens in place of 48K: the first token has to come sooner at 14,000, and none of the others later by more than the runs differ.
 
 ## Unit tests (dgx4, 2026-12-29, 01:35 to 01:52 UTC)
 
@@ -96,3 +125,12 @@ with more missing experts too, since the GPU waits for them and the drive does n
 `test_kernels_start_before_more_reads_while_the_drive_is_busy` holds that: it passes here and fails without `bool(coming)`.
 
 `runs/unit-candidate.txt`: the reader, the prompt plan and the prompt victims, **69 passed, none failed**.
+
+## With the rule for the first chunk (dgx1, 2026-12-29, 05:45 to 05:50 UTC)
+
+`runs/unit-first-chunk.txt`: all 17 files of the experts' list on a112b6501d3, **449 passed, none failed**.
+
+## Joined with rounds four and five (dgx4, 2026-12-29, 06:48 to 06:53 UTC)
+
+`runs/unit-joined.txt`: the experts' list on 2227a7ab173, **450 passed, none failed**. The second group was stopped after a second because the boot had to start; its files passed on `exp/2026-12-29-long-last-chunk`, which contains
+this change (`runs/unit-joined.txt` there).

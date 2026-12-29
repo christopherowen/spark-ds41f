@@ -654,7 +654,7 @@ class DeepseekV41ModelState(DefaultModelState):
         from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
 
         pool = GlobalExpertSlotPool.get_active_pool()
-        if pool is None or pool.prefill_use is None:
+        if pool is None:
             return
         layers = tokens_left = 0
         pool.whole_layers = min((int(m.ced_decoder_start) for m in self.ced_models), default=0)
@@ -664,6 +664,11 @@ class DeepseekV41ModelState(DefaultModelState):
             )
             layers = pool.whole_layers
             tokens_left = int(batch.prefill_len_np[0]) - end
+        if batch.num_reqs > 0 and batch.has_prefill:
+            widest = int(np.argmax(batch.num_scheduled_tokens[: batch.num_reqs]))
+            pool.start_chunk(
+                batch.req_ids[widest], int(batch.num_computed_prefill_tokens_np[widest])
+            )
         pool.plan_prefill(
             batch.req_ids[0] if layers else None,
             layers,
