@@ -1,0 +1,351 @@
+node map from nodes-tp1.local.json
+05:13:11 at 210752ecd Prompt victims: the look ahead has its own branch
+idle exit 0 8 passed, 17 warnings in 24.96s
+05:13:40 base-1 f56dd19caed, start 1
+drive, GB/s: 12.60 12.63 12.65
+start exit 0
+06:15:53 warm prompt [11] first token 1.02 s, 15.77 tok/s, GB 11.78 98.27
+06:16:04 warm prompt [15] first token 1.52 s, 21.14 tok/s, GB 17.83 96.25
+06:16:16 warm prompt [11] first token 1.14 s, 18.18 tok/s, GB 13.49 89.02
+06:16:25 warm prompt [15] first token 1.26 s, 24.44 tok/s, GB 14.77 82.3
+06:16:40 prose prompt [23] first token 1.97 s, 19.66 tok/s, GB 23.57 94.86
+06:16:53 code prompt [26] first token 1.69 s, 22.66 tok/s, GB 19.86 112.9
+06:17:09 prose prompt [19] first token 1.86 s, 18.47 tok/s, GB 22.46 106.48
+06:17:22 code prompt [25] first token 1.67 s, 23.42 tok/s, GB 20.0 97.49
+06:17:35 prose prompt [19] first token 1.41 s, 21.11 tok/s, GB 16.79 95.72
+06:17:47 code prompt [26] first token 1.55 s, 24.95 tok/s, GB 18.35 96.65
+06:18:03 prose prompt [18] first token 1.66 s, 17.39 tok/s, GB 19.8 103.94
+06:18:16 code prompt [21] first token 1.51 s, 23.86 tok/s, GB 18.08 96.9
+06:18:59 four-prose prompt [23, 19, 19, 18] first token 4.23 s, 28.99 tok/s, GB 49.85 352.65
+06:19:39 four-code prompt [26, 25, 26, 21] first token 3.47 s, 31.97 tok/s, GB 40.1 355.13
+06:19:55 alone-1500 prompt [1363] first token 9.04 s, 18.38 tok/s, GB 107.24 30.35
+06:20:12 alone-1500 prompt [1486] first token 9.32 s, 19.40 tok/s, GB 110.79 31.21
+06:20:29 alone-2000 prompt [2197] first token 9.25 s, 19.06 tok/s, GB 108.9 28.03
+06:20:45 alone-2000 prompt [1934] first token 9.43 s, 19.09 tok/s, GB 111.13 34.87
+06:21:12 alone-3000 prompt [3317] first token 9.48 s, 19.44 tok/s, GB 110.3 111.52
+06:21:40 alone-3000 prompt [3590] first token 10.00 s, 18.93 tok/s, GB 115.88 130.43
+06:21:58 alone-4000 prompt [4536] first token 10.49 s, 17.70 tok/s, GB 119.11 23.65
+06:22:15 alone-4000 prompt [4065] first token 10.17 s, 19.91 tok/s, GB 117.69 29.5
+06:22:44 alone-12000 prompt [12929] first token 12.16 s, 21.07 tok/s, GB 127.83 118.85
+06:23:13 alone-12000 prompt [11137] first token 13.27 s, 21.86 tok/s, GB 144.29 104.82
+06:23:42 alone-30000 prompt [28451] first token 13.81 s, 23.33 tok/s, GB 126.47 102.7
+06:24:14 alone-30000 prompt [31461] first token 15.75 s, 20.92 tok/s, GB 145.53 111.65
+06:24:53 beside-1500 prompt [1787] first token 10.23 s, 5.33 tok/s, GB 121.86 138.9
+06:25:17 beside-2000 prompt [2250] first token 9.70 s, 6.92 tok/s, GB 114.92 104.83
+06:25:44 beside-3000 prompt [3073] first token 11.57 s, 5.78 tok/s, GB 136.46 123.8
+06:26:12 beside-4000 prompt [4330] first token 11.75 s, 5.93 tok/s, GB 131.73 117.3
+06:26:37 beside-1500 prompt [1750] first token 11.07 s, 7.12 tok/s, GB 132.43 101.23
+06:27:04 beside-2000 prompt [2039] first token 10.46 s, 5.62 tok/s, GB 124.62 130.51
+06:27:30 beside-3000 prompt [3105] first token 11.29 s, 6.08 tok/s, GB 133.06 121.01
+06:28:00 beside-4000 prompt [3976] first token 11.60 s, 5.04 tok/s, GB 135.58 147.97
+06:29:56 copy-four prompt [1196, 1043, 991, 1182] first token 14.74 s, 25.92 tok/s, GB 171.57 1047.51
+06:30:35 after-copies prompt [23, 19, 19, 18] first token 4.60 s, 29.84 tok/s, GB 54.39 338.77
+06:33:16 copying-1 prompt [1043, 991, 1182, 1196] first token 14.84 s, 25.26 tok/s, GB 172.44 1617.6
+06:33:58 between prompt [26, 25, 26, 21] first token 3.24 s, 29.38 tok/s, GB 37.26 385.31
+06:36:25 copying-2 prompt [991, 1182, 1196, 1043] first token 13.87 s, 28.01 tok/s, GB 160.35 1443.57
+06:38:40 copying-3 prompt [1182, 1196, 1043, 991] first token 13.78 s, 30.78 tok/s, GB 159.21 1321.08
+ok
+base-1 done 05:38:45, client ok
+base-1: 0 failed submits, 0 tracebacks
+05:38:45 victims-1 2fe5b7949ad, start 1
+drive, GB/s: 12.64 12.65 12.65
+start exit 0
+06:41:00 warm prompt [11] first token 0.99 s, 16.16 tok/s, GB 11.16 92.32
+06:41:10 warm prompt [15] first token 1.30 s, 22.02 tok/s, GB 15.55 93.08
+06:41:21 warm prompt [11] first token 1.04 s, 18.55 tok/s, GB 12.04 84.7
+06:41:31 warm prompt [15] first token 1.19 s, 24.04 tok/s, GB 14.15 82.89
+06:41:45 prose prompt [23] first token 1.78 s, 20.32 tok/s, GB 21.2 90.07
+06:41:58 code prompt [26] first token 1.73 s, 22.67 tok/s, GB 20.53 112.54
+06:42:13 prose prompt [19] first token 1.50 s, 18.86 tok/s, GB 17.7 102.86
+06:42:25 code prompt [25] first token 1.41 s, 23.79 tok/s, GB 16.84 94.82
+06:42:38 prose prompt [19] first token 1.14 s, 22.31 tok/s, GB 13.2 93.38
+06:42:50 code prompt [26] first token 1.34 s, 24.65 tok/s, GB 15.92 103.35
+06:43:06 prose prompt [18] first token 1.33 s, 16.95 tok/s, GB 15.72 109.34
+06:43:19 code prompt [21] first token 1.30 s, 23.79 tok/s, GB 15.24 97.39
+06:43:59 four-prose prompt [23, 19, 19, 18] first token 3.54 s, 30.75 tok/s, GB 41.09 322.04
+06:44:35 four-code prompt [26, 25, 26, 21] first token 3.17 s, 35.98 tok/s, GB 36.4 310.88
+06:44:50 alone-1500 prompt [1363] first token 7.49 s, 19.15 tok/s, GB 87.78 27.87
+06:45:05 alone-1500 prompt [1486] first token 7.94 s, 19.93 tok/s, GB 93.47 29.66
+06:45:20 alone-2000 prompt [2197] first token 7.74 s, 19.28 tok/s, GB 89.82 26.5
+06:45:36 alone-2000 prompt [1934] first token 7.92 s, 19.28 tok/s, GB 92.59 33.64
+06:46:00 alone-3000 prompt [3317] first token 7.93 s, 19.77 tok/s, GB 90.15 105.92
+06:46:26 alone-3000 prompt [3590] first token 8.29 s, 19.29 tok/s, GB 95.0 126.14
+06:46:43 alone-4000 prompt [4536] first token 8.78 s, 16.88 tok/s, GB 97.83 25.66
+06:46:59 alone-4000 prompt [4065] first token 8.49 s, 19.33 tok/s, GB 96.69 32.4
+06:47:26 alone-12000 prompt [12929] first token 10.71 s, 21.08 tok/s, GB 109.78 120.03
+06:47:53 alone-12000 prompt [11137] first token 11.31 s, 21.73 tok/s, GB 119.24 105.68
+06:48:20 alone-30000 prompt [28451] first token 12.27 s, 22.68 tok/s, GB 106.93 107.37
+06:48:50 alone-30000 prompt [31461] first token 13.77 s, 20.87 tok/s, GB 120.88 111.72
+06:49:27 beside-1500 prompt [1787] first token 8.19 s, 5.62 tok/s, GB 96.44 129.01
+06:49:49 beside-2000 prompt [2250] first token 8.16 s, 7.18 tok/s, GB 95.35 97.94
+06:50:14 beside-3000 prompt [3073] first token 9.36 s, 6.13 tok/s, GB 108.86 112.8
+06:50:41 beside-4000 prompt [4330] first token 11.96 s, 5.92 tok/s, GB 133.1 115.93
+06:51:04 beside-1500 prompt [1750] first token 8.75 s, 7.09 tok/s, GB 103.56 101.08
+06:51:25 beside-2000 prompt [2039] first token 7.82 s, 7.62 tok/s, GB 91.6 95.2
+06:51:47 beside-3000 prompt [3105] first token 9.28 s, 8.49 tok/s, GB 108.4 85.09
+06:52:12 beside-4000 prompt [3976] first token 9.63 s, 6.59 tok/s, GB 111.05 111.9
+06:54:04 copy-four prompt [1196, 1043, 991, 1182] first token 12.35 s, 26.55 tok/s, GB 141.9 1025.42
+06:54:43 after-copies prompt [23, 19, 19, 18] first token 4.39 s, 29.40 tok/s, GB 51.81 341.78
+06:57:14 copying-1 prompt [1043, 991, 1182, 1196] first token 12.65 s, 26.65 tok/s, GB 144.99 1529.62
+06:57:53 between prompt [26, 25, 26, 21] first token 2.91 s, 32.34 tok/s, GB 33.04 345.99
+07:00:12 copying-2 prompt [991, 1182, 1196, 1043] first token 11.98 s, 29.32 tok/s, GB 137.05 1376.96
+07:02:27 copying-3 prompt [1182, 1196, 1043, 991] first token 11.82 s, 30.25 tok/s, GB 135.36 1320.35
+ok
+victims-1 done 06:02:32, client ok
+victims-1: 0 failed submits, 0 tracebacks
+victims-1: same answers 64 of 64, different: []; the two running answers are the same for 3924 of 3924 and 7395 of 7395 characters
+
+decode, tok/s                 base-1   victims-1     victims
+prose                          19.06       19.41      +1.8% 
+code                           23.69       23.70      +0.0% 
+four-prose                     28.99       30.75      +6.1% 
+four-code                      31.97       35.98     +12.5% 
+alone-1500                     18.88       19.53      +3.5% 
+alone-2000                     19.08       19.28      +1.1% 
+alone-3000                     19.18       19.53      +1.8% 
+alone-4000                     18.74       18.02      -3.8% 
+alone-12000                    21.46       21.40      -0.3% 
+alone-30000                    22.06       21.74      -1.4% 
+beside-1500                     6.09        6.27      +2.9% 
+beside-2000                     6.20        7.39     +19.2% 
+beside-3000                     5.93        7.12     +20.1% 
+beside-4000                     5.44        6.23     +14.5% 
+copy-four                      25.92       26.55      +2.4% 
+after-copies                   29.84       29.40      -1.5% 
+copying-1                      25.26       26.65      +5.5% 
+between                        29.38       32.34     +10.1% 
+copying-2                      28.01       29.32      +4.7% 
+copying-3                      30.78       30.25      -1.7% 
+
+first token, s                base-1   victims-1     victims
+prose                          1.722       1.438     -16.5% 
+code                           1.606       1.446     -10.0% 
+four-prose                     4.224       3.537     -16.3% 
+four-code                      3.430       3.168      -7.6% 
+alone-1500                     9.185       7.711     -16.0% 
+alone-2000                     9.337       7.831     -16.1% 
+alone-3000                     9.741       8.111     -16.7% 
+alone-4000                    10.329       8.632     -16.4% 
+alone-12000                   12.713      11.013     -13.4% 
+alone-30000                   14.784      13.020     -11.9% 
+beside-1500                   10.650       8.468     -20.5% 
+beside-2000                   10.080       7.992     -20.7% 
+beside-3000                   11.428       9.316     -18.5% 
+beside-4000                   11.675      10.792      -7.6% 
+copy-four                     14.738      12.353     -16.2% 
+after-copies                   4.594       4.389      -4.5% 
+copying-1                     14.836      12.645     -14.8% 
+between                        3.243       2.913     -10.2% 
+copying-2                     13.867      11.981     -13.6% 
+copying-3                     13.774      11.819     -14.2% 
+
+GB, first token               base-1   victims-1     victims
+prose                           82.6        67.8     -17.9% 
+code                            76.3        68.5     -10.2% 
+four-prose                      49.9        41.1     -17.6% 
+four-code                       40.1        36.4      -9.2% 
+alone-1500                     218.0       181.2     -16.9% 
+alone-2000                     220.0       182.4     -17.1% 
+alone-3000                     226.2       185.2     -18.1% 
+alone-4000                     236.8       194.5     -17.9% 
+alone-12000                    272.1       229.0     -15.8% 
+alone-30000                    272.0       227.8     -16.2% 
+beside-1500                    254.3       200.0     -21.3% 
+beside-2000                    239.5       186.9     -22.0% 
+beside-3000                    269.5       217.3     -19.4% 
+beside-4000                    267.3       244.1      -8.7% 
+copy-four                      171.6       141.9     -17.3% 
+after-copies                    54.4        51.8      -4.7% 
+copying-1                      172.4       145.0     -15.9% 
+between                         37.3        33.0     -11.3% 
+copying-2                      160.3       137.1     -14.5% 
+copying-3                      159.2       135.4     -15.0% 
+
+GB, decode                    base-1   victims-1     victims
+prose                          401.0       395.6      -1.3% 
+code                           403.9       408.1      +1.0% 
+four-prose                     352.6       322.0      -8.7% 
+four-code                      355.1       310.9     -12.5% 
+alone-1500                      61.6        57.5      -6.5% 
+alone-2000                      62.9        60.1      -4.4% 
+alone-3000                     241.9       232.1      -4.1% 
+alone-4000                      53.1        58.1      +9.2% 
+alone-12000                    223.7       225.7      +0.9% 
+alone-30000                    214.4       219.1      +2.2% 
+beside-1500                    240.1       230.1      -4.2% 
+beside-2000                    235.3       193.1     -17.9% 
+beside-3000                    244.8       197.9     -19.2% 
+beside-4000                    265.3       227.8     -14.1% 
+copy-four                     1047.5      1025.4      -2.1% 
+after-copies                   338.8       341.8      +0.9% 
+copying-1                     1617.6      1529.6      -5.4% 
+between                        385.3       346.0     -10.2% 
+copying-2                     1443.6      1377.0      -4.6% 
+copying-3                     1321.1      1320.3      -0.1% 
+
+tok/s to the 60th             base-1   victims-1     victims
+alone-3000                     18.99       18.68      -1.7% 
+alone-12000                    18.34       17.85      -2.7% 
+alone-30000                    17.17       16.65      -3.1% 
+
+tok/s from the 60th on        base-1   victims-1     victims
+alone-3000                     19.24       19.80      +2.9% 
+alone-12000                    22.62       22.76      +0.6% 
+alone-30000                    24.22       24.08      -0.6% 
+
+GB, to the 60th               base-1   victims-1     victims
+alone-3000                      58.2        60.1      +3.2% 
+alone-12000                     58.7        63.8      +8.8% 
+alone-30000                     60.7        65.7      +8.2% 
+
+GB, from the 60th on          base-1   victims-1     victims
+alone-3000                     183.7       172.0      -6.4% 
+alone-12000                    165.0       161.9      -1.9% 
+alone-30000                    153.7       153.4      -0.2% 
+
+whole group, s                base-1   victims-1     victims
+prose                           60.4        58.3      -3.5% 
+code                            49.5        48.8      -1.3% 
+four-prose                      39.4        36.7      -6.9% 
+four-code                       35.2        31.5     -10.5% 
+alone-1500                      25.0        21.9     -12.7% 
+alone-2000                      25.3        22.2     -12.2% 
+alone-3000                      46.1        42.3      -8.1% 
+alone-4000                      27.4        24.3     -11.4% 
+alone-12000                     49.2        45.9      -6.8% 
+alone-30000                     52.7        49.5      -6.1% 
+beside-1500                     42.0        37.0     -11.8% 
+beside-2000                     40.5        33.0     -18.4% 
+beside-3000                     44.1        36.3     -17.7% 
+beside-4000                     46.5        41.8     -10.1% 
+copy-four                      107.2       102.6      -4.3% 
+after-copies                    38.8        39.1      +0.8% 
+copying-1                      157.2       147.6      -6.1% 
+between                         38.0        34.5      -9.3% 
+copying-2                      142.2       134.6      -5.3% 
+copying-3                      130.6       130.7      +0.1% 
+
+two answers, before           base-1   victims-1     victims
+beside-1500                    24.62       25.12      +2.0% 
+beside-2000                    22.00       22.38      +1.7% 
+beside-3000                    20.88       22.62      +8.4% 
+beside-4000                    22.12       22.88      +3.4% 
+
+two answers, prompt           base-1   victims-1     victims
+beside-1500                     1.36        1.54     +12.8% 
+beside-2000                     1.29        0.88     -32.1% 
+beside-3000                     1.05        1.45     +38.0% 
+beside-4000                     2.31        3.29     +42.2% 
+
+two answers, its answer       base-1   victims-1     victims
+beside-1500                    14.08       16.13     +14.6% 
+beside-2000                    13.24       13.26      +0.1% 
+beside-3000                    14.20       14.35      +1.1% 
+beside-4000                    14.82       15.09      +1.8% 
+
+two answers, all, +4 s        base-1   victims-1     victims
+beside-1500                     9.69       11.35     +17.2% 
+beside-2000                     9.41        9.87      +4.9% 
+beside-3000                     9.61       10.44      +8.7% 
+beside-4000                    10.75       11.21      +4.2% 
+
+longest gap in them, s        base-1   victims-1     victims
+beside-1500                    10.64        8.40     -21.1% 
+beside-2000                     9.79        7.80     -20.3% 
+beside-3000                    10.91        8.97     -17.8% 
+beside-4000                    11.08        9.21     -16.9% 
+
+all groups, s                 1197.2      1118.6
+lowest free, GiB                3.11        3.07
+victims-1: same answers 64 of 64, different: []; the two running answers are the same for 3924 of 3924 and 7395 of 7395 characters
+boot        group          tok/s  drafts   right  s a step GB a step GB/1000 tok  first, s GB, first
+base-1      copy-four      25.92    8.34   0.999     1.422     16.12       437.2     14.74     171.6
+base-1      copying-1      25.26    8.48   1.000     1.491     16.94       449.8     14.84     172.4
+base-1      copying-2      28.01    8.43   1.000     1.337     15.04       401.4     13.87     160.3
+base-1      copying-3      30.78    9.60   1.000     1.371     15.50       367.4     13.78     159.2
+victims-1   copy-four      26.55    8.95   0.999     1.492     16.95       428.0     12.35     141.9
+victims-1   copying-1      26.65    8.69   1.000     1.443     16.36       425.4     12.65     145.0
+victims-1   copying-2      29.32    8.78   1.000     1.322     14.85       382.9     11.98     137.1
+victims-1   copying-3      30.25    8.60   1.000     1.261     14.01       367.2     11.82     135.4
+
+copying-1 to -3, victims against base, 3 and 3 groups: tok/s 28.02 to 28.74 (+2.6%), drafts 8.84 to 8.69 (-1.6%), GB/1000 tok 406.22 to 391.82 (-3.5%), first token 14.16 to 12.15 (-14.2%)
+  victims-1 copying-1: +5.5% tok/s, -5.4% GB a token, +0.21 drafts (nearly the same)
+  victims-1 copying-2: +4.7% tok/s, -4.6% GB a token, +0.34 drafts (nearly the same)
+  victims-1 copying-3: -1.7% tok/s, -0.1% GB a token, -0.99 drafts
+
+copied texts: 8, with more than one answer: 0
+06:02:32 victims-2 2fe5b7949ad, start 1
+drive, GB/s: 12.64 12.67 12.65
+start exit 0
+07:03:57 warm prompt [11] first token 0.99 s, 16.16 tok/s, GB 11.15 92.18
+07:04:07 warm prompt [15] first token 1.31 s, 21.96 tok/s, GB 15.51 93.15
+07:04:19 warm prompt [11] first token 1.05 s, 18.57 tok/s, GB 12.43 84.3
+07:04:28 warm prompt [15] first token 1.18 s, 23.87 tok/s, GB 13.77 83.11
+07:05:12 four-prose prompt [23, 19, 19, 18] first token 3.83 s, 28.30 tok/s, GB 44.72 365.47
+07:07:50 copying-1 prompt [1182, 1196, 1043, 991] first token 13.03 s, 25.53 tok/s, GB 149.82 1601.89
+07:08:31 between prompt [26, 25, 26, 21] first token 3.17 s, 30.56 tok/s, GB 35.88 366.69
+07:10:56 copying-2 prompt [991, 1182, 1196, 1043] first token 12.16 s, 27.99 tok/s, GB 139.3 1444.08
+07:13:12 copying-3 prompt [1043, 991, 1182, 1196] first token 11.86 s, 29.89 tok/s, GB 135.71 1336.13
+ok
+victims-2 done 06:13:17, client ok
+victims-2: 0 failed submits, 0 tracebacks
+boot        group          tok/s  drafts   right  s a step GB a step GB/1000 tok  first, s GB, first
+base-1      copy-four      25.92    8.34   0.999     1.422     16.12       437.2     14.74     171.6
+base-1      copying-1      25.26    8.48   1.000     1.491     16.94       449.8     14.84     172.4
+base-1      copying-2      28.01    8.43   1.000     1.337     15.04       401.4     13.87     160.3
+base-1      copying-3      30.78    9.60   1.000     1.371     15.50       367.4     13.78     159.2
+victims-1   copy-four      26.55    8.95   0.999     1.492     16.95       428.0     12.35     141.9
+victims-1   copying-1      26.65    8.69   1.000     1.443     16.36       425.4     12.65     145.0
+victims-1   copying-2      29.32    8.78   1.000     1.322     14.85       382.9     11.98     137.1
+victims-1   copying-3      30.25    8.60   1.000     1.261     14.01       367.2     11.82     135.4
+victims-2   copying-1      25.53    9.65   1.000     1.662     18.90       445.5     13.03     149.8
+victims-2   copying-2      27.99    8.52   1.000     1.349     15.16       401.6     12.16     139.3
+victims-2   copying-3      29.89    8.66   1.000     1.290     14.33       371.6     11.86     135.7
+
+copying-1 to -3, victims against base, 6 and 3 groups: tok/s 28.02 to 28.27 (+0.9%), drafts 8.84 to 8.82 (-0.2%), GB/1000 tok 406.22 to 399.01 (-1.8%), first token 14.16 to 12.25 (-13.5%)
+  victims-1 copying-1: +5.5% tok/s, -5.4% GB a token, +0.21 drafts (nearly the same)
+  victims-1 copying-2: +4.7% tok/s, -4.6% GB a token, +0.34 drafts (nearly the same)
+  victims-1 copying-3: -1.7% tok/s, -0.1% GB a token, -0.99 drafts
+
+copied texts: 8, with more than one answer: 0
+06:13:17 base-2 f56dd19caed, start 1
+drive, GB/s: 12.62 12.65 12.63
+start exit 0
+07:14:43 warm prompt [11] first token 1.02 s, 15.72 tok/s, GB 11.78 98.52
+07:14:53 warm prompt [15] first token 1.51 s, 21.23 tok/s, GB 18.06 96.09
+07:15:05 warm prompt [11] first token 1.13 s, 18.27 tok/s, GB 13.49 89.01
+07:15:14 warm prompt [15] first token 1.26 s, 24.28 tok/s, GB 14.77 82.87
+07:15:59 four-prose prompt [23, 19, 19, 18] first token 4.20 s, 27.87 tok/s, GB 49.25 381.17
+07:18:46 copying-1 prompt [1182, 1196, 1043, 991] first token 15.77 s, 24.42 tok/s, GB 183.61 1679.78
+07:19:31 between prompt [26, 25, 26, 21] first token 4.05 s, 27.97 tok/s, GB 47.38 412.15
+07:22:00 copying-2 prompt [991, 1182, 1196, 1043] first token 14.21 s, 27.52 tok/s, GB 165.08 1469.09
+07:24:17 copying-3 prompt [1043, 991, 1182, 1196] first token 14.17 s, 30.37 tok/s, GB 164.32 1326.4
+ok
+base-2 done 06:24:22, client ok
+base-2: 0 failed submits, 0 tracebacks
+boot        group          tok/s  drafts   right  s a step GB a step GB/1000 tok  first, s GB, first
+base-1      copy-four      25.92    8.34   0.999     1.422     16.12       437.2     14.74     171.6
+base-1      copying-1      25.26    8.48   1.000     1.491     16.94       449.8     14.84     172.4
+base-1      copying-2      28.01    8.43   1.000     1.337     15.04       401.4     13.87     160.3
+base-1      copying-3      30.78    9.60   1.000     1.371     15.50       367.4     13.78     159.2
+victims-1   copy-four      26.55    8.95   0.999     1.492     16.95       428.0     12.35     141.9
+victims-1   copying-1      26.65    8.69   1.000     1.443     16.36       425.4     12.65     145.0
+victims-1   copying-2      29.32    8.78   1.000     1.322     14.85       382.9     11.98     137.1
+victims-1   copying-3      30.25    8.60   1.000     1.261     14.01       367.2     11.82     135.4
+victims-2   copying-1      25.53    9.65   1.000     1.662     18.90       445.5     13.03     149.8
+victims-2   copying-2      27.99    8.52   1.000     1.349     15.16       401.6     12.16     139.3
+victims-2   copying-3      29.89    8.66   1.000     1.290     14.33       371.6     11.86     135.7
+base-2      copying-1      24.42    8.57   1.000     1.559     17.78       467.1     15.77     183.6
+base-2      copying-2      27.52    8.40   1.000     1.361     15.30       408.5     14.21     165.1
+base-2      copying-3      30.37    9.71   1.000     1.405     15.74       368.9     14.17     164.3
+
+copying-1 to -3, victims against base, 6 and 6 groups: tok/s 27.72 to 28.27 (+2.0%), drafts 8.86 to 8.82 (-0.5%), GB/1000 tok 410.53 to 399.01 (-2.8%), first token 14.44 to 12.25 (-15.2%)
+  victims-1 copying-1: +5.5% tok/s, -5.4% GB a token, +0.21 drafts (nearly the same)
+  victims-1 copying-2: +4.7% tok/s, -4.6% GB a token, +0.34 drafts (nearly the same)
+  victims-1 copying-3: -1.7% tok/s, -0.1% GB a token, -0.99 drafts
+  victims-2 copying-1: +4.6% tok/s, -4.6% GB a token, +1.09 drafts
+  victims-2 copying-2: +1.7% tok/s, -1.7% GB a token, +0.12 drafts (nearly the same)
+  victims-2 copying-3: -1.6% tok/s, +0.7% GB a token, -1.05 drafts
+
+copied texts: 8, with more than one answer: 0
+ALL DONE 06:24:22

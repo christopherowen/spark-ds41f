@@ -1,8 +1,8 @@
 # A prompt evicted the experts of the layers it still had to run
 
 - **Date:** 2026-12-29
-- **Status:** four boots on dgx1, one of them disturbed: the first token of prompts of 1,500 to 4,000 tokens comes 13 to 17% sooner, all answers are the same. See "Results". The merge
-  for candidate-91 is `2fe5b7949ad` (`exp/2026-12-29-prompt-victims-for-candidate-91`), without `5aff3c52cf7`, which has a fault. One pair of boots on that build is still to run.
+- **Status:** confirmed. Four boots on dgx1, one of them disturbed, and a pair on the proven branch on dgx4: the first token of prompts of 1,500 to 4,000 tokens comes 13 to 17% sooner, all answers are the same, and copying requests lose nothing.
+  See "Results" and "Results of the pair". The merge for candidate-91 is `2fe5b7949ad` (`exp/2026-12-29-prompt-victims-for-candidate-91`), without `5aff3c52cf7`, which has a fault.
 - **Change:** `148876b9107`, and `8262b18c686` with two small ones on top (see "After the first commit"), in `expert_slots/cache.py` and one place in `model/model_state.py`; tests in `tests/kernels/moe/test_prompt_victims.py`
 - **Base commit:** `840ec68f5be`. The change does not need the pair counts it builds on, but alone it does not apply to candidate-91 r14 without a conflict.
 - **One variable:** which experts a step with a prompt's rows evicts, when the prompt has no chunk plan
@@ -248,6 +248,46 @@ minute more a boot. `compare.py` gives both parts apart. The speeds of these thr
 - **The replay is wrong about the length** if the second part is more than 2% slower in at least two of the three sizes. Then the loss does not end by itself, and the repair
   (`exp/2026-12-29-prompt-victims-last-step`) has to be judged by whole answers. One boot an arm and two prompts a size: a single size proves nothing.
 
+## Results of the pair
+
+One Spark (dgx4), 5,640 slots, 05:13 to 06:24 UTC on 29 December: base-1, victims-1, then with the copying requests only victims-2, base-2. `runs/pair/compare.txt` and `runs/pair/copies.txt` have every table.
+
+**Confirmed.** Prompts of 1,500 to 4,000 tokens start 16% sooner, all 64 answers of single requests are the same in both long boots, and so are the two running answers over their whole length. No failed submit, no traceback,
+and the thread for idle times ran to the end in each boot.
+
+| | first token | read before it | decode |
+| --- | ---: | ---: | ---: |
+| one request: prose; code | -16.5%; -10.0% | -18%; -10% | +1.8%; 0.0% |
+| four at once: prose; code | -16.3%; -7.6% | -18%; -9% | +6.1%; +12.5% |
+| 1,500 to 4,000 tokens | -16.0 to -16.7% | -17 to -18% | +3.5 to -3.8% |
+| 12,000; 30,000 tokens | -13.4%; -11.9% | -16%; -16% | -0.3%; -1.4% |
+| 1,500 to 4,000 beside two running answers | -7.6 to -20.7% | -9 to -22% | +2.9 to +20.1% |
+| four that copy, first boots, four groups | -13.6 to -16.2% | -14 to -17% | +2.4, +5.5, +4.7, -1.7% |
+| all groups of a long boot, seconds | 1,197 to 1,119, -6.6% | | |
+
+- **Better than expected** at 4,000 tokens and more: 16, 13 and 12% instead of 10 to 13, 8 to 11 and 5 to 8%. On dgx1 idle reads had ended in both arms by then; here they helped both.
+- **One prompt did not gain:** the first of 4,000 tokens beside two running answers, +1.8%; the second -17%.
+- **Slower:** the 64-token answers after 4,000 tokens, -3.8%, as on dgx1.
+- **To the 60th token** of an answer after 3,000, 12,000 and 30,000 tokens: -1.7, -2.7 and -3.1%, as expected (1 to 6%). **From the 60th on:** +2.9, +0.6 and -0.6%, level within 2% or better. So the loss ends by itself, as the replay said.
+
+### Four copying requests
+
+Three short boots' worth of groups in each arm, 900 tokens a request, arms in the order base, victims, victims, base (`runs/pair/copies.txt`):
+
+| | base-1, base-2 | victims-1, victims-2 | mean |
+| --- | ---: | ---: | ---: |
+| copying-1, tok/s | 25.26, 24.42 | 26.65, 25.53 | +5.0% |
+| copying-2 | 28.01, 27.52 | 29.32, 27.99 | +3.2% |
+| copying-3 | 30.78, 30.37 | 30.25, 29.89 | -1.7% |
+| all six groups | 27.72 | 28.27 | **+2.0%** |
+| drafts a request and step | 8.86 | 8.82 | |
+| GB a 1,000 tokens | 411 | 399 | -2.8% |
+| first token, s | 14.44 | 12.25 | -15.2% |
+
+**The loss of 5.2% is not there,** against what I expected. By the rule above it would be real from a mean of 2% slower and five of six pairs slower; two of six are, both `copying-3`, by 1.6 and 1.7%, and in both the base had one draft
+more a request and step (9.60 and 9.71 against 8.60 and 8.66). The three pairs with nearly the same number of drafts are 1.7 to 5.5% faster and read 2 to 5% less a token. **So the pair counts stay in for copied rows, and nothing has to be named as a loss.** The number of
+drafts still jumps between about 8.5 and 9.7 from group to group in both arms: that is the price of a draft, not this change.
+
 ## Parked
 
 New work waits until the finished work is in the candidate.
@@ -269,6 +309,7 @@ how to start it. `arm.sh` is one boot, `tests.sh` the unit tests, `compare.py` a
 ## Files
 
 - `runs/without-1/`, `runs/with-1/`, `runs/with-2/`, `runs/without-2/`, `runs/compare.txt`: the four boots on dgx1
+- `runs/pair/`: the pair on dgx4, two long and two short boots
 - `runs/idle-thread.txt`: when the thread for idle times ended in each boot; `runs/tests-merged/`: the unit tests of the merge
 - `runs/ahead.txt`: the replays of the slower answers
 - `runs/killed-without-1/`, `runs/compiling-without-1/`: the two starts that do not count
