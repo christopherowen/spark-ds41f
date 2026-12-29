@@ -42,10 +42,12 @@ So r19 is expected **not** to pass. The run then says how large the gap is and w
 4. **Memory:** at least 2.6 GiB available while serving on the best side, 3.2 on the candidate's. Below that the side does not go out as it is, whatever its speed.
 5. **The node:** heat counters of the drive 0, GPU clock 2,420 to 2,530 MHz in every group. `memory_state.sh` notes the free blocks before the first start; a reboot changed the mean by 0.2 to 0.4%, so it is no reason to repeat.
 
-## Behind the first candidate start
+## The candidate moves
 
-`record.sh` of `exp/2026-12-29-hold-boots` (`5e6d9141d86`) as `after-candidate-1.sh`, about three minutes after the counted requests: which experts a step evicts that the next one needs, at the price of 0.20. It decides whether the boots of
-the held last step are worth it; its limit is in its own branch. It is left out first if time runs short.
+The revision that is locked when the comparison begins is the candidate side; r20 is being built (08:21 UTC). `same_as.sh CANDIDATE 8705c124767` says before the start what it changes on one Spark, and its result is added here. If its image differs in
+more than `spark_ds41`, its commit is joined into the best side first, so that both sides run on one image. The limits stay.
+
+Order on dgx3 from about 10:30 UTC: the second pair of the read-ahead, which decides whether it stays in the best side; the unit tests of the joined commit; then this comparison. The memory branch boots on dgx1 at the same time.
 
 ## After it
 
