@@ -32,7 +32,7 @@ class Prompts:
         if s.steps[l] >= 2: s.pool[16][l] = s.use[l] / (1 - (7 / 8) ** s.steps[l]) >= .75
     def enter(s, i, seat, alone):
         """Prompt i takes a seat; alone: no answer runs beside it."""
-        pool = s.pool; pool[14][:, seat] = -1
+        pool = s.pool; pool[14][:, seat] = -1; pool[17][seat] = 0
         if alone and STACK: pool[8][:] = 1
         for l, x in PRE.get(i, ()): prefill_layer(pool, l, x); pool[15][l] = 1 << 60; s.count(l, x)
         if i in PROMPT:
@@ -45,15 +45,16 @@ class Policy:
     near: (experts, chances) of the running look-ahead [distance, position, row, 40, K]; far: names made before the step [position, row, 40, K]; nexts: use far's names also for drafts that are not verified.
     need: [position, row, 40, 384] chances x 255 of every expert for every row; soon: [position, 40, 384] of its use in the next tokens; g_now, g_soon: how many past uses such a one is worth when a victim is chosen.
     sight: ((layer, [position, 7] log odds seen there), ...), with worth > 0: every layer weighs the rows anew (sim.weigh_rows).
+    own: (g, half, share): each request's own uses, halved every so many rows, x its own pair weights x g count for the choice of victims; the pool's common score keeps this share (sim.weigh_pairs).
     ahead: [distance, position, row, 40, K] names from running the next layer on a partial result while this one waits (sim.step, ahead_low)."""
-    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, **par):
-        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead
+    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, own=(0., 32., 1.), **par):
+        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead, s.own = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead, own
         s.par = dict(window=8, near_low=.2, near_most=2, far_low=9., far_most=0, next_low=9., next_most=0, next_from=0, gpu=0., extra=0., worth=0., per_miss=1., per_layer=.3, stop_from=0, rows_run=0, ahead_low=9., ahead_most=8, ahead_gpu=.6, ahead_early=0.) | par
 def survival(lo, p, m): return np.cumprod(sig(lo[p, :m].astype(float)))
 
 def walk(pol, off=0, each=None):
     """Per answer: tokens, steps, drafts verified, accepted, then STAT, MiB read, ms in which the drive stands still between needed reads."""
-    pool = new_pool(pol.slots, HOT); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); out = []
+    pool = new_pool(pol.slots, HOT); pool[18][:] = pol.own; d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); out = []
     prompts = Prompts(pool, rd, pol.slots); seat0 = np.zeros(1, np.int64); ne, np_ = (np.full((1, L, pol.K), -1, np.int64), np.zeros((1, L, pol.K))) if pol.near is None else (np.full((len(pol.near[0]), L, pol.K), -1, np.int64), np.zeros((len(pol.near[0]), L, pol.K)))
     fe, fp, xe, xp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)), np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)); DA = 1 if pol.ahead is None else len(pol.ahead[0]); ae, ap = np.full((DA, L, pol.K), -1, np.int64), np.zeros((DA, L, pol.K))
     for i, first, m in ANSWERS:
@@ -94,7 +95,7 @@ JOIN = int(os.environ.get("JOIN", 1))  # several at once: 1: the next answer ent
 def walk_many(pol, off=0, many=4):
     """``many`` answers at once: a step runs the rows of all of them. The answers of one kind and fold take turns, the next one enters when one ends, and a group ends when fewer are left. Returns per group what ``walk`` returns per answer.
     Stops at fixed layers are followed; weighing rows anew (worth) is for one request."""
-    pool = new_pool(pol.slots, HOT); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); assert par[WORTH] == 0; out = []
+    pool = new_pool(pol.slots, HOT); pool[18][:] = pol.own; d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); assert par[WORTH] == 0; out = []
     prompts = Prompts(pool, rd, pol.slots); DA = 1 if pol.ahead is None else len(pol.ahead[0]); ae, ap = np.full((DA, L, pol.K), -1, np.int64), np.zeros((DA, L, pol.K)); D_ = 1 if pol.near is None else len(pol.near[0]); ne, np_ = np.full((D_, L, pol.K), -1, np.int64), np.zeros((D_, L, pol.K)); fe, fp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K))
     def enter(a, now=()):
         i, first, m = a; seat = min(set(range(SEATS)) - {n[2] for n in now}); prompts.enter(i, seat, not now); return [first + min(off, m - 40), first + m - 1, seat]
