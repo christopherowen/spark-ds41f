@@ -1,4 +1,3 @@
-reads-after-moves	19f27d2752d	-	Read new experts into a slot only after a move has filled it
 decode-gains	00551075fe3	-	Copy a decode layer's state before the step while the GPU computes the routes
 decode-gains	6f301d7ea5b	-	Test the marked wait
 decode-gains	9e6aa4fc667	-	Keep the experts of rejected drafts in memory
@@ -18,6 +17,7 @@ pair-counts	ea7685055b6	-	Count the last rows of prompt steps in the expert pair
 pair-counts	f929ebe81e6	-	Keep some weight on the experts that most prompts use
 even-misses	4da4aff709d	-	Spread a long prompt's missing experts evenly over the layers
 freed-memory	0e4e0063bbb	older	Keep the driver's images of the GPU programs in the file too
+freed-memory	19f27d2752d	-	Read new experts into a slot only after a move has filled it
 freed-memory	1ab537fdf12	-	Give back the bytes that packing the vocabulary tables frees
 freed-memory	27133b55299	-	One Spark: memory only for the rows of the position tables that are in use
 freed-memory	2c5da2c34a7	older	Find a program's driver image by the allocation it lies in

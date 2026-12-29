@@ -11,7 +11,8 @@ Faults it names:
   belongs to that row too;
 - a row "in the candidate" whose commit is not in it;
 - a row "next" whose branch does not merge with the candidate's tip, has unsafe memory code or a commit of FAULTS without its cure, or
-  that lacks a step, a person or a time, or whose time has passed. A branch for one Spark without 16c1ccecd16 gets a warning;
+  that lacks a step, a person or a time, or whose time has passed. A row `handed over` more than 12 hours
+  ago gets a warning. A branch for one Spark without 16c1ccecd16 gets a warning;
 - a row "parked" without what it lacks, or "dropped" without a reason.
 - a commit of a "next" row that is not on the row's branch, unless queue-commits.tsv calls it `older`: its newer form is there.
 Merge commits count when they add at least 5 lines that no parent has. It reads Git and changes no branch.
@@ -37,6 +38,7 @@ FAULTS = [  # commits with a known fault, by the start of their titles; what cur
 UNSAFE_CLASS, LOCKED_CLASS, LOCK = "class MappedTable", "class (HostRows|PositionTable)", "lock_for_kernels"
 # Late moves overwrite experts just read (one Spark). r15 and r16 have the fault, 16c1ccecd16 cures it.
 MOVES = "Read new experts into a slot only after a move has filled it"
+HANDED_OVER = datetime.timedelta(hours=12)  # a row handed over longer ago and not in the candidate gets a warning
 HERE = Path(__file__).resolve().parent
 STATES = ("next", "parked", "dropped", "in the candidate")
 COLUMNS = ("order", "name", "state", "branch", "gives", "shapes", "lacks", "who", "when")
@@ -97,14 +99,11 @@ def read_rows(text: str) -> list[dict]:
     return rows
 
 
-def late(when: str, build: int) -> str | None:
-    """What is wrong with a time: none, or passed. A time is `29 Dec 06:15` (UTC), or the build that takes the row, `r17`."""
-    if found := re.search(r"(\d+) Dec (\d\d):(\d\d)", when):
-        due = datetime.datetime(2026, 12, int(found[1]), int(found[2]), int(found[3]), tzinfo=datetime.timezone.utc)
-        return "its time has passed" if datetime.datetime.now(datetime.timezone.utc) > due else None
-    if found := re.search(r"\br(\d+)\b", when):
-        return f"r{build} is there without it" if build >= int(found[1]) else None
-    return "no time"
+def due(when: str) -> tuple[datetime.datetime, bool] | None:
+    """The time in a cell, such as `29 Dec 06:15` (UTC), and whether it says when the row was handed over for the candidate."""
+    if not (found := re.search(r"(\d+) Dec (\d\d):(\d\d)", when)):
+        return None
+    return datetime.datetime(2026, 12, *map(int, found.groups()), tzinfo=datetime.timezone.utc), when.startswith("handed over")
 
 
 def unsafe_memory(tip: str) -> str | None:
@@ -116,10 +115,15 @@ def unsafe_memory(tip: str) -> str | None:
     return None
 
 
-def check_next(row: dict, build: int, warnings: list[str]) -> list[str]:
+def check_next(row: dict, warnings: list[str], unmoved: list[str]) -> list[str]:
     faults = [f"no {what}" for column, what in (("lacks", "missing step"), ("who", "person")) if row[column] in ("", "-")]
-    if fault := late(row["when"], build):
-        faults.append(f"{fault}: {row['when']}")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if not (time := due(row["when"])):
+        faults.append(f"no time: {row['when']}")
+    elif time[1] and now - time[0] > HANDED_OVER:
+        warnings.append(f"warning, {row['key']}: {row['when']}, still not in the candidate")
+    elif not time[1] and now > time[0]:
+        faults.append(f"its time has passed: {row['when']}")
     if not row["branches"]:
         faults.append("no clean branch")
     for branch in row["branches"][:1]:
@@ -138,7 +142,7 @@ def check_next(row: dict, build: int, warnings: list[str]) -> list[str]:
             if any(title.startswith(bad) for title in held) and not any(title.startswith(cures) for title in held):
                 faults.append(f"{branch} has a known fault without its cure: {name}")
         if MOVES not in held and re.search(r"\b(one|all)\b", row["shapes"]) and row["key"] != "reads-after-moves":
-            warnings.append(row["key"])
+            unmoved.append(row["key"])
         faults += [f"{commit} is not on {branch}" for commit in row["commits"] if run("merge-base", "--is-ancestor", commit, tip).returncode]
     return [f"next, {row['key']}: {fault}" for fault in faults]
 
@@ -181,11 +185,14 @@ def main() -> int:
                     faults.append(f"next, {row['key']}: {commit} is not on {row['branches'][0]}: {title}")
 
     warnings: list[str] = []
+    unmoved: list[str] = []
     build = max(int(number) for number in re.findall(r"candidate-91 r(\d+)", git("log", "-30", "--format=%s", CANDIDATE)))
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        for found in pool.map(lambda row: check_next(row, build, warnings), [row for row in rows if row["state"] == "next"]):
+        for found in pool.map(lambda row: check_next(row, warnings, unmoved), [row for row in rows if row["state"] == "next"]):
             faults += found
     for row in rows:
+        if row["state"] == "next" and row["commits"] and all(run("merge-base", "--is-ancestor", commit, CANDIDATE).returncode == 0 for commit in row["commits"]):
+            faults.append(f"next, {row['key']}: it is in the candidate now, change its state")
         if row["state"] == "in the candidate":
             for commit in row["commits"]:
                 if run("merge-base", "--is-ancestor", commit, CANDIDATE).returncode and outside.get(git("rev-parse", commit).strip()) not in in_candidate:
@@ -203,11 +210,10 @@ def main() -> int:
             f"dropped {count['dropped']}.** Counted against candidate-91 r{build} (`{tip}`).\n<!-- /counts -->"
         )
         page.write_text(re.sub(r"<!-- counts -->.*?<!-- /counts -->", head, text, count=1, flags=re.S))
-    if warnings and MOVES not in git("log", *SINCE, "--format=%s", CANDIDATE).splitlines():
-        faults_and_warnings = [*faults, f"warning, without 16c1ccecd16, do not time or serve one Spark from these branches alone: {', '.join(sorted(warnings))}"]
-    else:
-        faults_and_warnings = faults
-    print("\n".join(faults_and_warnings), end="\n" if faults_and_warnings else "")
+    if unmoved and MOVES not in git("log", *SINCE, "--format=%s", CANDIDATE).splitlines():
+        warnings.append(f"warning, without 16c1ccecd16, do not time or serve one Spark from these branches alone: {', '.join(sorted(unmoved))}")
+    for line in [*faults, *sorted(warnings)]:
+        print(line)
     return bool(faults)
 
 
