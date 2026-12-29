@@ -2,10 +2,12 @@
 """compare.py RUNS_DIR BOOT...: what client.py measured, by group, for each boot.
 
 A boot's arm is its name up to the last dash: `with-2` is a boot of `with`. The first boot's arm is the reference. The last columns
-give each other arm's change of the mean, marked * if all its boots are on one side of all of the reference's."""
+give each other arm's change of the mean, marked * if all its boots are on one side of all of the reference's.
+With --answers before RUNS_DIR only the last lines, and exit status 1 if an answer is not the first boot's."""
 import json, sys
 
-runs, boots = sys.argv[1], sys.argv[2:]
+only_answers = sys.argv[1] == "--answers"
+runs, *boots = sys.argv[1 + only_answers:]
 whole = {b: json.load(open(f"{runs}/{b}/client.json")) for b in boots}
 data = {b: whole[b]["groups"] for b in boots}
 arms = {}
@@ -16,6 +18,8 @@ names = [n for n in dict.fromkeys(g["name"] for g in data[boots[0]]) if n != "wa
 
 
 def table(title, value, form, chosen=names):
+    if only_answers:
+        return
     print(f"\n{title:24s}" + "".join(f"{b:>12s}" for b in boots) + "".join(f"{a:>12s}" for a in others))
     for name in chosen:
         v = {b: value(b, [g for g in data[b] if g["name"] == name]) for b in boots}
@@ -66,14 +70,18 @@ table("whole group, s", lambda b, gs: sum(g["last"] - g["t0"] for g in gs), ".1f
 for when, title in (("before", "before"), ("during", "prompt"), ("after", "its answer"), ("whole", "all, +4 s")):
     table(f"two answers, {title}"[:24], beside(when), ".2f", rest)
 table("longest gap in them, s", longest, ".2f", rest)
-print(f"\n{'all groups, s':24s}" + "".join(f"{sum(g['last'] - g['t0'] for g in data[b] if g['name'] != 'warm'):12.1f}" for b in boots))
-print(f"{'lowest free, GiB':24s}" + "".join(f"{min(g['available_gib'] for g in data[b]):12.2f}" for b in boots))
+if not only_answers:
+    print(f"\n{'all groups, s':24s}" + "".join(f"{sum(g['last'] - g['t0'] for g in data[b] if g['name'] != 'warm'):12.1f}" for b in boots))
+    print(f"{'lowest free, GiB':24s}" + "".join(f"{min(g['available_gib'] for g in data[b]):12.2f}" for b in boots))
 
+wrong = False
 answers = {b: [(g["name"], r["sha"]) for g in data[b] for r in g["requests"]] for b in boots}
 for b in boots[1:]:
     differ = [x[0] for x, y in zip(answers[boots[0]], answers[b]) if x != y]
     same = [next((i for i, (x, y) in enumerate(zip(p["answer"], q["answer"])) if x != y), min(len(p["answer"]), len(q["answer"])))
             for p, q in zip(whole[boots[0]]["running"], whole[b]["running"])]
     ends = [min(len(p["answer"]), len(q["answer"])) for p, q in zip(whole[boots[0]]["running"], whole[b]["running"])]
+    wrong |= bool(differ) or same != ends
     print(f"{b}: same answers {len(answers[b]) - len(differ)} of {len(answers[b])}, different: {differ}; the two running answers are the same for "
           + " and ".join(f"{x} of {y}" for x, y in zip(same, ends)) + " characters")
+sys.exit(1 if only_answers and wrong else 0)
