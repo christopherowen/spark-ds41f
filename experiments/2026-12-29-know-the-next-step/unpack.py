@@ -52,7 +52,7 @@ import torch
 from safetensors import safe_open
 index = json.load(open(f"{model}/model.safetensors.index.json"))["weight_map"]
 def tensor(name):
-    with safe_open(f"{model}/{index[name]}", "pt") as f: return f.get_tensor(name)
+    with safe_open(f"{model}/{index[name]}", "pt") as f: return f.get_tensor(name).clone()  # a GPU that reads the pages of a mapped file can hang for good
 head = tensor("head.weight").float().cuda(); before, after = (tensor(f"mtp.2.markov_head.{k}.weight").float().cuda() for k in ("embed", "head"))
 def numbers(state, token, previous=None):
     """[n, width] bf16 bits -> the five numbers for ``token``. The drafter's chances also depend on the token before the draft."""

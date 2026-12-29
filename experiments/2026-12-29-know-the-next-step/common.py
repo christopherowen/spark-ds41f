@@ -11,14 +11,15 @@ TURNS = float(os.environ.get("TURNS", 1))  # less than 1 only for a trial of the
 t0 = time.time()
 say = lambda *a: print(f"[{time.time() - t0:6.1f}]", *a, flush=True)
 index = json.load(open(f"{MODEL}/model.safetensors.index.json"))["weight_map"]
+# On 64 KiB pages a GPU that reads the pages of a mapped file can hang for good, so nothing mapped goes to the GPU: both functions copy first.
 def tensor(name):
-    with safe_open(f"{MODEL}/{index[name]}", "pt") as f: return f.get_tensor(name)
+    with safe_open(f"{MODEL}/{index[name]}", "pt") as f: return f.get_tensor(name).clone()
 bf = lambda a: torch.from_numpy(np.ascontiguousarray(a)).view(torch.bfloat16).to(DEV)
 at_ = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(DEV)
 unit = lambda x: F.normalize(x.float(), dim=-1) * x.shape[-1] ** 0.5
 def inputs(l, rows=slice(None)):
     """Router inputs of main layer l: [position, row, width], as bf16 on the GPU."""
-    return bf(np.load(f"{DATA}/x{l:02d}.npy", mmap_mode="r")[rows])
+    return bf(np.array(np.load(f"{DATA}/x{l:02d}.npy", mmap_mode="r")[rows]))
 def logistic(X, y, pen=1e-2, rounds=30):
     X, y = X.double(), y.double(); w = torch.zeros(X.shape[1], device=X.device, dtype=torch.float64); eye = torch.eye(X.shape[1], device=X.device, dtype=torch.float64)
     for _ in range(rounds):
