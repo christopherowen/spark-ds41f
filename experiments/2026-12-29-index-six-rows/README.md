@@ -1,6 +1,7 @@
 # Index selection of one request's six rows over all positions
 
-**Status: timed and tested on dgx1 on 28 and 29 December 2026; no engine yet.**
+**Status: replaced by `exp/2026-12-29-index-all-positions-alone-for-candidate-91`, which scores all positions for every step of up to 96 rows and so contains this case. Do not merge this one. Timed and tested on
+dgx1 on 28 and 29 December 2026.**
 
 **Base:** `16632be0d96` (`exp/2026-12-28-kernel-limits-by-shape`), whose index scorers this change times. **One variable:** `_BLOCKMAX_DECODE_MIN_ROWS`, 7 instead of 6.
 
