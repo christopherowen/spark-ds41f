@@ -11,8 +11,8 @@
 | Arm | Package | `pair_eviction` | `prefill_next_use` |
 |---|---|---|---|
 | `base` | `5a3b86bea1e` | - | - |
+| `proven` | `f56dd19caed`, the package of `exp/2026-12-29-proven-for-candidate-91`: r16 with the decode gains and the fixes of its table. Its profile for two Sparks is that of r15 | - | - |
 | `all` | this branch | on | on |
-| `gains` | `0b865a29d40`, the tip of `exp/2026-12-29-proven-for-candidate-91`: r15 with the decode gains, and the even misses of long prompts, which do nothing without `prefill_next_use` | - | - |
 | `no-pairs` | this branch | off | on |
 | `no-plan` | this branch | on | off |
 
@@ -32,9 +32,13 @@ fused expert kernel stay without `__restrict__`, as in r15.
 
 ## Order
 
-`base-1 base-2 gains-1 all-1 all-2 gains-2 base-3 no-pairs-1 no-plan-1`. `base` comes first, because the locked host memory waits only for its two boots to go into candidate-91. Both comparisons share the
-boots of `base`; its third boot, after the other arms, shows a drift of the nodes. If fewer than 118 minutes are left after the unit tests, only `base-1 base-2 gains-1 gains-2`, because the decode gains wait for this window to go into candidate-91. The last two arms have one boot each and no spread: a hint at what a part does, not
-a result.
+`base-1 base-2 proven-1 proven-2 base-3 all-1 all-2 no-pairs-1 no-plan-1`: finished work first.
+
+- `base` comes first, because the locked host memory waits only for its two boots to go into candidate-91.
+- `proven` is what goes into the candidate next. It acts on two Sparks and has run on one only. The third boot of `base` after it shows a drift of the nodes.
+- `all`, with the prompt plan and the eviction by pairs, follows. The last two arms have one boot each and no spread: a hint at what a part does, not a result.
+- If fewer than 118 minutes are left after the unit tests, only `base-1 base-2 proven-1 proven-2`.
+- The boots of 32K chunks (below) run only if everything before them is clear.
 
 ## What is measured
 
@@ -59,7 +63,7 @@ So the check is indirect: the same question has to get the same answer, twice in
 
 1. The unit tests of this branch pass in the image. Otherwise nothing boots. Any boot that fails ends the window.
 2. Every question gets the same answer twice in each boot, and the same in every arm, except where the two boots of `base` differ.
-3. `gains` against `base` decides about the decode gains on two Sparks: no kind of answer slower in both boots than both of `base`. Then they are proven there too.
+3. `proven` against `base` decides whether the proven branch can go in for two Sparks: no kind of answer slower in both boots than all of `base`, and rule 2 for its answers.
 4. `all` against `base`, kind by kind. Better in both boots than both of `base`: a gain. Worse in both: the change that acts there is found with `no-pairs`, `no-plan` or a later window, and `all` is not
    recommended before that. In between: open.
 5. First token of the four short code questions: if `all` is later in both boots, pair eviction needs another rule for a first step before it is turned on.

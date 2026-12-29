@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One boot of both nodes, on dgx1 in the checkout: arm.sh NAME-NUMBER COMMIT OUTDIR   (NAME: base, all, gains, no-pairs, no-plan, chunk16k or chunk32k, the profile of that name)
+# One boot of both nodes, on dgx1 in the checkout: arm.sh NAME-NUMBER COMMIT OUTDIR   (NAME: base, proven, all, no-pairs, no-plan, chunk16k or chunk32k, the profile of that name)
 # CLIENT_GROUPS is client.py's fourth argument.
 # Puts that commit's spark_ds41 over the image's on both nodes, starts the engine, runs client.py, keeps both logs and stops the engine.
 set -uo pipefail

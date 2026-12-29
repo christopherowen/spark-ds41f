@@ -4,7 +4,7 @@
 # Image, checkouts, unit tests on both nodes, then the boots, each only if it still fits; ARMS picks others or another order. The first failure ends it.
 # Starts nothing at the end. Results: ~/two-spark-out on dgx1.
 set -uo pipefail
-holder="one-spark work: two-spark-window" base=5a3b86bea1e gains=0b865a29d40 image=spark-ds41f:exp-candidate-91-r15-locked
+holder="one-spark work: two-spark-window" base=5a3b86bea1e proven=f56dd19caed image=spark-ds41f:exp-candidate-91-r15-locked
 commit=$1 end=$(date -d "${2:-2026-12-29T07:30:00Z}" +%s) out=~/two-spark-out own=~/projects/two-spark-window here=experiments/2026-12-29-two-spark-window
 peer=swank@dgx2-internal  # the direct link; the engine's own commands take the addresses of the node map
 far() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$peer" "$@"; }
@@ -44,13 +44,13 @@ rsync -a --include='*.txt' --exclude='*' "$peer:two-spark-tests/" "$out/tests-dg
 (( near == 0 && other == 0 )) || stop "a unit test failed, see $out/tests-*: no boots"
 
 boots=()
-if (( $(left) >= 118 )); then usual="base-1 base-2 gains-1 all-1 all-2 gains-2 base-3 no-pairs-1 no-plan-1"; else usual="base-1 base-2 gains-1 gains-2"; fi
+if (( $(left) >= 118 )); then usual="base-1 base-2 proven-1 proven-2 base-3 all-1 all-2 no-pairs-1 no-plan-1"; else usual="base-1 base-2 proven-1 proven-2"; fi
 echo "$(date -u +%T) boots: ${ARMS:=$usual}"
 for name in $ARMS; do
     [[ -e $out/stop ]] && stop "told to stop"
     (( $(left) >= 23 )) || { echo "$(date -u +%T) no time left for $name"; break; }
     both "$ours" || stop "a hold has changed"
-    case ${name%-*} in base) engine=$base;; gains) engine=$gains;; *) engine=$commit;; esac
+    case ${name%-*} in base) engine=$base;; proven) engine=$proven;; *) engine=$commit;; esac
     $here/arm.sh "$name" "$engine" "$out" < /dev/null || stop "$name did not finish, see $out/$name"
     boots+=("$name")
     python3 $here/compare.py "$out" $(printf '%s\n' "${boots[@]}" | grep ^base) $(printf '%s\n' "${boots[@]}" | grep -v ^base) > "$out/compare.txt"  # after every boot: the window can end early
