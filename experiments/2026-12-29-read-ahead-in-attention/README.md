@@ -84,14 +84,17 @@ The runs without the change are `base-1` to `-3` and `even-1`, `-2` of `2026-12-
 
 ### Two Sparks: where there is room
 
-From the boot `no-pairs-1` of `2026-12-29-two-spark-window` (the plan without pair eviction), whose sampler noted the bytes read every 20 ms. For each rest of the drive in the first chunk, the smaller of the rest and of
-the time that the next layer's reads take at 12 GB/s, added up: more than this cannot be saved. The other two boots with the plan and the second node differ from it by at most 0.15 s.
+From the boot `plan-1` of `2026-12-29-two-spark-window` (round four of the proven changes with the plan), whose sampler noted the bytes read every 20 ms. For each rest of the drive in the first chunk, the smaller of the rest and of
+the time that the next layer's reads take at 12 GB/s, added up: more than this cannot be saved. Both nodes give the same to within 0.1 s.
 
-| Prompt | First token | Rests of the first chunk | To save there, at most | In the chunks after it |
+| Prompt | First token | Experts read on each node | To save in the first chunk, at most | In the chunks after it |
 |---:|---:|---:|---:|---:|
-| 14,000 (one chunk) | 3.36 s, 3.39 s | 0.8 to 0.9 s | 0.8 to 0.9 s, 23 to 26% | - |
-| 45,000 | 8.4 s | 1.1 s | 0.8 s, 10% | 0.1 to 0.2 s |
-| 100,000 to 110,000 | 16.0 to 17.4 s | 1.4 s | 0.8 to 0.9 s, 5% | 0.3 to 0.4 s |
+| 4,000 (one chunk) | 2.3 to 2.5 s | 2,300 to 2,500 | 0.1 s | - |
+| 14,000 (one chunk) | 3.3 s | 2,600 | 0.7 to 0.8 s, 23% | - |
+| 45,000 | 8.0 s | 3,850 | 0.5 s, 6% | 0.1 s |
+| 100,000 to 110,000 | 15.4 to 17.0 s | 3,750 to 3,900 | 0.5 to 0.6 s, 3 to 4% | 0.3 to 0.4 s |
+
+In the boots before round four, `no-pairs-1`, `all-1` and `all-2`, the first chunk of the longer prompts had more rests: 0.7 to 0.9 s to save at 45,000 and at 100,000.
 
 The 20 bursts counted for a prompt of one chunk may include a few of layers 20 to 39, which this change leaves out. The samples do not name the layer.
 

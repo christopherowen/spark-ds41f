@@ -321,6 +321,36 @@ def test_the_slots_count_what_waits_for_their_cpu(monkeypatch):
     assert pool._take_memory_back(2) and pool._mapped_arrays[0].tail_mapped
 
 
+def test_the_slots_bring_other_cpus_lists_back_if_that_decides(monkeypatch):
+    """One Spark after a prompt of nearly the full context, 2026-12-29: 10.17 GiB available,
+    7.22 needed, 0.11 on the lists of other CPUs, and 563 slots stayed without memory."""
+    pool = _pool_with_a_tail(1 << 30)
+    pool._release_memory(1, 32816)
+    room = cache.MEMORY_BACK_MIN_AVAILABLE + (1 << 30)
+    memory = {"shared": room - (50 << 20), "own": 0, "others": 40 << 20}
+    emptied = []
+
+    def lists(cpu=None):
+        return memory["own"] + (memory["others"] if cpu is None else 0)
+
+    def empty():
+        emptied.append(memory["others"])
+        memory["shared"] += memory["others"]
+        memory["others"] = 0
+        return emptied[-1]
+
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: memory["shared"])
+    monkeypatch.setattr(cache, "cpu_list_bytes", lists)
+    monkeypatch.setattr(cache, "empty_cpu_lists", empty)
+    assert not pool._take_memory_back(2) and not emptied  # it would not be enough
+    memory["others"] = 60 << 20
+    assert pool._take_memory_back(2) and emptied == [60 << 20]
+    assert pool._mapped_arrays[0].tail_mapped and pool.mapped_slots == pool.total_slots
+    pool._release_memory(1, 32816)
+    memory.update(shared=room, others=60 << 20)
+    assert pool._take_memory_back(2) and len(emptied) == 1  # there was enough without them
+
+
 @compares_free_memory
 def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for(monkeypatch):
     from vllm.v1.worker import workspace
