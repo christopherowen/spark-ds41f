@@ -1,0 +1,21 @@
+dgx1, 2026-12-29, 05:50 to 05:53 UTC, beside two other test containers
+05:50:08 engram-without: exit 1
+27 failed, 53 passed
+commit 3db945c9957b860e8ae9a095a09c94c3810afee1, image spark-ds41f:exp-candidate-91-r12, exit 1, lowest available on the node 109 GiB
+05:50:36 engram: exit 0
+commit 5d209b3b65b3acc5fcf78ce70056e447ba16a9cf, image spark-ds41f:exp-candidate-91-r12, exit 0, lowest available on the node 107 GiB
+3 files, 12 s of tests; 0 files not ok: 
+114 passed
+commit 5d209b3b65b3acc5fcf78ce70056e447ba16a9cf, image spark-ds41f:exp-candidate-91-r12, exit 0, lowest available on the node 107 GiB
+05:52:00 memory: exit 0
+commit 5d209b3b65b3acc5fcf78ce70056e447ba16a9cf, image spark-ds41f:exp-candidate-91-r12, exit 0, lowest available on the node 95 GiB
+3 files, 69 s of tests; 0 files not ok: 
+61 passed, 1 skipped
+commit 5d209b3b65b3acc5fcf78ce70056e447ba16a9cf, image spark-ds41f:exp-candidate-91-r12, exit 0, lowest available on the node 95 GiB
+05:52:44 scheduler: exit 1
+commit 5d209b3b65b3acc5fcf78ce70056e447ba16a9cf, image spark-ds41f:exp-candidate-91-r12, exit 1, lowest available on the node 102 GiB
+7 files, 36 s of tests; 1 files not ok: missing: 1
+ERROR packages/spark_ds41/tests/test_deepseek_v41_engram_rows.py - missing
+97 passed
+commit 5d209b3b65b3acc5fcf78ce70056e447ba16a9cf, image spark-ds41f:exp-candidate-91-r12, exit 1, lowest available on the node 102 GiB
+(23 FAILED lines of engram-without left out, all of test_the_rows_of_the_next_chunk_are_read_ahead with the larger step budget)
