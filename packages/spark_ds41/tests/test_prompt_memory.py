@@ -102,6 +102,7 @@ def test_long_prompts_leave_no_memory_on_other_cpus():
         prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
         for _ in range(3)
     ]
+    torch.cuda.synchronize()  # their first fill
     prompt_memory.unmap_tails()
     torch.cuda.empty_cache()  # as the first move does
     time.sleep(1.5)  # the kernel adds up its counters once a second
@@ -143,6 +144,7 @@ def test_the_slots_get_their_memory_back_if_the_scheduler_moves_the_thread(monke
         prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
         for _ in range(3)
     ]
+    torch.cuda.synchronize()  # their first fill
     prompt_memory.unmap_tails()
     pool._mapped_arrays[0].unmap_tail()
     pool._mapped_arrays[0].map_tail()
@@ -208,6 +210,7 @@ def test_the_slots_count_what_waits_for_their_cpu(monkeypatch):
 
 def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
     """Once 526 slots stayed without 6.66 GiB of memory because 0.03 GiB was missing."""
+    torch.cuda.init()
     slot, slots, lent = 15 << 20, 100, 40
     pool = object.__new__(cache.GlobalExpertSlotPool)
     pool.device, pool._allocated, pool.pause_first_fill = torch.device("cuda:0"), True, lambda: None
@@ -224,6 +227,7 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
         array.map_tail()
     memory = [torch.as_tensor(array, device="cuda") for array in pool._mapped_arrays]
     buffer = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+    torch.cuda.synchronize()  # its first fill
     prompt_memory.unmap_tails()
 
     def small_steps(n):

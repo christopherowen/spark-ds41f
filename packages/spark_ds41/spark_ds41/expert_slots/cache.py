@@ -4193,11 +4193,11 @@ class GlobalExpertSlotPool:
         first = self.total_slots - self.memory_slots
         self._empty_slots(first, self.mapped_slots)
         torch.cuda.synchronize(self.device)
+        self.mapped_slots = first
         with _on_one_cpu():
             for array in self._mapped_arrays:
                 array.unmap_tail()
             prompt_memory.map_tails()
-        self.mapped_slots = first
 
     def _slots_that_fit(self, cpu: int) -> int:
         """How many slots can have memory while ``MEMORY_BACK_MIN_AVAILABLE`` stays available."""
