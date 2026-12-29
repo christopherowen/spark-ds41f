@@ -53,13 +53,18 @@ THROUGHPUT_GROUPED_CAST = frozenset(
 )
 # mxfp8_gemm_prefill_wide: (N, K, block_M, block_N, block_K, num_stages, threads, m_tiles_per_cta, swap_grid)
 THROUGHPUT_PREFILL_WIDE = frozenset({(32768, 1280, 128, 128, 128, 2, 256, 1, True)})
-# sparse_mla_fwd_v41, besides every kernel with the four-word Q/K path:
+# sparse_mla_fwd_v41, besides every kernel of 64 heads with the four-word Q/K path (at 32 heads
+# that path is 2 to 3% slower with the directive):
 # (heads, swa_width, idx_width, idx_page_size, schedule, block_H, threads, compact_smem)
 THROUGHPUT_SPARSE_MLA = frozenset(
     {
         (16, 128, 0, 256, "decode", 16, 128, True),
         (16, 128, 0, 256, "extend", 16, 128, False),
         (16, 192, 0, 256, "decode", 16, 128, True),
+        (24, 192, 0, 256, "decode", 32, 256, False),
+        (24, 192, 0, 256, "extend", 32, 256, False),
+        (32, 192, 0, 256, "decode", 16, 128, True),
+        (32, 192, 0, 256, "decode", 32, 256, False),
         (64, 128, 0, 256, "decode", 16, 128, True),
         (64, 128, 0, 256, "decode", 32, 256, False),
         (64, 192, 0, 256, "decode", 16, 128, True),

@@ -7,6 +7,7 @@ import pytest
 import torch
 from spark_ds41.tilelang import vocab as V
 from spark_ds41.tilelang import vocab_halves as H
+from tilelang import language as T
 
 DEVICE = "cuda"
 
@@ -61,7 +62,7 @@ def test_head_in_two_halves(sampled, n=129280, k=5120):
             V.project_head_coupled_pairs(layer, x, vocab=n, vocab_start=0, expanded_idx_mapping=torch.arange(rows, device=DEVICE) % 4,
                 temperature=torch.full((4,), 0.6, device=DEVICE), seeds=torch.tensor([101, 20202, 99991, 7], device=DEVICE), pos=torch.arange(10, 10 + rows, device=DEVICE))
         else:
-            pairs, _ = V.project_head_greedy_pairs(layer, x, vocab=n, vocab_start=0, pair_width=4, scratch_pairs=False, top_k=1)
+            pairs = V.project_head_greedy_pairs(layer, x, vocab=n, vocab_start=0, pair_width=4, scratch_pairs=False)
             assert torch.isfinite(pairs[:, 0]).all()
     if not sampled:  # the same upper half scores the drafts
         halves = H.ensure(layer)
@@ -86,3 +87,19 @@ def test_drafter_head(n, k=5120):
             x = some(rows, k, high=0x7F).view(torch.float8_e4m3fn)  # no NaN
             x_scales = some(rows, k // 128 * 4, low=112, high=119).view(torch.uint32)
             kernel(x, x_scales, weight, scales, torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE))
+
+
+@pytest.mark.parametrize("rows", [1, 6, 12, 24])
+@pytest.mark.parametrize("out", [T.float32, T.bfloat16])
+@pytest.mark.parametrize("n", [32320, 43136, 64640, 129280])
+def test_row_thresholds(n, out, rows, k=5120):
+    """The case of test_vocab_widths.py for the kernel's inputs of today."""
+    randn = lambda *shape, scale=1.0: torch.randn(shape, generator=torch.Generator(DEVICE).manual_seed(sum(shape)), device=DEVICE) * scale
+    kernel = V.row_thresholds_kernel(n, k, 112, block_N=32, out_dtype=out)
+    tiles, entries = n // 32, int(0.814 * n)
+    gen = torch.Generator(DEVICE).manual_seed(n)
+    packed = torch.randint(0, 256, (n, k * 3 // 2), dtype=torch.uint8, generator=gen, device=DEVICE)
+    best, places = randn(rows, tiles), torch.arange(tiles, dtype=torch.int32, device=DEVICE).mul(32).repeat(rows, 1)
+    kernel(randn(rows, k).bfloat16(), packed, torch.randint(0, k, (entries,), dtype=torch.int32, generator=gen, device=DEVICE),
+           (torch.arange(n + 1, device=DEVICE) * entries // n).to(torch.int32), torch.ones(rows, device=DEVICE), torch.ones(n, device=DEVICE) * 1e-3,
+           best, places, best + 1, randn(rows, n), torch.empty(rows, device=DEVICE), n, 1, float("inf"))
