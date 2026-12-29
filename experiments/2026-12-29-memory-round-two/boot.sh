@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # One boot on this node: boot.sh NAME COMMIT OUTDIR [cold]   cold: a first start, with nothing in the kernel cache
 # Starts the engine with that commit's spark_ds41 and the two tokenizer files of vLLM patch 0061, records the lists of the CPUs ten times a second, runs this round's prompts, then the
-# recorded prose and code prompts with one and four requests, then prompts beside a running answer, stops the engine. new-* has 58 slots more than old-*.
+# recorded prose and code prompts with one and four requests, then prompts beside a running answer,
+# then rising lengths and prompts with the scores of their tokens, which leave the least memory, stops the engine. new-* has 58 slots more than old-*.
 set -uo pipefail
 name=$1 version=$2; out=$(realpath -m "$3")/$1
 cd "$(git rev-parse --show-toplevel)"
@@ -38,6 +39,7 @@ if [[ $code == 0 ]]; then
     ( cd cache/client && timeout 480 python3 client.py http://127.0.0.1:8000 "$out/speed.json" straight,four ) > "$out/speed.txt" 2>&1 || code=1
     tail -1 "$out/speed.txt" | tee -a "$out/summary.txt"; python3 cache/client/same.py "$out/recorded.json" "$out/speed.json" | tee -a "$out/summary.txt"
     timeout 300 python3 $round/while_answering.py http://127.0.0.1:8000 cache/client "$out/beside.json" 2>&1 | tee "$out/beside.txt" >> "$out/summary.txt" || code=1
+    timeout 240 python3 experiments/2026-12-29-window-blocks-and-freed-memory/lengths.py http://127.0.0.1:8000 cache/client 2>&1 | tee "$out/lengths.txt" >> "$out/summary.txt" || code=1
     python3 $here/threads.py $engine > "$out/threads-end.txt" 2>&1
 fi
 docker logs --timestamps $engine > "$out/engine.log" 2>&1

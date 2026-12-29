@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Less memory for prompts of 1,000 to 4,095 tokens, and 1 GiB for a compile process, on the common tip; one Spark with 64 KiB pages, about 45 minutes:
+# Less memory for prompts of 1,000 to 4,095 tokens, and 1 GiB for a compile process, on the common tip; one Spark with 64 KiB pages, about 52 minutes:
 #   visit.sh HOLDER END     HOLDER is a word in this node's hold, END (HHMM, UTC): no boot starts later than 13 minutes before it
 # Changes no setting under /proc or /sys. Works in ~/memory-round-two with a checkout and a container of its own; leaves the hold in place. Start:
 #   mkdir -p ~/memory-round-two && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-29-memory-round-two \
 #     && git show FETCH_HEAD:experiments/2026-12-29-memory-round-two/visit.sh > ~/memory-round-two/visit.sh \
 #     && setsid -f bash ~/memory-round-two/visit.sh HOLDER END > ~/memory-round-two/visit.txt 2>&1 < /dev/null
 #
-#   old   the common tip (OLD), 5,869 slots      new   the same with both changes (NEW, the branch's own tip) and 58 more slots, 5,927
+#   old   the common tip (OLD), 5,869 slots      new   the same with the changes of this branch (NEW, its own tip) and 58 more slots, 5,927
 # old-1 and new-1 are first starts, with nothing in the kernel cache: they show what the compile processes gain. new-2 and old-2 start with new-1's kernels.
 set -uo pipefail
 holder=${1:?a word in the hold of this node} end=${2:?HHMM}
-work=~/memory-round-two main=~/projects/spark-ds41f out=~/memory-round-two/runs here=experiments/2026-12-29-memory-round-two old=${OLD:-ca6f794b0e084dd127b49c518ed48add79ca2116}
+work=~/memory-round-two main=~/projects/spark-ds41f out=~/memory-round-two/runs here=experiments/2026-12-29-memory-round-two old=${OLD:-84301477269}
 mine() { [[ $(jq -r .holder ~/spark-hold.json 2>/dev/null) == *"$holder"* ]]; }
 left() { echo $(( $(date -u -d "${end:0:2}:${end:2:2}" +%s) - $(date +%s) )); }
 mine || { echo "the hold does not name $holder"; exit 1; }
@@ -33,5 +33,5 @@ for boot in old-1 new-1 new-2 old-2; do  # a stop half way still leaves one pair
 done
 python3 experiments/2026-12-29-memory-of-middle-prompts/table.py $out | tee $out/table.txt
 python3 experiments/2026-12-29-proven-for-candidate-91/speeds.py $(ls $out/{old,new}-{1,2}/speed.json 2> /dev/null) | tee $out/speeds.txt
-tail -n +1 $out/*/beside.txt
+tail -n +1 $out/*/{beside,lengths}.txt
 echo "$(date -u +%T) all done"
