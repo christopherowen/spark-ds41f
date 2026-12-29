@@ -1,5 +1,7 @@
 # Kernel changes joined on rounds four to six
 
+**To carry on, read [HANDOFF.md](HANDOFF.md) first.**
+
 Status: joined on 29 December 2026 with rounds four to six. All unit tests of the changed kernels pass. No boot yet. **It acts on one and two Sparks too:** one boot on one Spark and one on the ring, whichever is free first.
 
 They go into the candidate through the merges on this branch:
