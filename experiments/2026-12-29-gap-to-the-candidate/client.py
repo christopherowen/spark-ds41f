@@ -1,4 +1,4 @@
-"""usage: client.py URL PROMPTS.json OUT.json all|short|one   One client for every build; it runs on the engine's node and sends each the same bytes.
+"""usage: client.py URL PROMPTS.json OUT.json all|short|one|parts   One client for every build; it runs on the engine's node and sends each the same bytes.
 Every time is taken here: the first token is the first piece of text that arrives, decode counts from there. The engine's own counters are only noted.
 temperature 0, thinking off, one cache name per conversation, so nothing is reused between prompts.
 Special tokens are asked for in the text, so a start or end token inside an answer can be counted.
@@ -106,6 +106,13 @@ user = lambda text: [dict(role="user", content=text)]
 threading.Thread(target=watch, daemon=True).start(); time.sleep(0.3)
 for p in P["warm"]:
     group("warm", [user(p)], 256)
+if MODE == "parts":  # which change does it: few groups, the same history in every build
+    for n in (0, 1):
+        group("one-prose", [user(P["one_prose"][n])], 256); group("one-code", [user(P["one_code"][n])], 256)
+    group("eight-prose", [user(p) for p in P["eight_prose"]], 256); group("eight-code", [user(p) for p in P["eight_code"]], 256)
+    for w in P["rewrite"]:
+        if w["name"].startswith("copy"): group(w["name"], [user(w["text"])], 1600, whole=False)
+    res["ended"] = time.strftime("%FT%TZ", time.gmtime()); json.dump(res, open(OUT, "w"), indent=1); print("ok"); sys.exit()
 if MODE != "short":
     for prose, code in zip(P["one_prose"], P["one_code"]):
         group("one-prose", [user(prose)], 256); group("one-code", [user(code)], 256)
