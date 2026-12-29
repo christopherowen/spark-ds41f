@@ -44,7 +44,7 @@ step requests with other settings take two places. Each late read is compared wi
 | --- | --- |
 | `72844e91805`, the test alone (here `60ebc820dd2`) | both cases fail: rows whose request changed hold the settings of a later step |
 | `91040fb8183`, three buffers for the six settings | both cases pass; with six more files of the sampler and verification at `ebca7844673` 482 passed, 4 skipped |
-| the same through one class for all settings, `61a0b4cc2ca` here | not run yet |
+| the same through one class for all settings, `674a5fe3018` here | both cases pass; the same seven files on dgx4, 02:43 UTC: 482 passed, 4 skipped |
 
 **What the test does not cover:** it uses the real buffers and settings, but not the engine's own step, no real drafter and only one rank. That the late
 reads happen in an engine, and that no answer changed so far, is read from the code, not measured.
