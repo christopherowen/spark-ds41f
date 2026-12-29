@@ -1,0 +1,17 @@
+{
+  "notes": "As all, with prompt chunks of 32,768 tokens. The experts' scratch of a prompt step lies in the last slots while it runs, so all 10,240 slots stay. The network buffer grows with the chunk: 32,816 rows go through it in one piece from 704 MiB on.",
+  "extends": {
+    "config": "experiments/2026-12-29-two-spark-window/all.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_batched_tokens": 32816
+    },
+    "environment": {
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "704"
+    },
+    "expert_offload": {
+      "prefill_scratch_in_slots": true
+    }
+  }
+}

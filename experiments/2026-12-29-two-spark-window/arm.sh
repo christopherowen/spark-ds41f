@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# One boot of both nodes, on dgx1 in the checkout: arm.sh NAME-NUMBER COMMIT OUTDIR   (NAME: base, all, gains, no-pairs or no-plan, the profile of that name)
+# One boot of both nodes, on dgx1 in the checkout: arm.sh NAME-NUMBER COMMIT OUTDIR   (NAME: base, all, gains, no-pairs, no-plan, chunk16k or chunk32k, the profile of that name)
+# CLIENT_GROUPS is client.py's fourth argument.
 # Puts that commit's spark_ds41 over the image's on both nodes, starts the engine, runs client.py, keeps both logs and stops the engine.
 set -uo pipefail
 name=$1 commit=$2 out=$(realpath -m "$3")/$1
@@ -26,18 +27,21 @@ if [[ $code == 0 ]]; then
     files="spec_decode/adaptive_verification.py expert_slots/cache.py expert_slots/_reader.c tilelang/moe.py model/model_state.py"
     want=$(for f in $files; do git show "$commit:packages/spark_ds41/spark_ds41/$f" | sha256sum | cut -c1-16; done | tr '\n' ' ')
     sums="docker exec $own sh -c 'cd /usr/local/lib/python3.14/dist-packages/spark_ds41 && sha256sum $files' | cut -c1-16 | tr '\n' ' '"
-    settings="docker inspect $own --format '{{json .Args}} {{json .Config.Cmd}}' | grep -oE '(pair_eviction|prefill_next_use)[^a-z]{1,6}(true|false)' | tr -dc 'a-z_\n' | sort -u | tr '\n' ' '"
-    wanted=$(python3 -c 'import json, sys
-x = json.load(open(sys.argv[1]))["set"].get("expert_offload", {})
-print("".join(f"{k}{str(v).lower()} " for k, v in sorted(x.items())), end="")' $profile)
+    settings="docker inspect $own --format '{{json .Args}} {{json .Config.Cmd}}' | grep -oE '(pair_eviction|prefill_next_use|prefill_scratch_in_slots)[^a-z]{1,6}(true|false)' | tr -dc 'a-z_\n' | sort -u | tr '\n' ' '"
+    rows="docker inspect $own --format '{{json .Args}} {{json .Config.Cmd}}' | grep -oE 'max-num-batched-tokens[^0-9]{1,6}[0-9]+' | tr -dc '0-9\n' | sort -u | tr '\n' ' '"
+    wanted=$(python3 -c 'import sys, spark_ds41f
+x = spark_ds41f.read_cluster(sys.argv[1]); x = x.get("expert_offload") or x["set"]["expert_offload"]
+print("".join(f"{k}{str(x[k]).lower()} " for k in ("pair_eviction", "prefill_next_use", "prefill_scratch_in_slots") if k in x), end="")' $profile)
+    [[ $profile == *chunk32k.json ]] && chunk="32816 " || chunk="16432 "
     for node in head peer; do
-        if [[ $node == head ]]; then s=$(bash -c "$sums") t=$(bash -c "$settings"); else s=$(far "$sums") t=$(far "$settings"); fi
-        echo "$node: ${t:-no pair_eviction, no prefill_next_use}" >> "$out/summary.txt"
+        if [[ $node == head ]]; then s=$(bash -c "$sums") t=$(bash -c "$settings") r=$(bash -c "$rows"); else s=$(far "$sums") t=$(far "$settings") r=$(far "$rows"); fi
+        echo "$node: ${t:-no pair_eviction, no prefill_next_use}, steps of up to $r rows" >> "$out/summary.txt"
         [[ $s == "$want" ]] || { echo "$node does not run the package of $commit"; code=1; }
+        [[ $r == "$chunk" ]] || { echo "$node takes steps of '$r' rows, not '$chunk'"; code=1; }
         [[ $t == "$wanted" ]] || { echo "$node has the settings '$t', not '$wanted'"; code=1; }
     done
 fi
-[[ $code == 0 ]] && timeout 1200 python3 $here/client.py http://127.0.0.1:8000 cache/two-spark-source "$out/client.json" 2>&1 | tee "$out/client.txt"
+[[ $code == 0 ]] && timeout 1200 python3 $here/client.py http://127.0.0.1:8000 cache/two-spark-source "$out/client.json" ${CLIENT_GROUPS:-} 2>&1 | tee "$out/client.txt"
 sleep 6; kill $sampler 2>/dev/null  # samples are written every 5 s
 far "pkill -f '[t]wo-spark-window.samples'"; wait $remote 2>/dev/null
 scp -q -o BatchMode=yes "$peer:/tmp/two-spark-window.samples" "$out/peer.samples"; far "rm -f /tmp/two-spark-window.samples"

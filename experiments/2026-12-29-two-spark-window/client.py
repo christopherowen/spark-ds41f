@@ -1,4 +1,4 @@
-"""usage: client.py URL SOURCE_DIR OUT.json
+"""usage: client.py URL SOURCE_DIR OUT.json [chunks]
 
 Temperature 0, every request with a cache salt of its own, so that none finds a saved prompt. About nine minutes on two Sparks.
 one, four, eight: prose and code, 256 tokens a request (eight: 160). mix: two copies beside two answers.
@@ -6,6 +6,7 @@ short: four short code questions at once after a pause, 64 tokens; their first t
 300 to 100000: prompts of about so many tokens of source text, one at a time, each with a text of its own, 32 tokens; a short chat before each, so
 that the slots hold what a chat leaves.
 again: the first questions of `one` once more at the end: the same answers, or the two nodes do not compute the same.
+chunks: only the first questions of `one` and `four`, then prompts of 8,000, 30,000 and 120,000 tokens with 128 tokens after each: about three minutes.
 Times are the clock's, so that the samples of both nodes (sample.py) can be laid beside them; `times` has the arrival of every piece of an answer, one a step."""
 import hashlib, json, os, random, re, sys, threading, time, urllib.request, uuid
 
@@ -36,6 +37,9 @@ CHATS = ["Why do cats purr?", "Write a Bash loop over CSV files.", "How do centr
 WARM = ["Summarise the plot of Hamlet.", "Write a Python script that renames photos by date.",
         "Explain how a heat pump works.", "Write a C++ matrix class with operator overloading."]
 SIZES = [300, 1500, 4000, 16000] * 2 + [300, 1500, 4000, 40000, 100000] * 2  # in this order, so that every length sees early and late slots
+CHUNKS = sys.argv[4:] == ["chunks"]
+if CHUNKS:  # one, two and eight chunks of 16,384 tokens; one, one and four of 32,768
+    SIZES = [8000, 30000, 120000, 8000, 30000, 120000, 8000, 30000]
 CHARS_PER_TOKEN = 3.6
 get = lambda p: urllib.request.urlopen(URL + p, timeout=30).read().decode()
 MODEL = json.loads(get("/v1/models"))["data"][0]["id"]
@@ -106,21 +110,21 @@ def repeat(seed, size):
 
 for text in WARM:
     group("warm", [text])
-for i in range(4):
+for i in range(2 if CHUNKS else 4):
     group("one prose", [PROSE[i]])
     group("one code", [CODE[i]])
-for i in (0, 4):
+for i in (0,) if CHUNKS else (0, 4):
     group("four prose", PROSE[i:i + 4], pause=2)
     group("four code", CODE[i:i + 4], pause=2)
-for i in (0, 4):
+for i in () if CHUNKS else (0, 4):
     group("eight", PROSE[i:i + 4] + CODE[i:i + 4], tokens=160, pause=2)
-for i in range(2):
+for i in range(0 if CHUNKS else 2):
     group("mix", [repeat(41 + 2 * i, 900), PROSE[1 + i], repeat(42 + 2 * i, 900), CODE[1 + i]], tokens=[600, 160, 600, 160], pause=2)
-for texts in SHORT:
+for texts in () if CHUNKS else SHORT:
     group("short", texts, tokens=64, pause=2)
 for i, size in enumerate(SIZES):
     group("chat", [CHATS[i % len(CHATS)]], tokens=96)
-    group(str(size), [source(i, size)], tokens=32)
+    group(str(size), [source(i, size)], tokens=128 if CHUNKS else 32)
 for i in range(2):
     group("again prose", [PROSE[i]])
     group("again code", [CODE[i]])

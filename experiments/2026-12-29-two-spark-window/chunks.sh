@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# chunks.sh [END]: on dgx1, in the window's checkout, after window.sh has ended well: prompt chunks of 32,768 tokens against 16,384, two boots each, about
+# ten minutes a boot. END is UTC, 2026-12-29T07:30:00Z if not given. Same hold, image and package (the arm `all`). Results: ~/two-spark-out/chunks.
+# Runs only if 32K chunks fit: the README calculates that they leave at most 2.1 GiB less than `all`, and 2.5 GiB have to stay available on both nodes.
+set -uo pipefail
+holder="one-spark work: two-spark-window" end=$(date -d "${1:-2026-12-29T07:30:00Z}" +%s) first=~/two-spark-out out=~/two-spark-out/chunks here=experiments/2026-12-29-two-spark-window
+far() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 swank@dgx2-internal "$@"; }
+stop() { echo "STOP $(date -u +%T): $*"; exit 1; }
+left() { echo $(( (end - $(date +%s)) / 60 )); }
+ours='test "$(python3 -c "import json, os; print(json.load(open(os.path.expanduser(\"~/spark-hold.json\")))[\"holder\"])" 2>/dev/null)" = "'$holder'"'
+both() { bash -c "$1" && far "$1"; }
+grep -q "^WINDOW DONE" ~/two-spark-window.txt || stop "the window has not ended well"
+both "$ours" || stop "a hold does not name $holder"
+both 'test -z "$(docker ps -q)"' || stop "a container runs"
+[[ ! -e $out ]] || stop "$out is there from before"
+(( $(left) >= 44 )) || stop "four boots do not fit"
+cd ~/projects/two-spark-window || stop "no checkout"
+lowest=$(cat "$first"/all-[12]/{head,peer}.samples | awk '$1 != "gpu" && NF == 3 && (!m || $3 < m) { m = $3 } END { printf "%d", m / 1024 }')
+echo "$(date -u +%T) the least memory available in the boots of all: $lowest MiB"
+(( lowest >= 4710 )) || stop "32K chunks could leave less than 2.5 GiB: not run"
+mkdir "$out"
+for name in chunk16k-1 chunk32k-1 chunk32k-2 chunk16k-2; do
+    (( $(left) >= 11 )) || { echo "$(date -u +%T) no time left for $name"; break; }
+    both "$ours" || stop "a hold has changed"
+    CLIENT_GROUPS=chunks $here/arm.sh "$name" "$(git rev-parse HEAD)" "$out" < /dev/null || stop "$name did not finish, see $out/$name"
+    boots+=("$name")
+    python3 $here/compare.py "$out" $(printf '%s\n' "${boots[@]}" | grep ^chunk16k) $(printf '%s\n' "${boots[@]}" | grep ^chunk32k) > "$out/compare.txt"
+done
+cat "$out/compare.txt"
+echo "CHUNKS DONE $(date -u +%T), $(left) minutes before the end"

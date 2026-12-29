@@ -87,6 +87,62 @@ When `~/spark-hold.json` on both nodes names "one-spark work: two-spark-window" 
 It copies the image from dgx2 to dgx1 if needed, makes `~/projects/two-spark-window` on both nodes, runs the unit tests on both (about 10 minutes) and then the arms, about 17 minutes each. It starts no boot
 with less than 22 minutes left, checks both holds before each, compares after each, and ends with no engine running. All eight boots need about two and a half hours. `touch ~/two-spark-out/stop` on dgx1 ends it after the running boot.
 
+## After the window: prompt chunks of 32,768 tokens
+
+The planned boots do not change for this. If the window has ended well and 44 minutes are left before 07:30 UTC, `chunks.sh` boots `chunk16k-1 chunk32k-1 chunk32k-2 chunk16k-2`; else they go into the next window.
+
+    ssh dgx1 'nohup bash ~/projects/two-spark-window/experiments/2026-12-29-two-spark-window/chunks.sh > ~/two-spark-chunks.txt 2>&1 < /dev/null &'
+
+Chunks of this size were prepared for two Sparks on 26 December and never timed: 480 of the 10,240 slots were to pay for their buffers for good. One Spark has since learned to lend: `prefill_scratch_in_slots`
+puts the experts' scratch of a prompt step into the last slots, which come back at the next decode step. On two Sparks the setting has not run before.
+
+- `chunk16k`: the profile `all`. `chunk32k`: the same with `max_num_batched_tokens` 32,816, `prefill_scratch_in_slots`, and 704 instead of 320 MiB for the network buffer, so that
+  32,816 rows still go through it in one piece (167.6 MiB of 176 for the gathered inputs, 320.5 of 352 for the exchanged outputs). All 10,240 slots stay.
+- The client asks four single questions and two groups of four, then prompts of about 8,000, 30,000 and 120,000 tokens with 128 tokens after each.
+
+### Slots and memory, calculated before the boots
+
+For each node, hidden size 5,120, six experts a row, an expert's half 1,152 wide:
+
+| A prompt step's scratch for the experts | 16,432 rows | 32,816 rows |
+| --- | ---: | ---: |
+| one row per route, in the order of the routes (61,440 bytes a row) | 0.94 GiB | 1.88 GiB |
+| output of the second product in two strips (30,720 bytes a row) | 0.47 GiB | 0.94 GiB |
+| its input, with the unused rows of each expert's last tile | 0.14 GiB | 0.26 GiB |
+| together | 1.55 GiB | 3.08 GiB |
+| slots lent, 5.63 MiB of each | - | 561 of 10,240 |
+
+| Memory against `all`, a node | |
+| --- | ---: |
+| that scratch leaves the workspace that is kept for good | -1.2 to -0.9 GiB |
+| buffers with a row for every token: at most half of one Spark's 1.91 GiB at 32K | +0.6 to +1.0 GiB |
+| hidden states of the chunk, half on each node; from 2.5 and 5.1 GiB for 16K and 32K on one Spark | +1.3 to +1.7 GiB |
+| network buffer | +0.4 GiB |
+| **together** | **+1.1 to +2.1 GiB** |
+
+So it fits without giving up a slot if `all` leaves 4.6 GiB or more. Recorded lowest values of candidate-91 on two Sparks with 4 KiB pages are 4.2 to 5.0 GiB on one node and 6.4 on the other; one Spark had 2.4 to 3.0 GiB more on
+these nodes' 64 KiB pages. `chunks.sh` reads the lowest value of the window's `all` boots on both nodes, and runs nothing below 4.6 GiB.
+
+9,679 slots hold experts while a chunk runs. A chunk needs layers 0 to 19, 7,680 experts at most, so all of them still fit beside the scratch.
+
+### Expected, and the rule
+
+With the plan (`prefill_next_use`) both sizes read each expert of a prompt about once, so 32K chunks save no reads. They gain where the first chunk waits for the drive: about 5 s of reads against 2.2 s of GPU work at 16K and
+4.4 s at 32K. That is an estimate from recorded rates, not a replay.
+
+| First token | Chunks, 16K and 32K | Expected |
+| --- | --- | ---: |
+| 8,000 tokens | 1 and 1 | 0 |
+| 30,000 | 2 and 1 | -15 to -25% |
+| 120,000 | 8 and 4 | -5 to -10% |
+
+1. No node goes below 2.5 GiB available.
+2. The first token at 30,000 and 120,000 tokens is earlier in both boots against both, and not later at 8,000.
+3. The 128 tokens after a prompt and the short requests are not slower than the slower `chunk16k` boot. The lent slots come back empty: at most 561 experts, 0.5 s of reads, spread over the first steps.
+4. Answers: the chunk's size changes the shapes that the attention kernels see, so a prompt above 16,384 tokens may give another answer. Those below, and all short requests, have to be the same.
+
+Not measured here: answers that run beside a long prompt. A part of a 32K chunk takes twice as long, so their steps wait longer between parts. One Spark's profile sets `prefill_layer_segments.max_tokens` 8,192, two Sparks have no such value.
+
 ## Cluster shapes
 
 Two Sparks only. `tp2-switched` takes the same changes but was not measured. What each part does elsewhere is in its own record.
