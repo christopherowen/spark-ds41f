@@ -28,7 +28,7 @@ What decides whether a change can matter on a shape:
 | Nothing is imported on the thread of a drive transfer | `2026-12-28-drive-save-imports` | `3e6e094f695` | r14 | all with KV on the drive | unit tests and the reader alone on one node | a boot; the code is the same on every shape |
 | Kernels read host memory only when it is locked and registered | `2026-12-28-fix-gpu-host-reads` | `8e590b602fd` | r14 | SparkNet on two and more; tables on one | tests under way on one node | ring tests on four, the pair on two |
 | Staging memory of the KV offload from CUDA | `2026-12-28-kv-staging-memory` | `125755e1230` | r14 | all with KV on the drive | nothing | not needed so far: 5.5 million GPU copies from and to ordinary memory had no wrong word |
-| A next turn's rows see their whole window | `2026-12-29-fix-continued-turns` | `d529ffd7950` | candidate-91 fixes | all | nothing yet; tests and two boots on one Spark are next | two to four: `turns.py` of `2026-12-29-prompt-against-decode` |
+| A next turn's rows see their whole window | `2026-12-29-fix-continued-turns` | `d529ffd7950` | candidate-91 fixes | all | kernel tests: 9 of 9 cases fail without it, none with it; two boots on one Spark are next | two to four: `turns.py` of `2026-12-29-prompt-against-decode` |
 
 ## Decode
 
@@ -51,8 +51,8 @@ What decides whether a change can matter on a shape:
 
 | Change | Branch | Code | Builds on | Acts on | Measured on | Left to test |
 |---|---|---|---|---|---|---|
-| Missing experts spread evenly over the layers | `2026-12-28-even-misses-r13` | `45182f57d33` | decode | one (needs `prefill_next_use`) | one, two boots: first token 4.5 to 8.1% sooner above 100,000 tokens | two: nothing would change, its slots hold all experts of the 20 layers |
-| Less time between a layer's routes and its experts | `2026-12-28-prompt-gaps-r13` | `a65149c3195` | even misses | one | one, two boots: 5.2 to 8.8% together with even misses | two: from 1,024 rows, after its prompt plan |
+| Missing experts spread evenly over the layers | `2026-12-28-even-misses-r13` | `45182f57d33` | decode | one (needs `prefill_next_use`) | one, two boots against three: first token 4.6 to 8.2% sooner above 100,000 tokens | two: nothing would change, its slots hold all experts of the 20 layers |
+| Less time between a layer's routes and its experts | `2026-12-28-prompt-gaps-r13` | `9898f30a6fa` | even misses | one, two | one, two boots: 5.3 to 9.0% together with even misses; four code requests decode 1 to 2% slower, not explained yet | two: the faster count of routes should save up to 35 ms of a 16K chunk of 2.6 s (calculated); the rest needs its prompt plan and 16,384 rows |
 | Two Sparks keep the experts of the first 20 layers through a prompt | `2026-12-28-two-spark-prompt-plan` | `42804f6b4a7` | r12 | two (turns `prefill_next_use` on) | arithmetic only | **two Sparks**, its script is ready |
 
 ## Memory
