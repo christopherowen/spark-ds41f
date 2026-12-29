@@ -126,14 +126,13 @@ two-pass-head	43cc108a1cf	older	Compare one candidate with four on the captured 
 two-pass-head	448c4303e11	older	Score drafts from the upper halves (kernel and benchmark, not used yet)
 two-pass-head	52820df0c5d	older	Ask the head for one candidate a row where nothing reads more
 two-pass-head	6265fcda949	older	Test the first pass's scores before the next kernel writes over them
+two-pass-head	664da6df478	-	Do not read the products of the directions as constant memory
 two-pass-head	71b001ca403	older	Test limit of the second half from the real head
 two-pass-head	72808f6bc9f	older	Score drafts from the head's upper halves on one Spark, without a second 4-bit copy
-two-pass-head	731ad222926	-	Read the whole head's screening copy in two halves, and ask for one candidate a row
 two-pass-head	7577fe590ac	older	Leave the cut column out of the score test
 two-pass-head	78c3d97921c	older	Decode both halves without a macro; sweep the one-pass kernel's settings too
 two-pass-head	9118bb5bd1a	older	Bound the halves' rest by groups of directions
 two-pass-head	94c676b5d11	older	Read steps of more than 64 rows in one pass; time wide steps with held-out directions
-two-pass-head	96e45aeb9f1	-	Do not read the products of the directions as constant memory
 two-pass-head	a2f46a34cb8	older	Certify the best four only as far down as relaxed acceptance looks
 two-pass-head	ade798ecaec	older	One pass over the merged halves for the best few of many rows, two passes for the rest
 two-pass-head	ba771c68513	older	Store the upper halves by tiles
@@ -141,6 +140,7 @@ two-pass-head	ba9d33ac5d8	older	Time the two-pass head alone: the drafter keeps 
 two-pass-head	bf652a05363	older	One register buffer in the second pass
 two-pass-head	d5afb8552b7	older	Test the two halves, with rows built at the bound
 two-pass-head	d7bb5d70cd9	older	Test the drafter on the upper halves without a row no served head has
+two-pass-head	d8be36a2ec8	-	Read the whole head's screening copy in two halves, and ask for one candidate a row
 two-pass-head	da6c77b688d	older	Judge the tables' tightness by the mean
 two-pass-head	dd4cd81f26d	older	Decode 16 columns a load again, and test the first pass's scores themselves
 two-pass-head	e1e52baa460	older	Read both halves at once for wide and best-four steps; study where the directions can come from
