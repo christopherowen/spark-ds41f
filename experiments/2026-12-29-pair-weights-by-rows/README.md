@@ -59,7 +59,7 @@ the best of the four, so nothing was fitted. The rates come from a formula for a
 | four copies | 131.2 | 124.2 (-5.4) | 124.2 (-5.4) |
 | eight copies | 152.7 | 144.5 (-5.4) | 144.5 (-5.4) |
 
-Every group misses fewer. `pair_eviction` was never tried on two Sparks; it is off there because it was new, not because it lost. The standard error is 0.2 to 0.5%, 0.9 for two copies.
+Every group misses fewer. No record in `experiments/` has a boot of two Sparks with `pair_eviction`, nor a reason why it is off there. The standard error is 0.2 to 0.5%, 0.9 for two copies.
 
 To test there: `expert_offload.pair_eviction` true against today, with one, four and eight requests and two copies beside two answers, two boots each. The replay does not cover the first token of short prompts;
 a simulation in `2026-12-28-pair-counts-by-row` has four short code prompts at once missing more there, so watch that.
