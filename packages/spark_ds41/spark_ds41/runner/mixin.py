@@ -87,6 +87,7 @@ from spark_ds41.sampling.rejection_sampler import (
     RejectionSampler as SparkRejectionSampler,
 )
 from spark_ds41.spec_decode.dflash import DFlashSpeculator, DraftBlockTableLayout
+from spark_ds41.worker import step_memory
 from vllm.v1.worker.gpu.spec_decode.rejection_sampler import RejectionSampler
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
 from vllm.v1.worker.utils import copy_kv_cache_blocks_inplace
@@ -159,13 +160,20 @@ class SparkModelRunnerMixin:
                     pool.pause_first_fill()  # no other thread may use CUDA during a capture
                 if not profile_only:
                     prompt_memory.back_workspaces()
-                if orig_needs is not None and orig_needs(self):
-                    return orig_capture(self, profile_only=profile_only)
-                if not SparkModelRunnerMixin._speculator_needs_cudagraph_capture(self):
-                    return orig_capture(self, profile_only=profile_only)
-                return SparkModelRunnerMixin._capture_speculator_only(
-                    self, profile_only=profile_only
-                )
+                if (orig_needs is not None and orig_needs(self)) or not (
+                    SparkModelRunnerMixin._speculator_needs_cudagraph_capture(self)
+                ):
+                    nbytes = orig_capture(self, profile_only=profile_only)
+                else:
+                    nbytes = SparkModelRunnerMixin._capture_speculator_only(
+                        self, profile_only=profile_only
+                    )
+                if not profile_only:
+                    step_memory.take(
+                        prompt_memory.rows_beside_the_slots(getattr(self, "max_num_tokens", 0)),
+                        getattr(self, "device", "cuda"),
+                    )
+                return nbytes
 
             _wrapped_capture_model._spark_wrapped = True  # type: ignore[attr-defined]
             cls.capture_model = _wrapped_capture_model  # type: ignore[assignment]
@@ -442,6 +450,7 @@ class SparkModelRunnerMixin:
         in-flight chunked prefill finishes (including across ``prefill_yield``
         short-request interleaving), then judge by the largest step since the
         previous flush."""
+        blocks_beside = step_memory.beside(num_tokens)
         self._prefill_peak_tokens = max(self._prefill_peak_tokens, num_tokens)
         if state is not None:
             unfinished = (
@@ -463,7 +472,10 @@ class SparkModelRunnerMixin:
         elif self.__dict__.get("_inflight_prefill_reqs"):
             return False
         peak, self._prefill_peak_tokens = self._prefill_peak_tokens, 0
-        return peak > max(min_tokens, self._POST_PREFILL_FLUSH_MIN_TOKENS)
+        return (
+            peak > max(min_tokens, self._POST_PREFILL_FLUSH_MIN_TOKENS)
+            or blocks_beside
+        )
 
     @torch.inference_mode()
     def _spark_keep_prompt_rows(self, rows: list[PromptRow]) -> None:
