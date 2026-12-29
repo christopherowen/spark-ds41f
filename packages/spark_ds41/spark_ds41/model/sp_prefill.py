@@ -695,6 +695,7 @@ class SPRows:
         from . import kernels as _ds41_kernels
 
         ab_remap, wait_sh_b = _ds41_kernels.current_ab_ffn_state()
+        await_side_mesh_event(device)
         mesh = _tp_direct_mesh()
         assert mesh is not None
         local, world, tokens = self.local_rows, self.world_size, self.num_tokens
@@ -1154,6 +1155,68 @@ def _tp_direct_mesh():
     if mesh is None or getattr(mesh, "failed", False):
         return None
     return mesh
+
+
+_PENDING_SIDE_MESH_EVENTS: dict[torch.device, object] = {}
+
+
+def _norm_cuda_dev(device: torch.device) -> torch.device:
+    if device.type == "cuda" and device.index is None:
+        return torch.device("cuda", torch.cuda.current_device())
+    return device
+
+
+def record_side_mesh_event(device: torch.device, event: object) -> None:
+    """Track a side-stream event whose work may use DirectMesh's exchange arena."""
+    if device.type == "cuda":
+        _PENDING_SIDE_MESH_EVENTS[_norm_cuda_dev(device)] = event
+
+
+def clear_side_mesh_event(device: torch.device, event: object | None = None) -> None:
+    """Clear a tracked side-stream DirectMesh event once main has awaited it."""
+    if device.type != "cuda":
+        return
+    key = _norm_cuda_dev(device)
+    if event is None or _PENDING_SIDE_MESH_EVENTS.get(key) is event:
+        _PENDING_SIDE_MESH_EVENTS.pop(key, None)
+
+
+def await_side_mesh_event(device: torch.device) -> None:
+    """Ensure any prior side-stream DirectMesh exchange retired before reuse."""
+    if device.type != "cuda":
+        return
+    ev = _PENDING_SIDE_MESH_EVENTS.pop(_norm_cuda_dev(device), None)
+    if ev is not None and torch.cuda.is_available():
+        torch.cuda.current_stream(_norm_cuda_dev(device)).wait_event(ev)
+
+
+def has_zero_byte_exchange_barrier() -> bool:
+    """Whether DirectMesh exposes the zero-byte ``exchange_async`` barrier."""
+    mesh = _tp_direct_mesh()
+    return (
+        mesh is not None
+        and getattr(mesh, "exchange_arena_base", None) is not None
+        and callable(getattr(mesh, "exchange_async", None))
+    )
+
+
+def detach_if_direct_mesh_slab(tensor: torch.Tensor) -> torch.Tensor:
+    """Clone ``tensor`` if its storage aliases ``DirectMesh.slab_tensor``."""
+    mesh = _tp_direct_mesh()
+    slab = getattr(mesh, "slab_tensor", None) if mesh is not None else None
+    if not isinstance(slab, torch.Tensor) or slab.device != tensor.device:
+        return tensor
+    if tensor.numel() == 0 or slab.numel() == 0:
+        return tensor
+    s_storage = slab.untyped_storage()
+    s_lo = s_storage.data_ptr()
+    s_hi = s_lo + s_storage.nbytes()
+    t_storage = tensor.untyped_storage()
+    t_lo = t_storage.data_ptr()
+    t_hi = t_lo + t_storage.nbytes()
+    if t_lo < s_hi and s_lo < t_hi:
+        return tensor.clone()
+    return tensor
 
 
 def _roce_should_exchange(

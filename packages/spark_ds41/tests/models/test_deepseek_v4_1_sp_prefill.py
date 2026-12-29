@@ -2679,3 +2679,51 @@ def test_unbanded_moe_slices_use_the_active_profile(monkeypatch):
     assert sp_prefill.moe_slices(4096) == 1
     assert sp_prefill.moe_slices(16384) == 1
     assert sp_prefill.moe_slices(32768) == 2
+
+
+def test_side_mesh_event_and_direct_mesh_slab_detach(monkeypatch):
+    """Side-stream DirectMesh events are tracked and awaited before reuse, and
+    tensors aliasing ``DirectMesh.slab_tensor`` are cloned on detach."""
+    from types import SimpleNamespace
+
+    dev = torch.device("cuda", 0)
+    waited: list[object] = []
+
+    class _FakeStream:
+        def wait_event(self, ev):
+            waited.append(ev)
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device=None: _FakeStream())
+
+    ev_a = object()
+    ev_b = object()
+    sp_prefill._PENDING_SIDE_MESH_EVENTS.clear()
+    try:
+        sp_prefill.record_side_mesh_event(torch.device("cuda"), ev_a)
+        sp_prefill.clear_side_mesh_event(dev, ev_b)
+        assert sp_prefill._PENDING_SIDE_MESH_EVENTS.get(dev) is ev_a
+        sp_prefill.await_side_mesh_event(dev)
+        assert waited == [ev_a]
+        assert dev not in sp_prefill._PENDING_SIDE_MESH_EVENTS
+    finally:
+        sp_prefill._PENDING_SIDE_MESH_EVENTS.clear()
+
+    slab = torch.arange(64, dtype=torch.float32)
+    monkeypatch.setattr(
+        sp_prefill,
+        "_tp_direct_mesh",
+        lambda: SimpleNamespace(
+            slab_tensor=slab, exchange_arena_base=None, exchange_async=None
+        ),
+    )
+    assert not sp_prefill.has_zero_byte_exchange_barrier()
+    alias = slab[8:24]
+    detached = sp_prefill.detach_if_direct_mesh_slab(alias)
+    assert detached.data_ptr() != alias.data_ptr()
+    slab.fill_(-1.0)
+    assert torch.equal(detached, torch.arange(8, 24, dtype=torch.float32))
+
+    distinct = torch.arange(16, dtype=torch.float32)
+    assert sp_prefill.detach_if_direct_mesh_slab(distinct) is distinct
