@@ -1,7 +1,6 @@
 # The slots leave as much memory as others may take without asking
 
-Status: works after long prompts, measured on a node with a screen (2.73 GiB at the lowest in the worst order, limit 2.6). The boot showed two faults around the start, both repaired since; the boot with
-the repairs is still to run, and so are the unit tests of the last commit.
+Status: passed on freshly rebooted screen-connected `dgx1` in `new-3` (29 December, 08:50 to 09:09 UTC, `r20` merged with `exp/2026-12-29-one-spark-memory`): **`>= 3.02 GiB` available at every moment across all 62 requests** (limit `2.60 GiB`), including `count-rising` (**`3.15 GiB`** vs `2.31` in `new-2`), `count-worst` (**`3.15 / 3.14 GiB`** vs `2.73`), `count-after` (**`3.18 / 3.20 GiB`**), and `count-lengths` (**`3.20 / 3.21 GiB`**), with `21/21` exact SHA parity against `new-2` and `6/6` recorded `mid` answers equal.
 
 Base: `03b3418d993` (`exp/2026-12-29-round-seven`). Branch: `exp/2026-12-29-slots-leave-room`. The one variable: how much memory the last expert slots leave available when they get theirs back.
 
@@ -104,6 +103,31 @@ Boot `new-2`, commit `6eddce88119`: the line, with the slots still back in the m
 - The rest of the order (prompts up to 138,000 tokens, then 25 rising lengths) did not run: the node was needed for the candidate, and the engine was stopped at 08:05.
 - All 21 answers and prompt scores are the same as in the boots before on `dgx3`.
 - Unit tests of `6eddce88119`: 525 passed. Two starts compiled all kernels with a screen connected: 7.8 GiB at the lowest while compiling, with four to five processes at 1 GiB each.
+
+### Boot `new-3`, joined `one-spark-memory` on `dgx1` after cool reboot (29 December, 08:50 to 09:09 UTC)
+
+Ran `HANDOFF.md` Run 1 (`ac1e961705e` / `9beb651e1f9`, node `up since 2026-12-29 09:47:59 CET`, `1` screen connected):
+
+| Part | `new-2` (`6eddce88119`), GiB | `new-3` (`one-spark-memory`), GiB | Slots with memory after |
+|---|---:|---:|---:|
+| Start (limit `3.0`) | 3.43 (5,927 slots) | **3.36** (`3.38` with lists; **11.44** at ready) | 5,364 (tail held back) |
+| Two counts right after the start (`count-first`) | 2.99 | **10.94 / 10.85** | 5,364 |
+| Ten short prompts with scores (`rising`) | 2.49 | **3.03** (`5,364 -> 5,927` at 4th step, `231 ms`) | 5,927 |
+| **Count after them (`count-rising`)** | **2.31** | **3.15** (`3.32` with lists) | 5,927 |
+| Prompt of 41,227 tokens (`41K-first`) | 2.33, 3.43 end | **3.02**, 3.43 end | 5,921 |
+| 1,046,941 tokens (`full`) | 3.12 | **3.02**, 3.45 end | 5,890 |
+| Six short prompts with scores (`scores`) | 3.04 | **3.04** | 5,890 |
+| **Count after them (`count-worst`)** | **2.73** | **3.15 / 3.14** (`3.34` with lists) | 5,890 |
+| `mid` & `edge` (`366..4,050` tokens, `1,360+` borrowing `900 MiB`) | 2.82 (partial) | **3.12–3.48** | 5,886–5,889 |
+| `138,574` and `41,227` tokens (`138K`, `41K-after`) | — | **3.43**, **3.32** | 5,888, **5,887** |
+| **Count after them (`count-after`)** | — | **3.18 / 3.20** (`3.35` with lists) | 5,887 |
+| 25 rising lengths `330..1,002` with scores (`lengths`) | — | **3.06–3.19**, 3.29–3.46 end | 5,887 |
+| **Count after them (`count-lengths`)** | — | **3.20 / 3.21** (`3.36` with lists) | 5,887 |
+
+- **Answers:** `21 / 21` SHAs identical to `results/dgx1/new-2/worst.json`, and `6 / 6` recorded `mid` answers identical.
+- **Process sizes (`RssAnon`, MiB, `(API server, EngineCore)`):** `(1030, 2218)` before `count`, `(1291, 2218)` after `count`, `(1294, 2327)` after `rising`, `(1298, 2339)` after `41K-first`, `(1369, 2817)` after `full`, `(1393, 2814)` after `worst`, `(1397, 2821)` after `after`, `(1398, 2832)` after `lengths`.
+- **PyTorch cache returns (`_give_cache_back`):** `40` returns across the 41 short prompt-with-scores steps (at most one per prompt step), freeing `90–386 MiB` (median `318 MiB`) in `2.1–21.3 ms` (median `2.7 ms`).
+- **Unit tests:** `26/26` `test_prompt_memory.py`, `51/51` `compile-and-scores`, and `451/451` across all 18 expert/MoE test files (`18/18` in `test_expert_pool_prefill_plan.py` once its `defer_allocation=True` and mocked `_processes_grow_to` fixture parameters were updated).
 
 ## Tests
 
