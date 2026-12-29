@@ -57,7 +57,7 @@ Used and not used are those of the column with 32 ms. With 25 ms free, today's r
 
 **The time of a read, from an engine.** 326 single steps of one Spark with eight requests, 5 to 32 rows, recorded in `exp/2026-12-29-gap-to-the-candidate` (`results/runs/price-p1-evictions.tsv`, former draft price), fitted by least squares: a step takes
 58 ms + 1.44 for each expert asked on demand + 0.77 for each one read ahead (R² 0.998, rest 6.5 ms). In the 111 steps with fewer than 200 reads it is 47.5 + 1.39 + 1.03. So with a busy drive a read ahead pays from a chance of 53 to 74% on,
-which is this rule's limit with two to four reads waiting. The number for reads ahead is loose, because half of the steps have between 71 and 77 of them. One copying request reads fewer than 100 a step, where this recording has only 16 steps, so the replay
+which is this rule's limit with two to four reads waiting. The number for reads ahead is loose, because half of the steps have between 71 and 77 of them. One copying request reads fewer than 100 a step, where this recording has only 10 steps, so the replay
 keeps its own model. The limit with an idle drive, 35%, does not follow from these steps; only the boots can test it.
 
 ## Expected, written before any boot
