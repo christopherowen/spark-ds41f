@@ -19,6 +19,7 @@ for i in sorted(set(ask)):
     x = np.flatnonzero(ask == i); m = 1
     while m < len(x) and follows[x[m - 1]]: m += 1
     if m >= 48: ANSWERS.append((int(i), int(x[0]), m))
+if os.environ.get("ORDER"): np.random.default_rng(int(os.environ["ORDER"])).shuffle(ANSWERS)  # another order of the questions
 ACC = right.cumsum(1).max(1)  # drafts that are right in a row
 SLOTS = int(os.environ.get("SLOTS", 5640))
 WORTH, LOOK = PAR.index("worth"), np.ones((1, L)); ROWS_NEED, NONE = 6, np.zeros((1, L, E), np.uint8)
@@ -48,10 +49,42 @@ class Policy:
     own: (g, half, share): each request's own uses, halved every so many rows, x its own pair weights x g count for the choice of victims; the pool's common score keeps this share (sim.weigh_pairs).
     known: an oracle: the true experts of the step after this one, for the rows that it will have, are offered while this one runs (next_low, next_most, next_from).
     perfect: an oracle: the victim is the expert whose next use is the latest, over all steps of the walk; 'answer': of this answer, and today's rule for the rest. rate, stay, once: own_par[3], [4] and [6] of sim.py. honest: an oracle: of the look-ahead's guesses only those that the step's rows use.
+    floor, horizon: own_par[7] and [8] of sim.py. past: what past answers used counts in the choice of victims (``Past``).
     ahead: [distance, position, row, 40, K] names from running the next layer on a partial result while this one waits (sim.step, ahead_low)."""
-    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, own=(0., 32., 1.), known=False, perfect=False, honest=False, rate=0., stay=0., once=0, **par):
-        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead, s.own, s.known, s.perfect, s.honest, s.rate, s.stay, s.once = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead, own, known, perfect, honest, rate, stay, once
+    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, own=(0., 32., 1.), known=False, perfect=False, honest=False, rate=0., stay=0., once=0, floor=0., horizon=0, past=None, **par):
+        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead, s.own, s.known, s.perfect, s.honest, s.rate, s.stay, s.once, s.floor, s.horizon, s.past = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead, own, known, perfect, honest, rate, stay, once, floor, horizon, past
         s.par = dict(window=8, near_low=.2, near_most=2, far_low=9., far_most=0, next_low=9., next_most=0, next_from=0, gpu=0., extra=0., worth=0., per_miss=1., per_layer=.3, stop_from=0, rows_run=0, ahead_low=9., ahead_most=8, ahead_gpu=.6, ahead_early=0., ahead_hold=0., ahead_keep=0) | par
+def profiles():
+    """By request: the share of its answer's rows that use each expert [68, 40, 384], and the counts of its prompt's rows with their number (none for a prompt that is not kept)."""
+    use, asked = {}, {}; a = np.arange(L)[None, :, None]
+    for i, first, m in ANSWERS:
+        x = R[first:first + m, :, 0, :6].copy(); u = np.zeros((L, E + 1), np.float32); np.add.at(u, (np.broadcast_to(a, x.shape), np.where(x < 0, E, x)), 1); use[i] = u[:, :E] / m; v = np.zeros((L, E + 1), np.float32); n = 0
+        if i in PROMPT: y = PROMPT[i]; n = y.shape[1]; np.add.at(v, (np.broadcast_to(np.arange(L)[:, None, None], y.shape), np.where(y < 0, E, y)), 1)
+        asked[i] = v[:, :E], n
+    return use, asked
+USE, ASKED = profiles()
+class Past:
+    """Uses to come, from past answers: need = weight x the share of rows that use each expert, a mean over the past answers. Each past answer is kept as that share for every expert, 15 KiB as bytes. Nothing is fitted.
+    which: 'before': the answers that the walk has had; 'others': all but this one; 'other kind': those of the other kind (prose or code); a number: so many of the others, drawn at random; 'self': an oracle, this answer's own shares.
+    half: the past answers' weight halves every so many answers (0: never; only with 'before'). sharp > 0: they weigh by how alike they are: exp(sharp x z), z: the likeness in standard deviations over the past answers; the likeness is the cosine between
+    the shares' square roots, less the mean of all past ones, of the past answer and of the prompt's rows and this answer's so far. scale: multiplies with the pair weights too."""
+    def __init__(s, weight, which="others", half=0, sharp=0., every=4): s.weight, s.which, s.half, s.sharp, s.every = weight, which, half, sharp, every
+    def start(s, i, before):
+        rng = np.random.default_rng(1000 + i); rest = [j for j in USE if j != i]
+        s.ids = {"before": before, "others": rest, "other kind": [j for j in rest if is_code[j] != is_code[i]], "self": [i]}[s.which] if isinstance(s.which, str) else sorted(rng.choice(rest, s.which, replace=False))
+        s.n = 0; s.count = ASKED[i][0].copy(); s.rows = ASKED[i][1]
+        if not len(s.ids): s.lib = None; return
+        s.lib = np.stack([USE[j] for j in s.ids]).reshape(len(s.ids), -1); w = .5 ** (np.arange(len(s.ids))[::-1] / s.half) if s.half else np.ones(len(s.ids)); s.w = w / w.sum()
+        if s.sharp: x = np.sqrt(s.lib); s.mean = s.w @ x; x = x - s.mean; s.dir = x / np.linalg.norm(x, axis=1, keepdims=True).clip(1e-9)
+    def need(s, out, p, good):
+        """Called before each step with the rows that the last one added."""
+        if good: x = R[p - good:p, :, 0, :6]; a, b, c = np.nonzero(x >= 0); np.add.at(s.count, (b, x[a, b, c]), 1); s.rows += good
+        if s.lib is None: out[:] = 0; return
+        if s.n % s.every == 0:
+            w = s.w
+            if s.sharp and s.rows: y = np.sqrt(s.count.reshape(-1) / s.rows) - s.mean; z = s.dir @ (y / max(1e-9, np.linalg.norm(y))); z = (z - z.mean()) / max(1e-9, z.std()); w = w * np.exp(s.sharp * z); w /= w.sum()
+            out[:] = s.weight * (w @ s.lib).reshape(L, E)
+        s.n += 1
 def survival(lo, p, m): return np.cumprod(sig(lo[p, :m].astype(float)))
 
 def course(pol, off):
@@ -74,17 +107,20 @@ def step_uses(steps):
     return out
 def walk(pol, off=0, each=None):
     """Per answer: tokens, steps, drafts verified, accepted, then STAT, MiB read, ms in which the drive stands still between needed reads."""
-    pool = new_pool(pol.slots, HOT); pool[18][:] = (*pol.own, pol.rate, pol.stay, pol.perfect == 'answer', pol.once); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); out = []
+    pool = new_pool(pol.slots, HOT); pool[18][:] = (*pol.own, pol.rate, pol.stay, pol.perfect == 'answer', pol.once, pol.floor, pol.horizon, 0); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); out = []
     steps_ = course(pol, off); after, final = next_uses(steps_, pol.perfect == 'answer') if pol.perfect else (None, None); times = step_uses(steps_) if not pol.stops else {}; sums = pool[22]; number = 0; assert not (pol.perfect and (pol.stops or pol.par["worth"]))
     prompts = Prompts(pool, rd, pol.slots); seat0 = np.zeros(1, np.int64); ne, np_ = (np.full((1, L, pol.K), -1, np.int64), np.zeros((1, L, pol.K))) if pol.near is None else (np.full((len(pol.near[0]), L, pol.K), -1, np.int64), np.zeros((len(pol.near[0]), L, pol.K)))
     fe, fp, xe, xp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)), np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)); DA = 1 if pol.ahead is None else len(pol.ahead[0]); ae, ap = np.full((DA, L, pol.K), -1, np.int64), np.zeros((DA, L, pol.K))
+    done = []; past = None if pol.past is None else Past(*pol.past)
     for i, first, m in ANSWERS:
         while nq: nq = drop(pool, rd, queue, nq, 0)
         rd[:, 1:3] = -1e9; rd[:, 3] = 0
         prompts.enter(i, 0, True)
-        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); part = np.zeros((3, 2)); mib = d[MIB]; idle = d[IDLE]; d[FREE] = max(d[FREE], d[CLOCK]); sums[1:] = 0; pool[21][:] = sim.NEVER; pool[25][:] = 0; pool[24][:] = times.get(i, 0)
+        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); part = np.zeros((3, 2)); mib = d[MIB]; idle = d[IDLE]; d[FREE] = max(d[FREE], d[CLOCK]); sums[1:] = 0; pool[21][:] = sim.NEVER; pool[25][:] = 0; pool[24][:] = times.get(i, 0); good = 0
+        if past is not None: past.start(i, done)
         while p < end:
-            sums[0] += 1
+            sums[0] += 1; pool[18][9] = number
+            if past is not None: past.need(pool[13], p, 1 + good if sums[0] > 1 else 0)
             if after is not None: pool[20][0] = after[number]; pool[20][1] = 32000 if final[number] else after[number + 1]
             number += 1
             most = min(pol.most, end - p, int(n_rows[p]) - 1); s = survival(pol.chance, p, most); k = int((s >= pol.cut).sum()); until = np.full(k + 1, L); keep = k
@@ -119,13 +155,13 @@ def walk(pol, off=0, each=None):
             if each is not None: each.append((p, k, keep, good, *stat, d[IDLE]))
             p += 1 + good
         if after is not None: pool[20][0, 0, 0] = -1  # a prompt chooses its victims as today
-        out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle], part.ravel(), sums]))
+        done.append(i); out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle], part.ravel(), sums, [prompts.missing, prompts.asked]])); prompts.missing = prompts.asked = 0
     return np.array(out)
 JOIN = int(os.environ.get("JOIN", 1))  # several at once: 1: the next answer enters when one ends; 0: they start together, and the group ends with the first of them (the table by step number says something only then)
 def walk_many(pol, off=0, many=4):
     """``many`` answers at once: a step runs the rows of all of them. The answers of one kind and fold take turns, the next one enters when one ends, and a group ends when fewer are left. Returns per group what ``walk`` returns per answer.
     Stops at fixed layers are followed; weighing rows anew (worth) is for one request."""
-    pool = new_pool(pol.slots, HOT); pool[18][:] = (*pol.own, pol.rate, pol.stay, pol.perfect == 'answer', pol.once); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); assert par[WORTH] == 0; out = []
+    pool = new_pool(pol.slots, HOT); pool[18][:] = (*pol.own, pol.rate, pol.stay, pol.perfect == 'answer', pol.once, pol.floor, pol.horizon, 0); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); assert par[WORTH] == 0; out = []
     prompts = Prompts(pool, rd, pol.slots); DA = 1 if pol.ahead is None else len(pol.ahead[0]); ae, ap = np.full((DA, L, pol.K), -1, np.int64), np.zeros((DA, L, pol.K)); D_ = 1 if pol.near is None else len(pol.near[0]); ne, np_ = np.full((D_, L, pol.K), -1, np.int64), np.zeros((D_, L, pol.K)); fe, fp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K))
     def enter(a, now=()):
         i, first, m = a; seat = min(set(range(SEATS)) - {n[2] for n in now}); prompts.enter(i, seat, not now); return [first + min(off, m - 40), first + m - 1, seat]
@@ -178,7 +214,8 @@ def compare(policies, ref, off=OFF, workers=18, quiet=False):
         g = np.array([100 * (score(res[n, o]) / base[o] - 1) for o in off]); s = sum(res[n, o].sum(0) for o in off); st = s[1]; table[n] = g.mean(0); s0 = sum(res[ref, o].sum(0) for o in off); steps_ = "" if len(s) < 20 else " | steps 1-12, 13-32, later " + " ".join(f"{100 * (s[14 + 2 * b] / s[15 + 2 * b] / (s0[14 + 2 * b] / s0[15 + 2 * b]) - 1):+.1f}" for b in range(3))
         if not quiet: print(f"{n:58s} {np.mean([score(res[n, o])[0] for o in off]):6.2f} tok/s {g[:, 0].mean():+6.2f}% ±{g[:, 0].std(ddof=1) / len(off) ** .5:.2f} prose {g[:, 1].mean():+6.2f} code {g[:, 2].mean():+6.2f} folds {' '.join(f'{v:+5.1f}' for v in g[:, 3:].mean(0))} | "
               f"ms {s[4] / st:5.1f} tokens {s[0] / st:.2f} drafts {s[2] / st:.2f} right {s[3] / max(1, s[2]):.2f} missing {s[5] / st:4.1f} late {s[9] / st:4.1f} in time {s[7] / st:4.1f} named {s[8] / st:4.1f} rows {s[10] / st / 40:.2f} GiB {s[12] / st / 1024:.2f} idle {s[13] / st:4.1f} ms{steps_}", flush=True)
-        if len(s) == 22: print(f"      experts that the prompts used and did not find in memory: {100 * s[20] / s[21]:.1f}%", flush=True)
+        if len(s) == 22: print(f"      experts that the prompts used and did not find in memory: {100 * s[20] / s[21]:.1f}%, {s[20] / len(off) / len(KIND):.0f} for each prompt", flush=True)
         elif os.environ.get("READS") and len(s) > 20:
             u = s[20:] / st; mb = S13 * N13 + S2 * N2; total = s[12] / st; print(f"      MiB a step {total:.0f}: missing {u[1] * mb:.0f}, used guesses {(u[2] + u[3]) * mb:.0f}, unused {total - u[1:4].sum() * mb:.0f} | experts a step: " + ", ".join(f"{n} {v:.1f}" for n, v in zip(sim.SUMS[1:], u[1:])), flush=True)
+        if len(s) > 22: print(f"      experts that the prompts used and did not find in memory: {100 * s[-2] / s[-1]:.1f}%, {s[-2] / len(off) / len(KIND):.0f} for each prompt", flush=True)
     return table
