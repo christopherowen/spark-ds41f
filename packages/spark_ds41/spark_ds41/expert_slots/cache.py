@@ -107,7 +107,7 @@ PROMPT_HELD_WEIGHT = 1 / 6
 # makes it likelier to be needed (exp(-uses * this) that it is not): a little when the answers
 # that used it have ended, much while answers run beside the prompt or between its parts.
 ANSWER_ROWS = 60
-NEED_PER_USE = 0.012
+NEED_PER_USE = 0.002
 NEED_PER_USE_ANSWERING = 0.8
 
 # Bytes of missing experts a decode layer asks the drive for before it launches the experts it
@@ -3931,23 +3931,26 @@ class GlobalExpertSlotPool:
         layer_rows[later:] = later_rows.sum()
         self._prompt_need[:] = 1.0 - np.exp(-self._prompt_rate * layer_rows)
 
-    def count_prompt_rows(self, view_id: int, ids: np.ndarray) -> None:
-        """Note what a layer of the step ran: ``ids``, [rows, top-k], -1 for no expert."""
+    def count_prompt_rows(self, view_id: int, ids: np.ndarray, routes: np.ndarray) -> None:
+        """Note what a layer of the step ran: ``ids``, [rows, top-k], -1 for no expert, and
+        ``routes``, how many of them name each expert. The GPU waits meanwhile."""
         rows, width = len(ids), self._prompt_need.shape[1]
         if rows == 0:
             return
+        uses = routes[:width]
         # Other rows than announced: whose they are is not known.
         ends = next((e for e in self._prompt_ends if e[-1] == rows), np.array([rows]))
-        uses, share = np.zeros((2, width), dtype=np.float32)
-        start = 0
-        for end in ends.tolist():
-            if end > start:
-                named = ids[start:end]
-                count = np.bincount(named[named >= 0], minlength=width)[:width]
-                uses += count
-                # Each request alike: an answer's few rows count as much as a long prompt's.
-                share += count / ((end - start) * ends.size)
-            start = end
+        if ends.size == 1:
+            share = uses / rows
+        else:
+            share, start = np.zeros(width), 0
+            for end in ends.tolist():
+                if end > start:
+                    named = ids[start:end]
+                    count = np.bincount(named[named >= 0], minlength=width)[:width]
+                    # Each request alike: an answer's few rows count as much as a long prompt's.
+                    share += count / ((end - start) * ends.size)
+                start = end
         self._prompt_rate[view_id] += (uses / rows - self._prompt_rate[view_id]) / IDLE_PROMPT_STEPS
         self._prompt_need[view_id] = 1.0 - np.exp(-ANSWER_ROWS * share)
 
@@ -5946,7 +5949,8 @@ class PooledLayerSlotView:
             if not self.nowait_decode:
                 p.update_pair_gain(self.view_id, topk_np, weigh=not p.runs_prompt)
                 if p.runs_prompt:
-                    p.count_prompt_rows(self.view_id, topk_np)
+                    routes = np.bincount(valid_flat, minlength=self.num_experts)
+                    p.count_prompt_rows(self.view_id, topk_np, routes)
             return self._run_prefill(
                 plan,
                 x,
