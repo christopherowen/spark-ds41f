@@ -14,7 +14,8 @@ In the boot of the common tip with 5,869 slots (`experiments/2026-12-29-window-b
 2.95 GiB would have stayed available instead of 3.00. The message names the missing part: free memory that waits on the lists of the CPUs the engine's thread does not run on. `MemAvailable` leaves it out and the memory guard does not see it.
 The slots came back at 03:31:29, 107 s after the full prompt's first refusal at 03:29:42, once Linux had returned enough of it by itself.
 
-Two things had used up the margin before: 0.77 GiB that PyTorch keeps for three prompts with the scores of their tokens (`prompt_logprobs`), and 0.44 GiB of position tables that only a full context needs.
+The margin is about 1 GiB smaller after a prompt of nearly the full context than before it: with all slots back, 2.96 GiB available against 3.97. 0.44 GiB of that are position tables that only a full context needs.
+Where the rest goes is open; the boot of round four takes the memory of each process.
 
 ## The change
 
