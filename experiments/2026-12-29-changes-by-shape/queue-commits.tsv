@@ -210,6 +210,7 @@ own-use-counts	e562123c84a	older	Own use counts: what nearly every prompt uses c
 back-to-copying-after-a-change	157b4c80342	-	Record the drafter's drafts and chances while text is written again with changes
 packed-experts-on-the-drive	10e729556d0	-	Tests of packed tiles: weights as alike as an expert's
 packed-experts-on-the-drive	4700ae2da0c	-	Packed experts: lengths instead of positions, 7.85% instead of 7.1% smaller
+packed-experts-on-the-drive	59be6242362	-	Packed experts, unfinished: a visit chooses the plain or the packed file by its missing experts; never compiled or run
 packed-experts-on-the-drive	629828346e7	-	Test: the experts' kernels give the same bits without the sign of zeros
 packed-experts-on-the-drive	6cc506c0ce1	-	Packed experts: stay within a damaged piece's size, tests in the release list, results so far
 packed-experts-on-the-drive	a4a85cc3de6	-	Packed experts: the reader reads and unpacks packed tiles into the slots
@@ -241,8 +242,13 @@ copied-text-by-time	1f291b6143a	-	Copied text: count the names of a layer faster
 copied-text-by-time	b97718b390e	-	Copied text: a test's pool has slots too
 copied-text-by-time	ec635b3f607	-	Copied text: read missing experts ahead by the chance of missing names and the drive's queue
 read-ahead	17160276f6e	-	Read-ahead: tests that it goes on until the mark, and that kernels start before more reads
+read-ahead	1add62ead3e	-	Read-ahead: after a prompt's first chunk only what the chunks before used
+read-ahead	3c193ffed90	-	Read a prompt's next layer's experts during its attention, and go on without the late ones
+read-ahead	4f291c1bef9	-	Test of a planned prompt: waits and reads each have their limit
+read-ahead	61bdcb287e7	-	Read-ahead: the plan of its last test leaves a layer out
 read-ahead	b416f866c0b	-	Read-ahead: its tests without the second kind of slots
 read-ahead	cc6e192e166	older	While the drive is still reading ahead, a layer's kernels start before its other reads are asked for
+read-ahead	dfcbe53620f	-	Read ahead with 96 MiB in flight, like a layer's own reads
 old-ways-gone	0a701b0e62b	-	Remove the sink's second way to a greedy step's alternates
 old-ways-gone	305e8e17d9d	-	Drop the KV store's two settings with one value left
 prompt-without-copy	9e52ba41d1b	-	Prompt experts in place: a last wave of one route, and what the order rests on
@@ -299,11 +305,6 @@ attention-pair	b89ac706fe8	-	Attention: let the live rows decide how the keys ar
 attention-pair	bd2cd67c129	-	Route index selection by whole requests, and let a decode attention block take several segments
 attention-kernel-pairs	3764fa45d8a	-	Pass the scanning kernel of an attention pair its own arguments when it is launched by name
 attention-kernel-pairs	fbef59fc571	-	Launch a pair of attention kernels where the live rows decide which is faster, instead of several segments a block
-candidate-against-best	1add62ead3e	-	Read-ahead: after a prompt's first chunk only what the chunks before used
-candidate-against-best	3c193ffed90	-	Read a prompt's next layer's experts during its attention, and go on without the late ones
-candidate-against-best	4f291c1bef9	-	Test of a planned prompt: waits and reads each have their limit
-candidate-against-best	61bdcb287e7	-	Read-ahead: the plan of its last test leaves a layer out
-candidate-against-best	dfcbe53620f	-	Read ahead with 96 MiB in flight, like a layer's own reads
 learned-draft-price	1bfe5ebf7b7	-	Price drafts in steps with long copies by a fit of their own
 learned-draft-price	5bf38fdb312	-	Start the price of a copied row at its own measured value
 learned-draft-price	63408c3302a	-	Price of a copied row: keep the price only, without a boot
