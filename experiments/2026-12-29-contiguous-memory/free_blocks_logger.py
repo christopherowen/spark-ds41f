@@ -1,6 +1,6 @@
 """Log the free blocks of this node every 30 seconds: one JSON line per reading.
 
-    sudo -n python3 free_blocks_logger.py OUTPUT_DIR USER [HOURS]
+    sudo -n python3 free_blocks_logger.py OUTPUT_DIR USER [HOURS [SECONDS]]      SECONDS between two readings
 
 It opens /proc/pagetypeinfo as root (nobody else may), then becomes USER for good. It reads three files under /proc
 and nothing else, starts no other process, runs at nice 19 on the efficiency cores that are kept free for the host,
@@ -26,6 +26,7 @@ KINDS = ("Unmovable", "Movable", "Reclaimable", "HighAtomic", "CMA", "Isolate")
 def main() -> None:
     folder, user = sys.argv[1], pwd.getpwnam(sys.argv[2])
     end = time.time() + 3600 * float(sys.argv[3] if len(sys.argv) > 3 else 24)
+    every = float(sys.argv[4] if len(sys.argv) > 4 else 30)
     files = [os.open(f"/proc/{name}", os.O_RDONLY) for name in ("pagetypeinfo", "meminfo")]
     os.setgroups([])
     os.setgid(user.pw_gid)
@@ -52,7 +53,7 @@ def main() -> None:
             log.write(json.dumps({"t": round(time.time(), 1), "ms": round((time.monotonic() - begin) * 1e3, 2),
                                   "free": free, "types": types,
                                   "kib": {name: int(values[name].split()[0]) for name in FIELDS if name in values}}) + "\n")
-            time.sleep(30 - (time.monotonic() - begin))
+            time.sleep(max(0, every - (time.monotonic() - begin)))
 
 
 if __name__ == "__main__":
