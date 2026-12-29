@@ -1,6 +1,6 @@
 # Back to the copy after a changed spot
 
-- **Status:** replayed offline, one Spark, one request. Not built. The replay's drafter is a model; the real drafter's drafts on edited text have to be recorded before anything is built.
+- **Status:** verified on real DSpark drafts recorded in the live `r20` engine (`dgx2`, `089189ffbb9`, 23 requests across `C=1`, `C=2`, and `C=4`). Ready to build in `tilelang_copy.py` (`exp/2026-12-29-back-to-the-copy-rules`) and measure in two-boot engine pairs.
 - **Base:** `49f27a6e97b` (`exp/2026-12-27-copy-drafts-learn-edits`), whose replay and texts this uses. The rules of today are those of candidate-91.
 - **One variable:** what a request drafts after its answer has left the text that it copies.
 - **Nothing trains or changes the drafter, and no answer changes:** the model checks every draft as today.
@@ -118,13 +118,29 @@ All three rules, tokens for the time against today:
 
 No boot, so an estimate: the earlier rule searched 320 places on the GPU and took 2.9 us more a step for 32 requests. This one searches 65 and keeps a table of replaced words, under 1 KiB a request.
 
+## Replay on the real drafter's recorded drafts (`dgx2`, 2026-12-29, `r20` `089189ffbb9`)
+
+`experiments/2026-12-29-record-drafts` recorded `own_drafts` and `own_chances` at every step across 11 solo requests (`edit-code`, `edit-prose`, five non-repeating file/text edits, `edit blocks`, `copy-code`, and fresh `prose` and `code`), 4 requests at `C=2`, and 8 requests at `C=4` (`runs/real-drafts-summary.json`, `real_drafts.py`). Every SHA at `C=1`, `C=2`, and `C=4` matched bit-for-bit.
+
+1. **Agreement of `today` with the live engine (`C=1`):** 10 of 11 requests match the engine's recorded step and row counts within 0 to 3 steps (`edit-prose` 98 vs 100 steps / 840 vs 837 rows, `types` 93 vs 91, `docstrings` 81 vs 82, `f-strings` 86 vs 84, `three changes` 106 vs 105, `past tense` 154 vs 151, `edit blocks` 117 vs 115, `copy-code` 62 vs 63, `prose` 135 vs 137 at 100% exact step starts, `code` 94 vs 94 at 96.8% exact step starts).
+2. **Solo rules on real DSpark drafts (`%` speed vs `today`, and `%` of steps covered directly by exact or within-block real recorded DSpark drafts):**
+
+| Rule | `edit-code` | `edit-prose` | `types` | `docstrings` | `f-strings` | `three changes` | `past tense` | `edit blocks` | `copy-code` | `prose` | `code` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `copies of 16 + words` | +4.7 (88%) | +3.3 (75%) | 0.0 | +0.1 | -1.3 | 0.0 | +2.2 (95%) | 0.0 | 0.0 | 0.0 | 0.0 |
+| `copies of 16 + words + drafter` | **+12.4** (86%) | +3.3 (75%) | -0.1 | 0.0 | -0.3 | +1.3 | +4.7 (94%) | +0.5 | 0.0 | 0.0 | 0.0 |
+| `all: old place, drafter, words` (`15` cap) | **+9.3** (77%) | **+10.2** (70%) | **+2.8** | **+1.3** | -1.5 | **+1.7** | **+8.5** (89%) | **+0.5** | **0.0** | **0.0** | **0.0** |
+| `all, up to 24 drafts` (`24` cap) | **+12.4** (81%) | **+11.6** (79%) | **+3.3** | **+5.6** | **+1.9** | **+5.7** | **+7.0** (89%) | **+2.5** | **+4.5** | **0.0** | **0.0** |
+
+3. **Concurrent requests under the engine's joint verification budget (`C=2` and `C=4`, price `0.20`/row, `0.14` above 16 rows, 32-row graph cap):**
+   - `copies of 16 + words + drafter`: **`+4.21%` at `C=2`** (`184 -> 160` steps, `4,033 -> 3,916` rows) and **`+1.07%` at `C=4`** (`279 -> 271` steps, `8,223 -> 8,150` rows).
+   - `all: old place, drafter, words` (`15` cap): **`+5.76%` at `C=2`** (`184 -> 139` steps, `4,033 -> 3,910` rows) and **`+0.57%` at `C=4`** (`279 -> 269` steps, `8,223 -> 8,200` rows).
+   - `all, up to 24 drafts`: **`+4.89%` at `C=2`** (`184 -> 136` steps, `4,033 -> 3,954` rows) and **`+0.63%` at `C=4`** (`279 -> 263` steps, `8,223 -> 8,211` rows).
+4. **Resampling check on modelled losers (`runs/losers-edits.txt`, `runs/losers-ours.txt`):** On 222 constructed edits, re-running the 3 answers that lost `> 1%` in 6 draws over 60 new draws brought all 3 back to `-0.40 .. -0.08%` (`0` lose beyond 1%, `26` gain beyond 1%).
+
 ## Next
 
-Record the drafter's tokens and chances at every step of four rewriting requests, with changes that repeat and changes that do not, and replay the rules on them. This can go into the recording of `exp/2026-12-29-names-while-a-layer-waits`. Build only what holds there.
-
-## Unfinished
-
-`HANDOFF.md` has the state of 29 December, the recording as a command, and the replays whose output is still missing here (`places.py`, `losers.py`, both run by `after.sh`).
+Implement the three rules on `exp/2026-12-29-back-to-the-copy-rules` (`tilelang_copy.py` and `copy_drafts.py`, one commit per part), pass GPU unit tests, and measure two counted starts with and without on one Spark.
 
 ## Files
 

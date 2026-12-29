@@ -1,0 +1,34 @@
+time against today, one Spark, one request, %
+                                            tool use: answe tool use: think tool use: calls      plain code           prose structured text
+today                                                 +0.00           +0.00           +0.00           +0.00           +0.00           +0.00 | all +0.00
+all three, as recorded                                +0.03           +0.01           +0.12           -0.02           +0.00           +0.00 | all +0.02
+all three, cursor set at the end of a step            +0.01           +0.04           +0.13           -0.01           +0.00           +0.00 | all +0.03
+  back to 16 after 1 failure                          +0.01           +0.03           +0.12           +0.01           +0.00           +0.00 | all +0.03
+  back to 16 after 2 failures                         +0.01           +0.04           +0.12           -0.01           +0.00           +0.00 | all +0.02
+  back to 16 after 3 failures                         +0.01           +0.04           +0.13           -0.01           +0.00           +0.00 | all +0.02
+  5 equal tokens until one held                       +0.00           +0.04           +0.13           +0.01           +0.00           +0.00 | all +0.03
+  5 until one held, 16 after 2 failures               +0.00           +0.04           +0.12           +0.01           +0.00           +0.00 | all +0.03
+  8 until one held, 16 after 2 failures               +0.01           +0.04           +0.12           +0.01           +0.00           +0.00 | all +0.03
+  5 until one held, 16 after 1 failure                +0.00           +0.04           +0.13           +0.02           +0.00           +0.00 | all +0.03
+  also after an insertion                             +0.01           +0.04           +0.13           -0.01           +0.00           +0.00 | all +0.02
+  also after an insertion, for 256 tokens             +0.01           +0.04           +0.13           -0.01           +0.00           +0.00 | all +0.03
+  the same, 5 until one held, 16 after 2              -0.00           +0.05           +0.11           -0.01           +0.00           +0.00 | all +0.02
+  the same without the 60%                            -0.03           -0.03           +0.01           -0.09           +0.00           +0.00 | all -0.04
+ceiling: the right place always known                 +1.65           -0.51          +15.34           -1.40           -2.37           -1.26 | all +1.20
+
+single answers: at least 1% faster / slower, worst, by group (answers)
+today                                       ours: tool use (1276) 0/0 +0.0 | ours: plain cod (15) 0/0 +0.0 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 0/0 +0.0
+all three, as recorded                      ours: tool use (1276) 19/12 -4.9 | ours: plain cod (15) 0/0 -0.7 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 4/1 -3.3
+all three, cursor set at the end of a step  ours: tool use (1276) 15/8 -3.3 | ours: plain cod (15) 0/1 -1.1 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 5/2 -3.3
+  back to 16 after 1 failure                ours: tool use (1276) 15/8 -3.3 | ours: plain cod (15) 0/0 -0.6 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 5/1 -2.4
+  back to 16 after 2 failures               ours: tool use (1276) 15/8 -3.3 | ours: plain cod (15) 0/0 -0.9 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 5/2 -3.3
+  back to 16 after 3 failures               ours: tool use (1276) 15/8 -3.8 | ours: plain cod (15) 0/1 -1.1 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 5/2 -3.3
+  5 equal tokens until one held             ours: tool use (1276) 12/5 -3.3 | ours: plain cod (15) 0/0 -0.9 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 5/2 -1.1
+  5 until one held, 16 after 2 failures     ours: tool use (1276) 12/7 -3.3 | ours: plain cod (15) 0/0 -0.7 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 5/2 -1.1
+  8 until one held, 16 after 2 failures     ours: tool use (1276) 13/6 -3.3 | ours: plain cod (15) 0/0 -0.7 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 5/2 -1.1
+  5 until one held, 16 after 1 failure      ours: tool use (1276) 13/6 -3.3 | ours: plain cod (15) 0/0 -0.4 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 5/1 -1.1
+  also after an insertion                   ours: tool use (1276) 15/9 -3.3 | ours: plain cod (15) 0/1 -1.1 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 5/2 -3.3
+  also after an insertion, for 256 tokens   ours: tool use (1276) 16/9 -3.3 | ours: plain cod (15) 0/1 -1.2 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 4/2 -3.3
+  the same, 5 until one held, 16 after 2    ours: tool use (1276) 13/8 -3.3 | ours: plain cod (15) 0/0 -0.8 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 5/2 -1.6
+  the same without the 60%                  ours: tool use (1276) 14/30 -13.5 | ours: plain cod (15) 0/0 -0.9 | ours: prose (15) 0/0 +0.0 | ours: structure (15) 0/0 +0.0 | ours: small pro (326) 4/5 -1.6
+ceiling: the right place always known       ours: tool use (1276) 807/212 -16.0 | ours: plain cod (15) 0/7 -1.5 | ours: prose (15) 0/15 -2.9 | ours: structure (15) 0/15 -1.4 | ours: small pro (326) 7/305 -3.9

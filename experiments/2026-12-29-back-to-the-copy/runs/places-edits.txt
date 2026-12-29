@@ -1,0 +1,34 @@
+time against today, one Spark, one request, %
+                                            whole file, rea rename, made up edit calls, rea JSON to table,  one field in ev table to JSON,  numbered list, 
+today                                                 +0.00           +0.00           +0.00           +0.00           +0.00           +0.00           +0.00 | all +0.00
+all three, as recorded                                +0.07           +1.75           +0.16           +0.00           +5.23           +0.13           +0.00 | all +0.59
+all three, cursor set at the end of a step            +0.06           +1.71           +0.19           +0.00           +6.32           +0.04           +0.00 | all +0.63
+  back to 16 after 1 failure                          +0.04           +1.52           +0.19           +0.00           +6.30           +0.07           +0.00 | all +0.59
+  back to 16 after 2 failures                         +0.06           +1.71           +0.19           +0.00           +6.32           +0.05           +0.00 | all +0.62
+  back to 16 after 3 failures                         +0.06           +1.71           +0.19           +0.00           +6.32           +0.04           +0.00 | all +0.63
+  5 equal tokens until one held                       +0.05           +1.68           +0.12           +0.00           +6.47           +0.09           +0.00 | all +0.61
+  5 until one held, 16 after 2 failures               +0.04           +1.65           +0.12           +0.00           +6.47           +0.10           +0.00 | all +0.60
+  8 until one held, 16 after 2 failures               +0.04           +1.59           +0.09           +0.00           +6.39           +0.10           +0.00 | all +0.58
+  5 until one held, 16 after 1 failure                +0.03           +1.45           +0.10           +0.00           +6.47           +0.12           +0.00 | all +0.56
+  also after an insertion                             +0.08           +1.71           +0.16           +0.00           +6.31           +0.04           +0.00 | all +0.63
+  also after an insertion, for 256 tokens             +0.07           +1.78           +0.11           +0.00           +6.31           -0.41           +0.00 | all +0.60
+  the same, 5 until one held, 16 after 2              +0.06           +1.74           +0.05           +0.00           +6.47           -0.31           +0.00 | all +0.59
+  the same without the 60%                            +0.09           +1.79           +0.62           +0.00           +6.83           -0.43           +0.00 | all +0.72
+ceiling: the right place always known                 +2.96           +9.64           +2.78           +2.72          +36.34           +1.17           -1.51 | all +4.91
+
+single answers: at least 1% faster / slower, worst, by group (answers)
+today                                       whole file, rea (80) 0/0 +0.0 | rename, made up (14) 0/0 +0.0 | edit calls, rea (80) 0/0 +0.0 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 0/0 +0.0 | table to JSON,  (12) 0/0 +0.0 | numbered list,  (12) 0/0 +0.0
+all three, as recorded                      whole file, rea (80) 3/0 -0.9 | rename, made up (14) 10/0 +0.4 | edit calls, rea (80) 8/4 -2.2 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +3.3 | table to JSON,  (12) 0/0 -0.2 | numbered list,  (12) 0/0 +0.0
+all three, cursor set at the end of a step  whole file, rea (80) 2/0 -0.9 | rename, made up (14) 10/0 +0.3 | edit calls, rea (80) 9/3 -1.7 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +3.9 | table to JSON,  (12) 0/0 -0.4 | numbered list,  (12) 0/0 +0.0
+  back to 16 after 1 failure                whole file, rea (80) 1/0 -0.9 | rename, made up (14) 10/0 -0.1 | edit calls, rea (80) 9/3 -1.5 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +3.9 | table to JSON,  (12) 0/0 -0.3 | numbered list,  (12) 0/0 +0.0
+  back to 16 after 2 failures               whole file, rea (80) 2/0 -0.9 | rename, made up (14) 10/0 +0.3 | edit calls, rea (80) 9/3 -1.7 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +3.9 | table to JSON,  (12) 0/0 -0.4 | numbered list,  (12) 0/0 +0.0
+  back to 16 after 3 failures               whole file, rea (80) 2/0 -0.9 | rename, made up (14) 10/0 +0.3 | edit calls, rea (80) 9/3 -1.7 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +3.9 | table to JSON,  (12) 0/0 -0.4 | numbered list,  (12) 0/0 +0.0
+  5 equal tokens until one held             whole file, rea (80) 3/0 -0.7 | rename, made up (14) 10/0 +0.2 | edit calls, rea (80) 9/6 -1.6 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +2.9 | table to JSON,  (12) 0/0 -0.2 | numbered list,  (12) 0/0 +0.0
+  5 until one held, 16 after 2 failures     whole file, rea (80) 3/0 -0.7 | rename, made up (14) 10/0 +0.2 | edit calls, rea (80) 9/6 -1.6 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +2.9 | table to JSON,  (12) 0/0 -0.2 | numbered list,  (12) 0/0 +0.0
+  8 until one held, 16 after 2 failures     whole file, rea (80) 3/0 -0.7 | rename, made up (14) 10/0 -0.1 | edit calls, rea (80) 6/8 -2.3 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +2.5 | table to JSON,  (12) 0/0 -0.2 | numbered list,  (12) 0/0 +0.0
+  5 until one held, 16 after 1 failure      whole file, rea (80) 2/0 -0.7 | rename, made up (14) 10/0 -0.0 | edit calls, rea (80) 9/6 -1.6 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +2.9 | table to JSON,  (12) 0/0 -0.1 | numbered list,  (12) 0/0 +0.0
+  also after an insertion                   whole file, rea (80) 3/0 -0.9 | rename, made up (14) 10/0 +0.3 | edit calls, rea (80) 8/3 -1.7 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +3.9 | table to JSON,  (12) 0/0 -0.4 | numbered list,  (12) 0/0 +0.0
+  also after an insertion, for 256 tokens   whole file, rea (80) 3/0 -0.9 | rename, made up (14) 10/0 +0.4 | edit calls, rea (80) 8/3 -1.2 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +3.9 | table to JSON,  (12) 0/0 -0.9 | numbered list,  (12) 0/0 +0.0
+  the same, 5 until one held, 16 after 2    whole file, rea (80) 5/0 -0.7 | rename, made up (14) 10/0 +0.4 | edit calls, rea (80) 9/6 -1.6 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +2.9 | table to JSON,  (12) 0/0 -0.8 | numbered list,  (12) 0/0 +0.0
+  the same without the 60%                  whole file, rea (80) 7/0 -0.7 | rename, made up (14) 10/0 +0.4 | edit calls, rea (80) 32/4 -1.5 | JSON to table,  (12) 0/0 +0.0 | one field in ev (12) 12/0 +4.7 | table to JSON,  (12) 0/0 -0.9 | numbered list,  (12) 0/0 +0.0
+ceiling: the right place always known       whole file, rea (80) 72/0 +0.6 | rename, made up (14) 14/0 +5.6 | edit calls, rea (80) 57/8 -7.2 | JSON to table,  (12) 12/0 +1.2 | one field in ev (12) 12/0 +33.0 | table to JSON,  (12) 8/0 -0.2 | numbered list,  (12) 0/12 -1.6

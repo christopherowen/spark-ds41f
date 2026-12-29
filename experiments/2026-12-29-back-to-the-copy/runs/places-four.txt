@@ -1,0 +1,34 @@
+time against today, one Spark, one request, %
+                                                 copy-prose       copy-code      edit-prose       edit-code
+today                                                 +0.00           +0.00           +0.00           +0.00 | all +0.00
+all three, as recorded                                +0.00           +0.00          +15.56          +11.57 | all +7.08
+all three, cursor set at the end of a step            +0.00           +0.00          +15.52          +10.07 | all +6.64
+  back to 16 after 1 failure                          +0.00           +0.00          +15.27          +10.00 | all +6.56
+  back to 16 after 2 failures                         +0.00           +0.00          +15.52          +10.07 | all +6.64
+  back to 16 after 3 failures                         +0.00           +0.00          +15.52          +10.07 | all +6.64
+  5 equal tokens until one held                       +0.00           +0.00          +15.47           +9.63 | all +6.50
+  5 until one held, 16 after 2 failures               +0.00           +0.00          +15.47           +9.63 | all +6.50
+  8 until one held, 16 after 2 failures               +0.00           +0.00          +15.47           +9.63 | all +6.50
+  5 until one held, 16 after 1 failure                +0.00           +0.00          +15.37           +9.66 | all +6.49
+  also after an insertion                             +0.00           +0.00          +15.52          +10.04 | all +6.63
+  also after an insertion, for 256 tokens             +0.00           +0.00          +15.56          +10.35 | all +6.73
+  the same, 5 until one held, 16 after 2              +0.00           +0.00          +15.57           +9.89 | all +6.60
+  the same without the 60%                            +0.00           +0.00          +15.57           +9.83 | all +6.58
+ceiling: the right place always known                 +2.03           +1.09          +22.24          +25.87 | all +13.17
+
+single answers: at least 1% faster / slower, worst, by group (answers)
+today                                       four (4) 0/0 +0.0
+all three, as recorded                      four (4) 2/0 +0.0
+all three, cursor set at the end of a step  four (4) 2/0 +0.0
+  back to 16 after 1 failure                four (4) 2/0 +0.0
+  back to 16 after 2 failures               four (4) 2/0 +0.0
+  back to 16 after 3 failures               four (4) 2/0 +0.0
+  5 equal tokens until one held             four (4) 2/0 +0.0
+  5 until one held, 16 after 2 failures     four (4) 2/0 +0.0
+  8 until one held, 16 after 2 failures     four (4) 2/0 +0.0
+  5 until one held, 16 after 1 failure      four (4) 2/0 +0.0
+  also after an insertion                   four (4) 2/0 +0.0
+  also after an insertion, for 256 tokens   four (4) 2/0 +0.0
+  the same, 5 until one held, 16 after 2    four (4) 2/0 +0.0
+  the same without the 60%                  four (4) 2/0 +0.0
+ceiling: the right place always known       four (4) 4/0 +1.1
