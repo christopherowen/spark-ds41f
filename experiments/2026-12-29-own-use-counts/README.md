@@ -1,6 +1,6 @@
 # Several requests: each one's own use counts choose the experts that leave memory
 
-- **Status:** written, with unit tests that have not run yet. No boot. Not ready for the candidate: a new prompt finds fewer of its experts in memory (below), and that has to be settled first.
+- **Status:** built, 85 unit tests passed in the image on dgx1 (`runs/unit-tests.txt`, `c5fbd4bce08`). No boot yet. The replays on other recordings are under way.
 - **Base:** `09ae09fccde` (`exp/2026-12-29-proven-for-candidate-91`, on candidate-91 r18)
 - **One change:** while a step runs two or more requests, an expert's value for the choice of victims comes from each request's own uses of it, not from one count for all texts. One way, no switch.
 - **Nothing is fitted offline**, and no answer changes: only which experts stay in memory.
@@ -21,6 +21,7 @@ value[l,e]  = need[l,e] + 0.05 * (mean pair weight) - 0.05                      
             = (use count + 0.05) * (mean pair weight) - 0.05                     one request, as before
 ```
 
+- **What the next prompt needs is held:** `need[l,e]` is at least 0.3 (`OWN_HELD_USES`) for an expert that at least 90% of the recent prompt steps used (`OWN_HELD_SHARE`). Without it the first token of the next prompt comes later (below).
 - The rest of the rule stays: the distance to the layer, the protected newer half, the least number of a layer. So do the use count itself, the order of victims for prompts, and the check of a guess against its victim.
 - `own` and `need` are kept up to date with one request too, so a second one that joins finds the first one's counts.
 - A layer that has not run since the texts began, and the drafter's layers, have no such counts and go on by the use count.
@@ -43,7 +44,21 @@ The code is in `expert_slots/_reader.c` (`update_pair_gain`, `pool_select_victim
 | experts that a prompt uses and does not find in memory, before | 24.9% | 22.3% |
 | the same with 24 rows | 30.6% | 28.4% |
 
-The gains are decode alone. With four requests a prompt then misses about 125 experts more, 565 instead of 440. At 1.44 ms each that is 0.18 s for each prompt. The 22 ms that a step saves pay for four such prompts after about 30 steps, some 90 tokens of each answer.
+The gains are decode alone, and without the hold. With four requests a prompt then misses about 125 experts more, 565 instead of 440: 0.18 s later at 1.44 ms each.
+
+**With the hold** (`meet`, four requests that take turns, so that a prompt arrives while three answers run; whole question: the decode of an answer of about 95 tokens and the reads of its prompt):
+
+| at least | decode | experts read before the first token | whole question |
+| --- | --- | --- | --- |
+| today | | 440 | |
+| no hold | +5.1% | 561 | -1.1% |
+| 0.07 from 75% of the prompts | +2.5% | 478 | +0.4% |
+| 0.1 from 97% | +2.2% | 454 | +1.2% |
+| **0.3 from 90%** | **+1.5%** | **415** | **+2.3%** |
+| 0.1 from 75%, halved every 16 steps since the last prompt | +2.6% | 493 | -0.2% |
+| 0.3 from 75%, halved every 8 steps | +1.9% | 446 | +1.3% |
+
+The built form is the one in which neither figure gets worse. Its two numbers were chosen on this one recording.
 
 ## Unit tests
 
@@ -53,7 +68,8 @@ The gains are decode alone. With four requests a prompt then misses about 125 ex
 - one request's victims are those of the use count, whatever the own counts hold;
 - the sum is what each request would give alone, over one, two, one, two requests, and the first one's counts go on while it runs alone;
 - a layer without counts goes by the use count;
-- a seat that is given out again starts at zero.
+- a seat that is given out again starts at zero;
+- what nearly every prompt uses counts at least 0.3, what 75% of them use does not, and the counts of all others stay as they are.
 
 ## Boots
 
