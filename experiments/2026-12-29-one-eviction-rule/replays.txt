@@ -139,6 +139,35 @@ missing experts: in the prompt | in a decode step between its parts | in one of 
    oneneed8.25     68541 |    125 |  252.3 | all  -8.3 ±0.3%
    oneneed8h25     68352 |    121 |  252.6 | all  -9.0 ±0.3%
 
+# Long prompts, 4: the last rule with 0.002 for past uses when nobody is answered
+
+recorded prompts 11 rows [136, 136, 136] [1877, 2111, 3622] late layers 512
+missing experts: in the prompt | in a decode step between its parts | in one of the 24 decode steps after it
+4000 tokens, alone
+   r14              9253 |      0 |   94.7 | all  +0.0 ±0.0%
+   oneneed25        7041 |      0 |  104.6 | all -17.1 ±0.9%
+   oneneed8h25      7041 |      0 |  107.6 | all -16.5 ±1.0%
+30000 tokens, alone
+   r14              9960 |      0 |   96.2 | all  +0.0 ±0.0%
+   oneneed25        7598 |      0 |  103.2 | all -17.9 ±0.9%
+   oneneed8h25      7598 |      0 |  105.7 | all -17.4 ±1.0%
+120000 tokens, alone
+   r14             18048 |      0 |   94.4 | all  +0.0 ±0.0%
+   oneneed25       17370 |      0 |  102.8 | all  -2.3 ±0.6%
+   oneneed8h25     17370 |      0 |  105.1 | all  -2.1 ±0.7%
+4000 tokens, beside two answers
+   r14              9253 |    342 |  247.1 | all  +0.0 ±0.0%
+   oneneed25        7041 |    679 |  268.9 | all  -8.7 ±0.9%
+   oneneed8h25      7043 |    129 |  237.6 | all -17.1 ±0.4%
+30000 tokens, beside two answers
+   r14             22958 |    131 |  283.6 | all  +0.0 ±0.0%
+   oneneed25       19053 |    236 |  271.2 | all  -2.4 ±0.4%
+   oneneed8h25     20566 |    116 |  247.8 | all -10.9 ±0.2%
+120000 tokens, beside two answers
+   r14             75184 |    129 |  292.8 | all  -0.0 ±0.0%
+   oneneed25       61197 |    238 |  275.5 | all  -1.3 ±0.3%
+   oneneed8h25     68352 |    121 |  252.6 | all  -9.0 ±0.3%
+
 # When an expert was last used, and what the perfect order misses
 # with = the fixed price alone, held = with the hold, final = hold and share 0.25
 

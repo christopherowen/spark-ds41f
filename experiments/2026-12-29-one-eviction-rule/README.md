@@ -40,7 +40,7 @@ Built from recorded prompts of 100 rows and more, ten draws, 5,380 slots. Alone 
 | ended by a prompt step, share 0.25 | 0 | 0 | 0 | -0.8 | -0.3 | -0.1 |
 | the same, and the prompts' order with its small weight throughout | -17.1 | -17.9 | -2.3 | -8.7 | -2.4 | -1.3 |
 | the same, with the weight 0.8 while answers run | -17.2 | -18.0 | -2.4 | -17.0 | -10.3 | -8.3 |
-| **and the answers' latest step held: this branch** | **-17.2** | **-18.0** | **-2.4** | **-17.1** | **-10.9** | **-9.0** |
+| **and the answers' latest step held, small weight 0.002 instead of 0.012: this branch** | **-16.5** | **-17.4** | **-2.1** | **-17.1** | **-10.9** | **-9.0** |
 
 The standard error is 0.1 to 0.4 beside answers, 0.6 to 0.9 alone. Missing experts of a decode step between two parts of the prompt, and of each of the 24 steps after it:
 
@@ -51,6 +51,7 @@ The standard error is 0.1 to 0.4 beside answers, 0.6 to 0.9 alone. Missing exper
 | prompts' order, weight 0.8 | 145 / 237 | 120 / 247 | 125 / 252 |
 | **this branch** | **129 / 238** | **116 / 248** | **121 / 253** |
 
+The smaller weight (`8262b18c686`) costs one Spark half a percent here; it is for two Sparks, where the counts of old answers outweighed the prompt's own (see `2026-12-28-prompt-victims`).
 A plan ahead (`prefill_next_use`) already chooses in long prompts that run alone, which is why 120,000 gain little there. `replays.txt` has all rules. These replays used a share of 0.25; 0.3 changes one group of answers by
 0.3% (`2026-12-29-window-by-step-width`).
 
@@ -101,8 +102,8 @@ No gain. What the past says, the use counts with the pair weights already say. M
 ## Steps of more than 32 rows
 
 - **Choosing by the answers' rule instead of the prompts'**: four copies +0.9%, eight copies +0.4%, but copies among eight requests -1.5%, because one mean of the pair weights
-  over a step of 40 rows suits nobody. Not done. (With the weights averaged by rows the loss is gone and the gain stays: +0.9% for four copies, 0 for eight mixed. Worth another look once
-  that change has run.)
+  over a step of 40 rows suits nobody. Not in this
+  branch. With the weights averaged by rows the loss is gone and the gain stays: `exp/2026-12-29-wide-steps-by-answer-rule`.
 - **96 rows and more**: only eight copies reach them (up to 128 rows, half of their steps). Their hold can exceed the room: 18% of the experts evicted there were held ones. It never happened that a layer had only
   held ones to choose from, on average 4,190 of the 5,380 slots were held, and among held ones the use count decides. The result was still 0.7 to 1.3% better than without the hold, and no
   single step was worse. Four copies, 64 rows, never evict a held expert.
