@@ -64,6 +64,9 @@ if __name__ == "__main__":
             true = (x, np.ones(x.shape, np.float32)); far = dict(far=true, far_low=.5, far_most=200)
             pol |= {"no reads ahead": Policy(c, .3), "every expert in memory": Policy(c, .3, slots=L * E)} | {f"true names, {n} ahead": Policy(c, .3, near=first(exact, n), near_most=64) for n in (1, 2, 3, 8)}
             pol |= {"true names of the whole step": Policy(c, .3, **far)} | {f"and of the next step, from layer {f_}": Policy(c, .3, known=True, next_low=.5, next_most=200, next_from=f_, **far) for f_ in (0, 20, 32)}
+        if part == "uses":  # every request's own uses in the choice of victims (own), alone and with true names; MANY requests at once
+            own_ = lambda g_, h: dict(own=(g_, h, 0.)); pol |= {f"own x {g_}, half {h}": Policy(c, .3, near=NEAR1, **own_(g_, h)) for g_, h in ((.2, 8.), (.5, 16.), (.5, 48.), (1., 48.))}
+            pol |= {"every expert in memory": Policy(c, .3, slots=L * E), "true names, 1 ahead": Policy(c, .3, near=first(exact, 1), near_most=64), "true names, 2 ahead": Policy(c, .3, near=first(exact, 2), near_most=64), "own x 0.5, half 16, true names, 2 ahead": Policy(c, .3, near=first(exact, 2), near_most=64, **own_(.5, 16.))}
         if part == "chain":
             for q in (1., .98, .95, .9): a = right_in(q); pol |= {f"right {q}, {n} deep, {'goes on' if k else 'anew'}, holds up {h}": run_(a, n, ahead_hold=h, ahead_keep=k) for n in (1, 2, 3, 5, 8) for k, h in ((0, 0.), (1, 0.), (0, .6))}
         if part == "wrong": pol |= {f"right {q}, {n} deep, {'with' if w else 'without'} the wrong ones": run_(right_in(q, w), n) for q in (.98, .95, .9) for n in (1, 2, 3) for w in (True, False)}
