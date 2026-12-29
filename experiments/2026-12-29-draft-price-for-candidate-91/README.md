@@ -95,6 +95,44 @@ by more than two boots of one build differ (2.3% with four requests). The copies
 
 Files: `results/` (`with-1`, the copies without the change, `steps.txt`, `compare.txt`).
 
+## Other prices, with the measured time of a step
+
+Question: should a row cost more in steps that are already wide, where one more draft reads as many experts as before but the drive sets the pace? **No. 0.20 stays, and the price for wide steps is closed.** Replays only, no boot.
+
+**What a step takes.** 332 steps of eight requests, recorded in the engine on one Spark (`replay/step_time.py`), none with a prompt in it:
+
+    ms = 58 + 1.44 x experts read on demand + 0.77 x experts read ahead        R2 0.998
+    ms = 21 + 1.40 x experts read                                               if one number has to do
+
+- It stays a straight line up to 655 experts. The curve that an earlier version of these replays used, dearer with every expert, is wrong; `replay/bent.txt` keeps its figures and nothing rests on them.
+- The 0.77 is loose: half of the steps read 71 to 77 experts ahead. Below 200 experts a fit of the same steps gives 47.5 + 1.39 + 1.03.
+- For steps of few rows the older formula stays the better one: 47.4 ms + 7.6 a row + 1.12 an expert + 0.47 a layer with all experts in memory.
+
+**Tokens a second against 0.20**, mean of three orders of the recorded questions and its standard error, in the pool of rounds four to six with 5,609 slots. "former" is the fit that this branch replaces, "hold" is `exp/2026-12-29-hold-last-step-for-candidate-91`,
+"16 / 0.25" is 0.20 up to 16 rows and 0.25 from there on.
+
+| | former | 0.25 | 0.30 | 12 / 0.25 | 12 / 0.30 | 16 / 0.25 | 20 / 0.30 | hold | former + hold |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Eight, code | +0.81 ±0.34 | -0.34 ±0.13 | +0.67 ±0.27 | +0.91 ±0.25 | -0.46 ±0.48 | +0.68 ±0.06 | +1.76 ±0.38 | +2.36 ±0.39 | +2.57 ±0.36 |
+| Eight, prose | +0.05 ±0.15 | +0.15 ±0.26 | +0.11 ±0.34 | +0.34 ±0.14 | +0.32 ±0.42 | +0.12 ±0.24 | -0.18 ±0.40 | 0.00 | +0.08 ±0.38 |
+| Four, code | -0.81 ±0.48 | -0.11 ±0.58 | | -0.01 ±0.73 | +0.23 ±0.64 | | | | |
+| Four, prose | -1.94 ±0.07 | -0.36 ±0.46 | | +0.45 ±0.26 | +0.26 ±0.17 | | | | |
+| Two, code | -3.14 ±0.25 | | | 0.00 | | | | | |
+| Two, prose | -2.95 ±0.41 | | | 0.00 | | | | | |
+| One, code | -2.31 ±0.32 | | | | | | | | |
+| One, prose | -1.98 ±0.18 | | | | | | | | |
+| Two copies | +10.60 ±0.37 | 0.00 | | +9.60 ±0.25 | | +7.24 ±0.06 | +9.57 ±0.10 | +15.69 ±0.10 | |
+| Four copies | -1.60 ±0.25 | | | | | -0.27 ±0.10 | -4.08 ±0.08 | +0.69 ±0.06 | |
+
+- **No price for wide steps wins everywhere.** The best with eight of code, 20 / 0.30, loses 4% with four copies. The others gain less than 1% with eight of code and nothing that stands out of the spread elsewhere.
+- **What they gain is not the price.** They keep steps below 28 rows, where the pool does not yet evict what the next step needs. The hold removes that cause and gains more; with it the former price adds 0.2 points, less than the spread.
+- **The replay's gain with the hold is an upper value.** In steps of 500 experts and more the engine evicts fewer experts that the same step still needs than the replay does (5 of 104 such steps against 16 to 23% of them). With the engine's share, eight of code gain
+  about 1%.
+- **0.15 with one request:** prose +0.94 ±0.08, code -0.11 ±0.06. The last draft is right less often in the engine than in the replay (above), which takes that back.
+
+The scripts stand on those in `experiments/2026-12-28-draft-price-boots/replay` (`exp/2026-12-29-eviction-boots`) and on recordings that are not in the repository: `replay/measured3.py` makes the table (`PACE=line`), `replay/look.py` prints it
+(`replay/line.txt`), `evict2.py`, `own_r.py` and `order_r.py` count evictions as the engine's recorder does, and `lim64.py` shows what a wrong limit for prompt steps does to four copies (+11.6% for the hold instead of +0.7%).
+
 ## Cluster shapes
 
 One Spark only, with experts on the drive. Two Sparks keep their fixed price, three and four have no reads in a step; for all of them the code path and the profiles are unchanged. If two Sparks get a price of their own, the same question decides it:
