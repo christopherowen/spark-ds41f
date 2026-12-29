@@ -19,9 +19,10 @@ image=$(git -C $main show "$commit:experiments/2026-12-27-candidate-91/tp1.json"
 docker image inspect "$image" > /dev/null 2>&1 || stop "$image is not on this node"
 IMAGE=$image bash $HERE/build.sh best "$best" || exit 1; IMAGE=$image bash $HERE/build.sh candidate "$commit" || exit 1
 tail -1 $LOGS/progress.txt | grep -q "candidate READY.*package of the image" || stop "the candidate would not run the package of its own image"
-bash $HERE/memory_state.sh $W/memory-before; bash $HERE/run.sh best-0 candidate-0 best-1 candidate-1 || exit 1
+up=$(uptime -s); say "node up since $up"; bash $HERE/memory_state.sh $W/memory-before; bash $HERE/run.sh best-0 candidate-0 best-1 candidate-1 || exit 1
 [[ -x $W/between.sh ]] && { "$W/between.sh" > $W/between.txt 2>&1; say "between.sh exit $?"; nothing_runs; }
 export REFERENCE_TEMP=${REFERENCE_TEMP:-$(grep -m1 -oE "temperature : [0-9]+" $OUT/best-1/summary.txt | grep -oE "[0-9]+")}
+[[ $(uptime -s) == "$up" ]] || stop "the node restarted in between: both builds have to run after the same restart"
 bash $HERE/run.sh candidate-2 best-2 || exit 1
 $W/venv/bin/python3 $HERE/compare.py $OUT "$tokenizer" best candidate | tee $W/table.txt; python3 $HERE/steps.py $OUT best candidate > $W/steps.txt
 python3 $HERE/accept.py $W/table.txt $OUT best candidate | tee $W/accepted.txt
