@@ -1,6 +1,7 @@
 # The index over all positions and taller expert tiles in an engine: one Spark
 
-**Status: ready, not run yet.** For dgx3 on 29 December 2026, about 07:20 to 07:45 UTC, right after the boots of `exp/2026-12-29-memory-round-two`. The branch is for this test only; merge the two branches below.
+**Status: ready, not run, and only needed if one of the two branches is taken out of `exp/2026-12-29-round-four`,** which has both and boots on dgx4 on 29 December. The branch is for this test only; merge the two branches below.
+Written for dgx3, right after the boots of `exp/2026-12-29-memory-round-two`.
 
 **Base commit:** `84301477269` (`exp/2026-12-29-proven-next`). **One variable:** the package `spark_ds41` with or without two merged branches. Both choose between kernels that write the same bytes; the first also repairs two index
 scorers:
