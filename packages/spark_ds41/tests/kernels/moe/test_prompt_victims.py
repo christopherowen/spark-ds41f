@@ -39,6 +39,10 @@ def start(pool, rows, step="a", later=LAYERS, later_rows=None, answering=False):
     pool.start_prompt(step, rows, later, later_rows, answering=answering)
 
 
+def count(pool, layer, ids):
+    pool.count_prompt_rows(layer, ids, np.bincount(ids[ids >= 0], minlength=EXPERTS))
+
+
 def victims(pool, count, layer, protected=()):
     return {divmod(s, HELD) for s in pool._next_use_victims(count, protected, layer)}
 
@@ -47,8 +51,8 @@ def test_what_the_layers_to_come_use_stays(pool):
     """Layers 0 and 1 have run and used 0..3. The layers to come most probably will."""
     start(pool, [2000])
     for layer in (0, 1):
-        pool.count_prompt_rows(layer, np.tile([0, 1, 2, 3], (2000, 1)))
-    pool.count_prompt_rows(2, np.tile([0, 1, 2, 3], (2000, 1)))
+        count(pool, layer, np.tile([0, 1, 2, 3], (2000, 1)))
+    count(pool, 2, np.tile([0, 1, 2, 3], (2000, 1)))
     unused = {(layer, e) for layer in range(LAYERS) for e in range(4, HELD)}
     assert victims(pool, 16, 2) == unused
 
@@ -59,7 +63,7 @@ def test_a_layer_that_has_run_gives_what_the_prompt_hardly_used(pool):
     start(pool, [2000])
     ids = np.zeros((2000, 1), dtype=np.int64)
     ids[5] = 1
-    pool.count_prompt_rows(0, ids)
+    count(pool, 0, ids)
     pool.slot_probationary[:] = pool.slot_owner_expert > 3
     gone = victims(pool, 16 + 3, 1)
     assert {(0, 1), (0, 2), (0, 3)} <= gone and (0, 0) not in gone
@@ -71,14 +75,14 @@ def test_a_short_prompt_keeps_what_its_answer_will_use(pool):
     one that a hundredth of the prompts' rows run."""
     pool._prompt_rate[:, 4:HELD] = 0.01
     start(pool, [20])
-    pool.count_prompt_rows(0, np.arange(20).reshape(-1, 1) % HELD)
-    pool.count_prompt_rows(1, np.arange(20).reshape(-1, 1) % 4)
+    count(pool, 0, np.arange(20).reshape(-1, 1) % HELD)
+    count(pool, 1, np.arange(20).reshape(-1, 1) % 4)
     assert victims(pool, 12, 1) == {(layer, e) for layer in (1, 2, 3) for e in range(4, HELD)}
 
 
 def test_the_running_layer_and_the_least_number_of_a_layer_stay(pool):
     start(pool, [100])
-    pool.count_prompt_rows(1, np.full((100, 1), 6))
+    count(pool, 1, np.full((100, 1), 6))
     pool.layer_min_floor[3] = HELD
     pool.slot_score[HELD * 2 + 5] = 30.0
     gone = victims(pool, 14, 1)
@@ -92,7 +96,7 @@ def test_answers_that_run_beside_the_prompt_keep_their_experts(pool, answering):
     pool._prompt_rate[2, 6] = 0.004
     pool.slot_score[5] = 8.0
     start(pool, [100], answering=answering)
-    pool.count_prompt_rows(0, np.zeros((100, 1), dtype=np.int64))
+    count(pool, 0, np.zeros((100, 1), dtype=np.int64))
     used, coming = pool._prompt_order(np.array([5, HELD * 2 + 6]), 1)
     per_use = cache.NEED_PER_USE_ANSWERING if answering else cache.NEED_PER_USE
     assert used == pytest.approx(1 - np.exp(-8 * per_use), abs=1e-6)
@@ -114,19 +118,19 @@ def test_each_request_counts_by_its_own_rows(pool):
     """A short prompt beside a long one, and the last rows of both in the later layers."""
     start(pool, [10, 1000], later=2, later_rows=[10, 128])
     ids = np.concatenate([np.full((10, 1), 5), np.full((1000, 1), 6)])
-    pool.count_prompt_rows(0, ids)
+    count(pool, 0, ids)
     np.testing.assert_allclose(pool._prompt_need[0, [5, 6, 7]], [1, 1, 0], atol=1e-6)
     # The prompts' rate goes by the rows of the step.
     np.testing.assert_allclose(pool._prompt_rate[0, [5, 6]] * 8, [10 / 1010, 1000 / 1010], atol=1e-6)
-    pool.count_prompt_rows(2, ids[:138])
+    count(pool, 2, ids[:138])
     np.testing.assert_allclose(pool._prompt_need[2, [5, 6, 7]], [1, 1, 0], atol=1e-6)
-    pool.count_prompt_rows(3, ids[:100])  # other rows than announced
+    count(pool, 3, ids[:100])  # other rows than announced
     assert pool._prompt_need[3, 5] == pytest.approx(1 - np.exp(-cache.ANSWER_ROWS * 0.1))
 
 
 def test_a_paused_step_remembers_the_layers_that_have_run(pool):
     start(pool, [2000])
-    pool.count_prompt_rows(0, np.full((2000, 1), 5))
+    count(pool, 0, np.full((2000, 1), 5))
     need = pool._prompt_need.copy()
     pool.runs_prompt = False  # a step of running answers
     start(pool, [2000])
@@ -139,7 +143,7 @@ def test_a_paused_step_remembers_the_layers_that_have_run(pool):
 def test_the_rate_follows_the_prompts(pool):
     start(pool, [50])
     for _ in range(40):
-        pool.count_prompt_rows(0, np.tile([8, 9, -1], (50, 1)))
+        count(pool, 0, np.tile([8, 9, -1], (50, 1)))
     np.testing.assert_allclose(pool._prompt_rate[0, [0, 8, 9]], [0, 1, 1], atol=0.01)
 
 
