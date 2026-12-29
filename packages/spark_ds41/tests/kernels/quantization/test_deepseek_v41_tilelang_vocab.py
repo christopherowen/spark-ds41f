@@ -1241,7 +1241,7 @@ def test_drafter_accelerated_heads_dual_exact_and_cudagraph(head_dtype):
     assert torch.equal(pairs_graph, pairs_eager)
 
 
-@pytest.mark.parametrize("rows", [130, 160, 240, 256, 300, 320])
+@pytest.mark.parametrize("rows", [129, 160, 192, 193, 240, 256, 257, 300, 320, 400, 480])
 def test_drafter_head_of_many_rows_matches_the_narrow_tiles(rows, n=1024, k=1024):
     """The 256-row tile gives the 64-row tile's bits, and two of its blocks fit on an SM."""
     from spark_ds41.tilelang.vocab import (

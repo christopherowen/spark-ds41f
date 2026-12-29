@@ -59,7 +59,7 @@ def main():
             cases = [(32320, r) for r in (130, 160, 190, 195, 225, 256, 260, 290, 320)] + [(16160, r) for r in (160, 320)]
             head = base("vocab").drafter_mxfp4_lm_head_pp256_kernel if mode == "once" else vocab.drafter_mxfp4_lm_head_pp256_kernel  # run.sh: BASE_COMMIT
             new = lambda **o: lambda *a, **k: vocab.drafter_mxfp4_lm_head_pp256_kernel(*a, **k, **o)
-            make = ({"served": head, "once": new(), "unchecked": new(unchecked=True)} if mode == "once" else
+            make = ({"served": head, "new": new()} if mode == "once" else
                     {"served": head, "skip": variant("skip", True, False), "beside": variant("beside", False, True), "both": variant("both", True, True)})
         else:
             # vocabulary on a node, rows, served height, heights to try
