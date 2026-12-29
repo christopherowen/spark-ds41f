@@ -21,12 +21,15 @@ each, so that proven work does not wait for the rest. Every change also keeps it
 | **No engine yet.** Expert slots only in GPU memory: `slot_memory`, `slots` and the code for slots in locked host memory are removed. A profile that asks for "pinned", or for the offload without `global_slots`, is refused | `74b3f5010d3` | one and two Sparks; nothing served changes, every profile already has its slots there | unit tests as on the base, `test_prompt_memory.py` alone on both | one boot of one Spark; one each of `tp2-direct` and `tp2-switched` |
 | **No engine yet.** Expert slots: a newly read expert goes into a slot only after the move that fills it, and empty slots are not moved. Before, a late move could overwrite the new expert, and the slot kept a wrong one | `16c1ccecd16` | one Spark (`prefill_scratch_in_slots`); the fault is in the candidate since `bae5b789e48`, 26 December | the new test fails without it and passes with it; the wait is on the GPU's copy stream | speed; one boot of one Spark |
 | Tests: they wait for the GPU before they let go of memory that kernels still use; `unmap_tails` waits by itself | `4f74fddee2c` | the tests, on every shape; the one wait on one Spark | beside a GPU load 0 of 216 cases failed, 48 of 54 before | nothing served changes but a second wait where the engine has already waited |
+| Start: free memory that waits on the lists of single CPUs goes back to the memory all share, before more compile processes start and before the memory for conversations is measured | `a34616dabea` | all shapes, during the start only | one Spark, two boots: 0.55 to 1.0 GiB more free at the lowest point, a first start 62 s shorter, the 13 answers the same | a second boot without it is missing; two and more Sparks |
+| **No engine yet.** The slot count is right when taking memory from the last slots fails half way: those slots count as without memory before it goes | `3a95a3b2cfe` | one Spark (`prefill_memory_slots`), only after such a failure | a test fails without it and passes with it | one boot of one Spark |
+| **No engine yet.** A prompt buffer that is dropped waits for the GPU before its memory goes; before, kernels that still used it stopped the engine with an illegal address | `3651ab80de7` | one Spark (`prefill_memory_slots`) | a test fails without it and passes with it | one boot of one Spark |
 
 **State:** the first two are merged on candidate-91 `ae5f6e51511` (r15). The one conflict was a flag in a test script; the candidate's version stays.
 The unit tests on this merge are still to run. Hand it over only after them.
 
 **Next in line** (proof under way on 29 December): shared window blocks, freed memory for more slots,
-free memory during the start, what a prompt evicts, the draft price, the eviction rules, locked host memory for two and more Sparks.
+what a prompt evicts, the draft price, the eviction rules, locked host memory for two and more Sparks.
 
 ## Cluster shapes
 

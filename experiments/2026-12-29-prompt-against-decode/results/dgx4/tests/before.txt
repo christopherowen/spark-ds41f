@@ -1,0 +1,493 @@
+....FFFFFFFFF                                                            [100%]
+=================================== FAILURES ===================================
+________________ test_next_turn_rows_are_the_decoded_rows[2-1] _________________
+
+answer_rows = 1, new_rows = 2
+
+    @pytest.mark.parametrize("answer_rows", [1, 40, 300])
+    @pytest.mark.parametrize("new_rows", [2, 15, 80])
+    def test_next_turn_rows_are_the_decoded_rows(answer_rows, new_rows):
+        """A next turn gives a token the row that decoding gives it, wherever in the
+        cached rows of the turn before it starts.
+    
+        One prompt, its answer and the next turn's new tokens, all computed one row at a
+        time after the prompt, are the reference. The next turn then continues from the
+        answer's end, two rows and up to a block before it, over the cached rows, and
+        computes the rest as a prompt. With the window cut at the next turn's own replay
+        floor, the rows computed twice came out different and so did every row above them.
+        """
+        first_end = 1024
+        cached_from = first_end - REPLAY_TOKENS
+        answer_end = first_end + answer_rows
+        total = answer_end + new_rows
+        positions = torch.arange(total, device=DEVICE, dtype=torch.float32)[:, None]
+        columns = torch.arange(HEAD_DIM, device=DEVICE, dtype=torch.float32)[None, :]
+        encoder = ((positions % 17) - 8) / 512 + ((columns % 11) - 5) / 1024
+        records = empty_records(total)
+        decoded = decoder_stack(
+            total,
+            [(0, first_end), *((p, 1) for p in range(first_end, total))],
+            model_state_stager(0, original_prompt_end=first_end, prefill_end=first_end),
+            encoder=encoder,
+            records=records,
+        )
+        for back in (0, 2, 16, 46):
+            start = answer_end - back
+            if start <= total - REPLAY_TOKENS:
+                continue
+            cached = [record.clone() for record in records]
+            for record in cached:
+                record[start + PAGE :] = 0xFF
+            turn = decoder_stack(
+                total,
+                [(start, total - start)],
+                next_turn_stager(start, total, cached_from),
+                encoder=encoder,
+                records=cached,
+            )
+            expected = replayed(decoded, start, total)
+            assert torch.isfinite(expected).all()
+>           assert torch.equal(replayed(turn, start, total), expected), back
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: 0
+
+tests/kernels/attention/test_deepseek_v41_ced_replay.py:453: AssertionError
+________________ test_next_turn_rows_are_the_decoded_rows[2-40] ________________
+
+answer_rows = 40, new_rows = 2
+
+    @pytest.mark.parametrize("answer_rows", [1, 40, 300])
+    @pytest.mark.parametrize("new_rows", [2, 15, 80])
+    def test_next_turn_rows_are_the_decoded_rows(answer_rows, new_rows):
+        """A next turn gives a token the row that decoding gives it, wherever in the
+        cached rows of the turn before it starts.
+    
+        One prompt, its answer and the next turn's new tokens, all computed one row at a
+        time after the prompt, are the reference. The next turn then continues from the
+        answer's end, two rows and up to a block before it, over the cached rows, and
+        computes the rest as a prompt. With the window cut at the next turn's own replay
+        floor, the rows computed twice came out different and so did every row above them.
+        """
+        first_end = 1024
+        cached_from = first_end - REPLAY_TOKENS
+        answer_end = first_end + answer_rows
+        total = answer_end + new_rows
+        positions = torch.arange(total, device=DEVICE, dtype=torch.float32)[:, None]
+        columns = torch.arange(HEAD_DIM, device=DEVICE, dtype=torch.float32)[None, :]
+        encoder = ((positions % 17) - 8) / 512 + ((columns % 11) - 5) / 1024
+        records = empty_records(total)
+        decoded = decoder_stack(
+            total,
+            [(0, first_end), *((p, 1) for p in range(first_end, total))],
+            model_state_stager(0, original_prompt_end=first_end, prefill_end=first_end),
+            encoder=encoder,
+            records=records,
+        )
+        for back in (0, 2, 16, 46):
+            start = answer_end - back
+            if start <= total - REPLAY_TOKENS:
+                continue
+            cached = [record.clone() for record in records]
+            for record in cached:
+                record[start + PAGE :] = 0xFF
+            turn = decoder_stack(
+                total,
+                [(start, total - start)],
+                next_turn_stager(start, total, cached_from),
+                encoder=encoder,
+                records=cached,
+            )
+            expected = replayed(decoded, start, total)
+            assert torch.isfinite(expected).all()
+>           assert torch.equal(replayed(turn, start, total), expected), back
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: 0
+
+tests/kernels/attention/test_deepseek_v41_ced_replay.py:453: AssertionError
+_______________ test_next_turn_rows_are_the_decoded_rows[2-300] ________________
+
+answer_rows = 300, new_rows = 2
+
+    @pytest.mark.parametrize("answer_rows", [1, 40, 300])
+    @pytest.mark.parametrize("new_rows", [2, 15, 80])
+    def test_next_turn_rows_are_the_decoded_rows(answer_rows, new_rows):
+        """A next turn gives a token the row that decoding gives it, wherever in the
+        cached rows of the turn before it starts.
+    
+        One prompt, its answer and the next turn's new tokens, all computed one row at a
+        time after the prompt, are the reference. The next turn then continues from the
+        answer's end, two rows and up to a block before it, over the cached rows, and
+        computes the rest as a prompt. With the window cut at the next turn's own replay
+        floor, the rows computed twice came out different and so did every row above them.
+        """
+        first_end = 1024
+        cached_from = first_end - REPLAY_TOKENS
+        answer_end = first_end + answer_rows
+        total = answer_end + new_rows
+        positions = torch.arange(total, device=DEVICE, dtype=torch.float32)[:, None]
+        columns = torch.arange(HEAD_DIM, device=DEVICE, dtype=torch.float32)[None, :]
+        encoder = ((positions % 17) - 8) / 512 + ((columns % 11) - 5) / 1024
+        records = empty_records(total)
+        decoded = decoder_stack(
+            total,
+            [(0, first_end), *((p, 1) for p in range(first_end, total))],
+            model_state_stager(0, original_prompt_end=first_end, prefill_end=first_end),
+            encoder=encoder,
+            records=records,
+        )
+        for back in (0, 2, 16, 46):
+            start = answer_end - back
+            if start <= total - REPLAY_TOKENS:
+                continue
+            cached = [record.clone() for record in records]
+            for record in cached:
+                record[start + PAGE :] = 0xFF
+            turn = decoder_stack(
+                total,
+                [(start, total - start)],
+                next_turn_stager(start, total, cached_from),
+                encoder=encoder,
+                records=cached,
+            )
+            expected = replayed(decoded, start, total)
+            assert torch.isfinite(expected).all()
+>           assert torch.equal(replayed(turn, start, total), expected), back
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: 0
+
+tests/kernels/attention/test_deepseek_v41_ced_replay.py:453: AssertionError
+________________ test_next_turn_rows_are_the_decoded_rows[15-1] ________________
+
+answer_rows = 1, new_rows = 15
+
+    @pytest.mark.parametrize("answer_rows", [1, 40, 300])
+    @pytest.mark.parametrize("new_rows", [2, 15, 80])
+    def test_next_turn_rows_are_the_decoded_rows(answer_rows, new_rows):
+        """A next turn gives a token the row that decoding gives it, wherever in the
+        cached rows of the turn before it starts.
+    
+        One prompt, its answer and the next turn's new tokens, all computed one row at a
+        time after the prompt, are the reference. The next turn then continues from the
+        answer's end, two rows and up to a block before it, over the cached rows, and
+        computes the rest as a prompt. With the window cut at the next turn's own replay
+        floor, the rows computed twice came out different and so did every row above them.
+        """
+        first_end = 1024
+        cached_from = first_end - REPLAY_TOKENS
+        answer_end = first_end + answer_rows
+        total = answer_end + new_rows
+        positions = torch.arange(total, device=DEVICE, dtype=torch.float32)[:, None]
+        columns = torch.arange(HEAD_DIM, device=DEVICE, dtype=torch.float32)[None, :]
+        encoder = ((positions % 17) - 8) / 512 + ((columns % 11) - 5) / 1024
+        records = empty_records(total)
+        decoded = decoder_stack(
+            total,
+            [(0, first_end), *((p, 1) for p in range(first_end, total))],
+            model_state_stager(0, original_prompt_end=first_end, prefill_end=first_end),
+            encoder=encoder,
+            records=records,
+        )
+        for back in (0, 2, 16, 46):
+            start = answer_end - back
+            if start <= total - REPLAY_TOKENS:
+                continue
+            cached = [record.clone() for record in records]
+            for record in cached:
+                record[start + PAGE :] = 0xFF
+            turn = decoder_stack(
+                total,
+                [(start, total - start)],
+                next_turn_stager(start, total, cached_from),
+                encoder=encoder,
+                records=cached,
+            )
+            expected = replayed(decoded, start, total)
+            assert torch.isfinite(expected).all()
+>           assert torch.equal(replayed(turn, start, total), expected), back
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: 0
+
+tests/kernels/attention/test_deepseek_v41_ced_replay.py:453: AssertionError
+_______________ test_next_turn_rows_are_the_decoded_rows[15-40] ________________
+
+answer_rows = 40, new_rows = 15
+
+    @pytest.mark.parametrize("answer_rows", [1, 40, 300])
+    @pytest.mark.parametrize("new_rows", [2, 15, 80])
+    def test_next_turn_rows_are_the_decoded_rows(answer_rows, new_rows):
+        """A next turn gives a token the row that decoding gives it, wherever in the
+        cached rows of the turn before it starts.
+    
+        One prompt, its answer and the next turn's new tokens, all computed one row at a
+        time after the prompt, are the reference. The next turn then continues from the
+        answer's end, two rows and up to a block before it, over the cached rows, and
+        computes the rest as a prompt. With the window cut at the next turn's own replay
+        floor, the rows computed twice came out different and so did every row above them.
+        """
+        first_end = 1024
+        cached_from = first_end - REPLAY_TOKENS
+        answer_end = first_end + answer_rows
+        total = answer_end + new_rows
+        positions = torch.arange(total, device=DEVICE, dtype=torch.float32)[:, None]
+        columns = torch.arange(HEAD_DIM, device=DEVICE, dtype=torch.float32)[None, :]
+        encoder = ((positions % 17) - 8) / 512 + ((columns % 11) - 5) / 1024
+        records = empty_records(total)
+        decoded = decoder_stack(
+            total,
+            [(0, first_end), *((p, 1) for p in range(first_end, total))],
+            model_state_stager(0, original_prompt_end=first_end, prefill_end=first_end),
+            encoder=encoder,
+            records=records,
+        )
+        for back in (0, 2, 16, 46):
+            start = answer_end - back
+            if start <= total - REPLAY_TOKENS:
+                continue
+            cached = [record.clone() for record in records]
+            for record in cached:
+                record[start + PAGE :] = 0xFF
+            turn = decoder_stack(
+                total,
+                [(start, total - start)],
+                next_turn_stager(start, total, cached_from),
+                encoder=encoder,
+                records=cached,
+            )
+            expected = replayed(decoded, start, total)
+            assert torch.isfinite(expected).all()
+>           assert torch.equal(replayed(turn, start, total), expected), back
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: 0
+
+tests/kernels/attention/test_deepseek_v41_ced_replay.py:453: AssertionError
+_______________ test_next_turn_rows_are_the_decoded_rows[15-300] _______________
+
+answer_rows = 300, new_rows = 15
+
+    @pytest.mark.parametrize("answer_rows", [1, 40, 300])
+    @pytest.mark.parametrize("new_rows", [2, 15, 80])
+    def test_next_turn_rows_are_the_decoded_rows(answer_rows, new_rows):
+        """A next turn gives a token the row that decoding gives it, wherever in the
+        cached rows of the turn before it starts.
+    
+        One prompt, its answer and the next turn's new tokens, all computed one row at a
+        time after the prompt, are the reference. The next turn then continues from the
+        answer's end, two rows and up to a block before it, over the cached rows, and
+        computes the rest as a prompt. With the window cut at the next turn's own replay
+        floor, the rows computed twice came out different and so did every row above them.
+        """
+        first_end = 1024
+        cached_from = first_end - REPLAY_TOKENS
+        answer_end = first_end + answer_rows
+        total = answer_end + new_rows
+        positions = torch.arange(total, device=DEVICE, dtype=torch.float32)[:, None]
+        columns = torch.arange(HEAD_DIM, device=DEVICE, dtype=torch.float32)[None, :]
+        encoder = ((positions % 17) - 8) / 512 + ((columns % 11) - 5) / 1024
+        records = empty_records(total)
+        decoded = decoder_stack(
+            total,
+            [(0, first_end), *((p, 1) for p in range(first_end, total))],
+            model_state_stager(0, original_prompt_end=first_end, prefill_end=first_end),
+            encoder=encoder,
+            records=records,
+        )
+        for back in (0, 2, 16, 46):
+            start = answer_end - back
+            if start <= total - REPLAY_TOKENS:
+                continue
+            cached = [record.clone() for record in records]
+            for record in cached:
+                record[start + PAGE :] = 0xFF
+            turn = decoder_stack(
+                total,
+                [(start, total - start)],
+                next_turn_stager(start, total, cached_from),
+                encoder=encoder,
+                records=cached,
+            )
+            expected = replayed(decoded, start, total)
+            assert torch.isfinite(expected).all()
+>           assert torch.equal(replayed(turn, start, total), expected), back
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: 0
+
+tests/kernels/attention/test_deepseek_v41_ced_replay.py:453: AssertionError
+________________ test_next_turn_rows_are_the_decoded_rows[80-1] ________________
+
+answer_rows = 1, new_rows = 80
+
+    @pytest.mark.parametrize("answer_rows", [1, 40, 300])
+    @pytest.mark.parametrize("new_rows", [2, 15, 80])
+    def test_next_turn_rows_are_the_decoded_rows(answer_rows, new_rows):
+        """A next turn gives a token the row that decoding gives it, wherever in the
+        cached rows of the turn before it starts.
+    
+        One prompt, its answer and the next turn's new tokens, all computed one row at a
+        time after the prompt, are the reference. The next turn then continues from the
+        answer's end, two rows and up to a block before it, over the cached rows, and
+        computes the rest as a prompt. With the window cut at the next turn's own replay
+        floor, the rows computed twice came out different and so did every row above them.
+        """
+        first_end = 1024
+        cached_from = first_end - REPLAY_TOKENS
+        answer_end = first_end + answer_rows
+        total = answer_end + new_rows
+        positions = torch.arange(total, device=DEVICE, dtype=torch.float32)[:, None]
+        columns = torch.arange(HEAD_DIM, device=DEVICE, dtype=torch.float32)[None, :]
+        encoder = ((positions % 17) - 8) / 512 + ((columns % 11) - 5) / 1024
+        records = empty_records(total)
+        decoded = decoder_stack(
+            total,
+            [(0, first_end), *((p, 1) for p in range(first_end, total))],
+            model_state_stager(0, original_prompt_end=first_end, prefill_end=first_end),
+            encoder=encoder,
+            records=records,
+        )
+        for back in (0, 2, 16, 46):
+            start = answer_end - back
+            if start <= total - REPLAY_TOKENS:
+                continue
+            cached = [record.clone() for record in records]
+            for record in cached:
+                record[start + PAGE :] = 0xFF
+            turn = decoder_stack(
+                total,
+                [(start, total - start)],
+                next_turn_stager(start, total, cached_from),
+                encoder=encoder,
+                records=cached,
+            )
+            expected = replayed(decoded, start, total)
+            assert torch.isfinite(expected).all()
+>           assert torch.equal(replayed(turn, start, total), expected), back
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: 0
+
+tests/kernels/attention/test_deepseek_v41_ced_replay.py:453: AssertionError
+_______________ test_next_turn_rows_are_the_decoded_rows[80-40] ________________
+
+answer_rows = 40, new_rows = 80
+
+    @pytest.mark.parametrize("answer_rows", [1, 40, 300])
+    @pytest.mark.parametrize("new_rows", [2, 15, 80])
+    def test_next_turn_rows_are_the_decoded_rows(answer_rows, new_rows):
+        """A next turn gives a token the row that decoding gives it, wherever in the
+        cached rows of the turn before it starts.
+    
+        One prompt, its answer and the next turn's new tokens, all computed one row at a
+        time after the prompt, are the reference. The next turn then continues from the
+        answer's end, two rows and up to a block before it, over the cached rows, and
+        computes the rest as a prompt. With the window cut at the next turn's own replay
+        floor, the rows computed twice came out different and so did every row above them.
+        """
+        first_end = 1024
+        cached_from = first_end - REPLAY_TOKENS
+        answer_end = first_end + answer_rows
+        total = answer_end + new_rows
+        positions = torch.arange(total, device=DEVICE, dtype=torch.float32)[:, None]
+        columns = torch.arange(HEAD_DIM, device=DEVICE, dtype=torch.float32)[None, :]
+        encoder = ((positions % 17) - 8) / 512 + ((columns % 11) - 5) / 1024
+        records = empty_records(total)
+        decoded = decoder_stack(
+            total,
+            [(0, first_end), *((p, 1) for p in range(first_end, total))],
+            model_state_stager(0, original_prompt_end=first_end, prefill_end=first_end),
+            encoder=encoder,
+            records=records,
+        )
+        for back in (0, 2, 16, 46):
+            start = answer_end - back
+            if start <= total - REPLAY_TOKENS:
+                continue
+            cached = [record.clone() for record in records]
+            for record in cached:
+                record[start + PAGE :] = 0xFF
+            turn = decoder_stack(
+                total,
+                [(start, total - start)],
+                next_turn_stager(start, total, cached_from),
+                encoder=encoder,
+                records=cached,
+            )
+            expected = replayed(decoded, start, total)
+            assert torch.isfinite(expected).all()
+>           assert torch.equal(replayed(turn, start, total), expected), back
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: 0
+
+tests/kernels/attention/test_deepseek_v41_ced_replay.py:453: AssertionError
+_______________ test_next_turn_rows_are_the_decoded_rows[80-300] _______________
+
+answer_rows = 300, new_rows = 80
+
+    @pytest.mark.parametrize("answer_rows", [1, 40, 300])
+    @pytest.mark.parametrize("new_rows", [2, 15, 80])
+    def test_next_turn_rows_are_the_decoded_rows(answer_rows, new_rows):
+        """A next turn gives a token the row that decoding gives it, wherever in the
+        cached rows of the turn before it starts.
+    
+        One prompt, its answer and the next turn's new tokens, all computed one row at a
+        time after the prompt, are the reference. The next turn then continues from the
+        answer's end, two rows and up to a block before it, over the cached rows, and
+        computes the rest as a prompt. With the window cut at the next turn's own replay
+        floor, the rows computed twice came out different and so did every row above them.
+        """
+        first_end = 1024
+        cached_from = first_end - REPLAY_TOKENS
+        answer_end = first_end + answer_rows
+        total = answer_end + new_rows
+        positions = torch.arange(total, device=DEVICE, dtype=torch.float32)[:, None]
+        columns = torch.arange(HEAD_DIM, device=DEVICE, dtype=torch.float32)[None, :]
+        encoder = ((positions % 17) - 8) / 512 + ((columns % 11) - 5) / 1024
+        records = empty_records(total)
+        decoded = decoder_stack(
+            total,
+            [(0, first_end), *((p, 1) for p in range(first_end, total))],
+            model_state_stager(0, original_prompt_end=first_end, prefill_end=first_end),
+            encoder=encoder,
+            records=records,
+        )
+        for back in (0, 2, 16, 46):
+            start = answer_end - back
+            if start <= total - REPLAY_TOKENS:
+                continue
+            cached = [record.clone() for record in records]
+            for record in cached:
+                record[start + PAGE :] = 0xFF
+            turn = decoder_stack(
+                total,
+                [(start, total - start)],
+                next_turn_stager(start, total, cached_from),
+                encoder=encoder,
+                records=cached,
+            )
+            expected = replayed(decoded, start, total)
+            assert torch.isfinite(expected).all()
+>           assert torch.equal(replayed(turn, start, total), expected), back
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: 0
+
+tests/kernels/attention/test_deepseek_v41_ced_replay.py:453: AssertionError
+=============================== warnings summary ===============================
+tests/kernels/attention/test_deepseek_v41_ced_replay.py: 18 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 5 durations ==============================
+18.30s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_chunkings_give_the_same_decoder_rows[1]
+0.61s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[80-300]
+0.59s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[15-300]
+0.55s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[2-300]
+0.18s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[80-40]
+=========================== short test summary info ============================
+FAILED tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[2-1]
+FAILED tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[2-40]
+FAILED tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[2-300]
+FAILED tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[15-1]
+FAILED tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[15-40]
+FAILED tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[15-300]
+FAILED tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[80-1]
+FAILED tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[80-40]
+FAILED tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_next_turn_rows_are_the_decoded_rows[80-300]
+9 failed, 4 passed, 28 deselected, 18 warnings in 23.30s

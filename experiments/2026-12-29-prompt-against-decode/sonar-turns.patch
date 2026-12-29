@@ -1,0 +1,190 @@
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Subject: [PATCH] determinism: next turns that go on from different places in the cache
+
+--turns asks the first turn of a conversation several times, each with a salt of its
+own and a few tokens less, and then the same next turn. Some of the first answer is
+then in the cache and the rest is computed as part of the next prompt. The answers have
+to be equal, tokens and log probabilities. Off by default, so recorded suites keep
+their meaning.
+
+---
+--- a/sonar/determinism.py
++++ b/sonar/determinism.py
+@@ -14,6 +14,11 @@
+ - mixed15 (``--wide``): fifteen prompts at once (the eight and seven more) with the long
+   prompt 0.3 s later, so decode steps carry nearly twice the rows of eight streams;
+   each compared with it alone;
++- turns (``--turns``): a conversation that goes on. The first turn is asked several times,
++  each with a salt of its own and a few tokens less, and the same next turn follows each
++  time. So the same tokens are answered from different places in the cache: some of the
++  first answer was decoded, the rest is computed as part of the next prompt. Each answer
++  is compared with the one after the whole first answer; ``cached_tokens`` shows the places;
+ - again: one at a time once more (run to run, after the traffic above).
+ 
+ Each request asks for the chosen tokens' logprobs. Tokens must match the reference
+@@ -52,7 +57,11 @@
+     "Write a SQL query for the top three products by revenue per month, and explain it.",
+ ]
+ 
++# How many tokens of its first answer a next turn does not find in the cache.
++TURN_BACK = (0, 1, 2, 8, 31, 63)
++NEXT_QUESTION = "Which part of that matters most, and what would you do next? Answer in three sentences."
+ 
++
+ def long_prompt(lines: int) -> str:
+     """A fixed, roughly 15-token-per-line field log, then a question about it."""
+     rng = random.Random(1210)
+@@ -76,8 +85,10 @@
+         self.logprobs = logprobs
+         self.extra_body = dict(extra_body or {})
+ 
+-    def complete(self, prompt: str, tokens: int, salt: str | None = None) -> dict:
+-        body = {"model": self.model, "messages": [{"role": "user", "content": prompt}], "max_tokens": tokens,
++    def complete(self, prompt: str | list[dict], tokens: int, salt: str | None = None) -> dict:
++        """``prompt`` is the user's message, or a whole conversation."""
++        messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt
++        body = {"model": self.model, "messages": messages, "max_tokens": tokens,
+                 "temperature": 0, "ignore_eos": True, "cache_salt": salt or uuid.uuid4().hex}
+         body.update(self.extra_body)
+         if self.logprobs:
+@@ -86,7 +97,8 @@
+                                          headers={"Content-Type": "application/json"})
+         try:
+             with urllib.request.urlopen(request, timeout=900) as response:
+-                choice = json.load(response)["choices"][0]
++                answer = json.load(response)
++            choice = answer["choices"][0]
+         except urllib.error.HTTPError as error:
+             if self.logprobs and error.code == 400:  # the server does not return logprobs: tokens only
+                 self.logprobs = False
+@@ -94,10 +106,11 @@
+             raise
+         content = (choice.get("logprobs") or {}).get("content")
+         text = choice["message"]["content"]
++        cached = ((answer.get("usage") or {}).get("prompt_tokens_details") or {}).get("cached_tokens")
+         if content:
+             return {"tokens": [c["token"] for c in content], "logprobs": [c["logprob"] for c in content],
+-                    "text": text}
+-        return {"tokens": None, "text": text, "logprobs": None}
++                    "text": text, "cached_tokens": cached}
++        return {"tokens": None, "text": text, "logprobs": None, "cached_tokens": cached}
+ 
+ 
+ def together(client: Client, jobs: list[tuple[float, str, int, str | None]]) -> list[dict]:
+@@ -119,6 +132,28 @@
+     return results
+ 
+ 
++def next_turns(client: Client, prompts: list[str], tokens: int = 96, answer: int = 64) -> list[dict]:
++    """One row for every prompt and every place its conversation goes on from but the first."""
++    rows = []
++    for index, prompt in enumerate(prompts):
++        conversation, reference = None, None
++        for back in TURN_BACK:
++            salt = uuid.uuid4().hex
++            first = client.complete(prompt, tokens - back, salt)
++            if conversation is None:
++                if not first["text"]:
++                    raise SystemExit("the first turn has no text to go on from: turn reasoning off with --extra-body")
++                conversation = [{"role": "user", "content": prompt}, {"role": "assistant", "content": first["text"]},
++                                {"role": "user", "content": NEXT_QUESTION}]
++            got = client.complete(conversation, answer, salt)
++            if reference is None:
++                reference = got
++                continue
++            rows.append(dict(compare(got, reference), prompt=index, back=back,
++                             cached_tokens=[got.get("cached_tokens"), reference.get("cached_tokens")]))
++    return rows
++
++
+ def compare(result: dict, reference: dict) -> dict:
+     """First differing token (None: all equal) and whether every logprob matched."""
+     if result["tokens"] is None or reference["tokens"] is None:
+@@ -150,7 +185,8 @@
+             "logprob_diffs": sum(r["logprobs_equal"] is False for r in rows)}
+ 
+ 
+-def run(client: Client, tokens: int = 192, long_lines: int = 400, wide: bool = False, emit=print) -> dict:
++def run(client: Client, tokens: int = 192, long_lines: int = 400, wide: bool = False, turns: bool = False,
++        emit=print) -> dict:
+     """Every scenario; ``emit`` receives one JSON line per scenario, then the summary line.
+     Returns the summary."""
+     long_text = long_prompt(long_lines)
+@@ -173,6 +209,7 @@
+         client.complete(prompt, tokens, salt)
+         cached.append(client.complete(prompt, tokens, salt))
+     scenarios["cached"] = cached
++    continued = next_turns(client, PROMPTS[:4]) if turns else []
+     scenarios["again"] = [client.complete(p, tokens) for p in PROMPTS]
+ 
+     identical, report = True, {}
+@@ -190,6 +227,10 @@
+         report["mixed15"] = _diffs(rows)
+         identical &= report["mixed15"]["token_diffs"] == 0 and report["mixed15"]["logprob_diffs"] == 0
+         emit(json.dumps({"scenario": "mixed15", **report["mixed15"], "requests": rows}))
++    if continued:
++        report["turns"] = _diffs(continued)
++        identical &= report["turns"]["token_diffs"] == 0 and report["turns"]["logprob_diffs"] == 0
++        emit(json.dumps({"scenario": "turns", **report["turns"], "requests": continued}))
+     summary = {"summary": "temperature-0 determinism", "identical": identical,
+                "logprobs": client.logprobs, "tokens": tokens, "scenarios": report,
+                "reference_sha256": digest(reference), "long_sha256": digest([long_reference]),
+@@ -204,6 +245,8 @@
+     parser.add_argument("--tokens", type=int, default=192)
+     parser.add_argument("--long-lines", type=int, default=400)
+     parser.add_argument("--wide", action="store_true", help="add the fifteen-stream mixed scenario")
++    parser.add_argument("--turns", action="store_true",
++                        help="add conversations that go on from different places in the cache")
+     parser.add_argument("--no-logprobs", action="store_true", help="compare texts, without logprobs")
+     parser.add_argument("--model", help="model id (default: the server's first)")
+     parser.add_argument("--extra-body", help="JSON merged into every request body "
+@@ -213,6 +256,6 @@
+ def command(args: argparse.Namespace) -> int:
+     extra = json.loads(args.extra_body) if args.extra_body else {}
+     client = Client(args.url.rstrip("/"), logprobs=not args.no_logprobs, extra_body=extra, model=args.model)
+-    run(client, tokens=args.tokens, long_lines=args.long_lines, wide=args.wide,
++    run(client, tokens=args.tokens, long_lines=args.long_lines, wide=args.wide, turns=args.turns,
+         emit=lambda line: print(line, flush=True))
+     return 0
+--- a/tests/test_probes.py
++++ b/tests/test_probes.py
+@@ -51,7 +51,28 @@
+         self.assertEqual(determinism.text_digest([a]), determinism.text_digest([{"tokens": None, "text": "xy"}]))
+         self.assertEqual(determinism.long_prompt(3), determinism.long_prompt(3))
+ 
++    def test_next_turns_start_at_different_places(self) -> None:
++        """A server whose answer depends on where in its cache a turn starts is found; one whose
++        answer does not is not."""
++        class Server:
++            def __init__(self, fault: bool) -> None:
++                self.fault, self.wrote = fault, {}
+ 
++            def complete(self, prompt, tokens, salt=None):
++                if isinstance(prompt, str):
++                    self.wrote[salt] = tokens
++                    return {"tokens": ["w"] * tokens, "logprobs": [-0.1] * tokens, "text": "w" * tokens}
++                assert prompt[1]["content"] == "w" * 96 and [m["role"] for m in prompt] == ["user", "assistant", "user"]
++                change = 0.001 * (96 - self.wrote[salt]) if self.fault else 0.0
++                return {"tokens": ["x"], "logprobs": [-0.5 - change], "text": "x", "cached_tokens": self.wrote[salt]}
++
++        for fault in (False, True):
++            rows = determinism.next_turns(Server(fault), ["one", "two"])
++            self.assertEqual(len(rows), 2 * (len(determinism.TURN_BACK) - 1))
++            self.assertEqual(determinism._diffs(rows), {"token_diffs": 0, "logprob_diffs": len(rows) if fault else 0})
++            self.assertEqual(rows[0]["cached_tokens"], [95, 96])
++
++
+ class StreamsForeignRequestsTest(unittest.TestCase):
+     def test_requests_beyond_the_samples_own_are_foreign(self) -> None:
+         """A sample counts the server's finished requests: its own streams are expected,
+--- a/README.md
++++ b/README.md
+@@ -58,7 +58,7 @@
+ | `compare` | Two results, or two suite runs step by step: Welch intervals, exact paired intervals, tolerances for metrics without one. |
+ | `table` | The verdict: candidate, reference, candidate again. Headline rows judged against the candidate's own repeat and a recorded A/A floor. |
+ | `spread` | Boot-to-boot spread of engine grids, one grid a boot. |
+-| `determinism` | Temperature-0 determinism: the same prompts alone, eight at once, staggered, beside a long prefill, cached, fifteen at once, and again; token and log-probability equality, with digests. |
++| `determinism` | Temperature-0 determinism: the same prompts alone, eight at once, staggered, beside a long prefill, cached, fifteen at once, next turns that go on from different places in the cache, and again; token and log-probability equality, with digests. |
+ | `streams`, `single`, `acceptance` | Quick looks: N distinct prompts at once, one stream over many texts, speculative acceptance per prompt. |
+ | `ttft`, `mixed` | Short-prompt time to first token; latency under mixed traffic (decoding streams, long prompts and short requests on a fixed schedule). |
+ | `matrix` | Decode points (case x concurrency) sampled until each is precise, with quality, structured-output compliance, sampled acceptance, prefill, prefix-cache and admission checks. |
