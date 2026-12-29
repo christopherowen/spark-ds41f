@@ -1,0 +1,52 @@
+diff --git a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+index dbe6f19e488..81db9a87453 100644
+--- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py
++++ b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+@@ -3526,7 +3526,7 @@ class GlobalExpertSlotPool:
+             "draft_misses=%.2f/%.2f/step MiB=%.1f/step bg_MiB=%.1f/step prom=%d cancel=%d/%d "
+             "guesses: %d experts, %d needed, %d expected; "
+             "routes to first launch=%.2f ms/step, launched before them: %.2f layers/step, "
+-            "%d guesses just too late",
++            "%d guesses just too late, way %s",
+             int(cur["decode_steps"]),
+             ds,
+             d["host_sync_ns"] / (ds * 1e6),
+@@ -3554,6 +3554,7 @@ class GlobalExpertSlotPool:
+             d["host_to_launch_ns"] / (ds * 1e6),
+             d["early_layers"] / ds,
+             d["late_guesses"],
++            getattr(self, "way", "early"),
+         )
+ 
+     def enqueue_deferred_nowait(
+@@ -6725,6 +6726,11 @@ class PooledLayerSlotView:
+         direct_roce=None,
+     ):
+         p = self.pool
++        if self.view_id == 0:  # measurement only: the way of this step
++            try:
++                p.way = open("/tmp/host-gap").read().strip()
++            except OSError:
++                p.way = "early"
+         rows, topk = topk_ids.shape
+         n_elem = rows * topk
+         is_i64 = topk_ids.dtype == torch.int64
+@@ -6757,7 +6763,8 @@ class PooledLayerSlotView:
+                         pre_staged_la_rows = int(
+                             enq_cap(lookahead_hidden, max_pred_rows=la_max_rows)
+                         )
+-            early = self._starts_early(plan, out, rows, topk)
++            way = getattr(p, "way", "early")
++            early = way == "early" and self._starts_early(plan, out, rows, topk)
+             seen_gpu = None
+             if early:
+                 p.poll_completed_bg(send=False)
+@@ -6774,7 +6781,7 @@ class PooledLayerSlotView:
+                     workspace,
+                     expert_to_slot=seen_gpu,
+                 )
+-            if getattr(shared, "_is_deferred_shared_fn", False):
++            if way != "today" and getattr(shared, "_is_deferred_shared_fn", False):
+                 # It does not need the routes. Behind the mark, so the host does not wait for
+                 # it: the GPU computes it while the host reads the routes. Ahead of the
+                 # copies of guesses, which the stream may have to wait for.

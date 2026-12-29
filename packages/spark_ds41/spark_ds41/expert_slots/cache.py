@@ -2689,6 +2689,9 @@ class GlobalExpertSlotPool:
         self.decode_steps: int = 0
         self.host_sync_ns: int = 0
         self.host_route_evict_ns: int = 0
+        self.host_to_launch_ns: int = 0  # part of it: until a layer's first experts start
+        self.early_layers: int = 0  # layers whose first experts started before that
+        self.late_guesses: int = 0  # guesses that arrived just too late for such a layer
         self._last_timing_snap: dict[str, int] | None = None
         self._deferred_nowait_queue: collections.deque[tuple[int, int]] = (
             collections.deque()
@@ -2698,6 +2701,9 @@ class GlobalExpertSlotPool:
         self._topk_stage_i32_gpu: torch.Tensor | None = None
         self._topk_stage_i64_host: torch.Tensor | None = None
         self._topk_stage_i64_gpu: torch.Tensor | None = None
+        # The table of the layer under way as its dispatch reads it (``_starts_early``).
+        self._slots_seen_host: torch.Tensor | None = None
+        self._slots_seen_gpu: torch.Tensor | None = None
         self.defer_allocation: bool = bool(defer_allocation) and not bool(
             allocate_on_init
         )
@@ -3141,6 +3147,9 @@ class GlobalExpertSlotPool:
         self._topk_stage_i64_host, self._topk_stage_i64_gpu = alloc_pinned_aligned(
             (64 * 16,), torch.int64, device=self.device
         )
+        self._slots_seen_host, self._slots_seen_gpu = alloc_pinned_aligned(
+            (1024,), torch.int32, device=self.device
+        )
         if _HAS_TILELANG_OFFLOAD and self.device.type == "cuda":
             from spark_ds41.tilelang import prepare as _tl_prepare
 
@@ -3370,6 +3379,9 @@ class GlobalExpertSlotPool:
             "decode_steps": int(self.decode_steps),
             "host_sync_ns": int(self.host_sync_ns),
             "host_route_evict_ns": int(self.host_route_evict_ns),
+            "host_to_launch_ns": int(self.host_to_launch_ns),
+            "early_layers": int(self.early_layers),
+            "late_guesses": int(self.late_guesses),
             "w13_wait_ns": int(rstats.get("w13_wait_ns", 0)),
             "w13_wait_bg_busy_ns": int(rstats.get("w13_wait_bg_busy_ns", 0)),
             "w13_wait_bg_idle_ns": int(rstats.get("w13_wait_bg_idle_ns", 0)),
@@ -3518,7 +3530,9 @@ class GlobalExpertSlotPool:
             "(bg_busy=%.2f [%d] bg_idle=%.2f [%d]) w2_wait=%.2f ms/step "
             "hit_rate=%.1f%% misses=%.2f/step la_hits=%.2f/%.2f/step "
             "draft_misses=%.2f/%.2f/step MiB=%.1f/step bg_MiB=%.1f/step prom=%d cancel=%d/%d "
-            "guesses: %d experts, %d needed, %d expected",
+            "guesses: %d experts, %d needed, %d expected; "
+            "routes to first launch=%.2f ms/step, launched before them: %.2f layers/step, "
+            "%d guesses just too late",
             int(cur["decode_steps"]),
             ds,
             d["host_sync_ns"] / (ds * 1e6),
@@ -3543,6 +3557,9 @@ class GlobalExpertSlotPool:
             d["guess_judged"],
             d["guess_needed"],
             d["guess_expected"],
+            d["host_to_launch_ns"] / (ds * 1e6),
+            d["early_layers"] / ds,
+            d["late_guesses"],
         )
 
     def enqueue_deferred_nowait(
@@ -4318,14 +4335,16 @@ class GlobalExpertSlotPool:
             stream = torch.cuda.current_stream(self.device)
             self._mod.mark_stream(self._reader, int(stream.cuda_stream))
 
-    def wait_stream(self, *, marked: bool = False) -> None:
+    def wait_stream(self, *, marked: bool = False, land: bool = False) -> None:
         """Wait until the GPU has run what the current stream holds, or held at
-        ``mark_stream``; the drive goes on."""
+        ``mark_stream``; the drive goes on. With ``land``, guesses that arrive meanwhile
+        land at once, for a kernel in the stream that still has to read its layer's table."""
         stream = torch.cuda.current_stream(self.device)
         if self._reader is None:
             stream.synchronize()
-        else:
-            self._mod.wait_stream(self._reader, int(stream.cuda_stream), marked)
+            return
+        while self._mod.wait_stream(self._reader, int(stream.cuda_stream), marked, land):
+            self._land_ready_bg_slots()
 
     def wait_role(self, role: int) -> None:
         self._mod.wait_role(self._reader, role, self._consumer_stream())
@@ -4403,7 +4422,9 @@ class GlobalExpertSlotPool:
         self.pair_seats = seats
         self.pair_ends = np.cumsum(rows, dtype=np.int32)
 
-    def update_pair_gain(self, view_id: int, ids: np.ndarray, *, weigh: bool = True) -> None:
+    def update_pair_gain(
+        self, view_id: int, ids: np.ndarray, *, weigh: bool = True, count: bool = True
+    ) -> None:
         """Weigh a layer's experts by how often they were used together with the
         experts ``ids`` ([rows, top-k], -1 for a dead row) of this decode step, then
         count the step's rows.
@@ -4415,7 +4436,12 @@ class GlobalExpertSlotPool:
         weighed one by one. Rows of rejected drafts count too: the same text routed
         them. A prompt step only counts (``weigh`` false), at most the last
         PAIR_PROMPT_ROWS rows of each request: its victims are chosen by another rule,
-        but the answer that follows is of the same text."""
+        but the answer that follows is of the same text.
+
+        Counting takes longer than weighing, and the layer's own victims do not need it.
+        A layer that has to choose them weighs first and counts (``count``) when its reads and
+        kernels are under way; the counts are its own, and it is weighed again only in the next
+        step, by the same thread."""
         if self.pair_gain is None:
             return
         v = self.views[view_id]
@@ -4458,6 +4484,7 @@ class GlobalExpertSlotPool:
                 int(gain.ctypes.data),
                 int(v.pair_steps),
                 weigh,
+                count,
             )
             if weigh:
                 self._hold_prompt_experts(view_id)
@@ -4487,7 +4514,7 @@ class GlobalExpertSlotPool:
             gain[:] = total * (f32(1) / f32(weighed))
             self._hold_prompt_experts(view_id)
         start = 0
-        for end, seat in zip(ends, seats):
+        for end, seat in zip(ends, seats) if count else ():
             for row in ids[start if weigh else max(start, end - PAIR_PROMPT_ROWS) : end]:
                 cur = row[row >= 0]
                 cur = cur[np.sort(np.unique(cur, return_index=True)[1])]
@@ -5878,11 +5905,9 @@ class PooledLayerSlotView:
             )
 
         if is_prefill:
-            if not self.nowait_decode:
-                p.update_pair_gain(self.view_id, topk_np, weigh=False)
-                if p.runs_prompt:
-                    p.count_prompt_rows(self.view_id, topk_np, routes)
-            return self._run_prefill(
+            if not self.nowait_decode and p.runs_prompt:
+                p.count_prompt_rows(self.view_id, topk_np, routes)
+            result = self._run_prefill(
                 plan,
                 x,
                 topk_ids,
@@ -5897,6 +5922,10 @@ class PooledLayerSlotView:
                 allow_banded=allow_banded,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
+            if not self.nowait_decode:
+                # Behind the layer's last kernels: the victims do not need it.
+                p.update_pair_gain(self.view_id, topk_np, weigh=False)
+            return result
         p.update_pair_gain(self.view_id, topk_np)
         return self._run_resident_first_decode(
             plan,
@@ -6619,7 +6648,7 @@ class PooledLayerSlotView:
         p = self.pool
         fidx = self._ensure_file_registered()
         for e in np.frombuffer(miss_bytes, dtype=np.int32).tolist():
-            if (self.view_id, e) not in p.bg_inflight_map:
+            if (self.view_id, e) not in p.bg_inflight_map and self.expert_to_slot_np[e] < 0:
                 p._mod.start_first_half(p._reader, fidx, e)
                 return
 
@@ -6634,6 +6663,24 @@ class PooledLayerSlotView:
         p = self.pool
         experts = np.frombuffer(miss_bytes, dtype=np.int32).tolist()
         coming: list[int] = []  # slots of the guesses that are still on their way
+        here: list[int] = []  # and of those that landed when the dispatch had read the table
+        for e in experts:
+            slot = int(self.expert_to_slot_np[e])
+            if slot >= 0:
+                p.slot_probationary[slot] = False
+                self.expert_scores[e] = min(
+                    p.max_score, float(self.expert_scores[e]) + 1.0
+                )
+                p.slot_score[slot] = float(self.expert_scores[e])
+                p.slot_last_call[slot] = tick
+                here.append(slot)
+        if here:
+            experts = [e for e in experts if self.expert_to_slot_np[e] < 0]
+            p.late_guesses += len(here)
+            self.hits += len(here)
+            self.lookahead_hits += len(here)
+            if not experts:
+                return [], set(here)
         if p.bg_inflight_map:
             unasked: list[int] = []
             for e in experts:
@@ -6653,6 +6700,7 @@ class PooledLayerSlotView:
                 )
                 p.slot_score[slot] = float(self.expert_scores[e])
                 p.slot_last_call[slot] = tick
+                p.late_guesses += int(p.slot_ready_np[slot] != 0)
                 coming.append(slot)
             experts = unasked
         fidx = self._ensure_file_registered()
@@ -6663,7 +6711,10 @@ class PooledLayerSlotView:
             experts, slots = p.allocate_slots(
                 self.view_id,
                 experts,
-                protected_slots=np.frombuffer(hit_bytes + promoted, dtype=np.int32),
+                protected_slots=np.frombuffer(
+                    hit_bytes + promoted + np.asarray(here, dtype=np.int32).tobytes(),
+                    dtype=np.int32,
+                ),
                 is_prefill=False,
                 probationary=False,
                 stream_synced=True,
@@ -6686,7 +6737,36 @@ class PooledLayerSlotView:
         self.misses += len(experts)
         self.hits += len(coming)
         self.lookahead_hits += len(coming)
-        return experts, {*slots, *coming}
+        return experts, {*slots, *coming, *here}
+
+    def _starts_early(self, plan, out: torch.Tensor | None, rows: int, topk: int) -> bool:
+        """Whether a decode layer's first kernels can start before the host has its routes.
+
+        They then read a copy of the layer's table (``_slots_seen_gpu``), which a kernel
+        ahead of ``mark_stream`` writes. The host splits the routes by the same copy, so both
+        agree on which experts are in memory, whatever changes in the table meanwhile: guesses
+        that land and, once the routes are known, slots given up for missing experts."""
+        p = self.pool
+        return (
+            _HAS_TILELANG_OFFLOAD
+            and p._slots_seen_gpu is not None
+            and not p._w2_pending
+            and p._pending_nowait_live_rows == 0
+            and p.lent_slots == 0
+            and self._scatters_routes(plan, out, rows * topk)
+            and plan.starts_early(rows)
+        )
+
+    def _scatters_routes(self, plan, out: torch.Tensor | None, n_elem: int) -> bool:
+        """Whether the waves of a decode layer meet in the pool's buffer."""
+        buf = self.pool._y_all_decode_buf
+        return (
+            _HAS_TILELANG_OFFLOAD
+            and out is not None
+            and buf is not None
+            and n_elem <= buf.shape[0]
+            and plan.hidden == buf.shape[1]
+        )
 
     def _run_resident_first_decode_fast(
         self,
@@ -6711,6 +6791,7 @@ class PooledLayerSlotView:
         is_i64 = topk_ids.dtype == torch.int64
 
         t_sync0 = time.perf_counter_ns()
+        started = None  # the first half of the experts in memory, launched ahead of the routes
         if is_i64:
             stage_host = p._topk_stage_i64_host
             stage_gpu = p._topk_stage_i64_gpu
@@ -6737,21 +6818,63 @@ class PooledLayerSlotView:
                         pre_staged_la_rows = int(
                             enq_cap(lookahead_hidden, max_pred_rows=la_max_rows)
                         )
+            early = self._starts_early(plan, out, rows, topk)
+            seen_gpu = None
+            if early:
+                p.poll_completed_bg(send=False)
+                seen_gpu = p._slots_seen_gpu[: self.num_experts]
+                _tilelang_offload.copy_slot_table(self.expert_to_slot_gpu, seen_gpu)
             p.mark_stream()
+            if early:
+                started = plan.start(
+                    x,
+                    topk_ids,
+                    topk_weights,
+                    self.weights,
+                    out,
+                    workspace,
+                    expert_to_slot=seen_gpu,
+                )
+            if getattr(shared, "_is_deferred_shared_fn", False):
+                # It does not need the routes. Behind the mark, so the host does not wait for
+                # it: the GPU computes it while the host reads the routes. Ahead of the
+                # copies of guesses, which the stream may have to wait for.
+                shared = shared()
         else:
             stage_host[:n_elem].copy_(topk_ids.reshape(-1))
-        if not p._w2_pending:
+        if started is None and not p._w2_pending:
             # While the GPU computes the routes, do what does not need them. The wait sends
             # the guesses that are still queued, as long as they are in time.
             p.poll_completed_bg(send=False)
         if topk_ids.is_cuda:
-            p.wait_stream(marked=True)
+            p.wait_stream(marked=True, land=started is not None)
         p.host_sync_ns += time.perf_counter_ns() - t_sync0
         if p.lent_slots > 0:
             p.return_scratch()
 
         t_host0 = time.perf_counter_ns()
         io_wait_ns = 0
+
+        def first_launch() -> None:
+            if started is None:
+                p.host_to_launch_ns += time.perf_counter_ns() - t_host0 - io_wait_ns
+
+        def run_all():
+            """Every expert is in memory."""
+            if started is not None:
+                return plan.finish(started, out, shared, direct_roce)
+            return plan.run(
+                x,
+                topk_ids,
+                topk_weights,
+                self.weights,
+                out,
+                workspace=workspace,
+                shared=shared,
+                expert_to_slot=self.expert_to_slot_gpu,
+                wait_w2=None,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
+            )
 
         if p._pending_nowait_live_rows > 0:
             p.drain_captured_nowait_views(stream_synced=True, tick=tick)
@@ -6761,16 +6884,22 @@ class PooledLayerSlotView:
             p.wait_role(p._mod.ROLE_ALL)
             io_wait_ns += time.perf_counter_ns() - tw0
             p._w2_pending = False
-        # What has arrived counts as resident. Nothing is sent before the layer has asked for
-        # its own experts: a queued guess may be one of them, or outdated by these routes.
-        p.poll_completed_bg(send=False)
+        # What has arrived counts as resident, unless the kernels under way have not seen it.
+        # Nothing is sent before the layer has asked for its own experts: a queued guess may
+        # be one of them, or outdated by these routes.
+        slots_seen = self.expert_to_slot_host
+        if started is None:
+            p.poll_completed_bg(send=False)
+        else:
+            slots_seen = p._slots_seen_host
+            p.early_layers += 1
 
         split_res = p._mod.decode_split_routes(
             int(stage_host.data_ptr()),
             int(n_elem),
             1 if is_i64 else 0,
             int(self.num_experts),
-            int(self.expert_to_slot_host.data_ptr()),
+            int(slots_seen.data_ptr()),
             int(hit_host.data_ptr()),
             int(miss_host.data_ptr()),
             int(self._combine_pos_host.data_ptr()),
@@ -6818,15 +6947,20 @@ class PooledLayerSlotView:
             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
         if n_misses > 0:
             self._start_first_read(miss_bytes)
-        if p.pair_gain is not None:
-            p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem].reshape(rows, topk))
-        if n_misses > 0:
+            if p.pair_gain is not None:
+                ids = stage_host.numpy()[:n_elem].reshape(rows, topk)
+                p.update_pair_gain(self.view_id, ids, count=False)
             raw_misses, miss_slots = self._read_missing(miss_bytes, hit_bytes, tick)
 
         def count_routes() -> None:
             """What the choice of the slots does not need. Runs when the layer's first
             read and first kernels are on their way, before the next layer's guesses."""
             routes = stage_host.numpy()[:n_elem]
+            if p.pair_gain is not None:
+                # Without a miss nothing was weighed yet: only later layers' victims need it.
+                p.update_pair_gain(
+                    self.view_id, routes.reshape(rows, topk), weigh=n_misses == 0
+                )
             if p.counts_prompt:
                 p.count_prompt_experts(self.view_id, routes)
             self.hits += int(n_hits)
@@ -6863,18 +6997,8 @@ class PooledLayerSlotView:
             p.host_route_evict_ns += max(
                 0, (time.perf_counter_ns() - t_host0) - io_wait_ns
             )
-            return plan.run(
-                x,
-                topk_ids,
-                topk_weights,
-                self.weights,
-                out,
-                workspace=workspace,
-                shared=shared,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=None,
-                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
-            )
+            first_launch()
+            return run_all()
 
         if n_misses == 0:
             if self.file_idx >= 0:
@@ -6891,18 +7015,8 @@ class PooledLayerSlotView:
                     live_rows_hint=max_live_row,
                     live_row_mask=int(live_row_mask),
                 )
-            res = plan.run(
-                x,
-                topk_ids,
-                topk_weights,
-                self.weights,
-                out,
-                workspace=workspace,
-                shared=shared,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=None,
-                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
-            )
+            first_launch()
+            res = run_all()
             count_routes()
             if looks_ahead and pre_staged_la_rows > 0:
                 # After the launch, because starting reads takes time. The kernels under way
@@ -7051,34 +7165,37 @@ class PooledLayerSlotView:
                 live_row_mask=int(live_row_mask),
             )
 
-        use_tilelang_routes = (
-            _HAS_TILELANG_OFFLOAD
-            and out is not None
-            and p._y_all_decode_buf is not None
-            and n_elem <= p._y_all_decode_buf.shape[0]
-            and plan.hidden == p._y_all_decode_buf.shape[1]
-        )
+        use_tilelang_routes = self._scatters_routes(plan, out, n_elem)
 
-        _, layout0, y0 = plan.run_routed(
-            x,
-            hit_ids,
-            topk_weights,
-            self.weights,
-            workspace=workspace,
-            expert_to_slot=self.expert_to_slot_gpu,
-            wait_w2=None,
-        )
-        if use_tilelang_routes:
+        first_launch()
+        if started is not None:
+            # Its routes stand in the order of the combine, those of a wave in the router's.
+            y0 = plan.finish_routed(started, self.weights)
             y_all = p._y_all_decode_buf[:n_elem]
-            _tilelang_offload.copy_valid_routes(
-                y0,
-                layout0["route_pos"],
-                y_all,
-                plan.hidden,
+            _tilelang_offload.copy_ranked_routes(
+                y0, started.layout["route_pos"], combine_route_pos, y_all
             )
         else:
-            safe_src0 = layout0["route_pos"].reshape(-1).clamp(min=0).to(torch.long)
-            y_all = y0.index_select(0, safe_src0)
+            _, layout0, y0 = plan.run_routed(
+                x,
+                hit_ids,
+                topk_weights,
+                self.weights,
+                workspace=workspace,
+                expert_to_slot=self.expert_to_slot_gpu,
+                wait_w2=None,
+            )
+            if use_tilelang_routes:
+                y_all = p._y_all_decode_buf[:n_elem]
+                _tilelang_offload.copy_valid_routes(
+                    y0,
+                    layout0["route_pos"],
+                    y_all,
+                    plan.hidden,
+                )
+            else:
+                safe_src0 = layout0["route_pos"].reshape(-1).clamp(min=0).to(torch.long)
+                y_all = y0.index_select(0, safe_src0)
         if callable(shared):
             shared = shared()
 

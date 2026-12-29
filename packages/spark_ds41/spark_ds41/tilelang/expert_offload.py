@@ -67,6 +67,52 @@ def copy_valid_routes_kernel(dtype: str = "bfloat16"):
 
 
 @tilelang.jit(pass_configs=_PASS)
+def copy_ranked_routes_kernel(dtype: str = "bfloat16"):
+    """``copy_valid_routes`` for rows whose routes are in another order than the
+    destination's: ``y_src[route_pos[r]]`` goes to ``y_dst[dst_pos[r]]``."""
+    src_rows, dst_rows, n_elem, hidden = T.dynamic(
+        "src_rows, dst_rows, n_elem, hidden"
+    )
+    vec = 8 if dtype in ("bfloat16", "float16") else 4
+
+    @T.prim_func
+    def copy_ranked_routes(
+        y_src: T.Tensor((src_rows, hidden), dtype),
+        route_pos: T.Tensor((n_elem,), T.int32),
+        dst_pos: T.Tensor((n_elem,), T.int32),
+        y_dst: T.Tensor((dst_rows, hidden), dtype),
+    ):
+        with T.Kernel(n_elem, threads=256) as r:
+            tx = T.get_thread_binding()
+            pos = route_pos[r]
+            dst = dst_pos[r]
+            if (pos >= 0) & (dst >= 0):
+                for col in T.serial(tx * vec, hidden, 256 * vec):
+                    piece = T.ldg128(y_src[pos, col])
+                    T.stg128(y_dst[dst, col], piece)
+
+    return copy_ranked_routes
+
+
+@tilelang.jit(pass_configs=_PASS)
+def copy_slot_table_kernel():
+    """Copy a layer's table of expert slots, each entry read once."""
+    num_experts = T.dynamic("num_experts")
+
+    @T.prim_func
+    def copy_slot_table(
+        table: T.Tensor((num_experts,), T.int32),
+        seen: T.Tensor((num_experts,), T.int32),
+    ):
+        with T.Kernel(1, threads=128):
+            tx = T.get_thread_binding()
+            for e in T.serial(tx, num_experts, 128):
+                seen[e] = table[e]
+
+    return copy_slot_table
+
+
+@tilelang.jit(pass_configs=_PASS)
 def router_lookahead_topk_kernel(logits_dtype: str, top_k: int):
     """The best ``top_k`` experts of each row for the next layer, by
     ``sqrt(softplus(z + shift)) + bias`` (up to 1024 experts per row), with their
@@ -221,6 +267,25 @@ def copy_valid_routes(
     )
 
 
+def copy_ranked_routes(
+    y_src: torch.Tensor,
+    route_pos: torch.Tensor,
+    dst_pos: torch.Tensor,
+    y_dst: torch.Tensor,
+) -> None:
+    """Rows of ``y_src`` (both 2-D, contiguous, of whole 16-byte vectors) to ``y_dst``."""
+    hidden = y_src.shape[1]
+    if hidden % (16 // y_src.element_size()) or y_dst.shape[1] != hidden:
+        raise ValueError(f"rows of {hidden} and {y_dst.shape[1]} values")
+    _kernel(copy_ranked_routes_kernel, _DTYPES[y_src.dtype])(
+        y_src, route_pos.reshape(-1), dst_pos.reshape(-1), y_dst
+    )
+
+
+def copy_slot_table(table: torch.Tensor, seen: torch.Tensor) -> None:
+    _kernel(copy_slot_table_kernel)(table, seen)
+
+
 def router_lookahead_topk(
     logits: torch.Tensor,
     bias_f32_1d: torch.Tensor | None,
@@ -262,6 +327,8 @@ def expert_offload_calls(
 ) -> list[prepare.TileLangCall]:
     calls: list[prepare.TileLangCall] = [
         prepare.call(copy_valid_routes_kernel, "bfloat16"),
+        prepare.call(copy_ranked_routes_kernel, "bfloat16"),
+        prepare.call(copy_slot_table_kernel),
         prepare.call(router_guess_shift_kernel),
     ]
     for dt in ("bfloat16", "float32"):

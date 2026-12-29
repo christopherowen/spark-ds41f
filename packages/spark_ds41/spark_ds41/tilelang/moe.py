@@ -44,6 +44,7 @@ results, so a token's output does not depend on the rest of the batch.
 import ctypes
 from functools import cache
 import math
+from typing import Any, NamedTuple
 
 import tilelang
 import tilelang.language as T
@@ -7880,6 +7881,20 @@ def _slot_pool_ticket_buffers(
     return kept
 
 
+class FirstHalf(NamedTuple):
+    """What the second half of a small step needs of its first (``MoeExpertsV41Plan.start``)."""
+
+    rows: int
+    dispatch: Any
+    layout: dict
+    hq: torch.Tensor  # the rows between the halves, MXFP8, and their scales
+    h_words: torch.Tensor
+    down: tuple  # the second half's weights and codes
+    scratch: torch.Tensor
+    done_cnt: torch.Tensor
+    workspace: torch.Tensor
+
+
 class MoeExpertsV41Plan:
     """Routed MXFP4 experts, MXFP8 activations: dispatch, two grouped GEMMs, combine.
 
@@ -9089,6 +9104,7 @@ class MoeExpertsV41Plan:
         direct_roce=None,
         scale_codes_1bit=None,
         defer_out=None,
+        first_half_only: bool = False,
     ):
         """``out[t] = sum_k w[t, k] * down_e(swiglu(gate_up_e(x[t]))) (+ shared[t])``.
 
@@ -9105,7 +9121,8 @@ class MoeExpertsV41Plan:
         ``start:stop`` into ``rows_out`` (in the dtype ``out`` would have) with one
         launch, the same bits however the rows are split. When ``skip_shared`` is
         True, the combine skips adding ``shared`` and rounds routed outputs straight
-        to BF16 so routed and shared partials reduce symmetrically.
+        to BF16 so routed and shared partials reduce symmetrically. ``first_half_only``
+        is for ``start``.
         """
         if scale_codes_1bit is not None:
             sc13, sc2 = scale_codes_1bit
@@ -9152,7 +9169,10 @@ class MoeExpertsV41Plan:
                 shared=None if skip_shared else shared,
                 direct_roce=None if skip_shared else direct_roce,
                 expert_to_slot=expert_to_slot,
+                first_half_only=first_half_only,
             )
+        if first_half_only:
+            return None
         if self._uses_column_strips(rows):
             return self._run_stripped(
                 x,
@@ -9250,6 +9270,80 @@ class MoeExpertsV41Plan:
 
         return combine
 
+    def starts_early(self, rows: int) -> bool:
+        """Whether ``start`` serves steps of ``rows`` rows. The two-row step does not: one
+        kernel computes both of its halves."""
+        return (
+            self.has_decode_1bit
+            and rows > 0
+            and self.tile_height(rows) == self.decode_block_M
+            and not (
+                rows == 2
+                and self.has_mega_decode_1bit
+                and hasattr(self, "decode_mega_1bit")
+            )
+        )
+
+    def start(
+        self,
+        x: MXFP8Rows,
+        topk_ids,
+        topk_weights,
+        weights,
+        out,
+        workspace=None,
+        *,
+        expert_to_slot,
+    ) -> "FirstHalf | None":
+        """Launch the dispatch and the first half (gate/up, SwiGLU) of a small step, before
+        the host knows its routes.
+
+        ``expert_to_slot`` is read when the dispatch runs; routes to experts without a slot
+        are left out. The caller goes on with ``finish`` if every expert had one, or with
+        ``finish_routed`` for those that had. ``workspace`` is that of ``run``. Returns
+        None, with nothing launched, for a step whose kernels are others."""
+        rows = topk_ids.shape[0]
+        if not self.starts_early(rows):
+            return None
+        if workspace is None:  # both ways to go on have room in it
+            workspace = torch.empty(
+                workspace_bytes(self.workspace_specs(rows, topk_ids.dtype)),
+                dtype=torch.uint8,
+                device=x.values.device,
+            )
+        return self.run(
+            x,
+            topk_ids,
+            topk_weights,
+            weights,
+            out,
+            workspace=workspace,
+            skip_shared=True,
+            expert_to_slot=expert_to_slot,
+            first_half_only=True,
+        )
+
+    def finish(self, half: FirstHalf, out, shared, direct_roce=None):
+        """The rest of ``run`` after ``start``."""
+        return self._second_half_1bit(half, out, shared, direct_roce)
+
+    def finish_routed(self, half: FirstHalf, weights) -> torch.Tensor:
+        """The rest of ``run_routed`` after ``start``: the rows that ``half.layout``'s
+        ``route_pos`` addresses, each row's routes in the order of ``run``."""
+        specs = self.workspace_specs(half.rows, half.dispatch.idx_dtype)
+        y = carve(half.workspace, specs)[-1]
+        layout_rows = half.hq.shape[0]
+        y = y.view(-1)[: layout_rows * self.hidden].view(layout_rows, self.hidden)
+        self._kernels_for(half.rows)[2](
+            half.hq,
+            half.h_words,
+            *self._present_weight(weights[1], half.hq.device),
+            half.layout["order"],
+            half.layout["tile_expert"],
+            y,
+        )
+        return y
+
     def _run_decode_1bit(
         self,
         x: MXFP8Rows,
@@ -9263,6 +9357,7 @@ class MoeExpertsV41Plan:
         shared=None,
         direct_roce=None,
         expert_to_slot=None,
+        first_half_only: bool = False,
     ):
         rows = topk_ids.shape[0]
         if rows == 0:
@@ -9447,6 +9542,27 @@ class MoeExpertsV41Plan:
             hq,
             h_sf,
         )
+        half = FirstHalf(
+            rows,
+            dispatch,
+            layout,
+            hq,
+            h_words,
+            (b2, bt2, sfb2_1, exc_ptr2, exc_data2, base2_1),
+            scratch,
+            done_cnt,
+            workspace,
+        )
+        if first_half_only:
+            return half
+        return self._second_half_1bit(half, out, shared, direct_roce)
+
+    def _second_half_1bit(self, half: "FirstHalf", out, shared, direct_roce):
+        rows, _, layout, hq, h_words, codes, scratch, done_cnt, _ = half
+        b2, bt2, sfb2_1, exc_ptr2, exc_data2, base2_1 = codes
+        order = layout["order"]
+        tile_expert = layout["tile_expert"]
+        route_pos = layout["route_pos"]
         if callable(shared):
             shared = shared()
         has_sh = 1 if shared is not None else 0

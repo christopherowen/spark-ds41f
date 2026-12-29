@@ -48,7 +48,7 @@
 #include "_guess.h"
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 14
+#define ABI_VERSION 16
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -237,6 +237,11 @@ typedef struct {
     cuda_api_t cuda;
     bool cuda_loaded;
     void *stream_event; /* of wait_stream */
+    bool wait_goes_on;  /* wait_stream has returned for a landing and is called again */
+    /* A guess has arrived since the caller last landed them; its last copy is number
+     * ready_upto. */
+    bool guess_ready;
+    uint64_t ready_upto;
     /* When the GPU last got work that waits for nothing, whether that was after a wait for a
      * layer's own experts, and how long the GPU then takes until the next routes (the middle
      * of what was seen, for both cases). */
@@ -428,6 +433,14 @@ static bool demand_w2_head_ready(expert_slot_reader_t *r) {
     return r->demand_w2_head < r->demand_w2_tail &&
            (!r->demand_w2_q[r->demand_w2_head].need_meta ||
             staging_ready(r, &r->w2_meta_free_top, 1u, r->kernel_inflight == 0u));
+}
+
+/* Whether the first upto copies have finished: 1, 0, or -1 for a CUDA error. */
+static int copies_finished(expert_slot_reader_t *r, uint64_t upto) {
+    if (r->copy_stream == NULL || r->copy_retired >= upto) return 1;
+    if (r->copy_marked < upto && mark_copies(r) < 0) return -1;
+    if (retire_copies(r, false) < 0) return -1;
+    return r->copy_retired >= upto ? 1 : 0;
 }
 
 /* Wait on the CPU for every copy issued. */
@@ -747,6 +760,8 @@ static int consume_cqe(
                     if (r->slot_ready != NULL) {
                         __atomic_store_n(&r->slot_ready[d], 1u, __ATOMIC_RELEASE);
                     }
+                    r->ready_upto = r->copy_issued;
+                    r->guess_ready = true;
                 }
             }
         }
@@ -1288,6 +1303,7 @@ static bool mark_stream(expert_slot_reader_t *r, unsigned long long stream_ptr) 
         PyErr_SetString(PyExc_RuntimeError, "the expert slot reader could not mark the stream");
         return false;
     }
+    r->wait_goes_on = false;
     return true;
 }
 
@@ -1307,15 +1323,21 @@ static PyObject *py_mark_stream(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
-/* wait_stream(reader, stream, marked=False): wait on the CPU until the GPU has run everything
- * the stream holds, or, if marked, what it held at mark_stream. Meanwhile collect the reads that arrive and send the next ones: the drive would
- * stand still otherwise once it has read what it was given. */
+/* wait_stream(reader, stream, marked=False, land=False) -> bool: wait on the CPU until the GPU
+ * has run everything the stream holds, or, if marked, what it held at mark_stream. Meanwhile
+ * collect the reads that arrive and send the next ones: the drive would stand still otherwise
+ * once it has read what it was given.
+ *
+ * With land, return True as soon as a guess is complete in its slot, its copies finished: the
+ * caller writes it into its layer's table and calls again. Kernels already launched may then
+ * read that slot, although no wait for the copies stands before them in their stream. */
 static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
     unsigned long long stream_ptr = 0;
     int marked = 0;
-    if (!PyArg_ParseTuple(args, "OK|p", &capsule, &stream_ptr, &marked)) {
+    int land = 0;
+    if (!PyArg_ParseTuple(args, "OK|pp", &capsule, &stream_ptr, &marked, &land)) {
         return NULL;
     }
     expert_slot_reader_t *r = get_reader(capsule);
@@ -1331,14 +1353,18 @@ static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
     }
     char err_buf[256] = {0};
     int err = 0;
+    int landing = 0;
     Py_BEGIN_ALLOW_THREADS
     unsigned arrived = 0;
     int state;
-    bool waited = false;
+    bool waited = r->wait_goes_on;
     double *until_routes = &r->until_routes_ns[r->launch_waited ? 1 : 0];
     while ((state = r->cuda.ev_query(r->stream_event)) == CUDA_ERROR_NOT_READY && err == 0) {
         waited = true;
-        if (r->kernel_inflight == 0u && r->bg_queue_active == 0u) {
+        if (land && r->guess_ready) {
+            landing = copies_finished(r, r->ready_upto);
+            if (landing != 0) break;
+        } else if (r->kernel_inflight == 0u && r->bg_queue_active == 0u) {
             state = r->cuda.ev_sync(r->stream_event); /* the drive has nothing to do */
             break;
         }
@@ -1359,9 +1385,17 @@ static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
             );
         }
     }
+    if (landing < 0) {
+        snprintf(err_buf, sizeof(err_buf), "waiting for expert copies failed");
+        err = -1;
+    }
     if (err < 0) state = r->cuda.ev_sync(r->stream_event);
     uint64_t now = monotonic_ns();
-    if (r->launch_ns != 0u) {
+    r->wait_goes_on = landing > 0;
+    if (landing > 0) {
+        r->guess_ready = false;
+        state = 0;
+    } else if (r->launch_ns != 0u) {
         /* A step of 2% towards each new time ends at their middle; the few long ones (the
          * drafter between two steps, a prompt) do not move it. */
         bool longer = (double)(now - r->launch_ns) > *until_routes;
@@ -1369,20 +1403,22 @@ static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
         else if (!longer) *until_routes *= 0.98;
         else if (waited) *until_routes *= 1.02;
     }
-    r->launch_ns = now;
-    r->launch_waited = false;
+    if (landing <= 0) {
+        r->launch_ns = now;
+        r->launch_waited = false;
+    }
     if (err == 0 && state != 0) {
         snprintf(err_buf, sizeof(err_buf), "waiting for the stream failed: CUDA error %d", state);
         err = -1;
     }
     sync_expert_demand_flag(r);
-    if (arrived > 0u) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (arrived > 0u || landing > 0) __atomic_thread_fence(__ATOMIC_SEQ_CST);
     Py_END_ALLOW_THREADS
     if (err < 0) {
         PyErr_SetString(PyExc_RuntimeError, err_buf);
         return NULL;
     }
-    Py_RETURN_NONE;
+    return PyBool_FromLong(landing > 0);
 }
 
 static PyObject *py_wait_role(PyObject *self, PyObject *args) {
@@ -3100,6 +3136,7 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
     char err_buf[256] = {0};
     unsigned reaped = 0;
     int err = collect_arrived(r, UINT_MAX, &reaped, err_buf, sizeof(err_buf));
+    r->guess_ready = false; /* the caller lands them all, behind the wait for the copies */
     if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
         if (pump_demand_queues(r, true, (r->pending_w13 == 0u), false, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
@@ -3140,6 +3177,7 @@ static PyObject *py_pump_dspark_window(PyObject *self, PyObject *args) {
     char err_buf[256] = {0};
     unsigned reaped = 0;
     int err = collect_arrived(r, UINT_MAX, &reaped, err_buf, sizeof(err_buf));
+    r->guess_ready = false; /* the caller lands them all, behind the wait for the copies */
     if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
         if (pump_demand_queues(r, true, (r->pending_w13 == 0u), true, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
@@ -3585,9 +3623,10 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
  * mean over the step's requests. log2 is read from the float's bits (linear between
  * powers of two) and summed as integers. The Python fallback gives the same bits if the
  * compiler does not fuse a product and a sum (checked: GCC 13.3 on aarch64 with the
- * flags of _native.py). Called once per layer and step, after routing and before the
- * eviction; a prompt step (weigh = 0) only counts, at most the last PAIR_PROMPT_ROWS rows
- * of each request, because it picks its victims by another rule. The arrays' length is a multiple of PAIR_BLOCK, so that -O2 vectorizes
+ * flags of _native.py). A layer of a decode step weighs after routing and before the
+ * eviction (weigh) and counts when its reads and kernels are under way (count); without
+ * a miss it does both then. A prompt step (weigh = 0) only counts, at most the last
+ * PAIR_PROMPT_ROWS rows of each request, because it picks its victims by another rule. The arrays' length is a multiple of PAIR_BLOCK, so that -O2 vectorizes
  * the inner loops.
  *
  * All counts are halved after PAIR_HALVE_ROWS rows, so that old texts fade, but not while
@@ -3621,11 +3660,11 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     unsigned long long ids_ptr = 0, ends_ptr = 0, seats_ptr = 0;
     unsigned long long counts_ptr = 0, uses_ptr = 0, past_ptr = 0, gain_ptr = 0;
     int n_rows = 0, topk = 0, is_int64 = 0, n_reqs = 0, n_seats = 0;
-    int n_experts = 0, width = 0, steps = 0, weigh = 0;
+    int n_experts = 0, width = 0, steps = 0, weigh = 0, count = 0;
     if (!PyArg_ParseTuple(
-            args, "KiiiKKiiiiKKKKip", &ids_ptr, &n_rows, &topk, &is_int64, &ends_ptr,
+            args, "KiiiKKiiiiKKKKipp", &ids_ptr, &n_rows, &topk, &is_int64, &ends_ptr,
             &seats_ptr, &n_reqs, &n_seats, &n_experts, &width, &counts_ptr, &uses_ptr,
-            &past_ptr, &gain_ptr, &steps, &weigh
+            &past_ptr, &gain_ptr, &steps, &weigh, &count
         )) {
         return NULL;
     }
@@ -3702,7 +3741,7 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     }
 
     int request = 0;
-    const int counted = n_reqs > 0 ? ends[n_reqs - 1] : 0;
+    const int counted = count && n_reqs > 0 ? ends[n_reqs - 1] : 0;
     for (int i = 0; i < counted; i++) {
         while (i >= ends[request]) request++;
         if (!weigh && i < ends[request] - PAIR_PROMPT_ROWS) {
