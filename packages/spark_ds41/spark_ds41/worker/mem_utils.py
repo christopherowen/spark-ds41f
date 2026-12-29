@@ -250,6 +250,35 @@ def munlock_memory(addr: int, nbytes: int) -> None:
     munlock(ctypes.c_void_p(addr), ctypes.c_size_t(nbytes))
 
 
+def lock_for_kernels(addr: int, nbytes: int) -> None:
+    """Make private anonymous memory safe for GPU kernels to read in place, or raise.
+
+    On GB10 kernels read such memory through the process's page table. With 64 KiB pages and
+    driver R580 a kernel can get wrong words from a page whose entry the kernel's ageing has
+    changed, and can wait without end for a page of a file or of shared memory that is not
+    mapped. ``mlock`` keeps the ageing away, ``cudaHostRegister`` keeps the pages in place;
+    neither is enough alone. Reads are as fast as those of registered memory, and the GPU's L2
+    keeps the data, unlike that of ``cudaHostAlloc``. ``addr`` starts a page."""
+    from cuda.bindings import runtime as cudart
+
+    if not mlock_memory(addr, nbytes):
+        raise RuntimeError(f"cannot lock {nbytes} bytes that GPU kernels read (ulimit -l)")
+    (error,) = cudart.cudaHostRegister(addr, nbytes, cudart.cudaHostRegisterMapped)
+    if error != cudart.cudaError_t.cudaSuccess:
+        munlock_memory(addr, nbytes)
+        raise RuntimeError(f"cudaHostRegister of {nbytes} bytes failed: {error}")
+
+
+def unlock_for_kernels(addr: int, nbytes: int) -> None:
+    """Undo ``lock_for_kernels`` of the same range; the GPU must be done with it."""
+    from cuda.bindings import runtime as cudart
+
+    (error,) = cudart.cudaHostUnregister(addr)
+    if error != cudart.cudaError_t.cudaSuccess:
+        raise RuntimeError(f"cudaHostUnregister failed: {error}")
+    munlock_memory(addr, nbytes)
+
+
 def trim_host_heap() -> bool:
     """Return unused host heap pages from PyTorch's CPU tensor allocator and
     glibc's malloc arenas back to the OS.

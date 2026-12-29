@@ -3431,9 +3431,6 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
         self.extract_moe_parameters(example_moe)
 
     def checkpoint_file_weight_filter(self, name: str) -> bool:
-        if name == "embed.weight":
-            method = self.model.embed_tokens.quant_method
-            return getattr(method, "reads_rows_from_file", False)
         return (
             self.model.file_backed_engram
             and re.fullmatch(r"layers\.\d+\.engram\.embed\.(?:weight|scale)", name)

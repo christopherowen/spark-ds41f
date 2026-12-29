@@ -1,0 +1,16 @@
+#!/usr/bin/env bpftrace
+/* Every time the GPU driver (580.196.07, 64 KiB pages) services faults of the GPU on ordinary memory of a process: one line for each 2 MiB.
+   time, process, start and end of the range, address of the 2 MiB, pages (one bit each) faulted by prefetch, read and write, and who asked:
+   kernel (GPC) or copy (HUB: copy engines and the like). At most 300 lines a second; the rest is counted. The offsets are those of
+   uvm_ats_fault_context_t in uvm_gpu.h: six masks of 8 bytes, then the client type. */
+kprobe:uvm_ats_service_faults {
+  @n = @n + 1;
+  if (@n <= 300) {
+    $vma = (struct vm_area_struct *)arg1;
+    $mask = (uint64 *)arg3;
+    printf("%s.%03d %d %lx %lx %lx prefetch=%lx read=%lx write=%lx %s file=%d\n", strftime("%H:%M:%S", nsecs), (nsecs / 1000000) % 1000,
+           $vma->vm_mm->owner->tgid, $vma->vm_start, $vma->vm_end, arg2, *$mask, *($mask + 1), *($mask + 2),
+           (*($mask + 6) & 0xffffffff) == 0 ? "kernel" : "copy", $vma->vm_file != 0);
+  }
+}
+interval:s:1 { if (@n > 300) { printf("%s ... %d in this second\n", strftime("%H:%M:%S", nsecs), @n); } @n = 0; }
