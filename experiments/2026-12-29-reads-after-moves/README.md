@@ -30,11 +30,11 @@ names experts without a slot, which says nothing. An earlier version of the scri
 
 | Code | Runs | Result |
 | --- | --- | --- |
-| r15 with the new test (`3f7272021c1`) | 2 alone, 2 beside a load | both cases fail, 4 of 4: the four experts just read are wrong; empty slots left the free list |
+| r15 with the new test (`3f7272021c1`) | each case 2 alone and 2 beside a load, in 5 runs | both fail, 4 of 4: the four experts just read are wrong; empty slots left the free list |
 | with the fix (`16c1ccecd16`) | 2, with all of `test_expert_pool_prefill_plan.py` | all pass |
 
-One more run of r15 with the test was stopped after 4.5 minutes in its first turn, with a CPU core busy and no output. It ran while another container
-compiled the same kernels into the same cache. It did not come back in the 4 runs above or in two shorter ones; its cause is not known.
+One more run of r15 with the test was stopped after 4.5 minutes in its first turn (01:44:27 to 01:49:05 UTC), with a CPU core busy and no output. The
+run with the fix had started in the same second and used the same kernel cache. It did not come back in the 5 runs above; its cause is not known.
 
 ```
 once.sh NAME COMMIT SECONDS tests/kernels/moe/test_expert_pool_moves.py
