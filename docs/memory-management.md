@@ -1,6 +1,6 @@
 # Memory management on DGX Spark
 
-What we know about the memory of a DGX Spark and how the engine uses it, as of 2026-12-29, 08:30 UTC.
+What we know about the memory of a DGX Spark and how the engine uses it, as of 2026-12-29, 11:00 UTC.
 It collects results from many experiment records, listed at the end. Sizes per shape and KV capacity
 are in [memory-profiles.md](memory-profiles.md).
 
@@ -42,18 +42,18 @@ and Linux 7.0.0-1027, either with 64 KiB pages (`dgx1` to `dgx4`) or with 4 KiB 
 - `nvidia-smi` and CUDA's free number do not see everything. Page cache, the per-CPU lists and
   memory that is still being given back all matter.
 
-One Spark while serving (`tp1`, 4 KiB pages, candidate-91 r10, 5,472 expert slots):
+One Spark while serving (`tp1`, 64 KiB pages, candidate-91 r20, 5,927 expert slots):
 
 | Owner | GiB |
 |---|---:|
-| Expert slots | 91 |
-| Other weights | 11.4 |
-| KV cache | 2.56 |
-| CUDA graphs | 1.5 |
+| Expert slots (`5,927`, `563` lent to `>= 4,096`-row prompts, `59` to `1,024..4,095`) | 98.8 |
+| Other weights (vocabulary tables in display memory) | 10.9 |
+| KV cache (`5,040` shared window blocks; `128 GiB` ring + ends on drive) | 1.07 |
+| CUDA graphs (`28` captures, `[0, 3]` secondary) | 1.3 |
 | Engine workspace | 0.7 |
-| Engine process, host memory | 3.4 |
-| API server, host memory | 1.0 |
-| Left available | about 4.5 |
+| Engine process, host memory (duplicate CUDA ELFs paged to file) | 2.2 to 2.8 |
+| API server, host memory | 1.0 to 1.4 |
+| Left available (screen connected: `>= 3.02`) | 3.2 to 4.5 |
 
 ## Kinds of memory
 
@@ -204,9 +204,11 @@ seen on 64 KiB pages, and so was the freed memory that Linux does not count.
 The engine takes up to 1,968 MiB of the display's reservation and puts weights there, so that
 ordinary memory is free for something else. It asks the driver for it directly, and such memory
 reads as fast as `cudaMalloc`: 251 to 257 GB/s in sequence and 231 to 234 GB/s at random. The
-older way, through `/dev/dri/card0`, reached 10 GB/s at random. One arrangement on `sp8` freed
-869 MiB of ordinary memory. A desktop on the node uses the same reservation, which is one reason
-why the nodes boot without one.
+older way, through `/dev/dri/card0`, reached 10 GB/s at random. Since candidate-91 r18
+(`2026-12-29-display-reserve-in-pieces`) vocabulary tables may span several free pieces of the
+reservation, so all three tables fit beside a real connected screen on `dgx1` (saving 0.51 GiB of
+ordinary memory without altering the display). A desktop on the node uses more of the reservation,
+which is one reason why the nodes boot without one.
 
 ## Host memory that kernels read
 
@@ -273,9 +275,11 @@ on larger ones. The newest public driver we looked at, 621.73.07, has the same l
 - Not explained by it: which part of the page is touched first makes no difference.
 - Proof would need a driver with the flush. We have not built one.
 
-**Repair, in code:** lock the memory with `mlock` and then register it. That keeps today's speed.
-`cudaHostAlloc` would be right too, but eight times slower where kernels read repeatedly. The
-change for SparkNet is written and has not been built or run yet.
+**Repair, in code:** lock the memory with `mlock` and then register it (`lock_for_kernels` in Python,
+`LockedHostMemory` in SparkNet). That keeps today's speed. `cudaHostAlloc` would be right too, but
+eight times slower where kernels read repeatedly. SparkNet's locked exchange region (patches 0015 to
+0017) is built into candidate-91 from r19 on and verified across two, three and four Sparks (within
+0.4% of unlocked speed, 0 errors).
 
 **What does not help:** the driver option `uvm_ats_mode=0` (no CUDA program starts), Linux's
 `lru_gen` set to 1 (25 of 3,692 rounds wrong), or registering without the lock.
@@ -312,40 +316,37 @@ while the lists are still full.
 engine's check counts the list of its own CPU, whose pages the slots get first. It also keeps the
 thread on one CPU while memory moves, which only matters where nothing else does, as in tests.
 
-**What is left is the start.** `exp/2026-12-29-memory-on-one-cpu` empties the lists in code at two
-points of the start: before the number of compile processes is chosen, and before the KV cache is
-allocated. It is written and has not run yet. The Linux setting `vm.percpu_pagelist_high_fraction=768`
-would cover the start too. It was tested on `dgx1` and works, but we decided on 2026-12-29 not to
-require it.
+**What the start and slot reclaim do** (`2026-12-29-memory-on-one-cpu`, `2026-12-29-slots-back-with-all-lists`,
+in candidate-91 r18 and r19): the start drains all CPUs' lists before choosing the number of compile
+processes (`1.0 GiB` counted per process in r20) and before measuring KV memory (+0.55 to 1.0 GiB at
+the lowest point, first start 62 s shorter), and `_take_memory_back` drains other CPUs' lists whenever
+they let more lent slots return (0.03 s after a full context instead of up to 107 s). The Linux setting
+`vm.percpu_pagelist_high_fraction=768` was tested on `dgx1` and works, and we do not require it.
 
 ## Memory that is lent
 
 A long prompt needs large buffers, and a decode step uses the first few rows of them. On one Spark the
 rest holds expert slots between long prompts:
 
-- 526 of the 5,640 slots (about 8.6 GiB) have memory only between long prompts
-  (`prefill_memory_slots`). Before a prompt step of 4,096 rows or more they give it up, and four
-  small steps after the prompt they get it back.
-- The addresses never change, only the memory behind them, so captured CUDA graphs stay valid.
-- All four moves of a long prompt together take about 0.5 s for 8.7 GiB with 64 KiB pages.
-- If too little is available afterwards, the slots stay without memory and the engine logs it. So
-  always time decode again **after** long prompts. It happened once in a boot on `dgx2`: 0.03 GiB
-  were missing, and all 526 slots stayed away for about 80 s.
-
-**The tightest point is a prompt just under 4,096 tokens.** Up to there the slots keep their memory,
-and PyTorch takes the step's memory on top. One Spark, 64 KiB pages, 5,640 slots, new prompts after
-long ones; the guard's line is 2 GiB:
-
-| Prompt, tokens | Lowest `MemAvailable` |
-|---:|---:|
-| 787 | 2.94 GiB |
-| 1,875 | 2.62 GiB |
-| 4,044 | 2.32 GiB |
-| 5,774, the slots make room | 3.15 GiB |
-| 1,046,941, the slots make room | 2.92 GiB |
-
-The slot count had been chosen with long prompts, where 3.1 to 3.3 GiB were left. Size it with prompts
-of about 4,000 tokens after a long one. A change that needs less memory there is being written.
+- 563 of the 5,927 slots (about 8.6 GiB) have memory only between long prompts
+  (`prefill_memory_slots`). Before a prompt step of 4,096 rows or more they give it up; before a
+  middle prompt step of 1,024 to 4,095 rows the last 59 slots (`900 MiB`) give theirs up; and four
+  small steps after the prompt as many slots as fit get their memory back (retrying every 16 small
+  steps if any remain out).
+- During startup (`pool.starting`), the lent tail slots stay unmapped until `resume_first_fill()` so
+  graph capture and API startup stay well above the 3 GiB startup guard even with a screen connected.
+- `memory_beside_slots` reserves `3.5 GiB` above the slots (`2,048 MiB` guard + `620 MiB` short-prompt
+  blocks + `480 MiB` `/tokenize` of 1M tokens + `440 MiB` margin, plus `440 MiB` until both processes
+  have grown), and `_watch_cache` returns PyTorch's unused block cache before steps and four times a
+  second while idle whenever `MemAvailable` approaches that line.
+- Requests with `prompt_logprobs` compute scores in pieces of 256 rows instead of 1,024
+  (`2026-12-29-prompt-scores-in-pieces`), removing a 4.7 GiB retention growth across rising lengths,
+  and the API server middleware (`2026-12-29-api-memory-back`, vLLM patch 0062) trims glibc's heap and
+  drains its CPUs' lists after requests of 256 KiB or more.
+- Verified on freshly rebooted screen-connected `dgx1` (`new-3`, candidate-91 r20, 62 requests
+  including `1,046,941`-token full context, 35 rising short prompts with scores, and repeated `1M`
+  `/tokenize` counts): `MemAvailable` stayed at **`>= 3.02 GiB`** at every moment (`3.14 to 3.21 GiB`
+  on `/tokenize` counts, against `2.31 GiB` before).
 
 | Step | Slots | Decode |
 |---|---|---|
@@ -441,8 +442,15 @@ they can take turns with one set:
 - **The guards** stop the engine's container on the first reading below the line: 5 GiB while
   starting and 3 GiB while serving, or 3 and 2 GiB on one and two Sparks. They save the evidence to
   `/var/log/spark-memguard`.
-- **`cluster start` cleans up first:** it drops caches, compacts memory and puts it in order. This
-  changes no permanent setting.
+- **`cluster start` cleans up first:** it drops caches, compacts memory and puts it in order
+  (`free_memory.py`). If ordering reaches its 50 s deadline or the 60 s SSH limit, the worker unmaps
+  its huge pages before zeroing `nr_hugepages`, `cluster start` terminates any lingering worker and
+  verifies `HugePages_Total == 0`, and the start refuses to launch containers if huge pages may still
+  be held (`fix/2026-12-29-start-memory-order-guard`).
+- **Contiguous 512 MiB blocks on used nodes (`2026-12-29-contiguous-memory`):** Linux's compaction runs
+  every 32 s and breaks 512 MiB blocks into pieces while leaving 112 of 115 GiB in `>= 2 MiB` blocks.
+  On one Spark, rebooting `dgx3` so 60 to 80% of engine memory lay in 512 MiB blocks changed speed by
+  only 0.18 to 0.39% across seven groups.
 - **The loader uses up small free pieces first**, before it places the weights. So they lie in
   blocks of 2 MiB or more even on a node that has been in use for long. The expert slots of one
   Spark come later and still get 3 to 4 GiB of smaller pieces
@@ -478,20 +486,22 @@ they can take turns with one set:
 
 ## Open questions
 
-1. The code change that empties the per-CPU lists while the engine starts.
-2. Building and testing the locked memory in SparkNet, then a run on several Sparks.
+1. Two Sparks: turning unused memory and the four one-Spark memory savers into 660 more half-expert
+   slots (`10,240` to `10,900`, `2026-12-29-two-spark-memory-to-slots`), and measuring PyTorch's
+   retained blocks across many rising prompt lengths up to 4,096 rows on two to four Sparks.
+2. Extending file-backed `PositionTable`, host CUDA ELF paging (`move_program_copies`), and `[0, 3]`
+   secondary graphs to profile configuration for `tp3-triangle-4k` and recalculating `tp1-4k` slots.
 3. A trace of GPU faults on two to four Sparks, with pictures and with LoRA.
-4. The timed boots of the current set of freed memory, and the KV pair with 64 KiB pages.
-5. The 947 MiB of token rows: a way to free them without a kernel reading a file.
+4. Timed speed boots of the current set of freed memory, and the KV pair with 64 KiB pages.
+5. The 947 MiB of token rows: reading missing rows on demand from the drive without a kernel reading a
+   mapped file (`token-rows-on-demand`).
 6. Why long prompts lose 0.7 to 0.9% on three Sparks when memory is in order.
 7. Lending the KV blocks that only a very long context needs: 52 more slots, written, never run.
 8. Slots the drive writes directly, without staging: built, never run in an engine.
-9. Proof of the driver fault, and whether to report it to NVIDIA.
-10. Prompts just under 4,096 tokens leave one Spark only 0.32 GiB above the guard's line.
-11. What block size is worth on three and four Sparks, where all experts are in memory. Broken-up
-    blocks once cost 1.2% decode speed on three, before free memory was put in order by halves. The
-    first step is a log of one start: when Linux compacts, and when the experts' memory is taken.
-12. Whether steps get slower during Linux's compaction runs on a used node.
+9. Proof of the driver fault (`uvm_ats_faults.c`), and whether to report it to NVIDIA.
+10. What 512 MiB block size is worth on three and four Sparks, where all experts are in memory and
+    broken-up blocks once cost 1.2% decode speed before free memory was put in order by halves.
+11. Whether steps get slower during Linux's compaction runs on a used node.
 
 ## Sources
 
