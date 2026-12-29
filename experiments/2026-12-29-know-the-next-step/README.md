@@ -247,6 +247,7 @@ The log does not say whose rows are whose. `split.py` works it out: a request ha
 - **Pair weights** (`pairs`): without them the reads cost 15 to 20% more on one Spark, on two 5.4% with one request and 8 to 9% with several. What 75% of the prompts used is held at a weight of 1/6; no other share or weight is better for both the first token and the answers (`price`).
 - **Own use counts with a least count for what 90% of the prompts used** (`row`), the form built first: 12 to 13% more reads in the answers of four questions. After long prompts nearly every expert is one that most prompts use. Dropped.
 - **Own use counts alone:** 1 to 6% more reads for short questions together, 9% fewer for four copies, 3% fewer for four long prompts.
+- **Correction: every figure for four copies in this section is wrong for one Spark.** Their steps of 33 to 64 rows follow the prompt's rule there, and the replay ran them by the answer's. `other.py` has the limit now; new count: `wide-0.txt`, `wide-1.txt` (see HANDOFF.md of `exp/2026-12-29-back-to-the-copy`).
 - **The common count fades as a request gets rows** (`ramp`, its prompt's rows among them): level or better in nearly every group. Halved every 192 rows: four copies -8.5%, four long prompts -1.2%, four and eight questions -0.5 to -0.7%, before the first token level but for four code questions (+0.3%).
   Checked on the 68 answers of the recording above (`gains.py fade`), where it was not chosen: decode +0.7% with four requests, taking turns or starting together, +0.2% with two; the whole question +0.4 and +0.1%; about 1% more experts before the first token. Built in `2026-12-29-own-use-counts`.
 
@@ -345,6 +346,16 @@ python3 free.py names; python3 small.py names                                   
 python3 gains.py counts probe.npz names [small-live-32,...]
 MANY=4 JOIN=0 python3 gains.py own|several probe.npz names                               # every request's own uses; MANY requests, JOIN=1: they take turns
 ```
+
+Added on 29 December, outputs in `runs/replays/`, not yet written up above; one Spark unless it says otherwise:
+
+- **How sure a judge of the drafts has to be** (`verdict-1`, `verdict-4`, `layers-4`): every draft judged rightly at layer 0, 10 or 20 gives +6.8, +4.7 and +2.9% with one request. Right in 95% at layer 10: +1.9%; in 90%: -1.1%.
+- **The drafter's own chance as a judge** (`sure-drafts`): from 0.98 up 22% of the rows, 99.9% right; from 0.90 37%, 98.2%; from 0.80 48%, 95.3%; below that 53%, about half right. How the last drafts did adds nothing (AUC 0.835 against 0.836).
+- **Names two layers ahead, with what the router costs** (`two-1`, `two-own-4`, `two-10240-1`, `two-own-10240-4`): one request +0.87%; four on top of own uses at best +0.26%. Two Sparks: one request +0.4 to +0.6%, four lose 0.4 to 2.7%.
+- **From which chance a draft runs** (`cut-2`, `cut-4`, `cut-10240-4`): two requests best from 0.6 (+1.9%), four from 0.7 (+8.2%), four on two Sparks 0.6 (+1.0%). The price of a row in the engine already does this, so it is no gain to add, but the older replays with several requests ran too many drafts (cut 0.3).
+- **Reads in the pause, share or mean** (`pause-1`, `pause-1-shuffled`, `pause-10240`): share from 0.4, keep 0.2: +1.9 and +1.7% on one Spark with the prompts' reads (answers -0.4 and -0.3%), +0.29% on two (answers -0.06%).
+- **Packed experts by measured visits** (`visits.py`, `packed_visits.py`, `packed-visits`, `visits-base`): counted on a recorded boot. All packed loses 2 to 3% with one request in prose; packed only from 3 missing experts on gives +1.2, +2.3, +3.2, +4.7, +5.6% (one prose, one code, four prose, four code, eight), and
+  with files for only 10, 20 or 30 layers the gain shrinks almost evenly. An assumption covers visits with more than 12 missing: 60% of the gain with eight requests.
 
 Each replay's output is in `runs/replays/`, the unfavourable ones too. The unpacked data and the fits are on the node of the recording, in `~/know-the-next-step-out/data`, the recording in `~/know-the-next-step-out/all-1`.
 
