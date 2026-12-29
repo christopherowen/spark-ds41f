@@ -152,8 +152,24 @@ Steps of 25 rows and more take the prompt path, where step 1 acts.
 `runs/unit-candidate.txt`: 160 passed, 1 skipped, 3 failed on dgx4 in the r12 image. The three were tests that still used slots in host memory, which that branch had removed; it had their repair a few commits later.
 With that tip, `runs/unit-candidate-2.txt`: both files again, 29 passed. No line outside these two tests changed between the runs. No engine has run with this merge yet.
 
-**Together with `exp/2026-12-29-prompt-victims-for-candidate-91` (2fe5b7949ad)** Git reports no conflict, but the result fails in every prompt step: that change counts the routes with
-`routes = np.bincount(valid_flat, minlength=self.num_experts)` just before `p.count_prompt_rows(...)`, and `valid_flat` is gone here. Delete that one line: `routes` already holds the same counts.
+## Together with the prompt victims
+
+`exp/2026-12-29-prompt-gaps-on-victims`: merged on `exp/2026-12-29-proven-next` (3854f40dc72, candidate-91 r17 with the proven changes). Merge this branch, not the two changes one by one.
+
+**Why.** Git merges the two without a conflict, and the result fails in every prompt step. `exp/2026-12-29-prompt-victims-for-candidate-91` (2fe5b7949ad) counts the routes just before
+`p.count_prompt_rows(...)` with `routes = np.bincount(valid_flat, minlength=self.num_experts)`. This change took `valid_flat` away and counts the routes earlier, so the line reads a variable that is not
+there. Here it is deleted: `routes` holds the same counts.
+
+**What should have caught it.** `test_a_planned_prompt_reads_less_and_computes_the_same` runs whole prompt chunks through `view.run`, but never calls `start_prompt`, as the model does before every prompt step:
+`runs_prompt` stays off and the line is not reached. The tests of the prompt victims call `count_prompt_rows` themselves, with counts of their own, so none of them goes through `run` either.
+`test_prompt_victims.py` was also missing in `config/release-tests.json`.
+
+**Now two tests do.**
+
+- `test_a_prompt_step_counts_its_routes_once_for_all_who_ask` runs prompts as the model does, with and without a plan, with and without rows that route nowhere. It compares what `run` hands to the choice of
+  victims and to the next chunk with a count of its own, and the output bit for bit with a layer that holds all its experts.
+- `tests/test_undefined_names.py` lists the names that functions of the serving package read and nobody defines. It needs neither a GPU nor the image and takes under a second, so it runs before every push
+  with the rest of `tests/`, and it finds this kind of fault also in lines that no test runs.
 
 ## Cluster shapes
 
