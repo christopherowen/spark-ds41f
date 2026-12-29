@@ -236,9 +236,7 @@ def test_a_prompt_step_counts_its_routes_once_for_all_who_ask(
     monkeypatch.setattr(GlobalExpertSlotPool, "_prompt_order", watched)
     rng = np.random.default_rng(12)
     likely = [rng.permutation(1.0 / np.arange(1, EXPERTS + 1)) for _ in range(LAYERS)]
-    pool = GlobalExpertSlotPool(
-        meta, total_slots=slots, prefill_protect_rows=8, prefill_next_use=True
-    )
+    pool = GlobalExpertSlotPool(meta, total_slots=slots, prefill_protect_rows=8)
     try:
         views = [pool.register_layer(meta=meta, pack_path=pack) for pack in packs]
         pool.finalize_allocation()

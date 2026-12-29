@@ -3116,7 +3116,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             allocate_on_init=False,
             defer_allocation=True,
             pair_eviction=eo.pair_eviction,
-            prefill_next_use=eo.prefill_next_use,
             prefill_scratch_in_slots=eo.prefill_scratch_in_slots,
             prefill_memory_slots=eo.prefill_memory_slots,
         )
