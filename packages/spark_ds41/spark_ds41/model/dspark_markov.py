@@ -70,6 +70,7 @@ class DSparkMarkovHead(nn.Module):
                 torch.get_default_dtype(),
                 torch.get_default_device(),
                 optional=True,
+                spill=True,
             )
             self.markov_w1 = nn.Embedding(
                 vocab_size,

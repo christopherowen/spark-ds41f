@@ -86,6 +86,7 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
             torch.get_default_device(),
             cacheable=True,
             allow_deferred=True,
+            packed=True,
         )
         weight = Parameter(
             data if data is not None else torch.empty(*shape, dtype=params_dtype),
@@ -122,6 +123,7 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
                 values.device,
                 optional=True,
                 cacheable=True,
+                spill=True,
             )
             if carveout_values is not None:
                 carveout_values.copy_(values)

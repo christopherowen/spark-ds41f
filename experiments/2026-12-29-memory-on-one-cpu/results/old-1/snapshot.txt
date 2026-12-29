@@ -1,0 +1,15 @@
+8379 events, 553 MiB alive at the peak of what the step itself allocated
+taken from the driver: 10 blocks, 840 MiB; given back: 20 MiB
+   197.3 MiB in   1  linear.py:1038 _apply_block32 < linear.py:1078 apply < engram.py:174 local_product
+   157.8 MiB in   1  mhc.py:4913 pre < mhc.py:4969 post_pre < model.py:616 forward
+   157.8 MiB in   1  engram.py:1488 prepare_local < engram.py:1571 forward < model.py:467 forward
+    39.5 MiB in   1  modular_kernel.py:1727 apply < modular_kernel.py:2104 apply < mxfp4.py:1022 apply
+     0.2 MiB in   1  mhc.py:4922 pre < mhc.py:4969 post_pre < model.py:616 forward
+     0.1 MiB in  88  ced.py:308 <genexpr> < ced.py:308 token_metadata < ced.py:485 decoder_metadata
+     0.1 MiB in   1  mhc.py:4921 pre < mhc.py:4969 post_pre < model.py:616 forward
+     0.1 MiB in   1  mhc.py:4923 pre < mhc.py:4969 post_pre < model.py:616 forward
+     0.0 MiB in   1  model.py:2215 forward < model.py:3507 forward < vl_model.py:494 forward
+     0.0 MiB in   1  metadata.py:534 mask_lengths < attention.py:4208 _masked_cache_lengths < attention.py:3389 _run_indexer
+     0.0 MiB in   1  router.py:102 _masks < router.py:297 _routing_masks < router.py:986 _compute_routing
+     0.0 MiB in   1  router.py:103 _masks < router.py:297 _routing_masks < router.py:986 _compute_routing
+     0.0 MiB in   1  ced.py:386 routing_mask < model_state.py:691 prepare_attn < model_runner.py:2844 execute_model
