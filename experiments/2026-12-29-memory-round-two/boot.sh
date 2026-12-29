@@ -35,7 +35,7 @@ if [[ $code == 0 ]]; then
     done
 fi
 if [[ $code == 0 && -n ${START_ONLY:-} ]]; then
-    ( mkdir -p cache/client && cd cache/client && git -C ../.. show $clients:experiments/2026-12-28-memory-for-experts/client.py > client.py && timeout 120 python3 client.py http://127.0.0.1:8000 "$out/one.json" straight ) > "$out/one.txt" 2>&1
+    ( mkdir -p cache/client && git archive $texts docs | tar -x -C cache/client && cd cache/client && git -C ../.. show $clients:experiments/2026-12-28-memory-for-experts/client.py > client.py && timeout 120 python3 client.py http://127.0.0.1:8000 "$out/one.json" straight ) > "$out/one.txt" 2>&1
     rm -f "$out/release"; echo "SERVING since $(date -u +%T); touch $out/release to stop it, or it stops by itself after ${START_ONLY} minutes" | tee -a "$out/summary.txt"
     for ((i = 0; i < 12 * START_ONLY; i++)); do [[ -e $out/release ]] && break; sleep 5; done; echo "released at $(date -u +%T)" | tee -a "$out/summary.txt"
 elif [[ $code == 0 ]]; then
@@ -54,6 +54,7 @@ fi
 docker logs --timestamps $engine > "$out/engine.log" 2>&1
 grep -E "process compile:|warm index:|on the lists|Prepared [0-9]+ TileLang|init engine|startup complete|stay without memory|KV cache size|memory_marks" "$out/engine.log" | cut -c1-330 >> "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster stop --apply > "$out/stop.txt" 2>&1
+docker rm -f $engine > /dev/null 2>&1
 kill $watch 2>/dev/null
 gzip -f "$out/lists.jsonl"
 echo "boot $name done, exit $code"
