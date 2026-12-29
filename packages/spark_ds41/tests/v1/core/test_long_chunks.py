@@ -141,7 +141,7 @@ def test_a_next_turn_that_passes_a_multiple_is_one_chunk(engine):
 
 
 def test_the_last_chunk_waits_for_the_blocks_of_the_one_before(engine):
-    # The rest is 11,808 tokens. Beside the chunk before it there is room for 10,112.
+    # The rest is 11,808 tokens. Beside the chunk before it there is room for 8,192.
     utils, scheduler = engine(num_blocks=1400)
     req = _add(utils, scheduler, "long", 20000, offset=10)
     before = scheduler.schedule()
@@ -273,6 +273,15 @@ def test_a_preempted_chunk_starts_again(engine):
     _run_chunk(scheduler, "long", LAST, WHOLE)
 
 
+def test_without_enough_free_blocks_the_chunks_are_usual_ones(engine):
+    # The prompt needs 751 blocks. A long chunk leaves 256 spare ones.
+    utils, scheduler = engine(num_blocks=900)
+    _add(utils, scheduler, "long", LAST, offset=10)
+    out = scheduler.schedule()
+    assert dict(out.num_scheduled_tokens) == {"long": USUAL}
+    assert out.prefill_layer_segment is None
+
+
 def test_a_shape_without_room_keeps_its_scheduler(engine):
     utils, scheduler = engine(budget=USUAL + SEQS)
     assert scheduler._long_chunks is None
@@ -283,13 +292,14 @@ def test_a_shape_without_room_keeps_its_scheduler(engine):
     assert scheduler.schedule().num_scheduled_tokens == {"long": USUAL}
 
 
-def test_room_counts_every_group_of_the_cache():
+@pytest.mark.parametrize(("free", "tokens"), [(12000, 61440), (4400, 32768), (256, 0)])
+def test_room_counts_every_group_of_the_cache(free, tokens):
     manager = SimpleNamespace(
-        block_pool=SimpleNamespace(get_num_free_blocks=lambda: 12075),
+        block_pool=SimpleNamespace(get_num_free_blocks=lambda: free),
         coordinator=SimpleNamespace(single_type_managers=[SimpleNamespace(block_size=128)] * 16),
     )
-    room = LongChunks._room(SimpleNamespace(kv_cache_manager=manager))
-    assert room == (12075 - 256) * 8
+    chunks = LongChunks(ChunkSizes(32768, 61440, 32816, 61488))
+    assert chunks._room(SimpleNamespace(kv_cache_manager=manager), 61440) == tokens
 
 
 def test_one_long_chunk_is_in_flight(engine):

@@ -510,3 +510,26 @@ def test_ends_keep_the_rows_below_them():
             ])
         assert starts[0] == starts[1]
         assert min(starts[1][:3]) >= [length - 4]
+
+
+@pytest.mark.parametrize("rest", [100, 4096, CHUNK - 1])
+def test_a_longer_last_chunk_takes_no_more_than_was_counted(rest):
+    """The pool is sized for usual chunks, so the scheduler asks first whether one fits."""
+    from spark_ds41.scheduler.long_chunks import LongChunks
+
+    engine = SerialEngine(num_blocks=4000)
+    engine.next_chunk = lambda left: left if left < 2 * CHUNK else CHUNK
+    allocate, free, taken = engine.manager.allocate_slots, engine.pool.get_num_free_blocks, []
+
+    def allocating(request, rows, *args, **kwargs):
+        before = free()
+        result = allocate(request, rows, *args, **kwargs)
+        if rows > CHUNK:
+            taken.append((rows, before - free()))
+        return result
+
+    engine.manager.allocate_slots = allocating
+    engine.run(engine.request(words(3 * CHUNK + rest)))
+    ((rows, blocks),) = taken
+    assert rows == CHUNK + rest
+    assert 0 < blocks <= LongChunks.blocks_for(engine.manager, rows)

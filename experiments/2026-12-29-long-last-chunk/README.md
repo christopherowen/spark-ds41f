@@ -39,6 +39,8 @@ saves 0.5 s if 128 tokens are left, 0.2 s with 256 and nothing from 1,000 on.
 3. **Most of it goes back in the middle of the step.** After layer 20 only the last tokens of the prompt go on. The slots get back all but what a usual chunk takes, so the later layers and the answer find room for their experts.
 4. **It pauses.** A chunk with more tokens than a usual one stops after every third layer. A request that arrived meanwhile runs then, if it may pass the long prompt at all. A usual chunk does not stop.
 5. **It waits for the chunk before it** if both together need more KV blocks than are free: each keeps the blocks of all its tokens until its output is back.
+   The KV pool stays as small as it is. It is sized for usual chunks (5,040 blocks on one Spark), and a longer one needs up to 224 more in the set of blocks that all window layers share. If they are not free, as near the end of a full
+   context, the chunk is a usual one.
 
 Without `long_chunk_memory_slots` and a step budget (`max_num_batched_tokens`) with room for more than a usual chunk nothing changes.
 

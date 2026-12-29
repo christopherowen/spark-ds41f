@@ -51,13 +51,13 @@ class LongChunks:
         request = self.running
         if request is not None:
             if self._is_paused(scheduler, request) or self._is_in_flight(scheduler, request):
-                self.beside = self._room(scheduler) // LONG_CHUNK_GRID * LONG_CHUNK_GRID
+                self.beside = self._room(scheduler, self.sizes.usual)
                 return self.sizes.usual_rows
             self.running = None
         if len(scheduler.requests) == 1:
             (request,) = scheduler.requests.values()
             if self._may_run_long(request):
-                self.longest = min(self.sizes.long, self._room(scheduler))
+                self.longest = self._room(scheduler, self.sizes.long)
                 left = request.num_tokens - request.num_computed_tokens
                 if (
                     request.num_in_flight_tokens > 0
@@ -97,12 +97,28 @@ class LongChunks:
         )
 
     @staticmethod
-    def _room(scheduler: Any) -> int:
-        """The tokens that the free KV blocks can take."""
+    def blocks_for(manager: Any, tokens: int) -> int:
+        """The KV blocks that a chunk of ``tokens`` tokens takes, at most."""
+        from spark_ds41.model.shared_window import SharedWindowManager
+
+        count = 0
+        for group in manager.coordinator.single_type_managers:
+            if isinstance(group, SharedWindowManager):  # these take turns with one set of blocks
+                count += group.max_admission_blocks(
+                    group.manager_config, group.block_size, tokens, manager.max_model_len
+                )
+            else:
+                count += -(-tokens // group.block_size) + 1
+        return count
+
+    def _room(self, scheduler: Any, most: int) -> int:
+        """The longest chunk of up to ``most`` tokens that the free KV blocks can take."""
         manager = scheduler.kv_cache_manager
-        blocks = manager.block_pool.get_num_free_blocks() - _SPARE_BLOCKS
-        per_block = sum(1 / m.block_size for m in manager.coordinator.single_type_managers)
-        return max(0, int(blocks / per_block))
+        free = manager.block_pool.get_num_free_blocks() - _SPARE_BLOCKS
+        for tokens in range(most, 0, -LONG_CHUNK_GRID):
+            if self.blocks_for(manager, tokens) <= free:
+                return tokens
+        return 0
 
     @property
     def threshold(self) -> int:

@@ -32,6 +32,8 @@ from vllm.v1.core.kv_cache_utils import KVCacheBlock
 from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
 from vllm.v1.kv_cache_interface import ManagerConfig
 
+from spark_ds41.cluster_features import get_chunk_sizes
+
 # How far below a prompt's or an answer's end a request may still continue from it
 # (``saved_ends``).
 END_SLACK = 4
@@ -214,11 +216,8 @@ class SharedWindowManager(SlidingWindowManager):
         cls, config: ManagerConfig, block_size: int, dcp_sharded: bool, vllm_config: Any
     ) -> int:
         in_flight = vllm_config.max_in_flight_tokens
-        chunk = getattr(
-            getattr(vllm_config, "scheduler_config", None),
-            "max_num_batched_tokens",
-            None,
-        )
+        # The pool is sized for usual chunks. A longer one runs only if it has room for that.
+        chunk = get_chunk_sizes(vllm_config).usual_rows
         return cls._peak_blocks(
             config,
             block_size,
