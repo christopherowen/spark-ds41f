@@ -1,0 +1,32 @@
+group8 prose
+  cut 0.2             91.51 tok/s -0.18 ±0.00 | full steps: rows  23.0 experts   64 ms  181 | all: right 0.630 experts a token  3.44 ms a token 10.85 | 28+ rows  4.4%, 33+  0.5%
+  cut 0.3             92.53 tok/s +0.93 ±0.00 | full steps: rows  19.3 experts   57 ms  166 | all: right 0.725 experts a token  3.31 ms a token 10.74 | 28+ rows  0.4%, 33+  0.2%
+  cut 0.4             91.76 tok/s +0.08 ±0.00 | full steps: rows  17.2 experts   52 ms  157 | all: right 0.783 experts a token  3.22 ms a token 10.84 | 28+ rows  0.4%, 33+  0.0%
+  cut 0.5             90.27 tok/s -1.53 ±0.00 | full steps: rows  15.0 experts   46 ms  146 | all: right 0.844 experts a token  3.16 ms a token 11.01 | 28+ rows  0.2%, 33+  0.0%
+  flat 0.05           92.02 tok/s +0.37 ±0.00 | full steps: rows  17.0 experts   52 ms  156 | all: right 0.774 experts a token  3.24 ms a token 10.80 | 28+ rows  0.4%, 33+  0.0%
+  flat 0.08           91.33 tok/s -0.38 ±0.00 | full steps: rows  15.3 experts   47 ms  148 | all: right 0.827 experts a token  3.17 ms a token 10.89 | 28+ rows  0.0%, 33+  0.0%
+  flat 0.1            90.47 tok/s -1.32 ±0.00 | full steps: rows  14.5 experts   45 ms  144 | all: right 0.851 experts a token  3.14 ms a token 11.02 | 28+ rows  0.0%, 33+  0.0%
+  flat 0.15           88.59 tok/s -3.37 ±0.00 | full steps: rows  13.4 experts   42 ms  139 | all: right 0.881 experts a token  3.12 ms a token 11.23 | 28+ rows  0.0%, 33+  0.0%
+  today               91.68 tok/s +0.00 ±0.00 | full steps: rows  19.2 experts   57 ms  165 | all: right 0.710 experts a token  3.34 ms a token 10.83 | 28+ rows  0.4%, 33+  0.0%
+  today, 0.06         91.86 tok/s +0.19 ±0.00 | full steps: rows  20.8 experts   61 ms  172 | all: right 0.681 experts a token  3.40 ms a token 10.82 | 28+ rows  0.7%, 33+  0.0%
+  today, 0.15         90.43 tok/s -1.36 ±0.00 | full steps: rows  17.9 experts   53 ms  160 | all: right 0.723 experts a token  3.32 ms a token 11.00 | 28+ rows  0.4%, 33+  0.0%
+  today, cap 0.15     91.03 tok/s -0.71 ±0.00 | full steps: rows  19.9 experts   58 ms  169 | all: right 0.671 experts a token  3.41 ms a token 10.98 | 28+ rows  0.4%, 33+  0.0%
+  today, cap 0.35     91.28 tok/s -0.44 ±0.00 | full steps: rows  18.1 experts   54 ms  161 | all: right 0.743 experts a token  3.30 ms a token 10.87 | 28+ rows  0.4%, 33+  0.0%
+  today, cap 0.5      91.83 tok/s +0.16 ±0.00 | full steps: rows  17.5 experts   53 ms  158 | all: right 0.769 experts a token  3.26 ms a token 10.80 | 28+ rows  0.2%, 33+  0.0%
+  today, no cap       91.83 tok/s +0.16 ±0.00 | full steps: rows  17.5 experts   53 ms  158 | all: right 0.769 experts a token  3.26 ms a token 10.80 | 28+ rows  0.2%, 33+  0.0%
+group8 code
+  cut 0.2            115.23 tok/s -4.21 ±0.00 | full steps: rows  36.3 experts  266 ms  257 | all: right 0.775 experts a token  7.17 ms a token  8.67 | 28+ rows 78.0%, 33+ 55.3%
+  cut 0.3            117.97 tok/s -1.92 ±0.00 | full steps: rows  33.3 experts  206 ms  237 | all: right 0.810 experts a token  5.74 ms a token  8.47 | 28+ rows 66.0%, 33+ 40.4%
+  cut 0.4            119.82 tok/s -0.39 ±0.00 | full steps: rows  29.5 experts  152 ms  215 | all: right 0.859 experts a token  4.60 ms a token  8.34 | 28+ rows 42.1%, 33+ 17.5%
+  cut 0.5            118.63 tok/s -1.38 ±0.00 | full steps: rows  26.3 experts  126 ms  199 | all: right 0.898 experts a token  4.17 ms a token  8.42 | 28+ rows 25.8%, 33+  5.4%
+  flat 0.05          120.82 tok/s +0.45 ±0.00 | full steps: rows  28.3 experts  132 ms  206 | all: right 0.871 experts a token  4.16 ms a token  8.26 | 28+ rows 30.6%, 33+ 15.0%
+  flat 0.08          119.77 tok/s -0.43 ±0.00 | full steps: rows  25.3 experts  123 ms  194 | all: right 0.913 experts a token  4.10 ms a token  8.34 | 28+ rows 17.4%, 33+  9.8%
+  flat 0.1           118.41 tok/s -1.56 ±0.00 | full steps: rows  24.3 experts  118 ms  190 | all: right 0.925 experts a token  4.09 ms a token  8.43 | 28+ rows 12.7%, 33+  6.9%
+  flat 0.15          113.88 tok/s -5.32 ±0.00 | full steps: rows  21.1 experts  106 ms  176 | all: right 0.947 experts a token  4.07 ms a token  8.77 | 28+ rows  5.7%, 33+  1.9%
+  today              120.29 tok/s +0.00 ±0.00 | full steps: rows  30.2 experts  138 ms  213 | all: right 0.829 experts a token  4.21 ms a token  8.30 | 28+ rows 51.5%, 33+ 18.9%
+  today, 0.06        121.27 tok/s +0.82 ±0.00 | full steps: rows  32.6 experts  144 ms  223 | all: right 0.808 experts a token  4.26 ms a token  8.23 | 28+ rows 61.0%, 33+ 27.0%
+  today, 0.15        121.67 tok/s +1.15 ±0.00 | full steps: rows  29.9 experts  137 ms  212 | all: right 0.846 experts a token  4.21 ms a token  8.21 | 28+ rows 47.6%, 33+ 16.3%
+  today, cap 0.15    120.37 tok/s +0.07 ±0.00 | full steps: rows  31.1 experts  143 ms  217 | all: right 0.822 experts a token  4.26 ms a token  8.30 | 28+ rows 52.1%, 33+ 20.4%
+  today, cap 0.35    121.07 tok/s +0.65 ±0.00 | full steps: rows  29.7 experts  138 ms  212 | all: right 0.842 experts a token  4.21 ms a token  8.25 | 28+ rows 52.1%, 33+ 17.2%
+  today, cap 0.5     122.20 tok/s +1.59 ±0.00 | full steps: rows  29.2 experts  136 ms  210 | all: right 0.856 experts a token  4.18 ms a token  8.17 | 28+ rows 44.2%, 33+ 17.6%
+  today, no cap      122.20 tok/s +1.59 ±0.00 | full steps: rows  29.2 experts  136 ms  210 | all: right 0.856 experts a token  4.18 ms a token  8.17 | 28+ rows 44.2%, 33+ 17.6%
