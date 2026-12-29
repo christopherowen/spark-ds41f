@@ -1,0 +1,33 @@
+== one
+2689 steps, 58833 layers with reads, 130171 experts read, 3431 taken from guesses on their way, 116173 guessed; choices 5eb0af1d3706c8cb, last digest e91fb6603983fc0c
+  0 missing: routes to first read, median   44.2 us, mean   65.1 us, 1695 layers
+  1 missing: routes to first read, median   94.5 us, mean  134.9 us, 25125 layers
+  2 missing: routes to first read, median  102.3 us, mean  145.4 us, 14001 layers
+  3 missing: routes to first read, median  107.5 us, mean  152.2 us, 7809 layers
+  4+ missing: routes to first read, median  115.7 us, mean  162.7 us, 10151 layers
+    before drain_ready_cqes      median    0.0 us
+    in drain_ready_cqes          median    0.1 us
+    before decode_split_routes   median   17.8 us
+    in decode_split_routes       median    0.7 us
+    before update_pair_gain      median    3.8 us
+    in update_pair_gain          median    5.5 us
+    before submit                median    7.9 us
+    before pool_select_victims   median   27.5 us
+    in pool_select_victims       median   38.1 us
+== two
+2689 steps, 58833 layers with reads, 130171 experts read, 3431 taken from guesses on their way, 116173 guessed; choices 5eb0af1d3706c8cb, last digest e91fb6603983fc0c
+  0 missing: routes to first read, median   27.1 us, mean   38.7 us, 1695 layers
+  1 missing: routes to first read, median   13.4 us, mean   28.3 us, 25125 layers
+  2 missing: routes to first read, median   13.5 us, mean   29.3 us, 14001 layers
+  3 missing: routes to first read, median   13.6 us, mean   28.9 us, 7809 layers
+  4+ missing: routes to first read, median   13.7 us, mean   30.2 us, 10151 layers
+    before drain_ready_cqes      median    0.0 us
+    in drain_ready_cqes          median    0.1 us
+    before decode_split_routes   median   11.5 us
+    in decode_split_routes       median    0.6 us
+    before submit                median    1.3 us
+    before update_pair_gain      median    4.9 us
+    in update_pair_gain          median    3.9 us
+8d003aba7a180e1e31e403c80446630b9430f8db187f3ab7b5a9998e26e3491f  one-full.json
+8d003aba7a180e1e31e403c80446630b9430f8db187f3ab7b5a9998e26e3491f  two-full.json
+HOST-DONE
