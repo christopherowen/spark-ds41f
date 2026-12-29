@@ -1,9 +1,9 @@
 # Reading the next layer's experts while the GPU computes its attention
 
 - **Date:** 2026-12-29
-- **Status:** parked on 2026-12-29 at 02:00 UTC. The unit tests passed on dgx4, no engine has run with it. It should gain little before the late copies are solved
-  (`2026-12-29-late-copies`): what is read during attention reaches its slot only when attention is over, so the staging holds 11 experts and no more are read.
-- **Base commit:** `1ffdec0efaa` (`exp/2026-12-28-even-misses-r13`; code `45182f57d33`)
+- **Status:** taken up again on 2026-12-29 at 03:15 UTC: the cause of the late copies is found (`2026-12-29-l2-marks-in-stream`). The unit tests pass on this branch, an engine has not run yet.
+- **Branch:** `exp/2026-12-29-read-ahead-in-attention-for-candidate-91`: the common boot's tip (1e6f109fa1a), the L2 marks taken off inside the stream, then this change. The first version, on `1ffdec0efaa`
+  (`exp/2026-12-28-even-misses-r13`), is `exp/2026-12-29-read-ahead-in-attention`
 - **One variable:** how many of a prompt's next layer's missing experts the drive reads during that layer's attention, and what happens to those that are not there in time.
 
 ## Question
@@ -75,3 +75,13 @@ The runs without the change are `base-1` to `-3` and `even-1`, `-2` of `2026-12-
   1,054 without, and the test wanted less than 0.9 times as many. That one limit for waits and reads together was from when 14 experts were read ahead. In 62e0600e4c9 the waits have to stay below 0.9 times
   those without a plan, and all reads together below the number without.
 - `runs/unit-ahead-2.txt`, 62e0600e4c9, that file again: 22 passed, 1 skipped.
+
+## On the common tip (dgx2, 2026-12-29, 03:21 to 03:28 UTC)
+
+Moved to the common tip commit by commit. By hand in `cache.py`: the routes are counted once, and what was read ahead is the start of the first wave, which the common tip reads in a function of its own. **Git reports only
+part of what has to change:** the common tip launches a layer's kernels before its reads if it misses 64 experts or fewer (`KERNELS_BEFORE_READS`). While the drive still reads ahead for the layer, the kernels have to go first
+with more missing experts too, since the GPU waits for them and the drive does not (`kernels_first = bool(coming) or ...`).
+
+`test_kernels_start_before_more_reads_while_the_drive_is_busy` holds that: it passes here and fails without `bool(coming)`.
+
+`runs/unit-candidate.txt`: the reader, the prompt plan and the prompt victims, **69 passed, none failed**.
