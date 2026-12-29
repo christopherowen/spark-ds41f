@@ -41,8 +41,14 @@ for kind in ("prose", "code"):
             print(f"{kind} {who:10s}{n:7.0f}{rows:7.2f}{t['tokens'] / n:8.3f}{1e3 * t['seconds'] / n:8.1f}{miss:9.1f}{miss / rows:7.1f}{t['tokens'] / t['seconds']:8.2f}"
                   f"{t['lastright'] / max(1, t['last']):12.2f}{t['last']:6d}")
     first, *others = arms
+    # the same answers whole, a boot: what the added drafts read more, and how many steps they save
+    whole_answers = {a: [x / len(names) for x in ((t := numbers(names, kind))["checked"], t["bytes"] / EXPERT, t["steps"], t["seconds"])] for a, names in arms.items()}
     for a in others:
         rows, tokens, ms, miss = (x - y for x, y in zip(whole[a], whole[first]))
         if rows and ms:
             print(f"{kind}: {a} against {first}: {rows:+.2f} rows, {tokens:+.3f} tokens, {ms:+.1f} ms, {miss:+.1f} missing a step: {1e3 * tokens / ms:.1f} tokens for each second added, "
                   f"{1e3 * whole[first][1] / whole[first][2]:.1f} on average")
+        drafts, experts, steps, seconds = (x - y for x, y in zip(whole_answers[a], whole_answers[first]))
+        if drafts:
+            print(f"{kind}: over the whole answers {drafts:+.0f} drafts checked, {experts:+.0f} experts read, {steps:+.0f} steps, {seconds:+.1f} s: for each added draft "
+                  f"{experts / drafts:.1f} experts and {-steps / drafts:.2f} steps saved")
