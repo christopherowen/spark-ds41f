@@ -2,7 +2,8 @@
 
 **Status: kernels timed on dgx1 on 29 December 2026; unit tests and an engine are missing.**
 
-**Base:** `exp/2026-12-29-proven-next` (`7a2b83d3d87`) with `exp/2026-12-29-kernel-limits-for-candidate-91` (`de15338cd45`), which repairs both scorers where padding rows ended the shared reads.
+**Base:** `exp/2026-12-29-proven-next` (`df10fa6e96d`). The branch has two commits of code. The first repairs both scorers where padding rows ended the shared reads; it is the part of
+`exp/2026-12-29-kernel-limits-for-candidate-91` that concerns the index, and nothing else of that branch is here. The second is the variable. `indexer.py` is the file that was timed, to the byte except for the rule.
 **One variable:** steps of up to 96 rows no longer use block maxima. The rule that sent them there is removed; prompt chunks from 97 rows on keep block maxima.
 
 ## Why
@@ -45,9 +46,11 @@ layers 2, 8 and 14 take 5 us more than with four blocks and layer 20 takes 7 to 
 
 **Why.** Not the groups: both scorers take four rows at a time there. The runs have an arm that scores as the block-maxima route does and then selects among all positions (`scored`). It separates the two parts. For
 two requests of 24 rows at 256K one of the layers 2, 8 and 14 takes 266 us with block maxima, 315 us with the same scorer and the selection over all positions, and 339 us in this change. So 49 of the 73 us are
-the selection, which has to read every score of 48 rows, and 24 us are the scorer. Whole requests pay for that selection too: at eight requests and 128K it takes about 35 us of 272.
+the selection, which has to read every score of 48 rows, and 24 us are the scorer. For whole requests the same difference is 0 to 3 us with one or two requests, 17 us of 272 with eight at 128K and 48 of 518 at 256K.
 
-**The repair, not written yet:** the scorer of all positions also writes the maximum of every 32 positions, and the selection reads those first. That should help all steps from about 64K tokens on, not only copied text.
+**The repair, not written yet:** the scorer of all positions also writes the maximum of every 32 positions, and the selection reads those first. What it can save at most, a step: with six-row
+requests nothing up to 64K tokens; 0.06 ms at eight requests and 128K, 0.17 at sixteen; at 256K 0.08 ms with four requests and 0.23 with eight; two requests of 24 rows 0.07 at 128K and 0.22 at 256K. The maxima
+also have a cost of their own to write.
 
 Prompt chunks of 97 and 128 rows are 2 to 23% slower over all positions, so they keep block maxima. Four blocks an SM instead of five would act only there now, and they are level: 2% faster to 3% slower. That change
 is dropped, and so is the branch for six rows alone, which this one contains.
@@ -62,7 +65,7 @@ short texts; at 128K a step takes longer and the share is smaller than shown.
 | Three | 1.4 / 1.2 / 1.5% | 1.3 / 1.2 / 2.2% | 1.1 / 1.1 / 2.3% |
 | Four | 1.7 / 1.4 / 1.7% | 1.5 / 1.3 / 2.6% | 1.2 / 1.2 / 2.6% |
 
-These are steps with six live rows, prose. With two live rows it is about half. Part of the saving, at 4K nearly all of it, comes from the repairs in the base branch.
+These are steps with six live rows, prose. With two live rows it is about half. Part of the saving, at 4K nearly all of it, comes from the repairs.
 
 ## Runs
 
