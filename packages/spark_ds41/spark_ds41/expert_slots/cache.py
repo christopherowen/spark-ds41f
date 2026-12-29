@@ -5824,7 +5824,10 @@ class PooledLayerSlotView:
         is_prefill = rows > p.prefill_protect_rows
         tick = p.step_tick(is_prefill=is_prefill, is_nowait=self.nowait_decode)
         if not self.nowait_decode:
-            p.held_since, self.last_run = max(self.last_run, p.prompt_tick), tick
+            # In its first run, what the layers before it have used in this same step: the
+            # slots filled at the start have been used too, and would all count as held.
+            since = max(self.last_run, p.prompt_tick) or tick - p._n_target_views
+            p.held_since, self.last_run = since, tick
             if is_prefill and p.runs_prompt:
                 p.prompt_tick = tick
         if not is_prefill:

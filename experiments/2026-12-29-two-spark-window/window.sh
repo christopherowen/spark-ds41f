@@ -36,12 +36,19 @@ git checkout -q --detach $commit; mkdir -p cache/two-spark-kv cache/two-spark-en
 [[ $(bash -c "$checkout") == "$commit" && $(far "$checkout") == "$commit" ]] || stop "a checkout is not clean at $commit"
 cd $own; cmp config/nodes-two-spark-window.local.json <(far cat $own/config/nodes-two-spark-window.local.json) || stop "the nodes have different node maps"
 
-echo "$(date -u +%T) unit tests"
-timeout 2400 $here/tests.sh "$out/tests-dgx1" $image pool fast memory < /dev/null & near=$!
-far "cd $own && timeout 2400 $here/tests.sh ~/two-spark-tests $image kernels window host"; other=$?
-wait $near; near=$?
-rsync -a --include='*.txt' --exclude='*' "$peer:two-spark-tests/" "$out/tests-dgx2/"
-(( near == 0 && other == 0 )) || stop "a unit test failed, see $out/tests-*: no boots"
+# The unit tests are of COMMIT's package, which only `all` and its parts run. BOOTS_FIRST=1: `base` and `proven` boot before them, and dgx2 leaves out the
+# kernels' tests, which passed on this branch before its last change to the expert slots.
+tests() {
+    local parts="kernels window host"; [[ -z ${BOOTS_FIRST:-} ]] || parts="window host"
+    echo "$(date -u +%T) unit tests"
+    timeout 2400 $here/tests.sh "$out/tests-dgx1" $image pool fast memory < /dev/null & near=$!
+    far "cd $own && timeout 2400 $here/tests.sh ~/two-spark-tests $image $parts"; other=$?
+    wait $near; near=$?
+    rsync -a --include='*.txt' --exclude='*' "$peer:two-spark-tests/" "$out/tests-dgx2/"
+    (( near == 0 && other == 0 )) || stop "a unit test failed, see $out/tests-*: no boots"
+    tested=1
+}
+tested=; [[ -n ${BOOTS_FIRST:-} ]] || tests
 
 boots=()
 # base-2 also sends the prompts of rising length at its end, four minutes. If time runs short the last arms fall away, never that test. ARMS can add no-plan-1.
@@ -53,7 +60,7 @@ while (( ${#queue[@]} )); do
     [[ -e $out/stop ]] && stop "told to stop"
     (( $(left) >= 23 + ($([[ $name == base-2 ]] && echo 4 || echo 0)) )) || { echo "$(date -u +%T) no time left for $name"; break; }
     both "$ours" || stop "a hold has changed"
-    case ${name%-*} in base) engine=$base;; proven) engine=$proven;; *) engine=$commit;; esac
+    case ${name%-*} in base) engine=$base;; proven) engine=$proven;; *) engine=$commit; [[ -n $tested ]] || tests;; esac
     [[ $name == base-2 ]] && rising=1 || rising=
     RISING=$rising $here/arm.sh "$name" "$engine" "$out" < /dev/null || stop "$name did not finish, see $out/$name"
     boots+=("$name")

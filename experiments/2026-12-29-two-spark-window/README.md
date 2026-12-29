@@ -46,6 +46,11 @@ fused expert kernel stay without `__restrict__`, as in r15.
 - `base-2` ends with the prompts of rising length (below), four minutes. If the window runs late, the last arms fall away before that test does.
 - The boots of 32K chunks (below) run only if everything before them is clear.
 
+**03:46 UTC, before the first boot: two unit tests of `all` failed**, the two forms of `test_pool_prefill_current_chunk_recency_prevents_cross_layer_ping_pong`; 340 others passed. It is the hold of the step before's experts. A layer that has never run
+held everything ever used, so the slots filled at the start counted like the experts that the layer before had just read, and those were evicted. `base` and `proven` do not have the hold (`held_since` is not in their code). The repair
+(`d62773ca095`) is merged. The order stays, but with `BOOTS_FIRST=1` `base` and `proven` boot before the tests, and the tests of the repaired package run before `all-1`. dgx2's kernel tests are left out then: they ran on `42837ecbaf6`, and
+only the expert slots have changed since.
+
 ## What is measured
 
 `client.py`, about ten minutes a boot, everything at temperature 0 and without saved prompts:
@@ -75,7 +80,7 @@ So the check is indirect: the same question has to get the same answer, twice in
 
 ## Rules, set before the first boot
 
-1. The unit tests of this branch pass in the image. Otherwise nothing boots. Any boot that fails ends the window; an engine that ends in the prompts of rising length after `base-2` does not (above).
+1. The unit tests of this branch pass in the image. Otherwise `all` and its parts do not boot (until 03:47 UTC: nothing boots; see below). Any boot that fails ends the window; an engine that ends in the prompts of rising length after `base-2` does not (above).
 2. Every question gets the same answer twice in each boot, and the same in every arm, except where the two boots of `base` differ.
 3. `proven` against `base` decides whether the proven branch can go in for two Sparks: no kind of answer slower in both boots than all of `base`, and rule 2 for its answers.
 4. `all` against `base`, kind by kind. Better in both boots than both of `base`: a gain. Worse in both: the change that acts there is found with `no-pairs`, `no-plan` or a later window, and `all` is not
