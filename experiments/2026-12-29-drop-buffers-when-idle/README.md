@@ -7,7 +7,8 @@ still be using it then?
 because its allocator keeps the block. `__del__` now waits for the GPU before it unmaps.
 
 **When it happens.** The engine drops such a buffer in two places (from reading the code): when a LoRA needs a larger one, and at the end of the
-process. No such error is known from a real run; a test found it. The wait costs nothing while the engine serves, because no buffer is dropped then.
+process. A scratch workspace that has to grow would be a third, but vLLM refuses that once its size is locked. No such error is known from a real
+run; a test found it. The wait costs nothing while the engine serves, because no buffer is dropped then.
 
 One variable: the wait in `_MappedDeviceArray.__del__` of `expert_slots/cache.py`. Base: `8090b70965a`, then candidate-91 r15 (`ae5f6e51511`)
 merged in.
