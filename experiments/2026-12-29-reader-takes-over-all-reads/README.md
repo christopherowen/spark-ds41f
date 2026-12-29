@@ -29,7 +29,14 @@ are not read early. None drops work without a word.
 `test_a_layer_takes_over_any_number_of_queued_reads` in `test_native_reader_failures.py`, already a release test: the native reader alone, no GPU. One call takes over 100 and 300 queued reads, with much staging and with
 little. Every byte of every slot is compared, twice in a row, and nothing may be left pending.
 
-Not run on this branch yet.
+dgx1, 2026-12-29 02:51 to 02:53 UTC, image `spark-ds41f:exp-candidate-91-r12`, no engine (`runs/unit-tests.txt`):
+
+| `test_native_reader_failures.py` | Passed | Failed |
+|---|---:|---:|
+| with the change | 31 | 0 |
+| with the reader from before | 27 | 4, the four cases of the new test |
+
+No engine has run with this change alone. `exp/2026-12-29-common-boot` contains it.
 
 ## Cluster shapes
 

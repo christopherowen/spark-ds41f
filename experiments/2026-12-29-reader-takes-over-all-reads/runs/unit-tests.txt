@@ -1,0 +1,15 @@
+== the change
+chunk 000: exit 0, 51 s
+1 files, 47 s of tests; 0 files not ok: 
+31 passed
+commit 6bebe3eac1dd1baa5c189ec34bd8548d6e315f53, image spark-ds41f:exp-candidate-91-r12, exit 0, lowest available on the node 101 GiB
+
+== its new test with the reader from before (local commit: _reader.c of the base)
+chunk 000: exit 1, 49 s
+1 files, 45 s of tests; 1 files not ok: fail: 1
+FAILED packages/spark_ds41/tests/test_native_reader_failures.py::test_a_layer_takes_over_any_number_of_queued_reads[100-ample-staging] - AssertionError
+FAILED packages/spark_ds41/tests/test_native_reader_failures.py::test_a_layer_takes_over_any_number_of_queued_reads[100-short-staging] - AssertionError
+FAILED packages/spark_ds41/tests/test_native_reader_failures.py::test_a_layer_takes_over_any_number_of_queued_reads[300-ample-staging] - AssertionError
+FAILED packages/spark_ds41/tests/test_native_reader_failures.py::test_a_layer_takes_over_any_number_of_queued_reads[300-short-staging] - AssertionError
+4 failed, 27 passed
+commit e986b8155dfd39fc1fdf8eaa4b0edf9ccc55c1bf, image spark-ds41f:exp-candidate-91-r12, exit 1, lowest available on the node 100 GiB
