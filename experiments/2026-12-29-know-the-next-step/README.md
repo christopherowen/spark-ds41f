@@ -154,6 +154,44 @@ With guesses from the hidden states, fitted offline, two, three and four request
 
 What these replays do not show: the time of the **next prompt** (only decode is priced), requests that join one that already runs alone, and long prompts beside several answers (one prompt of the 68 is long).
 
+### d) Where the time of one request goes, and what is left (today's step time)
+
+Replayed with the step time of candidate-91 r18 (`STEP=0.557`, `DRIVE=1`, stack's rule): 112.6 ms a step, 25.40 tokens a second; with every expert in memory 53.1 ms. A step reads 1,062 MiB: 657 for experts that were not named, 311 for guesses that are used,
+95 for guesses that are not. **Oracles** (`oracle`, `limits`, `reads`, `victims`), each alone:
+
+| | gain |
+| --- | --- |
+| true names one, two, eight layers ahead, at every layer | +11.4, +15.9, +15.5% |
+| true names two ahead, but only while a layer waits | +4.8% |
+| no unused guesses; no wrong drafts; all right drafts | +1.7, +7.1, +10.5% |
+| victims by the next use, over all steps; only within this answer | +27.0, +10.3% |
+| true names two ahead and victims by the next use, all steps; within this answer | +50.2, +28.6% |
+| 100, 300, 600 more slots | +1.6, +4.8, +9.7% |
+| a drive that reads 1.25 times as fast, one and four requests | +16.1, +23.5% |
+
+**Names that only protect from eviction** (`guard`): true names 2 layers, 8 layers, one step, two and four steps ahead give 0.0, +0.1, +0.6, +1.3 and +2.3%. An expert is hardly ever evicted just before its use. Closed.
+
+**Doubtful names** (`guard`), two layers ahead at every layer: with 95 and 90% of the names right 0.0 and -3.2% if the wrong ones are read, +15.6 and +15.2% if they are left out.
+
+**What past answers used** (`past`; the judged answer is never among them; weight x 10 rows, one request): one count for all past answers loses, -1.7 to -8.8%. By likeness to the prompt: 10, 30 and 67 past answers +0.1, +0.3 and +0.5%; only past answers of the other
+kind of text -0.9%. This answer's own shares, known beforehand, would give +5.1%. The questions alternate between prose and code; another order was not run. Closed.
+
+**Pair weights over about ten steps** (`stay 0.9`): +0.74% with one request. Whether it adds to the rest is not replayed yet.
+
+### e) Own use counts and the first token of the next prompt (the proven branch's rule, `WINDOW=2 HELD=0`)
+
+A prompt step finds fewer of its experts after answers whose own counts chose the victims. "Missing" is for each prompt; 1.44 ms of the drive each.
+
+| | decode | missing before the first token |
+| --- | --- | --- |
+| four requests, today | | 440 |
+| own uses, halved every 24 rows | +5.1% | 561 |
+| the same, what most prompts use counts at least 0.01, 0.02, 0.04 | +4.7, +4.25, +3.5% | 552, 542, 520 |
+| the same, at least 0.1 and more | +1.2 to +1.4% | 407 to 419 |
+| today's score with the next prompt's uses by how often prompts come, x 0.3, 1, 3 | -1.0, -2.5, -5.1% | 406, 378, 351 |
+| two requests, own uses | +3.25% | 30.6% of the prompt's experts, today 24.9% |
+| one request, the next prompt's uses x 0.3, 1, 3 | -1.3, -2.7, -5.0% | 548, 506, 470 (today 608) |
+
 ## Commands
 
 On the node, in the image, without network (`DATA` is the folder of the unpacked recording, `MODEL` the checkpoint):
