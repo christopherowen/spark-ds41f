@@ -32,8 +32,9 @@ fused expert kernel stay without `__restrict__`, as in r15.
 
 ## Order
 
-`base-1 all-1 all-2 base-2 gains-1 gains-2 no-pairs-1 no-plan-1`, as many as fit. The pair of `gains` comes before the arms without single parts, because the decode gains wait for it to go into
-candidate-91. If one of the last two shows a loss in `all`, it is a hint for the next window, not a result: one boot has no spread.
+`base-1 gains-1 all-1 all-2 gains-2 base-2 no-pairs-1 no-plan-1`. Both comparisons share the boots of `base`, and a drift of the nodes hits every arm alike. If fewer than 112 minutes are left after the
+unit tests, only `base-1 gains-1 gains-2 base-2`, because the decode gains wait for this window to go into candidate-91. The last two arms have one boot each and no spread: a hint at what a part does, not
+a result.
 
 ## What is measured
 
@@ -46,8 +47,8 @@ candidate-91. If one of the last two shows a loss in `all`, it is a hint for the
 - reads of both nodes, by request;
 - the first four questions once more at the end.
 
-**Both ranks:** only the first node answers, and nothing in the engine compares the two. If they computed different tokens, their expert sums would no longer belong together and answers would change. So
-the check is that the same question gets the same answer, twice in a boot and in all boots.
+**Both ranks:** the engine has no comparison of the two ranks, and only the first one answers. If they computed different tokens, their expert sums would no longer belong together and answers would change.
+So the check is indirect: the same question has to get the same answer, twice in a boot and in all boots.
 
 ## Rules, set before the first boot
 
@@ -57,7 +58,9 @@ the check is that the same question gets the same answer, twice in a boot and in
 4. `all` against `base`, kind by kind. Better in both boots than both of `base`: a gain. Worse in both: the change that acts there is found with `no-pairs`, `no-plan` or a later window, and `all` is not
    recommended before that. In between: open.
 5. First token of the four short code questions: if `all` is later in both boots, pair eviction needs another rule for a first step before it is turned on.
-6. `MemAvailable` stays above 3 GiB on both nodes.
+6. If the plan loses at 40,000 tokens (3 chunks of 16,384) and wins at 100,000 (7), `no-plan` against `all` at both lengths gives the loss of the last chunk and the gain of each chunk before it, and from
+   them the number of chunks from which on it wins. The plan can then start only there.
+7. `MemAvailable` stays above 3 GiB on both nodes.
 
 ## What to expect
 
@@ -79,7 +82,7 @@ When `~/spark-hold.json` on both nodes names "one-spark work: two-spark-window" 
     ssh dgx1 "nohup bash ~/one-spark-work/two-spark-window.sh $(git rev-parse $B) > ~/two-spark-window.txt 2>&1 < /dev/null &"
 
 It copies the image from dgx2 to dgx1 if needed, makes `~/projects/two-spark-window` on both nodes, runs the unit tests on both (about 10 minutes) and then the arms, about 17 minutes each. It starts no boot
-with less than 22 minutes left, checks both holds before each, compares after each, and ends with no engine running. `touch ~/two-spark-out/stop` on dgx1 ends it after the running boot.
+with less than 22 minutes left, checks both holds before each, compares after each, and ends with no engine running. All eight boots need about two and a half hours. `touch ~/two-spark-out/stop` on dgx1 ends it after the running boot.
 
 ## Cluster shapes
 

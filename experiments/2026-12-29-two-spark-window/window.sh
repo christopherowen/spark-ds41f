@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # window.sh COMMIT [END]: the whole window, on dgx1, for dgx1 and dgx2; about 17 minutes a boot. COMMIT is this branch's, END is UTC, 2026-12-29T07:30:00Z if not
 # given. Copy it to dgx1 first: it makes the checkout. Both nodes' ~/spark-hold.json must name $holder, and no container may run on either.
-# Image, checkouts, unit tests on both nodes, then the boots in the order of ARMS, as many as fit. The first failure ends it.
+# Image, checkouts, unit tests on both nodes, then the boots, each only if it still fits; ARMS picks others or another order. The first failure ends it.
 # Starts nothing at the end. Results: ~/two-spark-out on dgx1.
 set -uo pipefail
 holder="one-spark work: two-spark-window" base=5a3b86bea1e gains=0b865a29d40 image=spark-ds41f:exp-candidate-91-r15-locked
-ARMS=${ARMS:-base-1 all-1 all-2 base-2 gains-1 gains-2 no-pairs-1 no-plan-1}
 commit=$1 end=$(date -d "${2:-2026-12-29T07:30:00Z}" +%s) out=~/two-spark-out own=~/projects/two-spark-window here=experiments/2026-12-29-two-spark-window
 peer=swank@dgx2-internal  # the direct link; the engine's own commands take the addresses of the node map
 far() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$peer" "$@"; }
@@ -44,6 +43,8 @@ rsync -a --include='*.txt' --exclude='*' "$peer:two-spark-tests/" "$out/tests-dg
 (( near == 0 && other == 0 )) || stop "a unit test failed, see $out/tests-*: no boots"
 
 boots=()
+if (( $(left) >= 112 )); then usual="base-1 gains-1 all-1 all-2 gains-2 base-2 no-pairs-1 no-plan-1"; else usual="base-1 gains-1 gains-2 base-2"; fi
+echo "$(date -u +%T) boots: ${ARMS:=$usual}"
 for name in $ARMS; do
     [[ -e $out/stop ]] && stop "told to stop"
     (( $(left) >= 22 )) || { echo "$(date -u +%T) no time left for $name"; break; }
