@@ -33,7 +33,7 @@ class Prompts:
     def enter(s, i, seat, alone):
         """Prompt i takes a seat; alone: no answer runs beside it."""
         pool = s.pool; pool[14][:, seat] = -1; pool[17][seat] = 0
-        if alone and STACK: pool[8][:] = 1
+        if alone and STACK: pool[8][:] = 1; pool[23][:] = 0
         for l, x in PRE.get(i, ()): prefill_layer(pool, l, x); pool[15][l] = 1 << 60; s.count(l, x)
         if i in PROMPT:
             r = PROMPT[i]; n = r.shape[1]
@@ -47,10 +47,10 @@ class Policy:
     sight: ((layer, [position, 7] log odds seen there), ...), with worth > 0: every layer weighs the rows anew (sim.weigh_rows).
     own: (g, half, share): each request's own uses, halved every so many rows, x its own pair weights x g count for the choice of victims; the pool's common score keeps this share (sim.weigh_pairs).
     known: an oracle: the true experts of the step after this one, for the rows that it will have, are offered while this one runs (next_low, next_most, next_from).
-    perfect: an oracle: the victim is the expert whose next use is the latest, over all steps of the walk. honest: an oracle: of the look-ahead's guesses only those that the step's rows use.
+    perfect: an oracle: the victim is the expert whose next use is the latest, over all steps of the walk; 'answer': of this answer, and today's rule for the rest. rate, stay, once: own_par[3], [4] and [6] of sim.py. honest: an oracle: of the look-ahead's guesses only those that the step's rows use.
     ahead: [distance, position, row, 40, K] names from running the next layer on a partial result while this one waits (sim.step, ahead_low)."""
-    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, own=(0., 32., 1.), known=False, perfect=False, honest=False, **par):
-        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead, s.own, s.known, s.perfect, s.honest = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead, own, known, perfect, honest
+    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, own=(0., 32., 1.), known=False, perfect=False, honest=False, rate=0., stay=0., once=0, **par):
+        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead, s.own, s.known, s.perfect, s.honest, s.rate, s.stay, s.once = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead, own, known, perfect, honest, rate, stay, once
         s.par = dict(window=8, near_low=.2, near_most=2, far_low=9., far_most=0, next_low=9., next_most=0, next_from=0, gpu=0., extra=0., worth=0., per_miss=1., per_layer=.3, stop_from=0, rows_run=0, ahead_low=9., ahead_most=8, ahead_gpu=.6, ahead_early=0., ahead_hold=0., ahead_keep=0) | par
 def survival(lo, p, m): return np.cumprod(sig(lo[p, :m].astype(float)))
 
@@ -61,26 +61,31 @@ def course(pol, off):
         p, end = first + min(off, m - 40), first + m - 1
         while p < end: k = int((survival(pol.chance, p, min(pol.most, end - p, int(n_rows[p]) - 1)) >= pol.cut).sum()); out.append((p, k)); p += 1 + min(k, int(ACC[p]))
     return out
-def next_uses(steps):
-    """[step + 1, 40, 384]: the number of the first step from this one on that uses an expert."""
-    far = 32000; out = np.full((len(steps) + 1, L, E), far, np.int16); assert len(steps) < far; ls = np.arange(L)[:, None]
+def next_uses(steps, one=False):
+    """[step + 1, 40, 384]: the number of the first step from this one on that uses an expert, 32000: none (one: only within the answer), and which steps are the last of an answer."""
+    far = 32000; out = np.full((len(steps) + 1, L, E), far, np.int16); ends_ = np.zeros(len(steps), bool); assert len(steps) < far; ls = np.arange(L)[:, None]
     for n in range(len(steps) - 1, -1, -1):
-        p, k = steps[n]; out[n] = out[n + 1]; e = R[p][:, :k + 1, :6].reshape(L, -1); a, b = np.nonzero(e >= 0); out[n][a, e[a, b]] = n
+        p, k = steps[n]; ends_[n] = one and (n + 1 == len(steps) or ask[steps[n + 1][0]] != ask[p]); out[n] = far if ends_[n] else out[n + 1]; e = R[p][:, :k + 1, :6].reshape(L, -1); a, b = np.nonzero(e >= 0); out[n][a, e[a, b]] = n
+    return out, ends_
+def step_uses(steps):
+    """By request: in how many steps of its answer each expert is used [40, 384]."""
+    out = {}; ls = np.arange(L)[:, None]
+    for p, k in steps: used = np.zeros((L, E), np.int32); e = R[p][:, :k + 1, :6].reshape(L, -1); a, b = np.nonzero(e >= 0); used[a, e[a, b]] = 1; i = int(ask[p]); out[i] = out.get(i, 0) + used
     return out
 def walk(pol, off=0, each=None):
     """Per answer: tokens, steps, drafts verified, accepted, then STAT, MiB read, ms in which the drive stands still between needed reads."""
-    pool = new_pool(pol.slots, HOT); pool[18][:] = pol.own; d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); out = []
-    after = next_uses(course(pol, off)) if pol.perfect else None; sums = pool[22]; number = 0; assert not (pol.perfect and (pol.stops or pol.par["worth"]))
+    pool = new_pool(pol.slots, HOT); pool[18][:] = (*pol.own, pol.rate, pol.stay, pol.perfect == 'answer', pol.once); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); out = []
+    steps_ = course(pol, off); after, final = next_uses(steps_, pol.perfect == 'answer') if pol.perfect else (None, None); times = step_uses(steps_) if not pol.stops else {}; sums = pool[22]; number = 0; assert not (pol.perfect and (pol.stops or pol.par["worth"]))
     prompts = Prompts(pool, rd, pol.slots); seat0 = np.zeros(1, np.int64); ne, np_ = (np.full((1, L, pol.K), -1, np.int64), np.zeros((1, L, pol.K))) if pol.near is None else (np.full((len(pol.near[0]), L, pol.K), -1, np.int64), np.zeros((len(pol.near[0]), L, pol.K)))
     fe, fp, xe, xp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)), np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K)); DA = 1 if pol.ahead is None else len(pol.ahead[0]); ae, ap = np.full((DA, L, pol.K), -1, np.int64), np.zeros((DA, L, pol.K))
     for i, first, m in ANSWERS:
         while nq: nq = drop(pool, rd, queue, nq, 0)
         rd[:, 1:3] = -1e9; rd[:, 3] = 0
         prompts.enter(i, 0, True)
-        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); part = np.zeros((3, 2)); mib = d[MIB]; idle = d[IDLE]; d[FREE] = max(d[FREE], d[CLOCK]); sums[:] = 0; pool[21][:] = sim.NEVER
+        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); part = np.zeros((3, 2)); mib = d[MIB]; idle = d[IDLE]; d[FREE] = max(d[FREE], d[CLOCK]); sums[1:] = 0; pool[21][:] = sim.NEVER; pool[24][:] = times.get(i, 0)
         while p < end:
             sums[0] += 1
-            if after is not None: pool[20][0] = after[number]; pool[20][1] = after[number + 1]
+            if after is not None: pool[20][0] = after[number]; pool[20][1] = 32000 if final[number] else after[number + 1]
             number += 1
             most = min(pol.most, end - p, int(n_rows[p]) - 1); s = survival(pol.chance, p, most); k = int((s >= pol.cut).sum()); until = np.full(k + 1, L); keep = k
             for l, lo, c in pol.stops:
@@ -120,7 +125,7 @@ JOIN = int(os.environ.get("JOIN", 1))  # several at once: 1: the next answer ent
 def walk_many(pol, off=0, many=4):
     """``many`` answers at once: a step runs the rows of all of them. The answers of one kind and fold take turns, the next one enters when one ends, and a group ends when fewer are left. Returns per group what ``walk`` returns per answer.
     Stops at fixed layers are followed; weighing rows anew (worth) is for one request."""
-    pool = new_pool(pol.slots, HOT); pool[18][:] = pol.own; d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); assert par[WORTH] == 0; out = []
+    pool = new_pool(pol.slots, HOT); pool[18][:] = (*pol.own, pol.rate, pol.stay, pol.perfect == 'answer', pol.once); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); assert par[WORTH] == 0; out = []
     prompts = Prompts(pool, rd, pol.slots); DA = 1 if pol.ahead is None else len(pol.ahead[0]); ae, ap = np.full((DA, L, pol.K), -1, np.int64), np.zeros((DA, L, pol.K)); D_ = 1 if pol.near is None else len(pol.near[0]); ne, np_ = np.full((D_, L, pol.K), -1, np.int64), np.zeros((D_, L, pol.K)); fe, fp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K))
     def enter(a, now=()):
         i, first, m = a; seat = min(set(range(SEATS)) - {n[2] for n in now}); prompts.enter(i, seat, not now); return [first + min(off, m - 40), first + m - 1, seat]
