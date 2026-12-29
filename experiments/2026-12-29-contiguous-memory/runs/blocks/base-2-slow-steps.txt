@@ -1,0 +1,14 @@
+1467 steps, 6 runs of kcompactd between them, 360 ms of processor time
+  13:09:39.0  0.25 s,   110 ms,      3 MiB moved, core 9: 3 steps, middle 0.951, longest 1.31
+  13:10:11.3  0.25 s,    50 ms,      0 MiB moved, core 9: no step
+  13:10:43.6  0.26 s,    40 ms,      0 MiB moved, core 9: 3 steps, middle 1.013, longest 1.14
+  13:11:15.7  0.25 s,    40 ms,      0 MiB moved, core 9: 3 steps, middle 1.161, longest 1.18
+  13:11:48.0  0.25 s,    50 ms,      0 MiB moved, core 9: 3 steps, middle 0.943, longest 1.14
+  13:12:20.3  0.25 s,    70 ms,      1 MiB moved, core 9: 2 steps, middle 2.030, longest 2.26
+                     steps  middle    mean  over 1.5
+  during a run          14   1.074   1.140     14.3%
+  8 s later             16   1.149   1.197     18.8%
+  16 s later            18   1.163   1.194     16.7%
+  24 s later            14   1.168   1.181     14.3%
+  all                 1467   1.000   1.060      8.9%
+  time lost to the runs, against the shifted stretches: -57 ms of 173 s = -0.03%

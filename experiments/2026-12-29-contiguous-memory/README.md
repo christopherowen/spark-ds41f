@@ -249,3 +249,7 @@ something in the script has to be corrected.
 
 **What it cannot say.** The table is at most 24 GiB and the engine's is 87. If the GPU's address translation covers 24 GiB of 2 MiB blocks
 but not 87, the loss with 2 MiB blocks is larger in the engine than here. The run on dgx3 before and after its restart covers that case.
+
+## Step times during `kcompactd` runs on dgx4 (`runs/blocks/base-2-slow-steps.txt`)
+
+Recorded at the end of `base-2` on dgx4 across `1,467` decode steps and `6` `kcompactd` runs (`360 ms` total CPU time on core 9): the normalized step-time median during a `kcompactd` run was `1.074` (mean `1.140`) versus `1.149`, `1.163`, and `1.168` at `8 s`, `16 s`, and `24 s` later (`-57 ms` across `173 s`, `-0.03%`). Background compaction causes no measurable decode slowdown on one Spark.
