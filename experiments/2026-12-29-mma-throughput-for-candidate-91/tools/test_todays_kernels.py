@@ -62,7 +62,7 @@ def test_head_in_two_halves(sampled, n=129280, k=5120):
             V.project_head_coupled_pairs(layer, x, vocab=n, vocab_start=0, expanded_idx_mapping=torch.arange(rows, device=DEVICE) % 4,
                 temperature=torch.full((4,), 0.6, device=DEVICE), seeds=torch.tensor([101, 20202, 99991, 7], device=DEVICE), pos=torch.arange(10, 10 + rows, device=DEVICE))
         else:
-            pairs, _ = V.project_head_greedy_pairs(layer, x, vocab=n, vocab_start=0, pair_width=4, scratch_pairs=False, top_k=1)
+            pairs = V.project_head_greedy_pairs(layer, x, vocab=n, vocab_start=0, pair_width=4, scratch_pairs=False)
             assert torch.isfinite(pairs[:, 0]).all()
     if not sampled:  # the same upper half scores the drafts
         halves = H.ensure(layer)
