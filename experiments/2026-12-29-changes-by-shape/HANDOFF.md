@@ -36,7 +36,7 @@ All work stopped at about 08:30 UTC. This folder says what exists, what is in th
 
 ## Open and easy to forget
 
-- candidate-91 r20 held the nodes when the work stopped and had no commit on the branch. If its package differs from r19, the branches of the plan merge the new tip first.
-- `idle-reads-for-short-questions` must not go in together with `cache-back-when-low` before its new joint form is written. The former one, `b38ffc5f96a`, is given up.
+- **candidate-91 r20 (`8a85b519856`) has the memory of one Spark since 08:34 UTC, before its boot beside a screen.** Step a is now that boot, on r20. The branches of the plan stand on r19 and merge r20 first; `pair-eviction-for-candidate-91` conflicts with it in `cache.py`. The other handoffs were written before r20.
+- `idle-reads-for-short-questions` must not go in before its new joint form with `cache-back-when-low`, which is in r20, is written. The former one, `b38ffc5f96a`, is given up.
 - F16 of the ledger, a kernel's wrong cache mark, is suspected and not checked: `expert_kernels.py steady`, see the handoff of step e.
 - Two known losses stay in the candidate on purpose: eight requests with code -1.8%, and two copies at once up to -1.1%. See `draft-price-eight-requests` and `draft-price-two-copies`.
