@@ -111,11 +111,16 @@ READS_BEFORE_LAUNCH_BYTES = 8 * 1024 * 1024
 GUESS_LEAST_CHANCE = 0.2
 MAX_BG_INFLIGHT = 64  # guesses asked for and not landed: only a bound, the drive is the limit
 
-# Copied text (``copied_text``): a longer step than this is followed, with so many experts
-# waiting for the drive at most, and the weight that keeps a named expert in its slot.
+# Copied text (``copied_text``): a longer step than this is followed, and the weight that
+# keeps a named expert in its slot.
 COPY_ROWS = 8
-COPY_READS_WAITING = 16
 COPY_KEEP = 64.0
+# A missing one is read ahead if it is right with this chance, and with so much more for each
+# that waits for the drive already. A read into time that the drive would stand still costs
+# little when it is wrong. Behind others there is no such time left, and it costs all of its
+# 1.4 ms, more than the 1.1 ms that a layer waits less for one that is right.
+COPY_LEAST = 0.35
+COPY_LEAST_WAITING = 0.1
 DEFAULT_PIN_ALIGN = 65536
 # Tile staging of the reader, in pieces of 1 MiB (PIECE_BYTES in _reader.c). The reader's
 # queue limits keep at most about 135 MiB of reads in flight; the rest covers copies.
@@ -2564,7 +2569,6 @@ class GlobalExpertSlotPool:
     # Where copied text comes from and which experts it used there.
     copied: CopiedText | None = None
     _copying = False
-    _copy_asked = 0  # the layers whose named experts were asked for, over two steps
     # [layer, expert] uses per chunk of a long prompt. See ``plan_prefill``.
     prefill_use: np.ndarray
     prefill_layers: int = 0
@@ -4602,11 +4606,13 @@ class GlobalExpertSlotPool:
             return
         if view_id == 0:
             self._copying = text.find_copies(COPY_ROWS)
-            self._copy_asked = 0
-            for layer in range(1, text.layers) if self._copying and weigh else ():
-                self.pair_gain[layer][text.named(layer, 0)[0]] *= COPY_KEEP
+            for layer in range(text.layers) if self._copying and weigh else ():
+                if layer:
+                    self.pair_gain[layer][text.named(layer, 0)[0]] *= COPY_KEEP
+                text.want(layer, 0, self.views[layer].expert_to_slot_np, COPY_LEAST)
         if self._copying and weigh:
             self.pair_gain[view_id][text.named(view_id, 1)[0]] *= COPY_KEEP
+            text.want(view_id, 1, self.views[view_id].expert_to_slot_np, COPY_LEAST)
 
     def keep_copied_text(self, view_id: int, ids: np.ndarray) -> None:
         """Keep a layer's routes, and count which of its names were right."""
@@ -4618,39 +4624,52 @@ class GlobalExpertSlotPool:
         text.keep(view_id, ids)
 
     def read_copied_ahead(self, view_id: int, tick: int, protected_slots: set[int] | None) -> None:
-        """Ask for the missing experts of the copied rows: this step's layers after
-        ``view_id`` first, then the next step's layers up to it. The drive takes them after
-        the guesses for the next layer, which are needed sooner."""
-        if not self._copying:
+        """Ask for missing experts of the copied rows: this step's layers after ``view_id``
+        first, then the next step's layers up to it. The drive takes them after the guesses
+        for the next layer, which are needed sooner. The more of them wait, the surer
+        another one has to be."""
+        text = self.copied
+        if not self._copying or not text.wanted:
             return
-        layers = self.copied.layers
-        self._copy_asked = max(self._copy_asked, view_id + 1)
-        while self._copy_asked < view_id + layers:
-            room = COPY_READS_WAITING - len(self.bg_demand_set)
-            if room <= 0:
-                return
-            step, layer = divmod(self._copy_asked, layers)
-            names, chances = self.copied.named(layer, step)
-            missing = [
-                (e, c)
-                for e, c in zip(names.tolist(), chances.tolist())
-                if self.views[layer].expert_to_slot_np[e] < 0 and (layer, e) not in self.bg_inflight_map
+        left = []
+        for i, (at, names) in enumerate(text.wanted):
+            waiting = len(self.bg_demand_set)
+            if COPY_LEAST + COPY_LEAST_WAITING * waiting >= 1.0:
+                left += text.wanted[i:]
+                break
+            if at <= view_id:
+                continue
+            step, layer = divmod(at, text.layers)
+            view = self.views[layer]
+            names = [
+                (e, chance)
+                for e, chance in names
+                if view.expert_to_slot_np[e] < 0 and (layer, e) not in self.bg_inflight_map
             ]
-            if missing and self.views[layer].prefetch_async(
-                (),
-                ranked_with_probs=missing,
-                max_prefetch=room,
-                exclude_view_id=view_id,
-                protected_slots=protected_slots,
-                allow_behind_demand=True,
-                max_bg_inflight=MAX_BG_INFLIGHT,
-                stream_synced=True,
-                demand_nowait=True,
-                target_step=tick + self._copy_asked - view_id,
-                bg_tier=int(getattr(self._mod, "BG_TIER_PRED", 0)),
-            ) < len(missing):
-                return
-            self._copy_asked += 1
+            sure = 0
+            for _, chance in names:  # the likeliest first
+                if chance < COPY_LEAST + COPY_LEAST_WAITING * (waiting + sure):
+                    break
+                sure += 1
+            if sure < len(names):
+                left.append((at, names[sure:]))
+            if sure:
+                view.prefetch_async(
+                    (),
+                    ranked_with_probs=names[:sure],
+                    max_prefetch=sure,
+                    exclude_view_id=view_id,
+                    protected_slots=protected_slots,
+                    allow_behind_demand=True,
+                    max_bg_inflight=MAX_BG_INFLIGHT,
+                    stream_synced=True,
+                    demand_nowait=True,
+                    target_step=tick + at - view_id,
+                    bg_tier=int(getattr(self._mod, "BG_TIER_PRED", 0)),
+                )
+                if step:
+                    text.read_for_next_step(layer, [e for e, _ in names[:sure]])
+        text.wanted = left
 
     def set_step_requests(self, req_ids: Sequence[str], rows: np.ndarray) -> None:
         """Name the requests of the coming step in the order of their rows, for the pair

@@ -1,10 +1,10 @@
 # One Spark: read the experts of copied text ahead
 
 - **Date:** 2026-12-28, on the proven branch since 2026-12-29
-- **Status:** open; no boot has measured it alone. The combined test builds and the stack of 28 and 29 December (`exp/2026-12-28-one-spark-safe-stack`) contain it in every arm, so they do not show what it does
+- **Status:** measured on 29 December, part of `exp/2026-12-29-rounds-four-to-six`: about 1.4% faster with copied code, nothing measurable with copied prose ("Result"). Its rule for what is read is repaired in `experiments/2026-12-29-copied-text-by-time`
 - **Branch:** `exp/2026-12-29-copied-text-ahead-for-candidate-91`, from `47ea3ae06b1` (`exp/2026-12-29-proven-next`), merged with its tip `84301477269` in `25784848fa9`. Compare it with that tip
 - **On round five:** `exp/2026-12-29-copied-text-ahead-on-prompt-plan`, `57c1b0707b6`: the same change merged with `306854ebea5` (`exp/2026-12-29-prompt-plan-for-candidate-91`). One conflict, in the pool's class attributes next to each other in
-  `cache.py`: both stay, with `prefill_use` as round five has it. The changed lines of the engine are the same as on the first branch. Its unit tests have not run yet
+  `cache.py`: both stay, with `prefill_use` as round five has it. The changed lines of the engine are the same as on the first branch
 - **Change:** `078a99576d2`, merged as `5a8836eb3c0`: `expert_slots/copied_text.py`, its calls in `expert_slots/cache.py`, and one note each in `model/model_state.py`
   and `sampling/copy_drafts.py`. The merge brings nothing else, the commit's parent was already in the branch. `078a99576d2` is the last form of `fb42429453e`.
 - **Fix:** `917f98738c9`, see "A fault found while merging".
@@ -68,7 +68,21 @@ group may still go the other way by chance.
 
 **Everything else: level.** Requests that do not copy only have their routes noted.
 
+## Result
+
+One boot each on one Spark, 5,869 slots, `exp/2026-12-29-gap-to-the-candidate` ("Round six against its own base"): this change and the two-pass head against their base, 28 of 28 answers the same. The split between the two is partly calculated.
+
+| one request copies | a step before | after | this change's part | experts read a step | the drive |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| code | 323.1 ms | 317.1 ms | about -4.6 ms | 205.4 to 215.5 | 11.33 to 12.11 GB/s |
+| prose | 392.7 ms | 391.8 ms | nothing measurable | 259.3 to 268.2 | 11.77 to 12.20 GB/s |
+
+It is at the lower end of the 0 to 5% expected below. Over 256 steps 11,571 reads were asked for, 2,593 of them were needed and 4,381 were cancelled before the drive took them. No other group was slower beyond the scatter.
+
 ## What counts as a gain
+
+This comparison was planned and has not run in this form; the one above took its place.
+
 
 Two boots with it (`8e6d528421b`) against two of `84301477269` on the same node, 5,869 slots, after 08:00 UTC on 29 December: `boots.sh` in `2026-12-29-prompt-victims-last-step`
 (`exp/2026-12-29-prompt-victims-last-step`), which measures that change against the same base in the same row of six boots. One request copies two files of up to 1,500 tokens and one of 3,000, 1,400 tokens each, then
@@ -86,3 +100,5 @@ reads help from there: better choice of what stays, or fewer wrong names. If it 
 
 Run on dgx1 on 29 December, 02:50 to 02:59 UTC. `b639f27c13c`: 209 passed, 1 failed (`runs/unit-1.txt`): the test that the model names the rows of a prompt step built a pool without the new attribute `copied`.
 `e3510ed5b65` corrects that test; its file and the three others that this change touches: 52 passed (`runs/unit-2.txt`). The engine's code is the same in both.
+
+On `8705c124767` (rounds four to six) all 14 files ran on dgx4 on 29 December, 06:47 to 06:51 UTC: 223 passed, none failed.

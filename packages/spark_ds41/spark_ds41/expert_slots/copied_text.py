@@ -15,7 +15,7 @@ read early, never a result.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 import numpy as np
 import torch
@@ -28,6 +28,10 @@ RIGHT = np.array([0.6, 0.75, 0.85, 0.9, 0.95, 0.97])
 RIGHT_WORTH = 4.0
 RIGHT_DECAY = 0.98  # a step
 RIGHT_LEAST = 0.5
+# Experts without a slot are named wrongly far more often than those in one: what they had
+# been needed for lately would have kept them. So their chance is learned from them alone,
+# beginning at half of the above.
+RIGHT_AWAY = RIGHT / 2
 
 
 class _Text:
@@ -72,8 +76,16 @@ class CopiedText:
         self._slot_of: Mapping[str, int] = {}
         self._copies: list[tuple[_Text, int, int]] = []  # text, first row's source, rows
         self._named: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
-        self._asked = np.full((layers, len(RIGHT)), RIGHT_WORTH)
-        self._right = RIGHT * self._asked
+        # Of all names, and of those that had no slot: [layer, rows that name it].
+        self._asked, self._away_asked = np.full((2, layers, len(RIGHT)), RIGHT_WORTH)
+        self._right, self._away_right = RIGHT * self._asked, RIGHT_AWAY * self._asked
+        # This step's names, by layer: which had no slot when it began or got one ahead of it.
+        self._away: dict[int, np.ndarray] = {}
+        self._ahead: set[tuple[int, int]] = set()  # layer, expert: read for this step in the last
+        self._next_ahead: set[tuple[int, int]] = set()  # and in this one for the next
+        # What is worth a read, nearest first: layers from this step's first on, and of each the
+        # experts with their chances, likeliest first.
+        self.wanted: list[tuple[int, list[tuple[int, float]]]] = []
 
     def note_sources(
         self,
@@ -110,6 +122,9 @@ class CopiedText:
         n, self._noted = self._noted, 0
         self._copies = []
         self._named = {}
+        self._away = {}
+        self._ahead, self._next_ahead = self._next_ahead, set()
+        self.wanted = []
         if n == 0:
             return False
         slots, lengths, chosen = (t.numpy() for t in self._notes)
@@ -172,11 +187,40 @@ class CopiedText:
         order = order[right[order] >= RIGHT_LEAST]
         return names[order], right[order]
 
+    def want(self, layer: int, steps_ahead: int, slots: np.ndarray, least: float) -> None:
+        """Note the layer's names that have no slot and are right with a chance of ``least``."""
+        names, rows = self._names(layer, steps_ahead)
+        away = slots[names] < 0
+        if away.any():
+            chance = (self._away_right[layer] / self._away_asked[layer])[rows[away]]
+            order = np.argsort(-chance, kind="stable")
+            order = order[chance[order] >= least]
+            if order.size:
+                found = zip(names[away][order].tolist(), chance[order].tolist())
+                self.wanted.append((steps_ahead * self.layers + layer, list(found)))
+        if steps_ahead == 0:
+            if self._ahead:
+                away |= np.array([(layer, e) in self._ahead for e in names.tolist()], dtype=bool)
+            self._away[layer] = away
+
+    def read_for_next_step(self, layer: int, experts: Iterable[int]) -> None:
+        """These get a slot now. In the next step they count as names that had none."""
+        self._next_ahead.update((layer, e) for e in experts)
+
     def learn(self, layer: int, ids: np.ndarray) -> None:
         """Count how many of the layer's names the step's routes ``ids`` used."""
         names, rows = self._names(layer, 0)
         if names.size:
-            self._asked[layer] *= RIGHT_DECAY
-            self._right[layer] *= RIGHT_DECAY
-            np.add.at(self._asked[layer], rows, 1.0)
-            np.add.at(self._right[layer], rows, np.isin(names, ids))
+            at = np.zeros(int(names[-1]) + 1, dtype=bool)  # names are in order
+            ids = np.asarray(ids).ravel()
+            at[ids[ids < len(at)]] = True
+            used = at[names]
+            self._count(self._asked, self._right, layer, rows, used)
+            away = self._away.get(layer)
+            if away is not None and away.any():
+                self._count(self._away_asked, self._away_right, layer, rows[away], used[away])
+
+    @staticmethod
+    def _count(asked, right, layer: int, rows: np.ndarray, used: np.ndarray) -> None:
+        for counts, of in ((asked, rows), (right, rows[used])):
+            counts[layer] = counts[layer] * RIGHT_DECAY + np.bincount(of, minlength=len(RIGHT))

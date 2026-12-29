@@ -80,6 +80,40 @@ def test_names_that_are_seldom_right_are_left_out():
     assert sorted(text.named(1, 1)[0]) == list(range(160, 168))
 
 
+def test_the_chance_of_a_read_is_learned_from_the_names_without_a_slot():
+    """The names in a slot are always right and those without one never. So all are right
+    often enough to keep their slots, but no missing one is worth a read any more. In layer 2
+    some are read for the next step, and are right. They count there as names without a slot."""
+    text, prompt = CopiedText(LAYERS), _routes(400)
+    _step(text, [("a", 400, 0)], prompt, prompt=True)
+    slots = np.where(np.arange(384) % 4 == 0, -1, 0)
+    early: list[int] = []
+    for step in range(30):
+        _note(text, 0, 401, step * 8 + 1, 15)
+        assert _begin_copy(text, 16)
+        now = slots.copy()
+        now[early] = 0
+        text.want(1, 0, slots, 0.25)
+        text.want(2, 0, now, 0.25)
+        wanted = dict(text.wanted)
+        if step == 0:
+            missing = [e for e in text._names(1, 0)[0].tolist() if e % 4 == 0]
+            assert sorted(e for e, _ in wanted[1]) == missing
+            chances = [chance for _, chance in wanted[1]]
+            assert chances == sorted(chances, reverse=True)
+        for layer in (1, 2):
+            names = text._names(layer, 0)[0]
+            text.learn(layer, names[(names % 4 != 0) | np.isin(names, early) & (layer == 2)])
+        early = [e for e in text._names(2, 1)[0].tolist() if e % 4 == 0][:8]
+        early = [e for e in early if e in prompt[2, step * 8 + 8 : step * 8 + 24]]
+        text.read_for_next_step(2, early)
+    names, rows = text._names(1, 0)
+    assert not {e for e, _ in wanted.get(1, [])} & set(names[rows == 0].tolist())
+    assert len(text.named(1, 0)[0]) == len(names)
+    chance = text._away_right[:, 0] / text._away_asked[:, 0]
+    assert chance[1] < 0.05 < 0.1 < chance[2]
+
+
 def test_short_steps_drafted_steps_and_unknown_text_are_not_followed():
     text, prompt = CopiedText(LAYERS), _routes(100)
     _step(text, [("a", 100, 0)], prompt, prompt=True)
@@ -137,7 +171,7 @@ def test_the_pool_asks_for_the_nearest_layers_first_and_keeps_what_is_there():
 
         def prefetch_async(_, *, ranked_with_probs, max_prefetch, target_step, **__):
             for e, chance in ranked_with_probs[:max_prefetch]:
-                assert chance >= 0.5
+                assert chance >= slot_cache.COPY_LEAST
                 pool.bg_inflight_map[layer, e] = len(pool.bg_inflight_map)
                 pool.bg_demand_set.add((layer, e))
                 asked[layer].append((e, target_step))
@@ -166,18 +200,49 @@ def test_the_pool_asks_for_the_nearest_layers_first_and_keeps_what_is_there():
     later = [np.unique(prompt[layer, 36:52]) for layer in range(LAYERS)]
     np.testing.assert_array_equal(np.flatnonzero(pool.pair_gain[2] > 1), now[2])
     np.testing.assert_array_equal(np.flatnonzero(pool.pair_gain[0] > 1), later[0])
-    pool.views[1].expert_to_slot_np[now[1][3:]] = 1  # three are missing
+    # The chances of the names without a slot, by layer. All of them are named by one row.
+    chance = lambda *of: pool.copied._away_right.__setitem__(
+        slice(None), np.array(of)[:, None] * pool.copied._away_asked
+    )
+
+    def step(*of, there=()):
+        note(21, 15)
+        pool.copied.begin_step(["a"], np.array([16]), np.array([0]), np.array([False]))
+        pool.bg_inflight_map.clear()
+        pool.bg_demand_set.clear()
+        asked.clear()
+        chance(*of)
+        for layer in range(LAYERS):
+            pool.views[layer].expert_to_slot_np[:] = -1
+        for layer, experts in there:
+            pool.views[layer].expert_to_slot_np[experts] = 1
+        pool.hold_copied_text(0)
+        pool.keep_copied_text(0, prompt[0, 20:36])
+
+    least = lambda waiting: slot_cache.COPY_LEAST + waiting * slot_cache.COPY_LEAST_WAITING
+    # Three are missing in layer 1, all in the others, and all are asked for that are sure
+    # enough for the number that waits already.
+    step(0.0, 0.9, 0.7, 0.2, there=[(1, now[1][3:])])
     pool.read_copied_ahead(0, 40, None)
     assert sorted(asked[1]) == [(int(e), 41) for e in now[1][:3]]
-    surest = pool.copied.named(2, 0)[0][: slot_cache.COPY_READS_WAITING - 3]
-    assert asked[2] == [(int(e), 42) for e in surest]
-    pool.bg_inflight_map.clear()
+    assert [at for _, at in asked[2]] == [42] * len(asked[2])
+    assert least(3 + len(asked[2]) - 1) <= 0.7 < least(3 + len(asked[2]))
+    assert set(asked) == {1, 2}
+    # When the drive has caught up, more are asked for; none of a layer that has begun.
+    first = len(asked[2])
     pool.bg_demand_set.clear()
-    for layer in (1, 2, 3):
-        pool.views[layer].expert_to_slot_np[now[layer]] = 1
-    pool.read_copied_ahead(1, 41, None)  # all there: the next step's first layer
-    surest = pool.copied.named(0, 1)[0][: slot_cache.COPY_READS_WAITING]
-    assert asked[0] == [(int(e), 44) for e in surest]
+    pool.read_copied_ahead(0, 40, None)
+    assert least(len(asked[2]) - first - 1) <= 0.7 < least(len(asked[2]) - first)
+    assert len({e for e, _ in asked[2]}) == len(asked[2])
+    pool.bg_demand_set.clear()
+    count = len(asked[2])
+    pool.read_copied_ahead(2, 42, None)
+    assert len(asked[2]) == count and not asked[3]
+    # All of this step's are there: the next step's first layer.
+    step(0.5, 0.9, 0.9, 0.9, there=[(layer, now[layer]) for layer in range(1, LAYERS)])
+    pool.read_copied_ahead(1, 41, None)
+    assert asked[0] and set(asked[0]) <= {(int(e), 44) for e in later[0]}
+    assert {(0, e) for e, _ in asked[0]} == pool.copied._next_ahead
 
 
 def test_steps_that_run_as_prompts_leave_the_weights_alone():
@@ -185,6 +250,8 @@ def test_steps_that_run_as_prompts_leave_the_weights_alone():
     not weigh the experts anew, so a weight raised in each of them would end at infinity."""
     pool = object.__new__(GlobalExpertSlotPool)
     pool._n_target_views = LAYERS
+    slots = np.zeros(384, dtype=np.int32)
+    pool.views = [SimpleNamespace(expert_to_slot_np=slots)] * LAYERS
     pool.pair_gain = np.ones((LAYERS, 384), dtype=np.float32)
     prompt = _routes(100)
 
