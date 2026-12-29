@@ -1,8 +1,8 @@
 """usage: ahead.py URL CONTAINER OUT.json SECONDS   In a checkout of the documents (docs/) and beside client.py. One engine with variants.patch.
 
-The same prompts with 128, no and 128 experts read ahead (with the old reset of the L2 cache; with the limit of the L2 cache kept), in the order
-1 2 3 4 4 3 2 1, so each variant has two rounds. A round: one chunk (27,600 tokens), two (41,400) and five (138,400), 64 tokens each, then prose and code
-without a long prompt. A new round starts only if it fits into SECONDS."""
+The same prompts with 128 and no experts read ahead, each with the marks taken off in the stream and with the old reset of the L2 cache, and 128 with the limit
+of the L2 cache kept, in the order 1 2 3 4 5 5 4 3 2 1, so each variant has two rounds. A round: one chunk (27,600 tokens), two (41,400) and five (138,400), 48
+tokens each, then prose and code without a long prompt. A new round starts only if it fits into SECONDS."""
 import glob, hashlib, json, subprocess, sys, time, urllib.request, uuid
 
 URL, CONTAINER, OUT, SECONDS = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
@@ -10,9 +10,9 @@ began = time.time()
 MODEL = json.load(urllib.request.urlopen(URL + "/v1/models", timeout=30))["data"][0]["id"]
 source = "".join(open(p).read() for p in sorted(glob.glob("docs/*.md")))
 ASK = "Part 0. Say in a few sentences what this text is about.\n\n"
-PROMPTS = [("one chunk", ASK + source[:80_000], 64), ("two", ASK + source[:120_000], 64), ("five", ASK + source[:480_000], 64),
-           ("prose", "Explain how tides form and why some coasts have two high tides a day while others have one.", 192),
-           ("code", "Write a Go HTTP middleware that rate-limits requests per client IP with a token bucket, with comments.", 192)]
+PROMPTS = [("one chunk", ASK + source[:80_000], 48), ("two", ASK + source[:120_000], 48), ("five", ASK + source[:480_000], 48),
+           ("prose", "Explain how tides form and why some coasts have two high tides a day while others have one.", 96),
+           ("code", "Write a Go HTTP middleware that rate-limits requests per client IP with a token bucket, with comments.", 96)]
 
 
 def ask(text, n):
@@ -33,7 +33,7 @@ def ask(text, n):
 
 
 rounds, longest = [], 0
-for variant in ("128", "0", "128 reset", "128 keep", "128 keep", "128 reset", "0", "128"):
+for variant in ("128", "0", "128 reset", "0 reset", "128 keep", "128 keep", "0 reset", "128 reset", "0", "128"):
     if time.time() - began + longest > SECONDS:
         print("no time for another round"); break
     subprocess.run(["docker", "exec", "-u", "0", CONTAINER, "sh", "-c", f"echo '{variant}' > /tmp/ahead"], check=True)
