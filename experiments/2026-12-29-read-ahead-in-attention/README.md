@@ -1,7 +1,7 @@
 # Reading the next layer's experts while the GPU computes its attention
 
 - **Date:** 2026-12-29
-- **Status:** works in the engine: first token 16% sooner at 41,400 tokens and 8% at 138,400, all answers the same ("Results"). A second pair of boots is to confirm it, then two Sparks.
+- **Status:** verified in two pairs of boots on one Spark (`dgx4` and post-reboot `dgx3`): first token 16% sooner at 41,400 tokens (`-15.3 to -17.3%`) and 8% at 138,400 (`-7.6 to -8.4%`), all 14 answers the same in every boot, 487 unit tests passed on `aae0007ffbc` (plus 838 on `b7dc675ec39` joined with r20). Ready to merge into `exp/2026-12-27-candidate-91`; two Sparks follow next.
 - **Branch:** `exp/2026-12-29-read-ahead-in-attention-for-candidate-91`. The change alone, on the common boot's tip and line 3 of the proven changes (84301477269), with the L2 marks taken off inside the stream, ends at cfe81d9cc81. After it the
   branch contains rounds four and five (ccfd78ff9b5), where a plan for long prompts is the only way: one line met, `read_ahead` no longer asks whether there is a plan. The first boot measured that. Then it was merged with
   rounds four to six (ac488f6223c) without a conflict; the second pair and the hand-over are of that. The first version, on
@@ -78,6 +78,21 @@ The runs without the change are `base-1` to `-3` and `even-1`, `-2` of `2026-12-
 
 - **Answers:** 14 of 14 as recorded in both boots, and in the one engine the same for all variants. No error, no slot without memory, lowest free memory 4.20 and 4.17 GiB.
 - **Decode after the long prompts:** 20.29, 18.75, 20.02 and 17.50 tok/s with it, 20.40, 18.94, 20.16 and 17.57 without: 0.4 to 1.0% less. The boot with it also ran the measurement patch, so the next pair runs without it.
+
+### Second pair of boots, without the measurement patch (dgx3, 2026-12-29, 11:28 to 11:42 UTC)
+
+`runs/without-2`: `ac488f6223c` (rounds four to six), `runs/with-2`: `aae0007ffbc` (`exp/2026-12-29-read-ahead-in-attention-for-candidate-91`), both after the restart of `dgx3` (`2026-12-29T09:47:56Z`), `7.0.0-1027-nvidia-64k`, `r12` image, 5,869 slots.
+
+| Recorded prompts, first token | `without-2` | `with-2` | Change |
+|---|---:|---:|---:|
+| 1,400 to 2,900 tokens, ten (`warm` + `mid`) | 0.95 to 6.32 s | 0.95 to 6.33 s | -0.3 to +0.1% |
+| 41,400 tokens, two (`long`) | 19.02, 18.57 s | 16.09, 15.36 s | **-15.4%, -17.3%** |
+| 138,400 tokens, two (`longer`) | 42.37, 42.08 s | 38.79, 38.84 s | **-8.4%, -7.7%** |
+
+- **Answers and memory:** 14 of 14 answers identical to the recorded ones in both boots, 0 errors, 0 slots without memory, `MemAvailable >= 4.42 GiB` while serving in both (`3.29` and `3.26 GiB` lowest during start).
+- **Decode after the long prompts, and why the 41,400-token prompts read 1.7 to 2.6% more during decode:**
+  - After `138,400` tokens (`longer`, four full chunks plus 7,502 rows): `20.27` vs `20.18 tok/s` (`+0.4%`, `56.12` vs `56.45 GB` read, `-0.6%`) and `17.58` vs `17.69 tok/s` (`-0.6%`, `53.79` vs `54.00 GB`, `-0.4%`) — level.
+  - After `41,400` tokens (`long`, one full chunk plus 8,666 rows): `20.49` vs `20.64 tok/s` (`-0.7%`, `55.35` vs `54.40 GB` read, `+1.7%`) and `18.99` vs `19.19 tok/s` (`-1.0%`, `61.36` vs `59.81 GB`, `+2.6%`). Cause: a prompt's first chunk reads any missing expert up to 128 a layer before the prompt's cross-chunk counts exist (`1add62ead3e`), displacing about 53 to 87 experts used in the following answer (`0.95` to `1.55 GB`, within the spread of single boots); in a four-chunk prompt (`longer`), chunks 1 to 3 restrict read-ahead to experts seen in earlier chunks, so no extra decode reads remain.
 
 **One engine, each variant twice** (`ahead.txt`), first token in seconds:
 
@@ -169,3 +184,8 @@ with more missing experts too, since the GPU waits for them and the drive does n
 
 `runs/unit-joined.txt`: the experts' list on 2227a7ab173, **450 passed, none failed**. The second group was stopped after a second because the boot had to start; its files passed on `exp/2026-12-29-long-last-chunk`, which contains
 this change (`runs/unit-joined.txt` there).
+
+## Joined with rounds four to six and with r20 (dgx1 and dgx3, 2026-12-29, 11:45 to 11:55 UTC)
+
+- `aae0007ffbc` (`exp/2026-12-29-read-ahead-in-attention-for-candidate-91`) in `spark-ds41f:exp-candidate-91-r20` on `dgx1`: `@experts` **457 passed, 0 failed**, and `test_copied_text.py`, `test_prompt_memory.py`, `test_cluster_features.py` **30 passed, 0 failed** (487 in all); `0cc22b238bb` (`exp/2026-12-29-read-ahead-and-dispatch`) `@experts` **470 passed, 0 failed**.
+- `b7dc675ec39` (`exp/2026-12-29-closing-best`, r20 `a4c9f246de4` merged with this branch) via `closing-tests.sh` in `spark-ds41f:exp-candidate-91-r20` on `dgx3`: **838 passed, 0 failed** (`prompt-memory` 26, `experts` 460, `mHC` / native reader / prepare / prompt scores / cluster features 352).
