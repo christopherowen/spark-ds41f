@@ -1,4 +1,4 @@
-# Attention: the splitting kernel up to 8, 16 and 32 rows
+# Attention: the splitting kernel up to 8, 18 and 32 rows
 
 **Status: timed on dgx1 on 29 December 2026; no engine yet.**
 
@@ -8,13 +8,17 @@ segments over the GPU (`decode`) instead of scanning them one after the other (`
 | Sparks | Heads a Spark | `decode` up to, r14 | `attention-route` | now |
 |---:|---:|---:|---:|---:|
 | 1 | 64 | 4 rows | 6 | **8** |
-| 2 | 32 | 8 | 12 | **16** |
+| 2 | 32 | 8 | 12 | **18** |
 | 3 | 24 | 9 | 24 | 24 |
 | 4 | 16 | 12 | 24 | **32** |
 
 ## Why
 
-`attention-route` took its limits from rows in multiples of six. Graphs are captured for 8, 16, 20, 28 and 32 rows, and those were not timed.
+`attention-route` took its limits from 6, 12, 18, 24, 36 and 48 rows. Graphs are captured for 6, 8, 12, 16, 20, 24, 28, 32, 40 and more rows, and 8, 16, 20, 28 and 32 were
+not timed.
+
+**Open:** a trace shows that one request launches exactly 6 rows. No record says what three or five requests launch: 18 or 30 rows as they are, or a larger captured size. The
+limits hold for either, and a boot that logs the launched rows would tell how much they matter.
 
 Rule, as in `2026-12-28-kernel-limits-next`: a launch size takes the kernel unless one of its cases loses in every run. The first two runs left three cases open, with every
 row live; four more runs were added for them.
@@ -22,13 +26,15 @@ row live; four more runs were added for them.
 ## Results
 
 One layer, 512 indexed keys, cold, mean per cent against `extend` or `extend_compact`, by live rows of every six launched; in brackets us a layer. Six runs, for 20 rows and for
-24 heads two:
+24 heads two, for 18 and 30 rows one:
 
 | Heads | Rows | 1 live | 2 | 3 | 4 | 5 | 6 |
 |---:|---:|---:|---:|---:|---:|---:|---:|
 | 64 | 8 | +79 (15) | +57 (13) | +15 (5) | +8 (3) | +3 (1) | +1.0 (0.4) |
 | 32 | 16 | +84 (15) | +58 (13) | +47 (12) | +10 (3) | +6 (2) | +3.0 (1) |
+| 32 | 18 | +83 (15) | +61 (13) | +48 (12) | +9 (3) | +4.5 (2) | +0.8 (0.3) |
 | 16 | 28 | +58 (12) | +40 (10) | +33 (10) | +15 (5) | +6 (2) | +3.9 (2) |
+| 16 | 30 | +59 (12) | +41 (10) | +32 (9) | +17 (6) | +4.4 (2) | +4.7 (2) |
 | 16 | 32 | +51 (12) | +36 (10) | +31 (9) | +7 (3) | +2 (1) | +0.6 (0.2) |
 | 32 | 20 | +75 (15) | +50 (12) | +12 (4) | +5 (2) | +3 (1) | **-16 (-8)** |
 | 24 | 28 | +102 (21) | +43 (13) | +31 (11) | +10 (4) | **-2 (-1)** | **-5 (-3)** |
@@ -56,8 +62,8 @@ TESTS
 
 | Shape | Acts | Measured | Left to test |
 |---|---|---|---|
-| One Spark | steps of 7 and 8 rows: one request with copied text | kernels | a boot; expect little |
-| Two | 13 to 16 rows: three requests with few drafts, or one with copied text | kernels | a boot with three requests |
+| One Spark | launches of 7 and 8 rows, such as one request with copied text | kernels | a boot; expect little |
+| Two | launches of 13 to 18 rows: one request with copied text, three requests if they launch 18 | kernels | a boot with three requests |
 | Three | no, the limit of `attention-route` stays | kernels | that branch's own test |
-| Four | 25 to 32 rows: five requests, or one with copied text | kernels | the ring with five requests; `ring.sh` of `attention-route` needs that step added |
+| Four | launches of 25 to 32 rows: one request with copied text, five requests if they launch 30 or 32 | kernels | the ring with five requests; `ring.sh` of `attention-route` needs that step added |
 | Eight | as four; eight heads run padded in the same blocks | **nothing** | kernels with 8 heads first |

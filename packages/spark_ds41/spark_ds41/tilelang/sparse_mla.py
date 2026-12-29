@@ -2609,7 +2609,7 @@ class SparseMlaV41Plan:
                 base = 24 if segments <= 5 else 12
                 decode_max_rows = max(1, round(base * sms / 48))
             elif use_extend_compact and heads == 32:
-                base = 16 if segments <= 5 else (10 if segments <= 12 else 12)
+                base = 18 if segments <= 5 else (10 if segments <= 12 else 12)
                 decode_max_rows = max(1, round(base * sms / 48))
             elif use_extend_compact and heads == 64:
                 base = 8 if segments <= 5 else (5 if segments <= 12 else 6)
