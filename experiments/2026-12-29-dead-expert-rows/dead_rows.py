@@ -22,7 +22,7 @@ import torch
 
 import ab
 from ab import compare
-from base import load
+from base import fit, load, sources
 from expert_tiers import DEVICE, EXPERTS, HIDDEN, TOPK, weights_of
 from spark_ds41.tilelang import moe
 from spark_ds41.tilelang.linear import MXFP8Rows, cast_mxfp8
@@ -56,15 +56,18 @@ def main():
     ab.BLOCKS, ab.PAIRS, ab.HOST_US = 5, 2, 200
     with set_current_vllm_config(VllmConfig()):
         plans = {name: make() for name in ("base", "first", "second", "both")}
-        for name, plan in plans.items():
-            for kernel in {"base": (), "first": ("decode_w13_1bit",), "second": ("decode_w2_1bit",), "both": ("decode_w13_1bit", "decode_w2_1bit")}[name]:
-                setattr(plan, kernel, without_empty(getattr(plan, kernel)))
         plans["turns"] = make(moe)
         for blocks in os.environ.get("TURNS", "").split():
             plan = plans["turns:" + blocks] = make(moe)
             for kernel, count in zip(("decode_w13_1bit", "decode_w2_1bit"), blocks.split(":")):
                 function, args, kwargs = plan.kernels()[kernel]
                 setattr(plan, kernel, function(*args, **{**kwargs, "blocks": int(count)}))
+        for kernel in ("decode_w13_1bit", "decode_w2_1bit"):  # two arms with one source would time a kernel against itself
+            pair = {name: getattr(plans[name], kernel) for name in ("base", "turns")}
+            print(kernel, sources(pair), fit(pair), flush=True)
+        for name, blocked in (("first", ("decode_w13_1bit",)), ("second", ("decode_w2_1bit",)), ("both", ("decode_w13_1bit", "decode_w2_1bit"))):
+            for kernel in blocked:
+                setattr(plans[name], kernel, without_empty(getattr(plans[name], kernel)))
         weights = plans["base"].prepare_weights(*weights_of(inter, gen))
         torch.cuda.empty_cache()
         for rows, live in cases:
