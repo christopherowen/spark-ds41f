@@ -1,6 +1,6 @@
 # The two-phase load of saved conversations is removed
 
-Status: TESTS_PENDING
+Status: all unit tests pass, alone and merged with the window blocks. No engine has run it on its own.
 
 Base: `558a09558ce` (`exp/2026-12-27-candidate-91`, r15). One change: code that no served profile uses is gone. What is served stays the same.
 
@@ -46,12 +46,21 @@ The profile `experiments/2026-12-20-nvme-sparse-kv-recall/tp4-selective-recall.j
 
 `run.sh DIRECTORY` on a node without another container, about 2 minutes. It fits no timing: nothing that runs in a served profile was sped up or slowed down.
 
-TESTS_RESULT
+dgx4, 2026-12-29 01:17 to 01:20 UTC, image r12 with the checkout's code mounted ([alone](results/alone.txt), [merged](results/merged.txt)):
+
+| Tests | Alone, `08dfefa32cc` | Merged with the window blocks, `93724436503` |
+| --- | --- | --- |
+| save, load and the scheduler's side (`drive`) | 142 passed | 217 passed |
+| attention and adapters (`model`) | 112 passed | 112 passed |
+| the repository's own tests of the drive (`offload`) | 47 passed | 47 passed |
+| recipe and undefined names, on the host | OK | OK |
+
+A first pass the same night failed 3 of the repository's tests, alone and merged. That was the script: it ran them in a container without a GPU and with the image's code. Two of them need git and the SparkNet source, which the image lacks, and one needs TileLang, which is not loaded without a GPU. The script now runs the first two on the host and the third with a GPU.
 
 ## For the merge
 
 - The branch with the ends of conversations on the drive (`exp/2026-12-28-shared-kv-blocks-no-memory`) changes the same files. `_g0_base_ptr` and `_g0_stride` in `worker.py` have no user on this branch and stay for that one: its transfers of whole blocks use them.
-MERGE_RESULT
+- `exp/2026-12-29-two-phase-load-window-blocks` (`93724436503`) is that merge, with the conflicts resolved.
 
 ## Cluster shapes
 
