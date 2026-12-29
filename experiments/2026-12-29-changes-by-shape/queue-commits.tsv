@@ -236,9 +236,9 @@ shared-expert-first	5e473454b79	-	Compute the shared expert while the host reads
 weights-in-l2	be5109df3e4	-	Load the next layer's weights into the L2 while a layer waits for the drive
 weights-in-l2	db0eb35acf2	-	Test when the next layer's weights are loaded
 head-middle-pass	dc0a229f609	-	Middle pass over 512 coded directions; results of the grouped bound, held out and shipped
+attention-pair	b89ac706fe8	-	Attention: let the live rows decide how the keys are scanned (not run yet)
 attention-pair	bd2cd67c129	-	Route index selection by whole requests, and let a decode attention block take several segments
 attention-kernel-pairs	3764fa45d8a	-	Pass the scanning kernel of an attention pair its own arguments when it is launched by name
-attention-kernel-pairs	b89ac706fe8	-	Attention: let the live rows decide how the keys are scanned (not run yet)
 attention-kernel-pairs	fbef59fc571	-	Launch a pair of attention kernels where the live rows decide which is faster, instead of several segments a block
 second-half-test	74b9fd73223	-	Test that no kernel reads the second half of a missing expert before its wait
 second-half-test	a5f6c038630	-	Move uint16 weights as int16, which roll can
