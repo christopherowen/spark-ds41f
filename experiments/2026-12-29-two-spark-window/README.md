@@ -46,7 +46,7 @@ fused expert kernel stay without `__restrict__`, as in r15.
 - `base-2` ends with the prompts of rising length (below), four minutes. If the window runs late, the last arms fall away before that test does.
 - The boots of 32K chunks (below) run only if everything before them is clear.
 
-**03:46 UTC, before the first boot: two unit tests of `all` failed**, the two forms of `test_pool_prefill_current_chunk_recency_prevents_cross_layer_ping_pong`; 340 others passed. It is the hold of the step before's experts. A layer that has never run
+**03:46 UTC, before the first boot: two unit tests of `all` failed**, the two forms of `test_pool_prefill_current_chunk_recency_prevents_cross_layer_ping_pong`; 528 others passed. It is the hold of the step before's experts. A layer that has never run
 held everything ever used, so the slots filled at the start counted like the experts that the layer before had just read, and those were evicted. `base` and `proven` do not have the hold (`held_since` is not in their code). The repair
 (`d62773ca095`) is merged. The order stays, but with `BOOTS_FIRST=1` `base` and `proven` boot before the tests, and the tests of the repaired package run before `all-1`. dgx2's kernel tests are left out then: they ran on `42837ecbaf6`, and
 only the expert slots have changed since.
@@ -111,8 +111,11 @@ When `~/spark-hold.json` on both nodes names "one-spark work: two-spark-window" 
     B=origin/exp/2026-12-29-two-spark-test-build; git show $B:experiments/2026-12-29-two-spark-window/window.sh | ssh dgx1 'cat > ~/one-spark-work/two-spark-window.sh'
     ssh dgx1 "nohup bash ~/one-spark-work/two-spark-window.sh $(git rev-parse $B) > ~/two-spark-window.txt 2>&1 < /dev/null &"
 
-Before each boot `arm.sh` waits on both nodes, five minutes at most, until less than 0.5 GiB of free memory is left on the CPUs' own lists (`cpu_lists.py`, reads only; in `summary.txt`). It was added at 03:44 UTC, during the unit tests: on one
+Before each boot `arm.sh` waits on both nodes, five minutes at most, until less than 0.5 GiB of free memory is left on the CPUs' own lists (`cpu_lists.py`, reads only; in `summary.txt`). It was added at 03:42 UTC, during the unit tests, when 3.5 GiB were on dgx1's lists and 1.8 GiB on dgx2's: on one
 Spark the memory guard had ended a start 23 seconds after another engine had stopped, and `base` and `all` do not have the start's repair of this (`a34616dabea`) either.
+
+The first start, at 03:49 UTC, ended before any container ran: `cluster start --empty-kv-cache` looks for the list of saved conversations only under the `/cache` mount, and these profiles mount a folder of their own at `/cache/ds41_kv_nvme`. The dry
+run has a stand-in for the start and did not show it. `arm.sh` now deletes that list itself on both nodes.
 
 It copies the image from dgx2 to dgx1 if needed, makes `~/projects/two-spark-window` on both nodes, runs the unit tests on both (about 10 minutes) and then the arms, about 18 minutes each. It starts no boot
 with less than 23 minutes left, checks both holds before each, compares after each, and ends with no engine running. The eight boots need about two and a half hours. `touch ~/two-spark-out/stop` on dgx1 ends it after the running boot.
