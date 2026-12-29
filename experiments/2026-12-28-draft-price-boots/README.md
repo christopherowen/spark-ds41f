@@ -9,6 +9,8 @@ Status: prepared, not booted. Nothing promoted.
   `exp/2026-12-28-fix-draft-price` merged (`7b8794e3f0b` the repair of the fit, `5c38cdf9a92` the fixed price, `a63c35b9f47` the stop for the old value), at 0.2.
   Each arm has its own profile, which names its price; the rendered starts differ in nothing else.
 - **Then the choice of the experts that leave the slots.** `held`: `4de50690145`, `with` and `exp/2026-12-28-hold-last-step` (`c0c41aece75`) merged, at the same price.
+- **All arms carry `16c1ccecd16`**
+  (`exp/2026-12-29-reads-after-moves`): after a prompt step of 1,024 rows or more, an expert that was just read could be overwritten by a late move of another one. The fault is in r14 and r15 too, and it could change answers and times by chance. Here: `03bfb28891e` (without), `b0af621d580` (with) and `488b7fe83fe` (held). The other commits named above are the same without it.
 
 ## Why
 

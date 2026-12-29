@@ -13,6 +13,10 @@
 | pair weights averaged by the rows of the requests | `exp/2026-12-29-pair-weights-by-rows` |
 | wide steps of answers evict by the answers' rule | `exp/2026-12-29-wide-steps-by-answer-rule` |
 
+**All arms carry `16c1ccecd16`** (`exp/2026-12-29-reads-after-moves`): after a prompt step of 1,024 rows or more, an expert that was just read could be overwritten by a late move of another one. The fault is
+in r14 and r15 too, and it could change answers and times by chance. With it the arms are `03bfb28891e` (without), `b0af621d580` (with), `488b7fe83fe` (held)
+and `fe768cd23e8` (whole). The commits named above are the same without it.
+
 They are booted together, because each alone is within the spread of two boots and they meet in the same function. If a group loses, the arm is split.
 
 ## Run

@@ -5,8 +5,9 @@
 # for one: if the memory guard ends one boot of `held`, the others go on, and the third boot of `held` follows.
 set -uo pipefail
 out=$1 holder=$2 commit=$3 end=$4
-without=acfd7e80c68 with=a2da0e417b6 held=4de50690145 whole=de4215bc6aa  # the engine of each arm
-before=d5e2fba6ba9c0c92e4e330e34295509d8ca28fa9 checks=1ffb8e50a8ee881273cedb28b9cc40b099ae166f  # the tests of held's package; the check of a start
+# The engine of each arm: acfd7e80c68, a2da0e417b6, 4de50690145 and de4215bc6aa, each with 16c1ccecd16 (an expert that was just read is not overwritten by a late move)
+without=03bfb28891e with=b0af621d580 held=488b7fe83fe whole=fe768cd23e8
+before=bc4ff9efae85169eebc58ad8fd832b440b91ece6 checks=1ffb8e50a8ee881273cedb28b9cc40b099ae166f  # the tests of held's package; the check of a start
 here=experiments/2026-12-29-eviction-boots first=experiments/2026-12-28-draft-price-boots tools=experiments/2026-12-28-pair-counts-by-row
 boots=(without-1 held-1 with-1 whole-1 whole-2 with-2 held-2 without-2)
 cd ~/projects/draft-price || exit 1
