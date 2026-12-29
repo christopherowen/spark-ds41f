@@ -2,12 +2,14 @@
 
     sudo -n python3 free_blocks_logger.py OUTPUT_DIR USER [HOURS [SECONDS]]      SECONDS between two readings
 
-It opens /proc/pagetypeinfo as root (nobody else may), then becomes USER for good. It reads three files under /proc
+It opens /proc/pagetypeinfo as root (nobody else may), then becomes USER for good. It reads five files under /proc
 and nothing else, starts no other process, runs at nice 19 on the efficiency cores that are kept free for the host,
 and ends by itself after HOURS (24).
 
 Each line: `t` (Unix time), `free` (blocks per order for each zone and page type, only rows that are not empty),
-`types` (512 MiB blocks per page type) and `kib` (fields of /proc/meminfo).
+`types` (512 MiB blocks per page type), `kib` (fields of /proc/meminfo), `vm` (the counters of /proc/vmstat for pages
+taken, freed, moved, reclaimed and compacted, as they stand) and `ticks` (processor time of the kernel's threads that
+compact and reclaim, in 1/100 s, user and system together).
 """
 
 import json
@@ -20,6 +22,9 @@ import time
 FIELDS = ("MemFree", "MemAvailable", "Cached", "AnonPages", "Unevictable", "SUnreclaim", "SReclaimable", "PageTables",
           "SecPageTables", "GPUActive", "HugePages_Total", "Hugetlb")
 FREE = re.compile(r"zone\s+(\w+), type\s+(\w+)\s+([\d ]+)")
+COUNTERS = ("pgalloc", "pgfree", "pgmigrate", "compact", "thp_fault", "thp_split", "thp_migration", "pgsteal", "pgscan",
+            "kswapd", "pageoutrun", "drop_", "allocstall", "unevictable_pgs_", "pgfault", "pgmajfault")
+THREADS = ("kcompactd0", "kswapd0")
 KINDS = ("Unmovable", "Movable", "Reclaimable", "HighAtomic", "CMA", "Isolate")
 
 
@@ -27,7 +32,15 @@ def main() -> None:
     folder, user = sys.argv[1], pwd.getpwnam(sys.argv[2])
     end = time.time() + 3600 * float(sys.argv[3] if len(sys.argv) > 3 else 24)
     every = float(sys.argv[4] if len(sys.argv) > 4 else 30)
-    files = [os.open(f"/proc/{name}", os.O_RDONLY) for name in ("pagetypeinfo", "meminfo")]
+    files = [os.open(f"/proc/{name}", os.O_RDONLY) for name in ("pagetypeinfo", "meminfo", "vmstat")]
+    threads = {}
+    for process in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{process}/comm") as comm:
+                if (name := comm.read().strip()) in THREADS:
+                    threads[name] = os.open(f"/proc/{process}/stat", os.O_RDONLY)
+        except OSError:
+            pass  # it ended meanwhile
     os.setgroups([])
     os.setgid(user.pw_gid)
     os.setuid(user.pw_uid)
@@ -39,7 +52,7 @@ def main() -> None:
     with open(f"{folder}/free-blocks.jsonl", "a", buffering=1) as log:
         while time.time() < end:
             begin = time.monotonic()
-            blocks, meminfo = (os.pread(file, 1 << 16, 0).decode() for file in files)
+            blocks, meminfo, vmstat = (os.pread(file, 1 << 16, 0).decode() for file in files)
             free, types = {}, {}
             for line in blocks.splitlines():
                 if found := FREE.search(line):
@@ -49,10 +62,15 @@ def main() -> None:
                 elif line.startswith("Node 0, zone"):
                     name, counts = line[len("Node 0, zone"):].split(None, 1)
                     types[name] = dict(zip(KINDS, (int(count) for count in counts.split())))
+            counters = {name: int(count) for name, count in (line.split() for line in vmstat.splitlines())
+                        if name.startswith(COUNTERS)}
+            ticks = {name: sum(map(int, os.pread(file, 4096, 0).decode().rsplit(")", 1)[1].split()[11:13]))
+                     for name, file in threads.items()}
             values = dict(line.split(":", 1) for line in meminfo.splitlines())
-            log.write(json.dumps({"t": round(time.time(), 1), "ms": round((time.monotonic() - begin) * 1e3, 2),
+            log.write(json.dumps({"t": round(time.time(), 2), "ms": round((time.monotonic() - begin) * 1e3, 2),
                                   "free": free, "types": types,
-                                  "kib": {name: int(values[name].split()[0]) for name in FIELDS if name in values}}) + "\n")
+                                  "kib": {name: int(values[name].split()[0]) for name in FIELDS if name in values},
+                                  "vm": counters, "ticks": ticks}) + "\n")
             time.sleep(max(0, every - (time.monotonic() - begin)))
 
 
