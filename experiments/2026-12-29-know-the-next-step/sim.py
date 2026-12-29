@@ -33,7 +33,7 @@ def new_pool(slots, hot):
 # stays from step to step (lg [40, 384], and the sum of the shares), so that they rest on the whole answer and not on the last step. own_par[5]: ``when`` knows this answer only: what it still uses goes last, today's rule chooses among the rest
 # own_par[6]: an expert that was read, used in one step and not used again for so many steps goes before all others. fresh [2, slots]: in how many steps a slot's expert was used since it was read (0: held from the start), and the last of them
 # own_par[7]: the least number of own uses that an expert counts with that most prompts use. own_par[8] > 0: ``when`` only protects what is used in so many layers or fewer from now on; own_par[9]: the number of the step, as ``when`` counts
-# own_par[10]: the least pair weight of an expert that most prompts use; own_par[11]: that of any expert
+# own_par[10]: the least pair weight of an expert that most prompts use; own_par[11]: that of any expert, below 0: no pair weights at all
 # own_par[12]: a layer whose experts are read again at most own_par[13] steps after they left has too few slots: each such read raises the logarithm of the layer's weight (own_par[14:], times every expert's chance) by so much, less what all layers got on average
 # common [40, 384]: the least number of uses that an expert counts with when a victim is chosen, by how many of the recent prompts used it (walk.py): its value is the largest of score x pair weight, the score and this; with each request's own uses, own_par[7] x as much
 # total [40, 384]: in how many steps the whole answer uses each expert, for the counts only
@@ -264,7 +264,7 @@ def layer_pool(pool, rd, l, routes, until, prot, seen, miss, ends, seats):
             if often[l, e] & 1: gain[l, e] = max(gain[l, e], np.float32(own_par[10]))
             if own_par[0] <= 0: mine_[l, e] = 0  # one request goes by the shared score
             if often[l, e] & 2: mine_[l, e] = max(mine_[l, e], np.float32(own_par[7]))
-            gain[l, e] = max(gain[l, e], np.float32(own_par[11]))
+            gain[l, e] = max(gain[l, e], np.float32(own_par[11])) if own_par[11] >= 0 else np.float32(1)
             if own_par[0] > 0 and common[l, e] > 0: mine_[l, e] = max(mine_[l, e], np.float32(own_par[7]) * common[l, e])
     elif nc: misc[2 + l] = pair_gain(gain[l], counts[l], uses[l], prev[l], misc[2 + l], cur[:nc])
     if nm:

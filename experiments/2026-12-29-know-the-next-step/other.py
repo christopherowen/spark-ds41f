@@ -1,5 +1,5 @@
-"""usage: other.py row|price MIX.pkl...    A rule for the choice of victims on recordings that chose none of its numbers: whole boots, prompts and answers in their order, with the slots of one and of two Sparks (5,869 and 10,240).
-row: each request's own uses from two requests on, with a least count for what most prompts use. price: how firmly what most prompts use is held in the pair weights.
+"""usage: other.py row|price|pairs MIX.pkl...    A rule for the choice of victims on recordings that chose none of its numbers: whole boots, prompts and answers in their order, with the slots of one and of two Sparks (5,869 and 10,240).
+row: each request's own uses from two requests on, with a least count for what most prompts use. price: how firmly what most prompts use is held in the pair weights. pairs: today's rule against none.
 MIX.pkl: per group of questions its name, how many were asked at once, and the routes of every step (mix.py of 2026-12-29-prompt-victims-last-step). A step's rows are split evenly among its requests. Only experts are counted, no times;
 "cost": them at two Sparks' prices, 0.8 ms before a first token, 0.4 in an answer alone and 0.2 beside others, and on one Spark 1.1 ms for all."""
 import pickle, sys
@@ -7,9 +7,9 @@ from walk import *
 import sim
 from multiprocessing import get_context
 
-def walk_boot(groups, slots, own=False, floor=0., own_share=.9, share=.75, weight=1 / 6):
-    """own: from two requests on, each one's own uses choose, and count at least ``floor`` for what ``own_share`` of the prompts used. share, weight: what so many of the prompts used has at least this pair weight."""
-    pool = new_pool(slots, HOT); rd = new_reads(slots); prot, seen, miss = np.zeros(slots, np.uint8), np.zeros(E, np.uint8), np.empty(6 * 8192, np.int64); prompts = Prompts(pool, rd, slots, hold=share, hold_own=own_share); out = []; pool[18][10] = weight
+def walk_boot(groups, slots, own=False, floor=0., own_share=.9, share=.75, weight=1 / 6, least=0.):
+    """own: from two requests on, each one's own uses choose, and count at least ``floor`` for what ``own_share`` of the prompts used. share, weight: what so many of the prompts used has at least this pair weight. least: below 0, no pair weights."""
+    pool = new_pool(slots, HOT); rd = new_reads(slots); prot, seen, miss = np.zeros(slots, np.uint8), np.zeros(E, np.uint8), np.empty(6 * 8192, np.int64); prompts = Prompts(pool, rd, slots, hold=share, hold_own=own_share); out = []; pool[18][10] = weight; pool[18][11] = least
     for g in groups:
         pool[8][:] = 1; pool[23][:] = 0; pool[14][:] = -1; pool[17][:] = 0; before = after = steps = 0
         for i, st in enumerate(g["steps"]):
@@ -31,7 +31,7 @@ def walk_boot(groups, slots, own=False, floor=0., own_share=.9, share=.75, weigh
 def job(a): name, run, slots, rule = a; return a[:3], walk_boot(pickle.load(open(run, "rb")), slots, **rule)
 if __name__ == "__main__":
     today = {"today": {}}
-    RULES = today | ({"own uses": dict(own=True)} | {f"at least {f} from {s}": dict(own=True, floor=f, own_share=s) for f, s in ((.3, .9), (.2, .9), (.5, .9), (1., .9), (.3, .8), (.3, .95))} if sys.argv[1] == "row" else
+    RULES = today | ({"own uses": dict(own=True)} | {f"at least {f} from {s}": dict(own=True, floor=f, own_share=s) for f, s in ((.3, .9), (.2, .9), (.5, .9), (1., .9), (.3, .8), (.3, .95))} if sys.argv[1] == "row" else {"no pair weights": dict(least=-1.), "nothing held": dict(weight=0.)} if sys.argv[1] == "pairs" else
         {"nothing held": dict(weight=0.)} | {f"from {s}, weight {w:.2f}": dict(share=s, weight=w) for s, w in ((.75, 1 / 3), (.75, 1.), (.75, 2.), (.5, 1 / 6), (.5, 1 / 3), (.5, 1.), (.25, 1 / 6), (.25, 1 / 3), (.9, 1 / 3), (.9, 1.), (.9, 2.))})
     with get_context("fork").Pool(int(os.environ.get("WORKERS", 10))) as w: got = dict(w.imap_unordered(job, [(n, run, slots, r) for run in sys.argv[2:] for slots in (5869, 10240) for n, r in RULES.items()]))
     for run in sys.argv[2:]:
