@@ -8,6 +8,7 @@ The sparse MLA stores WO-A's input: its output rotated back and through
 ``act_quant`` (``wo_input``), checked bit for bit on its own.
 """
 
+import math
 import os
 import shutil
 import subprocess
@@ -44,6 +45,7 @@ from spark_ds41.tilelang.indexer import (  # noqa: E402
     INDEX_TOPK,
     IndexerTopK,
     IndexerV41Plan,
+    indexer_score_blockmax_v41,
     norm_rope_write_index_keys,
     page_bytes,
     quantize_mxfp4,
@@ -638,6 +640,65 @@ def test_indexer_scores_ignore_rows_past_the_extent(page_size, rows=4, context=9
         assert torch.equal(poisoned[r, : extent[r]], clean[r]), r
 
 
+@pytest.mark.parametrize("row_group", [4, 6])
+@pytest.mark.parametrize("width", [65_536, 524_288, 1_048_576])
+@pytest.mark.parametrize("request_rows, requests", [(6, 1), (6, 2), (6, 8), (16, 3), (31, 1)])
+def test_block_scorer_on_decode_steps(
+    row_group, width, request_rows, requests, page_size=128, context=5000
+):
+    """The scorer with block maxima, on steps whose requests each have pages of their own,
+    1, 2, 3, ... live rows and padding of length 0, give the reference's scores and the
+    maximum of every 32 positions. The second request begins with the first one's pages,
+    and one row has an infinite query scale."""
+    rows = request_rows * requests
+    inp = _index_inputs(rows, context, page_size)
+    at = torch.arange(rows, device=DEVICE)
+    request, row = at // request_rows, at % request_rows
+    inp["page_table"] = inp["page_table"][request * request_rows].contiguous()
+    if requests > 1:
+        second = request == 1
+        inp["page_table"][second, :9] = inp["page_table"][0, :9]
+    live = 1 + (request * 5 + request_rows - 1) % request_rows
+    longest = inp["lengths"][request * request_rows]
+    kept = longest - (live - 1 - row).clamp(min=0) // 2
+    inp["lengths"] = torch.where(row < live, kept, 0).to(torch.int32)
+    broken = rows - request_rows  # the last request's first row
+    inp["q_scales"][broken, 3, 0] = 0xFF
+    inp["q_packed"][broken, 3, 0] = 0
+    inp["q_values"] = _decode_mxfp4(inp["q_packed"], inp["q_scales"])
+    pages = inp["page_table"].shape[1]
+    table = torch.zeros((rows, width // page_size), dtype=torch.int32, device=DEVICE)
+    table[:, :pages] = inp["page_table"]
+    scores = torch.empty((rows, width), dtype=torch.bfloat16, device=DEVICE)
+    maxima = torch.empty((rows, width // 32), dtype=torch.bfloat16, device=DEVICE)
+    nbytes = page_bytes(page_size)
+    indexer_score_blockmax_v41(width, page_size, row_group=row_group)(
+        inp["q_packed"].view(torch.int8),
+        inp["q_scales"].view(torch.uint32).reshape(rows, -1),
+        inp["weights"],
+        inp["pool"].view(torch.int8)[:, :nbytes],
+        inp["pool"].view(torch.uint32)[:, : nbytes // 4],
+        table,
+        inp["lengths"],
+        inp["active"],
+        scores,
+        maxima,
+    )
+    extent = _dense_extent(inp, width)
+    ref = _ref_scores(
+        inp, page_size, extent, lambda r: torch.arange(extent[r], device=DEVICE)
+    )
+    assert sum(n > 0 for n in extent) == int((row < live).sum())
+    for r in range(rows):
+        if r == broken:
+            assert_same_nonfinite(scores[r, : extent[r]], ref[r], f"row {r}: ")
+            continue
+        assert torch.equal(scores[r, : extent[r]], ref[r]), f"row {r} scores differ"
+        best = [part.max() for part in ref[r].split(32)] if extent[r] else []
+        if best:
+            assert torch.equal(maxima[r, : len(best)], torch.stack(best)), f"row {r}"
+
+
 def test_indexer_publishes_candidates(page_size=64, rows=2, context=20000):
     inp = _index_inputs(rows, context, page_size)
     width = (context + page_size - 1) // page_size * page_size
@@ -667,6 +728,85 @@ def test_indexer_publishes_candidates(page_size=64, rows=2, context=20000):
     blocks, block_counts = _ref_topk(scores, extent, CANDIDATE_BLOCKS, CANDIDATE_BLOCK)
     assert torch.equal(candidate_out, blocks)
     assert torch.equal(counts, block_counts)
+
+
+@pytest.mark.parametrize(("width", "publishes"), [(524_288, False), (1_048_576, True)])
+@pytest.mark.parametrize(
+    "requests",
+    [
+        [(6, 1)],
+        [(6, 6)],
+        [(6, 4), (6, 6)],
+        [(6, 2)] * 4,
+        [(6, 6)] * 8,
+        [(6, 3)] * 16,
+        [(24, 24)] * 2,
+        [(31, 31)],
+        [(6, 0), (6, 6), (12, 9), (24, 17)],
+    ],
+    ids=lambda requests: "+".join(f"{live}of{rows}" for rows, live in requests),
+)
+def test_decode_steps_select_the_same_over_all_positions(
+    requests, width, publishes, page_size=128, context=20000
+):
+    """Decode steps score all positions, prompt chunks block maxima. Every row of a step
+    selects the same by either, also beside dead rows and in a text shorter than a page."""
+    rows = sum(launched for launched, _ in requests)
+    first, live, at = [], [], 0
+    for launched, kept in requests:
+        first += [at] * launched
+        live += [True] * kept + [False] * (launched - kept)
+        at += launched
+    first = torch.tensor(first, device=DEVICE)
+    live = torch.tensor(live, device=DEVICE)
+    inp = _index_inputs(rows, context, page_size)
+    lengths = inp["lengths"].clone()
+    if len(requests) > 2:
+        lengths[first == first[-1]] = 100
+    inp["page_table"] = inp["page_table"][first].contiguous()
+    inp["lengths"] = torch.where(live, lengths[first], 0).to(torch.int32)
+    keys = ("q_packed", "q_scales", "weights", "pool", "page_table", "lengths", "active")
+    got = []
+    for blocks in (False, True):
+        plan = IndexerV41Plan(width, page_size, candidate_blocks=publishes)
+        assert not any(plan._should_use_blockmax(n) for n in (1, 6, 7, 12, 48, 96))
+        assert all(plan._should_use_blockmax(n) for n in (97, 128, 2048))
+        plan._should_use_blockmax = lambda _rows, blocks=blocks: blocks
+        out = {"out": torch.full((rows, INDEX_TOPK), -7, dtype=torch.int32, device=DEVICE)}
+        if publishes:
+            out["candidate_out"] = torch.full(
+                (rows, CANDIDATE_BLOCKS), -7, dtype=torch.int32, device=DEVICE
+            )
+            out["candidate_out_lengths"] = torch.full(
+                (rows,), -7, dtype=torch.int32, device=DEVICE
+            )
+        plan.run(*(inp[k] for k in keys), **out)
+        got.append(out)
+    whole, pruned = got
+    for row, length in enumerate(inp["lengths"].tolist()):
+        kept = min(length, INDEX_TOPK)
+        assert torch.equal(whole["out"][row, :kept], pruned["out"][row, :kept]), row
+        if publishes and length:
+            assert torch.equal(
+                whole["candidate_out"][row], pruned["candidate_out"][row]
+            ), row
+    if publishes:
+        assert torch.equal(
+            whole["candidate_out_lengths"], pruned["candidate_out_lengths"]
+        )
+
+
+def test_indexer_peak_scratch_covers_every_smaller_launch(page_size=128):
+    """What is reserved for the largest launch holds each smaller one, by either route."""
+
+    def size(specs):
+        return sum(math.prod(shape) * dtype.itemsize for shape, dtype in specs)
+
+    for width, publishes in ((524_288, False), (1_048_576, True)):
+        plan = IndexerV41Plan(width, page_size, candidate_blocks=publishes)
+        for most in (6, 16, 31, 48, 96, 97, 128, 256):
+            peak = max(size(specs) for specs in plan.peak_scratch_specs(most))
+            assert all(size(plan.scratch_specs(n)) <= peak for n in range(1, most + 1))
 
 
 def _poison_past_live(page_table, lengths, page_size, seed=11):

@@ -1,4 +1,4 @@
-"""usage: lengths.py URL TEXTS   New prompts of rising length, one after the other, then three with the scores of their tokens, and the lowest
+"""usage: lengths.py URL TEXTS [LENGTHS]   New prompts of rising length, one after the other, then three (or LENGTHS, as 330,560) with the scores of their tokens, and the lowest
 memory available while each runs, without and with the free memory on the lists of single CPUs. The scores leave the least: PyTorch keeps
 their memory for each new length."""
 import glob, json, mmap, re, sys, threading, time, urllib.request, uuid
@@ -22,7 +22,7 @@ def watch():
 threading.Thread(target=watch, daemon=True).start()
 model = json.load(urllib.request.urlopen(URL + "/v1/models", timeout=60))["data"][0]["id"]
 all_low = []
-for i, (size, scores) in enumerate([(n, 0) for n in (300, 700, 1200, 1900, 2700, 3500, 4050, 4090)] + [(n, 1) for n in (330, 560, 800)]):
+for i, (size, scores) in enumerate([(n, 0) for n in (300, 700, 1200, 1900, 2700, 3500, 4050, 4090)] + [(int(n), 1) for n in (sys.argv[3] if len(sys.argv) > 3 else "330,560,800").split(",")]):
     tokens = post("/tokenize", dict(model=model, prompt=SOURCE[10_000 + i * 20_000:][:size * 6]))["tokens"][:size]
     low[:], began = (1e9, 1e9), time.time()
     post("/v1/completions", dict(model=model, prompt=tokens, max_tokens=16, temperature=0, ignore_eos=True, cache_salt=uuid.uuid4().hex, **({"prompt_logprobs": 1} if scores else {})))

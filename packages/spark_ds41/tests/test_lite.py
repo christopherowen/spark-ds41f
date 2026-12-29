@@ -507,7 +507,7 @@ class LitePolicyStdlibTest(unittest.TestCase):
         vocab_src = (pkg_dir / "tilelang" / "vocab.py").read_text()
         self.assertIn("template <int THREADS, int K, typename IdxT>", vocab_src)
         self.assertIn('idx_dtype: str = "int64"', vocab_src)
-        self.assertIn("self.sink.num_alternates == 0", mixin_src)
+        self.assertNotIn("self.sink.num_candidates", mixin_src)
 
         # 5. Verify NaN first-index winner symmetry between top_k == 1 and top_k > 1 at tp_size > 1:
         # r == 0 preserves NaN so cross-shard winner selection matches top_k == 1, while
@@ -1338,6 +1338,7 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
             verify_runner.sink = SimpleNamespace(
                 num_alternates=0,
                 num_candidates=1,
+                unread_alternates=lambda n: SimpleNamespace(tokens=torch.empty((n, 0), dtype=torch.int64)),
                 cut=lambda *a, **kw: None,
                 cut_cols=lambda *a, **kw: torch.full((4,), -1, dtype=torch.int32),
             )
