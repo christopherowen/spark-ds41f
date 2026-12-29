@@ -1,6 +1,6 @@
 # The price of an added draft on one Spark, for candidate-91
 
-**State: proven on the older one-Spark stack, two boots with it and two without: the whole set takes 2.5% less time, all answers are the same.** Open: the unit tests of this branch and the confirming boot on its own base (below).
+**State: proven on the older one-Spark stack, two boots with it and two without: the whole set takes 2.5% less time, all answers are the same.** The confirming boot on this branch's own base is clear too: +1.5 and +1.9% with one request, 42 of 42 answers the same (below). Unit tests passed: 954, none failed.
 
 - **Base commit:** `84301477269` (`exp/2026-12-29-proven-next`): candidate-91 r18 with the shared window blocks and 5,869 slots on one Spark. The merge adds the same lines as on r18 itself (`274d3c7a116`) and on the proven branch `5476c4f6747`.
 - **One variable:** `adaptive_verification_row_cost`, the share of a step's fixed time that the engine charges for one more row to check. Before, one Spark fitted it to step times while it served and started at 0.38. Now it is 0.2,
@@ -75,6 +75,25 @@ image of r12 (`boot.json`, as the proven branch did for its first start), sends 
 Comparison: `boot-1` of `experiments/2026-12-29-window-blocks-and-freed-memory`, the same code without the change, with the same client and questions, on dgx1. It checked 2.41 rows a step in prose and 4.14 in code, for 2.01 and 3.55 tokens, and wrote
 19.84 and 24.37 tokens a second with one request, 31.87 and 34.38 with four. Expected here with one request: 2.7 to 2.8 rows and 2.1 to 2.2 tokens in prose, 4.4 to 4.6 rows and 3.8 to 3.9 tokens in code, every answer the same, and no group slower
 by more than two boots of one build differ (2.3% with four requests). The copies are not in the recorded boot; they are compared with another start of the base on the same node (`COPIES`).
+
+**Result, 29 December, 04:58 to 05:11 UTC on dgx4, `2534be48553`: clear.** 42 of 42 answers the same, no error in the log, 4.04 GiB free at the lowest point (3.83 without the change).
+
+| Tokens a second | without | with | |
+|---|---:|---:|---:|
+| One request, prose | 19.84 | 20.14 | +1.5% |
+| One request, code | 24.37 | 24.82 | +1.9% |
+| Four, prose | 31.87 | 32.24 | +1.2% |
+| Four, code | 34.26 | 34.27 | 0 |
+| Four copying requests | 30.02 | 30.66 | +2.2% |
+| Two copying requests | 37.31 | 37.21 | -0.3% |
+
+- The first token is level or up to 1.5% sooner (at most 0.4% later, one code question), and 8% sooner with four copying requests.
+- Prose checks 2.70 rows a step for 2.13 tokens, code 4.45 rows for 3.76, close to what was expected. An added draft reads 4.2 experts in prose and saves 0.29 steps; in code it reads none more over a whole answer and saves 0.45.
+- The gain with four copying requests is much smaller than on the older stack (+9.6%), and the loss with two is 0.3% instead of 1.1%. One boot cannot tell that from zero. Without the change, two copies run 12.7 drafts a step and with it 13.5,
+  all of them right, for 18.2 and 18.3 experts a token.
+- One boot with and one without, on two nodes for the first four rows and on one node for the copies. Two boots of one build differ by up to 2.3% with four requests.
+
+Files: `results/` (`with-1`, the copies without the change, `steps.txt`, `compare.txt`).
 
 ## Cluster shapes
 
