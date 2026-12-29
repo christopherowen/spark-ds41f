@@ -60,3 +60,32 @@ docker logs --timestamps spark-ds41f-prompt-read-92 > "$a/engine.txt" 2>&1
 bin/spark --cluster-config "$p/tp1.json" cluster stop --remove
 bin/spark --cluster-config "$p/tp1.json" cluster stop --remove --apply
 ```
+
+## Result on 29 December 2026
+
+**Retain 128.** The 192 cap missed the primary goal on both starts and
+both 120K documents. No reason to widen the cap further on this evidence.
+See the [boot results](measurements.md), [test commands](validation.md)
+and [request records](results/runs.json).
+
+| 120K | Control | Wider cap | Change ± 95% |
+|---|---:|---:|---:|
+| Seconds to first token | 33.835 | 34.057 | +0.66% ± 1.01 |
+| Whole drive reads to first token, GB | 311.68 | 315.28 | +1.16% ± 0.34 |
+| Decode tok/s | 18.44 | 18.54 | +0.53% ± 1.40 |
+| Seconds to finish | 40.74 | 40.92 | +0.45% ± 1.20 |
+
+The added 3.60 GB per document is consistent across boots. The latency
+interval includes zero. A 0.22 s longer wait on the mean with more bytes
+read fails the decision rule. The 8K and 32K waits changed by at most
+0.12% on the means. Count distinct encoder keys across chunks and the
+bytes actually completed before deciding how much work grouping can save.
+
+The 123 focused tests passed with 23 warnings. All forty responses matched
+the control hashes, lengths and stop reasons and all 24 embedded words
+were recovered. No engine error patterns or memory guard events. The lowest
+observed launch and live headroom were 3.50 and 3.52 GiB. Drive thermal
+and media error counters did not increase. The live check recommended
+defragmenting weights on each boot. They were left untouched. A preliminary
+guard stopped before launch on an old request file. Its owner and date
+were checked before the first boot. No partial boot was counted.
