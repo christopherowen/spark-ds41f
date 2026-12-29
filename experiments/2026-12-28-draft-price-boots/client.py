@@ -3,6 +3,9 @@
 The client of 2026-12-28-pair-counts-by-row, unchanged, and at its very end two copying requests at once (`copy-two`): with all their
 drafts they make steps of 32 rows, the widest that run as decode steps. Then two copies beside two answers (`mix-four`) and eight answers
 at once (`eight`), whose steps use more than half of the slots as well.
+Last, not timed and in a file of its own (journal.json beside OUT): a prose and a code question of `straight` once more (the first ones in an arm's first boot, the
+second ones in its second) while this program reads the
+engine's counters many times a step, for how many drafts each step checked and how many of them were right. A fault there does not fail the client.
 Prose and code at temperature 0: one request at a time (straight), four at once with a pause before
 (four), prompts of 400 to 3,500 tokens after a pause (mid) and one of about 30,000 (long). Each group
 records its first-token time, token rate and the drive's reads before the first token, after it
@@ -157,4 +160,36 @@ if "copy" in GROUPS:
     group("copy-two", [repeat(seed, 1000) for seed in (31, 32)], 0, tokens=900, ignore_eos=False)
     group("mix-four", [repeat(41, 1000), PROSE[1], repeat(42, 1000), CODE[1]], 4, tokens=[600, 160, 600, 160])
     group("eight", PROSE[:4] + CODE[:4], 4, tokens=160)
+
+
+def journal():
+    """Each step's (drafts checked, drafts right), from the counters before and after it; `unclear` counts the readings that saw two steps at once."""
+    names = [f"vllm:spec_decode_num_{k}_total" for k in ("drafts", "draft_tokens", "accepted_tokens")]
+
+    def read():
+        lines = get("/metrics").splitlines()
+        return [sum(float(l.rsplit(" ", 1)[1]) for l in lines if l.startswith((n + "{", n + " "))) for n in names]
+
+    number = re.search(r"-(\d+)$", pathlib.Path(OUT).resolve().parent.name)
+    which, out = (int(number[1]) - 1) % 8 if number else 0, []
+    for kind, text in (("prose", PROSE[which]), ("code", CODE[which])):
+        got, steps, unclear = [], [], 0
+        thread = threading.Thread(target=lambda: got.append(chat(text, 256, ignore_eos=True)))
+        old = read(); thread.start()
+        while thread.is_alive():
+            time.sleep(0.015)
+            new = read(); d, k, a = (int(x - y) for x, y in zip(new, old)); old = new
+            if d == 1:
+                steps.append([k, a])
+            elif d > 1:
+                unclear += 1
+        out.append(dict(kind=kind, out=got[0]["out"], sha=got[0]["sha"], seconds=round(got[0]["last"] - got[0]["first"], 3), steps=steps, unclear=unclear))
+        json.dump(out, open(pathlib.Path(OUT).with_name("journal.json"), "w"))
+        print(f"journal {kind}: {len(steps)} steps with drafts, {unclear} unclear", flush=True)
+
+
+try:
+    journal()
+except Exception as error:
+    print("journal failed:", repr(error)[:300])
 print("ok")
