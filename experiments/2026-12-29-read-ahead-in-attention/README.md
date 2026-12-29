@@ -121,3 +121,7 @@ with more missing experts too, since the GPU waits for them and the drive does n
 `test_kernels_start_before_more_reads_while_the_drive_is_busy` holds that: it passes here and fails without `bool(coming)`.
 
 `runs/unit-candidate.txt`: the reader, the prompt plan and the prompt victims, **69 passed, none failed**.
+
+## With the rule for the first chunk (dgx1, 2026-12-29, 05:45 to 05:50 UTC)
+
+`runs/unit-first-chunk.txt`: all 17 files of the experts' list on a112b6501d3, **449 passed, none failed**.
