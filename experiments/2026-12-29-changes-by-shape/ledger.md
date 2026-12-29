@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 234 in all. **As of 03:50 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 235 in all. **As of 03:51 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -12,12 +12,12 @@ Whoever pushes to a branch changes its line, or the script names it.
 |---|---:|
 | 1. In the candidate | 52 |
 | 2. Proven, on its way | 3 |
-| 3. Open | 74 |
+| 3. Open | 75 |
 | 4. Replaced | 34 |
 | 5. Did not work, or not taken | 20 |
 | 6. Combined, for tests only | 39 |
 | 7. Records or data only | 12 |
-| All | 234 |
+| All | 235 |
 
 ## Do not merge: unsafe memory code
 
@@ -162,7 +162,7 @@ sending every step of up to 60 rows over all positions (item 11 has the reason);
 
 ### Without a line in the overview
 
-Open changes that `README.md` in this folder does not list yet: `2026-12-28-attention-route`, `2026-12-28-one-spark-tile-starts`, `2026-12-29-copied-text-ahead-for-candidate-91`, `2026-12-29-counts-of-copies`, `2026-12-29-dead-expert-rows`, `2026-12-29-draft-price-for-candidate-91`, `2026-12-29-expert-tiles-one-spark-alone-for-candidate-91`, `2026-12-29-idle-thread-error-on-proven`, `2026-12-29-idle-thread-off-the-ring`, `2026-12-29-kernel-limits-for-candidate-91`, `2026-12-29-l2-marks-in-stream`, `2026-12-29-locked-host-memory-r16`, `2026-12-29-long-last-chunk`, `2026-12-29-memory-of-many-lengths`, `2026-12-29-memory-tests-beside-others`, `2026-12-29-middle-prompts-on-proven`, `2026-12-29-prepare-next-turn`, `2026-12-29-prompt-gaps-for-candidate-91`, `2026-12-29-prompt-gaps-on-victims`, `2026-12-29-prompt-scores-in-pieces`, `2026-12-29-prompt-victims-last-step`, `2026-12-29-proven-additions`, `2026-12-29-proven-next`, `2026-12-29-proven-without-sparse-pool`, `2026-12-29-read-ahead-in-attention-for-candidate-91`, `2026-12-29-reader-takes-over-all-reads-for-candidate-91`, `2026-12-29-remove-sparse-pool`, `2026-12-29-settings-buffers`, `2026-12-29-settings-buffers-for-candidate-91`, `2026-12-29-slots-back-with-all-lists`, `2026-12-29-slots-before-scraps`, `2026-12-29-slots-before-scraps-on-freed-memory`, `2026-12-29-two-pass-head-for-candidate-91`.
+Open changes that `README.md` in this folder does not list yet: `2026-12-28-attention-route`, `2026-12-28-one-spark-tile-starts`, `2026-12-29-copied-text-ahead-for-candidate-91`, `2026-12-29-counts-of-copies`, `2026-12-29-dead-expert-rows`, `2026-12-29-draft-price-for-candidate-91`, `2026-12-29-drafter-head-two-blocks`, `2026-12-29-expert-tiles-one-spark-alone-for-candidate-91`, `2026-12-29-idle-thread-error-on-proven`, `2026-12-29-idle-thread-off-the-ring`, `2026-12-29-kernel-limits-for-candidate-91`, `2026-12-29-l2-marks-in-stream`, `2026-12-29-locked-host-memory-r16`, `2026-12-29-long-last-chunk`, `2026-12-29-memory-of-many-lengths`, `2026-12-29-memory-tests-beside-others`, `2026-12-29-middle-prompts-on-proven`, `2026-12-29-prepare-next-turn`, `2026-12-29-prompt-gaps-for-candidate-91`, `2026-12-29-prompt-gaps-on-victims`, `2026-12-29-prompt-scores-in-pieces`, `2026-12-29-prompt-victims-last-step`, `2026-12-29-proven-additions`, `2026-12-29-proven-next`, `2026-12-29-proven-without-sparse-pool`, `2026-12-29-read-ahead-in-attention-for-candidate-91`, `2026-12-29-reader-takes-over-all-reads-for-candidate-91`, `2026-12-29-remove-sparse-pool`, `2026-12-29-settings-buffers`, `2026-12-29-settings-buffers-for-candidate-91`, `2026-12-29-slots-back-with-all-lists`, `2026-12-29-slots-before-scraps`, `2026-12-29-slots-before-scraps-on-freed-memory`, `2026-12-29-two-pass-head-for-candidate-91`.
 
 ## 1. In the candidate
 
@@ -289,6 +289,7 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-counts-of-copies` | `144b9460a3f` | open | `144b9460a3f`. The rows of copied text are counted apart. Replay: 3.1 to 3.6% fewer misses after copying. | Unit tests, then an arm of the boots of `2026-12-29-copy-length` | With those boots |
 | `2026-12-29-dead-expert-rows` | `2a2417efcca` | open | What padding rows cost in the expert kernels: with four Sparks 130.9 us for one row alone, 148.5 with five padding rows beside it, up to 0.7 ms a step by calculation. A kernel change is written (`fe0b7f3c7d3`, `b3978749a04`); nothing timed yet | Compile and time it on dgx4 from about 06:45 UTC, then a ring together with the kernel limits | 29 December, by 12:00 UTC |
 | `2026-12-29-draft-price-for-candidate-91` | `9e6b8ef9845` | open | `590d3bfbd3e` merged with r18. The fixed draft price alone. Unit tests passed; its boots run on dgx4, two with it and two without, to about 04:55 UTC | Two boots with it and two without on dgx4 to about 04:55 UTC; if they prove it, it joins `2026-12-29-round-four` | 29 December, by 07:30 UTC |
+| `2026-12-29-drafter-head-two-blocks` | `36c970c2f3d` | open | `36c970c2f3d`. An option for two blocks an SM in the drafter's 256-row head, for four and more Sparks above 25 requests. The engine does not use it. Nothing has run | Its kernel timing, cold, served and warm | No time named |
 | `2026-12-29-expert-slots-one-way` | `16375477a27` | open | `2026-12-29-pair-eviction-only-way` and `2026-12-29-prompt-plan-only-way` together. | As the two branches it joins; image and profile change together | After the two-Spark window, if both hold there |
 | `2026-12-29-expert-tiles-one-spark` | `f7907dfdfd7` | open | **do not merge: unsafe memory code (569d197ceb2 / 493b8aaeda6).** Take instead: `2026-12-29-expert-tiles-one-spark-alone-for-candidate-91`. `f7907dfdfd7`. Kernels +0.7 to +18.6%. No boot yet. | In its clean form | See there |
 | `2026-12-29-expert-tiles-one-spark-alone-for-candidate-91` | `05d7cdb0092` | open | `45bd6f129d8`, on the common tip of the next round. Kernels +0.7 to +18.6%; level in the engine on one Spark. No boot yet. | The boot of `2026-12-29-round-four` on dgx4 at about 06:20 UTC, then its hand-over | 29 December, by 07:30 UTC |
@@ -440,7 +441,7 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-proven-next-prompt-gaps` | `35d8600ec93` | combined | The next round of the proven branch with the shared window blocks and the prompt gaps. No engine has run it yet |
 | `2026-12-29-proven-next-window-blocks` | `b443c3e75bc` | combined | The next round of the proven branch with the shared window blocks, for the one boot on dgx4 by 07:20 UTC on 29 December. No result yet |
 | `2026-12-29-proven-next-with-freed-memory` | `5476c4f6747` | combined | The proven branch with the freed memory: handed over as `5476c4f6747`. It needs a new image (vLLM patch 0061) and `bin/spark build prepare --lock` before its first start |
-| `2026-12-29-round-four` | `68e3197bef7` | combined | The round after `84301477269`, one merge each: the lent slots that come back sooner, the prompt scores in pieces, the index over all positions, the taller expert tiles; the draft price joins if it is proven by 04:55 UTC. Boot on dgx4 at about 06:20 UTC, hand-over by 07:30 |
+| `2026-12-29-round-four` | `ee218bf0028` | combined | The round after `84301477269`, one merge each: the lent slots that come back sooner, the prompt scores in pieces, the index over all positions, the taller expert tiles; the draft price joins if it is proven by 04:55 UTC. Boot on dgx4 at about 06:20 UTC, hand-over by 07:30 |
 | `2026-12-29-round-four-boot` | `749f4eb5417` | combined | The scripts for the boot of `2026-12-29-round-four` on dgx4, about 06:20 UTC. No result yet |
 | `2026-12-29-second-boot` | `47002bbedac` | combined | The second tip of the proven branch, the display's reserve and the prompt victims. Booted on dgx1 on 29 December; what is handed over serves the same code |
 | `2026-12-29-second-tip-with-display-reserve` | `f81a60cdd0b` | combined | The second tip of the proven branch with the display's reserve in pieces |
