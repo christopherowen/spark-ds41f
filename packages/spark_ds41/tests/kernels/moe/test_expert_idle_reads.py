@@ -140,14 +140,30 @@ def test_few_prompts_tell_nothing(chat):
     assert {e for _, e, _ in pool._plan_idle_reads()} == {0, 1, 2}
 
 
-def test_reads_in_flight_come_first(chat):
+def test_reads_in_flight_come_first(chat, quick, monkeypatch):
+    """An expert read ahead by the last step of an answer: no step follows to land it, so the
+    idle time does, and only then reads its own."""
     pool, views, run, prompts, answer = chat
     prompts(6)
     answer()
-    pool.bg_inflight_map[(0, 3)] = 0
-    assert pool._plan_idle_reads() == []
-    del pool.bg_inflight_map[(0, 3)]
-    assert pool._plan_idle_reads()
+    slot = int(views[1].expert_to_slot_np[5])
+    assert slot >= 0
+    pool._clear_owner(slot)
+    pool.slot_ready_np[slot] = 0
+    pool.bg_inflight_map[(1, 5)] = slot
+    pool.bg_slot_to_key[slot] = (1, 5)
+    assert pool._plan_idle_reads() is None
+    plans = []
+    plan = GlobalExpertSlotPool._plan_idle_reads
+    monkeypatch.setattr(
+        GlobalExpertSlotPool, "_plan_idle_reads", lambda self: plans.append(1) or plan(self)
+    )
+    pool.read_while_idle()
+    wait_for(lambda: len(plans) >= 2)
+    assert pool.bg_inflight_map and not pool._idle_filling
+    pool.slot_ready_np[slot] = 1  # the read arrives
+    wait_for(lambda: {0, 1, 2} <= views[0].resident_experts() & views[1].resident_experts())
+    assert not pool.bg_inflight_map and not pool.bg_slot_to_key
 
 
 def test_an_expert_that_prompts_use_keeps_its_slot(chat):

@@ -1,0 +1,17 @@
+2026-12-29T00:47:33Z
+dgx1
+7.0.0-1027-nvidia-64k
+scripts 6a85d14204fa67ae1f3d19ea3666ab3944f0c94d, engine 5aff3c52cf7
+temperature : 44 °C (317 K);Temperature Sensor 1 : 46 °C (319 K);Temperature Sensor 2 : 44 °C (317 K);Thermal Management T1 Trans Count : 0;Thermal Management T2 Trans Count : 0;Thermal Management T1 Total Time : 0;Thermal Management T2 Total Time : 0;
+drive, GB/s: 12.26 12.25 12.25
+start exit 0
+2450 MHz, 51, 0x0000000000000000
+2026-12-29T00:47:56.152472401Z (APIServer pid=1) INFO 12-29 00:47:56 [startup.py:96] non-default args: {'model_tag': '/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f477ea07125394e8be834696f6f9b13cfe', 'enable_auto_tool_choice': True, 'tool_call_parser': 'deepseek_v41', 'enable_prompt_tokens_details': True, 'enable_per_request_metrics': True, 'host': '0.0.0.0', 'model': '/hub/models--deepseek-ai--
+2026-12-29T00:48:29.804620390Z (EngineCore pid=84) INFO 12-29 00:48:29 [kv_cache_utils.py:1242] GPU KV cache size: 1,108,769 tokens, Maximum concurrency for 1,048,576 tokens per request: 1.06x
+2026-12-29T00:48:43.007640036Z (EngineCore pid=84) INFO 12-29 00:48:43 [mixin.py:391] [memory_breakdown] rank=0 weights=9.44 GiB kv_cache=2.56 GiB workspace=0.66 GiB other_torch_allocated=0.0 GiB torch_allocated=12.44 GiB torch_reserved=12.57 GiB torch_allocator_slack=0.13 GiB peak_activation=0.0 GiB cudagraph=1.56 GiB non_torch_cuda=107.86 GiB free_memory=3.36 GiB
+2026-12-29T00:48:43.008397414Z (EngineCore pid=84) INFO 12-29 00:48:43 [core.py:460] init engine (profile, create kv cache, warmup model) took 19.50 s
+2026-12-29T00:48:44.062804745Z INFO:     Application startup complete.
+temperature : 56 °C (329 K);Temperature Sensor 1 : 57 °C (330 K);Temperature Sensor 2 : 56 °C (329 K);Thermal Management T1 Trans Count : 0;Thermal Management T2 Trans Count : 0;Thermal Management T1 Total Time : 0;Thermal Management T2 Total Time : 0;
+guard: watching spark-ds41f-prompt-victims, limit 40 GiB set
+guard: killed spark-ds41f-prompt-victims, 2.49 GiB available
+Display carve-out holds 1720.2 MiB of streamed weights in 5 buffers, loaded in place (language_model.model.embed_tokens.weight, language_model.lm_head._carveout_screen_wq, model.markov_head.markov_w1.weight, model.markov_head.markov_w2._carveout_screen_wq, model.markov_head.markov_w2.weight); overflowed 1968 MiB cap (language_model.lm_head.weight); debug integrity check off
