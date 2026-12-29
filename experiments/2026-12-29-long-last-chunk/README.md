@@ -1,7 +1,8 @@
 # The last whole chunk of a prompt takes the rest along
 
 - **Date:** 2026-12-29
-- **Status:** written. The tests of its own logic pass (`runs/unit-1.txt`: 100 in the image, 93 of the profiles). Those of the memory and the kernels are still open, and no engine has run.
+- **Status:** written, all unit tests pass, no engine has run. `runs/unit-1.txt`, `runs/unit-2.txt`: this branch. `runs/unit-joined.txt`: joined with the proven changes and the plan for long prompts (`4ce0f472797`), as it will be measured: 878 passed, none failed. The
+  test of the Engram rows fails 27 times without the repair (3db945c9957) and passes with it. In `unit-2.txt` one path was wrong; that file ran in `unit-joined.txt`.
 - **Branch:** `exp/2026-12-29-long-last-chunk`, on `092f5841d57` (`exp/2026-12-29-read-ahead-in-attention-for-candidate-91`: line 3 of the proven changes `84301477269`, the L2 marks taken off inside the stream, the read-ahead). The memory
   that comes and goes with a chunk is from `exp/2026-12-28-two-chunks-a-layer` (`ff50a822383`), where every chunk of a prompt was to be long. That version never ran.
 - **One variable:** where the last chunk of a prompt begins that is alone in the engine.
