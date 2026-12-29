@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+import os
 from contextlib import contextmanager
 from typing import Any
 
@@ -438,8 +439,13 @@ class DeepseekV41ModelState(DefaultModelState):
         cached_from = getattr(new_req_data, "decoder_rows_from", None)
         if cached_from is not None and not streaming:
             window = int(self.model_config.hf_config.sliding_window)
-            prefix_start = max(cached_from, prefix_start - window)
-            self._ced_continued |= {new_req_data.req_id}
+            # For the comparison within one boot only: while the file exists, the window is cut as before.
+            old = os.path.exists(os.path.join(os.path.dirname(os.path.dirname(__file__)), "OLD_WINDOW"))
+            prefix_start = max(0 if old else cached_from, prefix_start - window)
+            if old:
+                self._ced_continued -= {new_req_data.req_id}
+            else:
+                self._ced_continued |= {new_req_data.req_id}
         else:
             self._ced_continued -= {new_req_data.req_id}
         self._ced_streaming_prefix_start = None

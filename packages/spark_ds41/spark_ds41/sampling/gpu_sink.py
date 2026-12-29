@@ -16,6 +16,7 @@ flight when a request finishes or is aborted, stale output after a preemption);
 the metric.
 """
 
+import os
 from dataclasses import dataclass
 
 import torch
@@ -25,6 +26,9 @@ from vllm.logger import init_logger
 from spark_ds41.sampling.sink import NUM_SINK_EVENT_FIELDS, SinkConfig, SinkRow
 
 logger = init_logger(__name__)
+
+# For the comparison within one boot only: while this file exists, the row of a start token counts as collapsed, as before.
+OLD_START_ROWS = os.path.join(os.path.dirname(os.path.dirname(__file__)), "OLD_START_ROWS")
 
 # Vocabulary block of the candidates kernel; each block contributes
 # max_retries + 1 candidates to the merge.
@@ -243,7 +247,7 @@ class SinkSampler:
                 flags,
                 self.config.threshold,
                 self.config.bos_cos_threshold,
-                self.config.bos_token_id,
+                -1 if os.path.exists(OLD_START_ROWS) else self.config.bos_token_id,
                 out_cos=out_cos,
             )
         return flags
