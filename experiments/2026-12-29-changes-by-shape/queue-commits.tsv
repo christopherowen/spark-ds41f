@@ -219,6 +219,7 @@ l2-reset	5911d4ddadf	-	Take the L2 cache's marks off inside the stream
 long-last-chunk	17b0233f1eb	-	Long last chunk: the test's scheduler gives two steps a pause
 long-last-chunk	19f558d5065	-	Long last chunk: pause after every layer while another request is there
 long-last-chunk	1d27041f652	-	Long last chunk: read the Engram rows of the longer chunk ahead, and no more than the first chunk has
+long-last-chunk	289e0527b22	-	Long last chunk: the slots make room for the Engram rows that are read during the chunk before it
 long-last-chunk	3db945c9957	-	Test that the Engram rows read ahead are those of the next chunk (fails: the longer last chunk is not known there)
 long-last-chunk	4988913df57	-	Long last chunk: test sizes in which nothing but a rest can join
 long-last-chunk	4a184cfdb15	-	Long last chunk: count the shared window blocks, and size the KV pool for usual chunks
