@@ -18,13 +18,14 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a G
 def on(monkeypatch):
     monkeypatch.setattr(prompt_memory, "enabled", lambda: True)
     monkeypatch.setattr(prompt_memory, "_buffers", [])
+    monkeypatch.setattr(prompt_memory, "_trimmers", [])
 
 
 def free() -> int:
     """Free memory with what Linux holds back for its CPUs: with 64 KiB pages that is up to 0.8
     GiB a CPU of what the driver has just freed, and the driver's own number leaves it out."""
     torch.cuda.synchronize()
-    return torch.cuda.mem_get_info()[0] + cache._cpu_list_bytes()
+    return torch.cuda.mem_get_info()[0] + cache.cpu_list_bytes()
 
 
 def test_rows_past_the_body_come_and_go():
@@ -82,6 +83,16 @@ def test_a_dropped_buffer_frees_its_memory():
     assert not prompt_memory._buffers
 
 
+def test_a_buffer_may_be_dropped_while_the_gpu_writes_it():
+    """Its memory used to go at once: an illegal address, after which no GPU call works."""
+    for _ in range(3):
+        x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+        for value in range(20):
+            x.fill_(value)
+        del x
+        torch.cuda.synchronize()
+
+
 def _pool_with_a_tail(nbytes: int):
     """A slot pool that has only the memory of its last slots."""
     pool = object.__new__(cache.GlobalExpertSlotPool)
@@ -104,7 +115,7 @@ def test_long_prompts_leave_no_memory_on_other_cpus():
     prompt_memory.unmap_tails()
     torch.cuda.empty_cache()  # as the first move does
     time.sleep(1.5)  # the kernel adds up its counters once a second
-    before, on_lists = free(), cache._cpu_list_bytes()
+    before, on_lists = free(), cache.cpu_list_bytes()
     cpus = sorted(allowed)
     try:
         for i, cpu in enumerate(cpus):
@@ -116,7 +127,7 @@ def test_long_prompts_leave_no_memory_on_other_cpus():
             assert os.sched_getaffinity(0) == {cpus[(i + 7) % len(cpus)]}
     finally:
         os.sched_setaffinity(0, allowed)
-    more = cache._cpu_list_bytes() - on_lists
+    more = cache.cpu_list_bytes() - on_lists
     at_once = before - free()
     time.sleep(1.5)
     lost = before - free()
@@ -188,6 +199,7 @@ def test_the_thread_gets_its_cpus_back_even_if_a_move_fails(monkeypatch):
             with pytest.raises(RuntimeError, match="no memory"):
                 move()
             assert len(seen.pop()) == 1 and os.sched_getaffinity(0) == some
+            assert pool.mapped_slots == 1  # the last slot's memory is gone
         assert not left_on_one_cpu(before)
     finally:
         os.sched_setaffinity(0, allowed)
@@ -199,7 +211,7 @@ def test_the_slots_count_what_waits_for_their_cpu(monkeypatch):
     room = cache.MEMORY_BACK_MIN_AVAILABLE + (1 << 30)
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: room - (100 << 20))
     waits = {"bytes": 50 << 20}
-    monkeypatch.setattr(cache, "_cpu_list_bytes", lambda cpu=None: waits["bytes"])
+    monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: waits["bytes"])
     assert not pool._take_memory_back() and not pool._mapped_arrays[0].tail_mapped
     waits["bytes"] = 150 << 20
     assert pool._take_memory_back() and pool._mapped_arrays[0].tail_mapped
@@ -245,11 +257,15 @@ def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for(monkeypatch):
 def test_the_runner_backs_the_workspaces_before_it_captures(monkeypatch):
     """vLLM's runner has its own capture_model, which hides the mixin's."""
     from spark_ds41.runner import mixin
+    from spark_ds41.worker import mixin as worker
 
     calls = []
     monkeypatch.setattr(prompt_memory, "back_workspaces", lambda: calls.append("back"))
+    monkeypatch.setattr(worker, "move_program_copies", lambda config: calls.append(config))
 
     class Runner(mixin.SparkModelRunnerMixin):
+        vllm_config = "config"
+
         def needs_cudagraph_capture(self):
             return True
 
@@ -260,7 +276,7 @@ def test_the_runner_backs_the_workspaces_before_it_captures(monkeypatch):
     Runner().capture_model(profile_only=True)
     assert calls == ["capture"]
     Runner().capture_model()
-    assert calls == ["capture", "back", "capture"]
+    assert calls == ["capture", "config", "back", "capture"]
 
 
 def test_layers_of_a_slot_pool_share_the_ticket_scratch(monkeypatch):
@@ -284,3 +300,48 @@ def test_layers_of_a_slot_pool_share_the_ticket_scratch(monkeypatch):
     assert prompt_memory.mapped_tail_bytes() > 24 << 20
     (own, _, _), (own2, _, _) = layer(False), layer(False)
     assert own.data_ptr() != own2.data_ptr()
+
+
+def _locked_bytes() -> int:
+    with open("/proc/self/status") as f:
+        return next(int(line.split()[1]) << 10 for line in f if line.startswith("VmLck"))
+
+
+def test_host_rows_past_the_body_come_and_go():
+    device = torch.device("cuda", 0)
+    assert prompt_memory.host_rows(BODY_ROWS * 24 + 100, 256, 24, device) is None
+    rows = prompt_memory.host_rows(32816 * 24, 256, 24, device)
+    body = BODY_ROWS * 24
+    assert rows.device_view.device == device and rows.device_view.shape == (32816 * 24, 256)
+    held = _locked_bytes()
+    rows.host[:body].fill_(3)
+    prompt_memory.map_tails()
+    rows.host[body:].fill_(5)
+    assert (rows.device_view[:body] == 3).all() and (rows.device_view[body:] == 5).all()
+    tail = prompt_memory.mapped_tail_bytes()
+    assert tail > 160 << 20
+    assert _locked_bytes() - held == rows.size - rows.body  # kernels read the tail too
+    torch.cuda.synchronize()
+    prompt_memory.unmap_tails()
+    assert prompt_memory.mapped_tail_bytes() == 0 and _locked_bytes() == held
+    assert (rows.device_view[:body] == 3).all()
+    prompt_memory.map_tails()
+    # The huge page that holds the body's last row keeps its old values.
+    assert not rows.host[body + (2 << 20) // 256 :].any()
+    rows.close()
+    rows.close()
+
+
+def test_a_trim_is_forgotten_with_its_owner():
+    calls = []
+
+    class Owner:
+        def trim(self):
+            calls.append(1)
+
+    owner = Owner()
+    prompt_memory.trim_after_prompts(owner.trim)
+    prompt_memory.trim()
+    del owner
+    prompt_memory.trim()
+    assert calls == [1]

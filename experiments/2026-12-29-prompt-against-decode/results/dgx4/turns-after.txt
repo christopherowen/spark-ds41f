@@ -1,0 +1,73 @@
+279 {'0': (264, 3.93, 'bit'), '1': (262, 3.299, 'bit'), '2': (260, 3.174, 'bit'), '31': (232, 3.529, 'bit'), '63': (200, 4.422, 'bit'), 'whole': (0, 8.617, '7 words'), 'whole-2': (0, 8.432, '7 words')} 7.824
+329 {'0': (288, 4.634, 'bit'), '1': (286, 4.625, '21 words'), '2': (286, 4.654, '21 words'), '31': (256, 5.561, '21 words'), '63': (224, 6.152, '21 words'), 'whole': (0, 9.058, '21 words'), 'whole-2': (0, 8.818, '21 words')} 8.219
+389 {'0': (314, 5.397, 'bit'), '1': (312, 5.039, 'bit'), '2': (312, 5.035, 'bit'), '31': (282, 5.956, 'bit'), '63': (250, 5.52, '5 words'), 'whole': (0, 7.81, '5 words'), 'whole-2': (0, 7.642, '5 words')} 7.744
+449 {'0': (338, 5.84, 'bit'), '1': (338, 5.593, 'bit'), '2': (336, 5.678, 'bit'), '31': (308, 5.879, '5 words'), '63': (274, 5.342, '5 words'), 'whole': (0, 8.218, '5 words'), 'whole-2': (0, 8.258, '5 words')} 8.495
+379 {'0': (362, 3.563, 'bit'), 'whole': (0, 8.836, '7 words')} 8.36
+439 {'0': (362, 5.042, 'bit')} 8.553
+429 {'0': (388, 4.362, 'bit'), 'whole': (0, 9.158, '5 words')} 7.772
+499 {'0': (388, 5.737, 'bit')} 8.231
+489 {'0': (412, 4.362, 'bit'), 'whole': (0, 7.805, '48 words')} 7.973
+429 {'0': (412, 2.664, 'bit')} 7.786
+549 {'0': (438, 5.984, 'bit'), 'whole': (0, 8.67, '42 words')} 8.872
+479 {'0': (438, 3.236, 'bit')} 8.623
+479 {'0': (462, 3.231, 'bit')} 8.878
+539 {'0': (462, 4.733, 'bit')} 9.471
+529 {'0': (488, 4.074, 'bit')} 8.108
+599 {'0': (488, 4.799, 'bit')} 8.739
+589 {'0': (512, 4.632, 'bit')} 8.793
+529 {'0': (512, 2.812, 'bit')} 8.559
+649 {'0': (538, 5.14, 'bit')} 9.098
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/urllib/request.py", line 1344, in do_open
+    h.request(req.get_method(), req.selector, req.data, headers,
+  File "/usr/lib/python3.12/http/client.py", line 1365, in request
+    self._send_request(method, url, body, headers, encode_chunked)
+  File "/usr/lib/python3.12/http/client.py", line 1411, in _send_request
+    self.endheaders(body, encode_chunked=encode_chunked)
+  File "/usr/lib/python3.12/http/client.py", line 1360, in endheaders
+    self._send_output(message_body, encode_chunked=encode_chunked)
+  File "/usr/lib/python3.12/http/client.py", line 1120, in _send_output
+    self.send(msg)
+  File "/usr/lib/python3.12/http/client.py", line 1064, in send
+    self.connect()
+  File "/usr/lib/python3.12/http/client.py", line 1030, in connect
+    self.sock = self._create_connection(
+                ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/socket.py", line 852, in create_connection
+    raise exceptions[0]
+  File "/usr/lib/python3.12/socket.py", line 837, in create_connection
+    sock.connect(sa)
+ConnectionRefusedError: [Errno 111] Connection refused
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/swank/prompt-against-decode/repo/experiments/2026-12-29-prompt-against-decode/turns.py", line 106, in <module>
+    conversation(n, True, text, *first_turn)
+  File "/home/swank/prompt-against-decode/repo/experiments/2026-12-29-prompt-against-decode/turns.py", line 65, in conversation
+    more = ids(SOURCE[230_000 + (n + TEXTS * second) * 40_000:][:800])[:added]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/swank/prompt-against-decode/repo/experiments/2026-12-29-prompt-against-decode/turns.py", line 38, in ids
+    return post("/tokenize", dict(model=MODEL, prompt=text, add_special_tokens=start))["tokens"]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/swank/prompt-against-decode/repo/experiments/2026-12-29-prompt-against-decode/turns.py", line 31, in post
+    return json.load(urllib.request.urlopen(request, timeout=900))
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/urllib/request.py", line 215, in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/urllib/request.py", line 515, in open
+    response = self._open(req, data)
+               ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/urllib/request.py", line 532, in _open
+    result = self._call_chain(self.handle_open, protocol, protocol +
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/urllib/request.py", line 492, in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+  File "/usr/lib/python3.12/urllib/request.py", line 1373, in http_open
+    return self.do_open(http.client.HTTPConnection, req)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/urllib/request.py", line 1347, in do_open
+    raise URLError(err)
+urllib.error.URLError: <urlopen error [Errno 111] Connection refused>

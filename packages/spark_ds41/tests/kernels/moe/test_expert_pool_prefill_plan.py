@@ -29,6 +29,7 @@ def _bare_pool(slots: int = 16, *, layers: int = 4, on: bool = True) -> GlobalEx
     pool._n_target_views = layers
     pool.slot_owner_layer[:] = np.arange(slots) % layers
     pool.slot_owner_expert[:] = np.arange(slots) // layers
+    pool.layer_slot_count[:layers] = np.bincount(pool.slot_owner_layer, minlength=layers)
     return pool
 
 
@@ -66,6 +67,7 @@ def test_victims_are_the_slots_the_prompt_misses_least():
     pool.slot_score[2], pool.slot_score[3] = 9.0, 0.5  # layers 2 and 3 are not planned
     pool.slot_probationary[5] = True
     pool.slot_owner_layer[8] = -1
+    pool.layer_slot_count[0] -= 1
     pool._next_view = 1
 
     order = [pool._next_use_victims(n, [])[-1:] for n in range(1, 4)]
@@ -82,6 +84,38 @@ def test_victims_are_the_slots_the_prompt_misses_least():
 
     pool.slot_ready_np[8] = 0  # being read
     assert 8 not in pool._next_use_victims(15, [])
+
+
+def test_the_layers_share_the_slots_of_a_prompt_that_does_not_fit():
+    """The first chunk leaves the first layers complete and the last ones with little. A layer
+    that then loads its experts takes the slots of the fullest layers that have run."""
+    pool = _bare_pool(56, layers=5)
+    held = [16, 14, 2, 20, 4]  # layer 2 loads, layer 3 comes next, layer 4 is not planned
+    pool.slot_owner_layer[:] = np.repeat(np.arange(5), held)
+    pool.slot_owner_expert[:] = np.concatenate([np.arange(n) for n in held])
+    pool.layer_slot_count[:5] = held
+    pool.plan_prefill("a", 4, 40000, alone=True)
+    pool.prefill_use[:4] = 50.0
+    pool.prefill_use[1, 5] = 0.5  # an unlikely one goes before all others
+    pool._next_view = 3
+
+    def lost(count: int, protected=()) -> list[int]:
+        slots = pool._next_use_victims(count, protected)
+        assert len(set(slots)) == count and not set(slots) & set(protected)
+        return np.bincount(pool.slot_owner_layer[slots], minlength=5).tolist()
+
+    assert lost(4) == [0, 0, 0, 0, 4]
+    assert 16 + 5 in pool._next_use_victims(5, [])
+    # A share is 13: layer 0 gives until it holds no more than that.
+    assert lost(4 + 3) == [2, 1, 0, 0, 4]
+    assert lost(4 + 4) == [3, 1, 0, 0, 4]
+    # Then the layer's own slots go, and before it those of the layers that ran last. Layer 3
+    # runs next and keeps its slots, though it holds the most.
+    own = [30, 31]
+    assert lost(4 + 4 + 2) == [3, 1, 2, 0, 4]
+    assert lost(4 + 4 + 13, own) == [3, 14, 0, 0, 4]
+    pool._next_view = 0  # the chunk is over: now layer 3 has the most to give
+    assert lost(4 + 1 + 4) == [0, 1, 0, 4, 4]
 
 
 def test_use_is_an_average_over_chunks():
@@ -157,25 +191,19 @@ def test_memory_goes_and_comes_back():
     assert calls == ["back", "back", "release"]
 
 
-@pytest.mark.parametrize("option", [{"prefill_scratch_in_slots": True}, {"prefill_memory_slots": 4}])
-def test_only_gpu_memory_is_lent(option: dict):
-    with pytest.raises(ValueError, match="slot_memory"):
+def test_at_most_half_of_the_slots_give_their_memory():
+    with pytest.raises(ValueError, match="at most half"):
         GlobalExpertSlotPool(
             SimpleNamespace(num_experts=EXPERTS), total_slots=16, allocate_on_init=False, defer_allocation=True,
-            **option,
+            prefill_memory_slots=9,
         )
 
 
 @pytest.mark.parametrize("lend", [False, True])
-@pytest.mark.usefixtures("slot_memory")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_a_planned_prompt_reads_less_and_computes_the_same(
-    tmp_path: Path, lend: bool, request: pytest.FixtureRequest
-):
+def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path, lend: bool):
     from spark_ds41.tilelang import linear, moe
 
-    if lend and request.getfixturevalue("slot_memory") != "device":
-        pytest.skip("only GPU memory is lent")
     layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
     if lend:
         hidden, inter = 1024, 512  # so that the scratch takes a quarter of the slots, not most
@@ -288,7 +316,6 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
 
 
 @pytest.mark.parametrize("kept", [EXPERTS, EXPERTS - 16, 8])
-@pytest.mark.usefixtures("slot_memory")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_the_ranks_need_not_hold_the_same_experts(tmp_path: Path, kept: int):
     """A prompt's layer on one of two ranks, as ``run_ab_ffn_sp`` runs it: with all its experts

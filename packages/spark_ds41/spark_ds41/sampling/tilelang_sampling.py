@@ -820,10 +820,10 @@ def sink_similarity_flags_kernel(dead_rows: bool, hidden_dtype: str):
     ``dead_rows=True``) exit after two scalar loads and keep their flag, 0. The
     others compute the FP32 cosine similarity between ``hidden[row]`` and the
     unit-norm position-0 BOS hidden vector ``bos_unit``, and ``flags[row]`` becomes
-    whether it reaches ``bos_cos_threshold``.
+    whether it reaches ``bos_cos_threshold`` and the row's own token is no BOS.
     """
-    num_logits, hidden_size, hidden_stride, cu_len, cut_len = T.dynamic(
-        "num_logits, hidden_size, hidden_stride, cu_len, cut_len"
+    num_logits, hidden_size, hidden_stride, cu_len, cut_len, num_tokens = T.dynamic(
+        "num_logits, hidden_size, hidden_stride, cu_len, cut_len, num_tokens"
     )
 
     @T.prim_func
@@ -835,10 +835,13 @@ def sink_similarity_flags_kernel(dead_rows: bool, hidden_dtype: str):
         values: T.Tensor((num_logits,), T.float32),
         cu_num_logits: T.Tensor((cu_len,), T.int32),
         dead_cut: T.Tensor((cut_len,), T.int32),
+        input_ids: T.Tensor((num_tokens,), T.int32),
+        logits_indices: T.Tensor((num_logits,), T.int64),
         flags: T.Tensor((num_logits,), T.int8),
         cos_out: T.Tensor((num_logits,), T.float32),
         threshold: T.float32,
         bos_cos_threshold: T.float32,
+        bos_token_id: T.int32,
         num_reqs: T.int32,
     ):
         with T.Kernel(num_logits, threads=_THREADS) as row:
@@ -875,7 +878,11 @@ def sink_similarity_flags_kernel(dead_rows: bool, hidden_dtype: str):
                     denom = T.sqrt(s_norm[0] + T.float32(1e-12))
                     cos = s_dot[0] / denom
                     cos_out[row] = cos
-                    flags[row] = T.cast(cos >= bos_cos_threshold, T.int8)
+                    flags[row] = T.cast(
+                        (cos >= bos_cos_threshold)
+                        & (input_ids[logits_indices[row]] != bos_token_id),
+                        T.int8,
+                    )
             else:
                 if tx == 0:
                     cos_out[row] = T.float32(0.0)
@@ -890,13 +897,17 @@ def sink_similarity_flags(
     cu_num_logits: torch.Tensor,
     num_reqs: int,
     dead_cut: torch.Tensor | None,
+    input_ids: torch.Tensor,
+    logits_indices: torch.Tensor,
     flags: torch.Tensor,
     threshold: float,
     bos_cos_threshold: float,
+    bos_token_id: int,
     *,
     out_cos: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Keep the flags of the rows that are like the BOS, clear the others', and return
+    """Keep the flags of the rows that are like the BOS without being one (their token
+    is ``input_ids`` at ``logits_indices``), clear the others', and return
     each row's similarity (0.0 for rows at or below ``threshold``)."""
     num_logits = int(values.shape[0])
     cos_out = (
@@ -911,10 +922,13 @@ def sink_similarity_flags(
             values,
             cu_num_logits,
             cu_num_logits if dead_cut is None else dead_cut,
+            input_ids,
+            logits_indices,
             flags,
             cos_out,
             float(threshold),
             float(bos_cos_threshold),
+            int(bos_token_id),
             num_reqs,
         )
     return cos_out

@@ -13,15 +13,13 @@
  *      - w2_tiles  (multiple of 8 KiB = 2 x 4 KiB pages)
  *      - w2_meta   (codes2 + optional tail2 + base2, padded to 4 KiB)
  *
- * The caller allocates the slots in one of two kinds of memory. The drive can write to
- * pinned slots (cudaHostAlloc): their tiles are registered with io_uring_register_buffers
- * and read in place. It cannot write to slots in GPU memory (cudaMalloc), which the GPU's
- * L2 caches and the GPU reads faster: those take tile_pieces of pinned staging. Each
- * piece (at most 1 MiB) of a tile read lands there and is copied to its slot on a stream
- * of its own as soon as it completes, and is reused once its copy has finished. The calls
- * that report a slot as readable (wait_role, wait_slot_ready, drain_ready_cqes,
- * pump_dspark_window) make the caller's stream wait for the copies on the GPU, so the CPU
- * need not. A role's metadata passes through staging of its own in both cases.
+ * The slots are GPU memory (cudaMalloc), which the GPU's L2 caches and the drive cannot
+ * write to. So the caller also gives tile_pieces of pinned staging, registered with
+ * io_uring_register_buffers. Each piece (at most 1 MiB) of a tile read lands there and is
+ * copied to its slot on a stream of its own as soon as it completes, and is reused once its
+ * copy has finished. The calls that report a slot as readable (wait_role, wait_slot_ready,
+ * drain_ready_cqes, pump_dspark_window) make the caller's stream wait for the copies on the
+ * GPU, so the CPU need not. A role's metadata passes through staging of its own.
  *
  * On a slot miss (or cross-layer router lookahead prefetch), submit_pool_reads()
  * queues all w13 SQEs ahead of all w2 SQEs in one io_uring_submit() call.
@@ -50,7 +48,7 @@
 #include "_guess.h"
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 12
+#define ABI_VERSION 14
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -64,6 +62,9 @@
 #define DEMAND_FAST_SUBMIT_BYTES (108ull * 1024ull * 1024ull)
 #define POOL_CHUNK_TARGET (384ull * 1024ull * 1024ull)
 #define PIECE_BYTES (1ull * 1024ull * 1024ull)
+/* Registered buffers: the tile staging, then the metadata staging. */
+#define TILE_BUFFER 0u
+#define META_BUFFERS 1u
 #define KNEE_BYTES (24ull * 1024ull * 1024ull)
 /* Guesses with the drive at a time: what is there goes before the next layer's own reads.
  * It is enough, because the CPU sends the next one while it waits (wait_stream, wait_role). */
@@ -75,6 +76,7 @@
 #define LATE_GUESS_CHANCE 0.5f
 #define LOW_BG_CAP_BYTES (4ull * 1024ull * 1024ull)
 #define COPY_MARKS 64u
+#define MAX_HALF_PIECES 64u
 
 /* The CUDA runtime, found with dlsym so liburing stays the only link dependency. */
 typedef int (*cuda_memcpy_async_fn)(void *, const void *, size_t, int, void *);
@@ -208,14 +210,24 @@ typedef struct {
 
     char *meta_staging;
 
-    /* Staging for the tiles: tile_pieces pieces of PIECE_BYTES, or none when the drive
-     * reads into the slots. tile_dst says where in a slot the piece being read or copied
-     * belongs. */
+    /* Staging for the tiles: tile_pieces pieces of PIECE_BYTES. tile_dst says where in a
+     * slot the piece being read or copied belongs. */
     char *tile_staging;
     unsigned tile_pieces;
     char **tile_dst;
     uint32_t *tile_free;
     unsigned tile_free_top;
+
+    /* The W13 tiles that start_first_half reads before their expert has a slot: the staging
+     * pieces in order, each without a tile_dst, and how much of each has arrived. Empty
+     * again when submit_pool_reads names the slot. */
+    struct {
+        unsigned pieces;
+        unsigned file_idx;
+        unsigned expert;
+        unsigned piece[MAX_HALF_PIECES];
+        size_t arrived[MAX_HALF_PIECES];
+    } unplaced;
 
     /* Copies from staging to the slots, all on copy_stream and so in the order they were
      * issued. copy_fifo holds the staging each copy reads until an event recorded after it
@@ -257,14 +269,7 @@ typedef struct {
     size_t pool_header_bytes[MAX_POOL_FILES];
     unsigned pool_num_experts[MAX_POOL_FILES];
     unsigned pool_file_count;
-    /* Registered buffers: tile_buffers of tiles (the staging, or the slots in w13_chunks of
-     * w13_spc slots and w2_chunks of w2_spc), then meta_chunks of metadata staging. */
-    unsigned tile_buffers;
-    unsigned w13_spc;
-    unsigned w13_chunks;
-    unsigned w2_spc;
-    unsigned w2_chunks;
-    unsigned meta_spc;
+    unsigned meta_spc; /* metadata slots per registered buffer */
     unsigned meta_chunks;
     unsigned meta_staging_slots;
     uint32_t *w13_meta_free;
@@ -322,6 +327,7 @@ typedef struct {
     int32_t file_idx;
     int32_t expert;
     int32_t dyn_slot;
+    size_t w13_off; /* its W13 tiles from here on are still to read */
 } pool_slot_req_t;
 
 static int cmp_pool_slot_req(const void *a, const void *b) {
@@ -350,7 +356,7 @@ enum { STAGE_TILE = 0u, STAGE_W13_META = 1u, STAGE_W2_META = 2u };
 
 static void free_staging(expert_slot_reader_t *r, unsigned what, unsigned index) {
     if (what == STAGE_TILE) {
-        if (r->tile_pieces > 0u) r->tile_free[r->tile_free_top++] = index;
+        r->tile_free[r->tile_free_top++] = index;
     } else if (what == STAGE_W13_META) {
         r->w13_meta_free[r->w13_meta_free_top++] = index;
     } else {
@@ -504,9 +510,15 @@ static int copy_w2_meta(expert_slot_reader_t *r, unsigned d, unsigned stage_slot
 static int land_read(
     expert_slot_reader_t *r, unsigned what, unsigned index, unsigned d, size_t nbytes, bool wanted
 ) {
-    if (what == STAGE_TILE && r->tile_pieces == 0u) return 0; /* The read was into the slot. */
     int ret = 0;
     if (wanted) {
+        if (what == STAGE_TILE && r->tile_dst[index] == NULL) {
+            /* No slot yet: place_first_half copies it. */
+            for (unsigned i = 0; i < r->unplaced.pieces; i++) {
+                if (r->unplaced.piece[i] == index) r->unplaced.arrived[i] = nbytes;
+            }
+            return 0;
+        }
         if (what == STAGE_TILE) {
             ret = copy_to_slot(
                 r, r->tile_dst[index], r->tile_staging + (size_t)index * PIECE_BYTES, nbytes
@@ -521,29 +533,40 @@ static int land_read(
     return ret;
 }
 
+/* Slot d is where the tiles of start_first_half belong: copy those that have arrived. */
+static int place_first_half(expert_slot_reader_t *r, unsigned d) {
+    unsigned pieces = r->unplaced.pieces;
+    r->unplaced.pieces = 0u;
+    for (unsigned i = 0; i < pieces; i++) {
+        unsigned piece = r->unplaced.piece[i];
+        r->tile_dst[piece] =
+            r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + (size_t)i * r->piece_bytes;
+        if (r->unplaced.arrived[i] > 0u &&
+            land_read(r, STAGE_TILE, piece, d, r->unplaced.arrived[i], true) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 /* Whether need pieces of tiles can be read: see staging_ready. */
 static bool tiles_ready(expert_slot_reader_t *r, unsigned need, bool wait) {
-    return r->tile_pieces == 0u || staging_ready(r, &r->tile_free_top, need, wait);
+    return staging_ready(r, &r->tile_free_top, need, wait);
 }
 
 typedef struct {
     char *buf;
-    unsigned piece;     /* its staging piece, for the read's tag */
-    unsigned buf_index; /* its registered buffer */
+    unsigned piece; /* its staging piece, for the read's tag */
 } tile_read_t;
 
-/* Where to read the tiles at off of slot d's role: the slot, or a piece of staging, which
- * the caller has checked with tiles_ready. */
+/* Where to read the tiles at off of slot d's role: a piece of staging, which the caller has
+ * checked with tiles_ready. */
 static tile_read_t take_tile_read(expert_slot_reader_t *r, unsigned d, bool w2, size_t off) {
     char *dst = w2 ? r->w2_tiles_base + (size_t)d * r->w2_tiles_slot_bytes + off
                    : r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + off;
-    if (r->tile_pieces == 0u) {
-        unsigned buf_index = w2 ? r->w13_chunks + d / r->w2_spc : d / r->w13_spc;
-        return (tile_read_t){dst, 0u, buf_index};
-    }
     unsigned piece = r->tile_free[--r->tile_free_top];
     r->tile_dst[piece] = dst;
-    return (tile_read_t){r->tile_staging + (size_t)piece * PIECE_BYTES, piece, 0u};
+    return (tile_read_t){r->tile_staging + (size_t)piece * PIECE_BYTES, piece};
 }
 
 static inline uint64_t make_sqe_tag(unsigned d, unsigned kind, unsigned mslot, size_t nbytes) {
@@ -989,7 +1012,7 @@ static int pump_bg_pieces(
                 tile.buf,
                 chunk,
                 base_off + (off_t)best->w13_off,
-                tile.buf_index,
+                TILE_BUFFER,
                 make_sqe_tag(d, KIND_BG_W13_TILES, tile.piece, chunk)
             );
             best->w13_off += chunk;
@@ -998,7 +1021,7 @@ static int pump_bg_pieces(
             sqes_queued++;
         } else if (!best->w13_meta_sent) {
             unsigned mslot = r->w13_meta_free[--r->w13_meta_free_top];
-            unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
+            unsigned meta_bidx = META_BUFFERS + mslot / r->meta_spc;
             prep_pool_sqe(
                 r,
                 sqe,
@@ -1025,7 +1048,7 @@ static int pump_bg_pieces(
                 tile.buf,
                 chunk,
                 w2_off,
-                tile.buf_index,
+                TILE_BUFFER,
                 make_sqe_tag(d, KIND_BG_W2_TILES, tile.piece, chunk)
             );
             best->w2_off += chunk;
@@ -1034,7 +1057,7 @@ static int pump_bg_pieces(
             sqes_queued++;
         } else {
             unsigned mslot = r->w2_meta_free[--r->w2_meta_free_top];
-            unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
+            unsigned meta_bidx = META_BUFFERS + mslot / r->meta_spc;
             off_t w2_meta_off =
                 base_off + (off_t)r->w13_role_bytes + (off_t)r->w2_tiles_slot_bytes;
             prep_pool_sqe(
@@ -1235,10 +1258,22 @@ static int collect_arrived(
     return 0;
 }
 
-/* wait_stream(reader, stream): wait on the CPU until the GPU has run everything the stream
- * holds. Meanwhile collect the reads that arrive and send the next ones: the drive would
- * stand still otherwise once it has read what it was given. */
-static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
+/* Mark what the stream holds now, for the next wait_stream. */
+static bool mark_stream(expert_slot_reader_t *r, unsigned long long stream_ptr) {
+    if (!r->cuda_loaded) r->cuda_loaded = load_cuda_api(&r->cuda);
+    if (!r->cuda_loaded ||
+        (r->stream_event == NULL &&
+         r->cuda.ev_create(&r->stream_event, CUDA_EVENT_DISABLE_TIMING) != 0) ||
+        r->cuda.ev_record(r->stream_event, (void *)(uintptr_t)stream_ptr) != 0) {
+        PyErr_SetString(PyExc_RuntimeError, "the expert slot reader could not mark the stream");
+        return false;
+    }
+    return true;
+}
+
+/* mark_stream(reader, stream): what the stream gets from here on is not waited for by
+ * wait_stream(reader, stream, True). */
+static PyObject *py_mark_stream(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
     unsigned long long stream_ptr = 0;
@@ -1246,15 +1281,32 @@ static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
         return NULL;
     }
     expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL || !mark_stream(r, stream_ptr)) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+/* wait_stream(reader, stream, marked=False): wait on the CPU until the GPU has run everything
+ * the stream holds, or, if marked, what it held at mark_stream. Meanwhile collect the reads that arrive and send the next ones: the drive would
+ * stand still otherwise once it has read what it was given. */
+static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned long long stream_ptr = 0;
+    int marked = 0;
+    if (!PyArg_ParseTuple(args, "OK|p", &capsule, &stream_ptr, &marked)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
     if (r == NULL) {
         return NULL;
     }
-    if (!r->cuda_loaded) r->cuda_loaded = load_cuda_api(&r->cuda);
-    if (!r->cuda_loaded ||
-        (r->stream_event == NULL &&
-         r->cuda.ev_create(&r->stream_event, CUDA_EVENT_DISABLE_TIMING) != 0) ||
-        r->cuda.ev_record(r->stream_event, (void *)(uintptr_t)stream_ptr) != 0) {
-        PyErr_SetString(PyExc_RuntimeError, "the expert slot reader could not mark the stream");
+    if (marked && r->stream_event == NULL) {
+        PyErr_SetString(PyExc_ValueError, "no mark to wait for");
+        return NULL;
+    }
+    if (!marked && !mark_stream(r, stream_ptr)) {
         return NULL;
     }
     char err_buf[256] = {0};
@@ -1530,8 +1582,8 @@ static unsigned slots_per_buffer(size_t slot_bytes) {
     return (unsigned)(n > 0 ? n : 1u);
 }
 
-/* Describe count slots from base as buffers of up to per_buffer slots; returns the next iovec. */
-static struct iovec *add_buffers(
+/* Describe count slots from base as buffers of up to per_buffer slots. */
+static void add_buffers(
     struct iovec *iov, char *base, unsigned count, size_t slot_bytes, unsigned per_buffer
 ) {
     for (unsigned s0 = 0; s0 < count; s0 += per_buffer, iov++) {
@@ -1539,7 +1591,6 @@ static struct iovec *add_buffers(
         iov->iov_base = base + (size_t)s0 * slot_bytes;
         iov->iov_len = (size_t)n * slot_bytes;
     }
-    return iov;
 }
 
 static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
@@ -1604,12 +1655,8 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         )) {
         return NULL;
     }
-    if (tile_pieces > 0xFFFFu || (tile_staging_ptr != 0ull) != (tile_pieces > 0u) ||
-        (copy_stream_ptr != 0ull && tile_pieces == 0u)) {
-        PyErr_SetString(
-            PyExc_ValueError,
-            "tile staging is 1 to 65535 pieces, or none and no copy stream to read into the slots"
-        );
+    if (tile_pieces == 0u || tile_pieces > 0xFFFFu || tile_staging_ptr == 0ull) {
+        PyErr_SetString(PyExc_ValueError, "tile staging is 1 to 65535 pieces");
         return NULL;
     }
 
@@ -1672,14 +1719,11 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         r->w2_meta_free = (uint32_t *)malloc((size_t)r->meta_staging_slots * sizeof(uint32_t));
         r->tile_staging = (char *)(uintptr_t)tile_staging_ptr;
         r->tile_pieces = tile_pieces;
-        if (tile_pieces > 0u) {
-            r->tile_free = (uint32_t *)malloc((size_t)tile_pieces * sizeof(uint32_t));
-            r->tile_dst = (char **)calloc(tile_pieces, sizeof(char *));
-        }
+        r->tile_free = (uint32_t *)malloc((size_t)tile_pieces * sizeof(uint32_t));
+        r->tile_dst = (char **)calloc(tile_pieces, sizeof(char *));
         r->copy_fifo_cap = tile_pieces + 2u * r->meta_staging_slots;
         r->copy_fifo = (uint32_t *)malloc((size_t)r->copy_fifo_cap * sizeof(uint32_t));
-        if ((tile_pieces > 0u && (r->tile_free == NULL || r->tile_dst == NULL)) ||
-            r->copy_fifo == NULL ||
+        if (r->tile_free == NULL || r->tile_dst == NULL || r->copy_fifo == NULL ||
             r->slot_bg_w13_inf == NULL || r->slot_bg_w2_inf == NULL ||
             r->slot_promoted == NULL || r->slot_aborted == NULL ||
             r->slot_bg_qidx == NULL || r->aborted_done == NULL ||
@@ -1739,17 +1783,8 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
     if (total_slots > 0) {
         r->meta_spc = slots_per_buffer(r->meta_slot_stride);
         r->meta_chunks = (r->meta_staging_slots + r->meta_spc - 1u) / r->meta_spc;
-        if (tile_pieces > 0u) {
-            r->tile_buffers = 1u;
-        } else {
-            r->w13_spc = slots_per_buffer(r->w13_tiles_slot_bytes);
-            r->w2_spc = slots_per_buffer(r->w2_tiles_slot_bytes);
-            r->w13_chunks = (total_slots + r->w13_spc - 1u) / r->w13_spc;
-            r->w2_chunks = (total_slots + r->w2_spc - 1u) / r->w2_spc;
-            r->tile_buffers = r->w13_chunks + r->w2_chunks;
-        }
 
-        unsigned iov_count = r->tile_buffers + r->meta_chunks;
+        unsigned iov_count = META_BUFFERS + r->meta_chunks;
         if (iov_count <= 1024u) {
             r->iovecs = (struct iovec *)calloc(iov_count, sizeof(struct iovec));
             if (r->iovecs == NULL) {
@@ -1759,14 +1794,9 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
             }
             r->iovec_count = iov_count;
             struct iovec *iov = r->iovecs;
-            if (tile_pieces > 0u) {
-                iov->iov_base = r->tile_staging;
-                iov->iov_len = (size_t)tile_pieces * PIECE_BYTES;
-                iov++;
-            } else {
-                iov = add_buffers(iov, r->w13_tiles_base, total_slots, r->w13_tiles_slot_bytes, r->w13_spc);
-                iov = add_buffers(iov, r->w2_tiles_base, total_slots, r->w2_tiles_slot_bytes, r->w2_spc);
-            }
+            iov->iov_base = r->tile_staging;
+            iov->iov_len = (size_t)tile_pieces * PIECE_BYTES;
+            iov++;
             add_buffers(iov, r->meta_staging, r->meta_staging_slots, r->meta_slot_stride, r->meta_spc);
             if (io_uring_register_buffers(&r->ring, r->iovecs, iov_count) == 0) {
                 r->buffers_registered = true;
@@ -1965,7 +1995,7 @@ static int submit_pool_w13_range(
             tile.buf,
             chunk,
             base_off + (off_t)off,
-            tile.buf_index,
+            TILE_BUFFER,
             make_sqe_tag(d, KIND_W13_TILES, tile.piece, chunk)
         );
         r->pending_w13++;
@@ -1990,7 +2020,7 @@ static int submit_pool_w13_range(
             }
         }
         unsigned mslot = r->w13_meta_free[--r->w13_meta_free_top];
-        unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
+        unsigned meta_bidx = META_BUFFERS + mslot / r->meta_spc;
         struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
         if (sqe_meta == NULL) {
             sqe_meta = next_sqe(r, err_buf, err_cap);
@@ -2066,7 +2096,7 @@ static int submit_pool_w2_range(
             tile.buf,
             chunk,
             w2_base_off + (off_t)off,
-            tile.buf_index,
+            TILE_BUFFER,
             make_sqe_tag(d, KIND_W2_TILES, tile.piece, chunk)
         );
         r->pending_w2++;
@@ -2091,7 +2121,7 @@ static int submit_pool_w2_range(
             }
         }
         unsigned mslot = r->w2_meta_free[--r->w2_meta_free_top];
-        unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
+        unsigned meta_bidx = META_BUFFERS + mslot / r->meta_spc;
         struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
         if (sqe_meta == NULL) {
             sqe_meta = next_sqe(r, err_buf, err_cap);
@@ -2337,6 +2367,64 @@ static int pump_demand_queues(
     return 0;
 }
 
+/* start_first_half(reader, file_idx, expert): start to read an expert's W13 tiles into staging
+ * before its slot is chosen. The caller names the slot with its next submit_pool_reads for
+ * that expert, which reads the rest. Does nothing, and returns False, without staging or when
+ * the reads would have to wait for room. */
+static PyObject *py_start_first_half(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned f = 0;
+    unsigned e = 0;
+    if (!PyArg_ParseTuple(args, "OII", &capsule, &f, &e)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    if (f >= r->pool_file_count || r->pool_fds[f] < 0 || e >= r->pool_num_experts[f]) {
+        PyErr_Format(PyExc_ValueError, "no expert %u in pool file %u", e, f);
+        return NULL;
+    }
+    char err_buf[256] = {0};
+    int err = 0;
+    bool started = false;
+    Py_BEGIN_ALLOW_THREADS
+    unsigned pieces = calc_range_sqes(r->w13_tiles_slot_bytes, 0u, r->piece_bytes, false);
+    if (r->tile_pieces > 0u && r->unplaced.pieces == 0u && pieces <= MAX_HALF_PIECES &&
+        demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u &&
+        r->pending_w13 + r->pending_w2 + r->pending_bg + pieces < RING_DEPTH &&
+        tiles_ready(r, pieces, false) && io_uring_sq_space_left(&r->ring) >= pieces) {
+        for (unsigned i = 0; i < pieces; i++) {
+            r->unplaced.piece[i] = r->tile_free[r->tile_free_top - 1u - i];
+            r->unplaced.arrived[i] = 0u;
+        }
+        unsigned sqes_added = 0u;
+        err = submit_pool_w13_range(r, f, e, 0u, 0u, false, &sqes_added, err_buf, sizeof(err_buf));
+        if (err == 0) {
+            for (unsigned i = 0; i < pieces; i++) r->tile_dst[r->unplaced.piece[i]] = NULL;
+            r->unplaced.pieces = pieces;
+            r->unplaced.file_idx = f;
+            r->unplaced.expert = e;
+            int sret = submit_queued(r);
+            if (sret < 0) {
+                snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret));
+                err = -1;
+            }
+            r->submissions++;
+            started = true;
+        }
+    }
+    sync_expert_demand_flag(r);
+    Py_END_ALLOW_THREADS
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    return PyBool_FromLong(started);
+}
+
 static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -2443,6 +2531,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         reqs[i].file_idx = fidxs[i];
         reqs[i].expert = experts[i];
         reqs[i].dyn_slot = slots[i];
+        reqs[i].w13_off = 0u;
     }
     if (count > 1) {
         qsort(reqs, (size_t)count, sizeof(pool_slot_req_t), cmp_pool_slot_req);
@@ -2478,6 +2567,17 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         /* Demand read + zero-duplicate promotion of any in-flight/queued bg slots. */
         bg_req_t prom_saved[64];
         unsigned prom_saved_cnt = 0;
+
+        for (unsigned i = 0; i < count && r->unplaced.pieces > 0u; i++) {
+            if ((unsigned)reqs[i].file_idx == r->unplaced.file_idx &&
+                (unsigned)reqs[i].expert == r->unplaced.expert) {
+                reqs[i].w13_off = r->w13_tiles_slot_bytes;
+                if (place_first_half(r, (unsigned)reqs[i].dyn_slot) < 0) {
+                    snprintf(err_buf, sizeof(err_buf), "copying an expert to its slot failed");
+                    err = -1;
+                }
+            }
+        }
 
         for (unsigned i = 0; i < prom_count; i++) {
             unsigned d = (unsigned)prom_slots[i];
@@ -2569,7 +2669,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
                         (unsigned)reqs[i].file_idx,
                         (unsigned)reqs[i].expert,
                         d,
-                        0u,
+                        reqs[i].w13_off,
                         true,
                         &sqes_added,
                         err_buf,
@@ -2644,7 +2744,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             for (unsigned i = 0; i < count && err == 0; i++) {
                 if (push_demand_w13(
                         r, (unsigned)reqs[i].file_idx, (unsigned)reqs[i].expert,
-                        (unsigned)reqs[i].dyn_slot, 0u, true, err_buf, sizeof(err_buf)
+                        (unsigned)reqs[i].dyn_slot, reqs[i].w13_off, true, err_buf, sizeof(err_buf)
                     ) < 0) {
                     err = -1;
                 }
@@ -3392,19 +3492,40 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
 }
 
 /* How much likelier than by chance each expert of a layer is while the experts of
- * this step are active. counts[f][e] is how often e was used in the same step as f
- * or in the step after. If the two had nothing to do with each other,
- * counts[f][e] * 16 * steps / uses[e] would be 32 * uses[f]. gain[e] is the product
- * over the step's experts f of (that ratio)^(1/4), with PAIR_SMOOTH added to both
- * sides so that a rarely seen f says little. log2 is read from the float's bits
- * (linear between powers of two) and summed as integers. The Python fallback gives the
- * same bits if the compiler does not fuse a product and a sum (checked: GCC 13.3 on
- * aarch64 with the flags of _native.py). Called once per layer and decode step, after
- * routing and before the eviction. The arrays' length is a multiple of PAIR_BLOCK, so
- * that -O2 vectorizes the inner loop. */
+ * this step are active.
+ *
+ * Counts are kept per row, a token's PAIR_TOPK_MAX experts at most, so that they depend
+ * on the text alone and not on how many rows its steps had: a step that copies 16 or 31
+ * tokens would otherwise make every pair of some 60 or 90 experts look related.
+ * counts[f][e] is how often f was used in the same row as e or in one of the
+ * PAIR_ROWS_BACK rows before it in the same request; past[seat] holds those rows' ids
+ * for a request, the latest last, -1 for none. If f and e had nothing to do with each
+ * other, counts[f][e] * 16 * rows / uses[e] would be PAIR_CHANCE * uses[f].
+ *
+ * A request's weight of e is the product over the request's n experts f of (that
+ * ratio)^(1/4), with PAIR_SMOOTH added to both sides so that a rarely seen f says little,
+ * and the exponent times PAIR_EXPERTS / n above PAIR_EXPERTS experts. gain[e] is the
+ * mean over the step's requests. log2 is read from the float's bits (linear between
+ * powers of two) and summed as integers. The Python fallback gives the same bits if the
+ * compiler does not fuse a product and a sum (checked: GCC 13.3 on aarch64 with the
+ * flags of _native.py). Called once per layer and step, after routing and before the
+ * eviction; a prompt step (weigh = 0) only counts, at most the last PAIR_PROMPT_ROWS rows
+ * of each request, because it picks its victims by another rule. The arrays' length is a multiple of PAIR_BLOCK, so that -O2 vectorizes
+ * the inner loops.
+ *
+ * All counts are halved after PAIR_HALVE_ROWS rows, so that old texts fade, but not while
+ * one long answer or copy is written: the pairs of the texts before it are needed again.
+ * counts[f][e] grows by at most PAIR_ROWS_BACK + 1 in a row that uses e, so it stays below
+ * 65,536 if uses[e] stays below PAIR_HALVE_USES, which halves them too. */
 #define PAIR_BLOCK 16
-#define PAIR_SMOOTH 256.0f
-#define PAIR_HALVE_STEPS 8192
+#define PAIR_ROWS_BACK 12
+#define PAIR_TOPK_MAX 16
+#define PAIR_CHANCE (16.0f * (PAIR_ROWS_BACK + 1))
+#define PAIR_SMOOTH 128.0f
+#define PAIR_EXPERTS 12
+#define PAIR_HALVE_ROWS 8192
+#define PAIR_HALVE_USES 4096
+#define PAIR_PROMPT_ROWS 256
 #define PAIR_MAX_LOG2 (20 * 8192)
 
 static inline int32_t float_bits(float x) {
@@ -3413,87 +3534,133 @@ static inline int32_t float_bits(float x) {
     return i;
 }
 
+static inline int pair_id(const void *ids, int is_int64, size_t at, int n_experts) {
+    const int64_t e = is_int64 ? ((const int64_t *)ids)[at] : (int64_t)((const int32_t *)ids)[at];
+    return e >= 0 && e < n_experts ? (int)e : -1;
+}
+
 static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     (void)self;
-    unsigned long long ids_ptr = 0, counts_ptr = 0, uses_ptr = 0, prev_ptr = 0, gain_ptr = 0;
-    int n_ids = 0;
-    int is_int64 = 0;
-    int n_experts = 0;
-    int width = 0;
-    int steps = 0;
+    unsigned long long ids_ptr = 0, ends_ptr = 0, seats_ptr = 0;
+    unsigned long long counts_ptr = 0, uses_ptr = 0, past_ptr = 0, gain_ptr = 0;
+    int n_rows = 0, topk = 0, is_int64 = 0, n_reqs = 0, n_seats = 0;
+    int n_experts = 0, width = 0, steps = 0, weigh = 0;
     if (!PyArg_ParseTuple(
-            args, "KiiiiKKKKi", &ids_ptr, &n_ids, &is_int64, &n_experts, &width,
-            &counts_ptr, &uses_ptr, &prev_ptr, &gain_ptr, &steps
+            args, "KiiiKKiiiiKKKKip", &ids_ptr, &n_rows, &topk, &is_int64, &ends_ptr,
+            &seats_ptr, &n_reqs, &n_seats, &n_experts, &width, &counts_ptr, &uses_ptr,
+            &past_ptr, &gain_ptr, &steps, &weigh
         )) {
         return NULL;
     }
-    if (n_ids < 0 || width <= 0 || width > 1024 || width % PAIR_BLOCK != 0 ||
-        n_experts < 0 || n_experts > width || steps < 0) {
+    if (n_rows < 0 || topk <= 0 || topk > PAIR_TOPK_MAX || n_reqs < 0 || width <= 0 ||
+        width > 1024 || width % PAIR_BLOCK != 0 || n_experts < 0 || n_experts > width ||
+        steps < 0) {
         PyErr_SetString(PyExc_ValueError, "update_pair_gain geometry out of range");
         return NULL;
     }
+    const void *ids = (const void *)(uintptr_t)ids_ptr;
+    const int32_t *ends = (const int32_t *)(uintptr_t)ends_ptr;
+    const int32_t *seats = (const int32_t *)(uintptr_t)seats_ptr;
     uint16_t *counts = (uint16_t *)(uintptr_t)counts_ptr;
     int32_t *uses = (int32_t *)(uintptr_t)uses_ptr;
-    uint16_t *prev = (uint16_t *)(uintptr_t)prev_ptr;
+    int16_t *past = (int16_t *)(uintptr_t)past_ptr;
     float *gain = (float *)(uintptr_t)gain_ptr;
-
-    uint16_t cur[1024] = {0};
-    int32_t cur_ids[1024];
-    int n_cur = 0;
-    for (int i = 0; i < n_ids; i++) {
-        int64_t e = is_int64 ? ((const int64_t *)(uintptr_t)ids_ptr)[i]
-                             : (int64_t)((const int32_t *)(uintptr_t)ids_ptr)[i];
-        if (e >= 0 && e < n_experts && cur[e] == 0u) {
-            cur[e] = 1u;
-            cur_ids[n_cur++] = (int32_t)e;
+    const size_t past_ids = (size_t)PAIR_ROWS_BACK * (size_t)topk;
+    for (int r = 0; r < n_reqs; r++) {
+        if (seats[r] < 0 || seats[r] >= n_seats || ends[r] > n_rows ||
+            ends[r] < (r > 0 ? ends[r - 1] : 0)) {
+            PyErr_SetString(PyExc_ValueError, "update_pair_gain requests out of range");
+            return NULL;
         }
     }
-    if (n_cur == 0) {
-        return PyLong_FromLong(steps);
-    }
 
-    float lift[1024];
-    int32_t sum[1024] = {0};
-    const float scaled_steps = 16.0f * (float)(steps + 1);
-    for (int e = 0; e < width; e++) {
-        lift[e] = scaled_steps / (float)(uses[e] + 1);
-    }
-    for (int i = 0; i < n_cur; i++) {
-        const int f = cur_ids[i];
-        const uint16_t *row = counts + (size_t)f * (size_t)width;
-        const float by_chance = 32.0f * (float)uses[f];
-        const int32_t expected = float_bits(by_chance + PAIR_SMOOTH);
-        for (int b = 0; b < width; b += PAIR_BLOCK) {
-            for (int e = b; e < b + PAIR_BLOCK; e++) {
-                const float seen = (float)row[e] * lift[e];
-                sum[e] += (float_bits(seen + PAIR_SMOOTH) - expected) >> 10;
+    if (weigh) {
+        float lift[1024];
+        float total[1024] = {0};
+        int weighed = 0;
+        const float scaled_steps = 16.0f * (float)(steps + 1);
+        for (int e = 0; e < width; e++) {
+            lift[e] = scaled_steps / (float)(uses[e] + 1);
+        }
+        for (int r = 0; r < n_reqs; r++) {
+            uint8_t cur[1024] = {0};
+            int32_t sum[1024] = {0};
+            int n_cur = 0;
+            const size_t stop = (size_t)ends[r] * (size_t)topk;
+            for (size_t i = r > 0 ? (size_t)ends[r - 1] * (size_t)topk : 0; i < stop; i++) {
+                const int f = pair_id(ids, is_int64, i, n_experts);
+                if (f < 0 || cur[f]) continue;
+                cur[f] = 1u;
+                n_cur++;
+                const uint16_t *row = counts + (size_t)f * (size_t)width;
+                const float by_chance = PAIR_CHANCE * (float)uses[f];
+                const int32_t expected = float_bits(by_chance + PAIR_SMOOTH);
+                for (int b = 0; b < width; b += PAIR_BLOCK) {
+                    for (int e = b; e < b + PAIR_BLOCK; e++) {
+                        const float seen = (float)row[e] * lift[e];
+                        sum[e] += (float_bits(seen + PAIR_SMOOTH) - expected) >> 10;
+                    }
+                }
+            }
+            if (n_cur == 0) continue;
+            weighed++;
+            /* 1/4 of the sum, less above PAIR_EXPERTS experts: 8192 per power of two. */
+            const int32_t share =
+                PAIR_EXPERTS * 1024 / (n_cur > PAIR_EXPERTS ? n_cur : PAIR_EXPERTS);
+            for (int e = 0; e < width; e++) {
+                int32_t log2_gain = (int32_t)(((int64_t)sum[e] * share) >> 12);
+                if (log2_gain > PAIR_MAX_LOG2) log2_gain = PAIR_MAX_LOG2;
+                if (log2_gain < -PAIR_MAX_LOG2) log2_gain = -PAIR_MAX_LOG2;
+                const int32_t bits = 0x3F800000 + log2_gain * 1024;
+                float weight;
+                memcpy(&weight, &bits, sizeof(weight));
+                total[e] += weight;
             }
         }
-    }
-    for (int e = 0; e < width; e++) {
-        int32_t log2_gain = sum[e] >> 2; /* 8192 per power of two */
-        if (log2_gain > PAIR_MAX_LOG2) log2_gain = PAIR_MAX_LOG2;
-        if (log2_gain < -PAIR_MAX_LOG2) log2_gain = -PAIR_MAX_LOG2;
-        const int32_t bits = 0x3F800000 + log2_gain * 1024;
-        memcpy(&gain[e], &bits, sizeof(bits));
+        if (weighed == 0) {
+            return PyLong_FromLong(steps);
+        }
+        const float per_request = 1.0f / (float)weighed;
+        for (int e = 0; e < width; e++) gain[e] = total[e] * per_request;
     }
 
-    for (int f = 0; f < width; f++) {
-        const uint16_t times = (uint16_t)(cur[f] + prev[f]);
-        if (times == 0u) continue;
-        uint16_t *row = counts + (size_t)f * (size_t)width;
-        for (int i = 0; i < n_cur; i++) {
-            row[cur_ids[i]] = (uint16_t)(row[cur_ids[i]] + times);
+    int request = 0;
+    const int counted = n_reqs > 0 ? ends[n_reqs - 1] : 0;
+    for (int i = 0; i < counted; i++) {
+        while (i >= ends[request]) request++;
+        if (!weigh && i < ends[request] - PAIR_PROMPT_ROWS) {
+            i = ends[request] - PAIR_PROMPT_ROWS;
         }
-    }
-    for (int e = 0; e < width; e++) {
-        uses[e] += cur[e];
-        prev[e] = cur[e];
-    }
-    if (++steps >= PAIR_HALVE_STEPS) {
-        steps /= 2;
-        for (int e = 0; e < width; e++) uses[e] /= 2;
-        for (size_t i = 0; i < (size_t)width * (size_t)width; i++) counts[i] /= 2u;
+        int16_t row_ids[PAIR_TOPK_MAX];
+        int n_row = 0;
+        for (int k = 0; k < topk; k++) {
+            const int e = pair_id(ids, is_int64, (size_t)i * (size_t)topk + (size_t)k, n_experts);
+            int seen = e < 0;
+            for (int j = 0; j < n_row && !seen; j++) seen = row_ids[j] == e;
+            if (!seen) row_ids[n_row++] = (int16_t)e;
+        }
+        if (n_row == 0) continue;
+        for (int k = n_row; k < topk; k++) row_ids[k] = -1;
+        int16_t *before = past + (size_t)seats[request] * past_ids;
+        int most_uses = 0;
+        for (int k = 0; k < n_row; k++) {
+            uint16_t *row = counts + (size_t)row_ids[k] * (size_t)width;
+            for (int j = 0; j < n_row; j++) row[row_ids[j]]++;
+            const int n_uses = ++uses[row_ids[k]];
+            if (n_uses > most_uses) most_uses = n_uses;
+        }
+        for (size_t k = 0; k < past_ids; k++) {
+            if (before[k] < 0) continue;
+            uint16_t *row = counts + (size_t)before[k] * (size_t)width;
+            for (int j = 0; j < n_row; j++) row[row_ids[j]]++;
+        }
+        memmove(before, before + topk, (past_ids - (size_t)topk) * sizeof(*before));
+        memcpy(before + past_ids - topk, row_ids, (size_t)topk * sizeof(*before));
+        if (++steps >= PAIR_HALVE_ROWS || most_uses >= PAIR_HALVE_USES) {
+            steps /= 2;
+            for (int e = 0; e < width; e++) uses[e] /= 2;
+            for (size_t k = 0; k < (size_t)width * (size_t)width; k++) counts[k] /= 2u;
+        }
     }
     return PyLong_FromLong(steps);
 }
@@ -4069,6 +4236,7 @@ static PyObject *py_close_reader(PyObject *self, PyObject *args) {
 static PyMethodDef methods[] = {
     {"open_pool_reader", py_open_pool_reader, METH_VARARGS, "Open a shared multi-file O_DIRECT io_uring expert pool reader."},
     {"register_pool_file", py_register_pool_file, METH_VARARGS, "Register a layer pack file into a shared pool reader."},
+    {"start_first_half", py_start_first_half, METH_VARARGS, "Start to read an expert's w13 tiles before its slot is chosen."},
     {"submit_pool_reads", py_submit_pool_reads, METH_VARARGS, "Submit role-major or background reads into global pool slots."},
     {"enqueue_pool_bg_reads", py_enqueue_pool_bg_reads, METH_VARARGS, "Enqueue priority-ordered background reads striped in 2 MiB pieces."},
     {"cancel_stale_bg", py_cancel_stale_bg, METH_VARARGS, "Cancel unstarted and abort in-flight stale background predictions."},
@@ -4080,10 +4248,11 @@ static PyMethodDef methods[] = {
     {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Collect the reads that have arrived; unless told not to, start queued background reads."},
     {"pump_dspark_window", py_pump_dspark_window, METH_VARARGS, "Reap completed CQEs and pump background queue with a temporary draft-window low-tier cap."},
     {"wait_slot_ready", py_wait_slot_ready, METH_VARARGS, "Wait until an in-flight background slot finishes reading."},
+    {"mark_stream", py_mark_stream, METH_VARARGS, "Mark what a stream holds now, for wait_stream."},
     {"wait_stream", py_wait_stream, METH_VARARGS, "Wait for the GPU to finish a stream's work, sending queued reads meanwhile."},
     {"wait_role", py_wait_role, METH_VARARGS, "Wait for w13 (0), w2 (1), or all (2) pending reads."},
     {"decode_split_routes", py_decode_split_routes, METH_VARARGS, "Split decode routes into hit/miss views and touch resident hit slots."},
-    {"update_pair_gain", py_update_pair_gain, METH_VARARGS, "Weigh a layer's experts by how often they were used together with this step's experts, then count the step."},
+    {"update_pair_gain", py_update_pair_gain, METH_VARARGS, "Weigh a layer's experts by how often they were used together with this step's experts, then count the step's rows."},
     {"pool_select_victims", py_pool_select_victims, METH_VARARGS, "Select lowest-priority eligible victim slots in O(slots) C."},
     {"set_queue_limits", py_set_queue_limits, METH_VARARGS, "Tests only: smaller queue limits."},
     {"sync_copies", py_sync_copies, METH_VARARGS, "Wait on the CPU until every copy to a slot has finished."},

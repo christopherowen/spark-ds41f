@@ -92,6 +92,9 @@ class SinkConfig:
     # similarity with the model's own of the BOS at position 0: it then predicts what
     # the BOS predicts, whatever the column's size.
     bos_cos_threshold: float | None = None
+    # The BOS's id. The row of a BOS inside a text is like the BOS because it is one: it
+    # runs as in a prompt.
+    bos_token_id: int = 0
 
     @classmethod
     def for_model(cls, vllm_config: VllmConfig) -> SinkConfig | None:

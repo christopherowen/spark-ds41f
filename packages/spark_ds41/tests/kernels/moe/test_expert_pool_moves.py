@@ -39,7 +39,7 @@ def test_what_is_read_after_the_moves_stays(tmp_path: Path, full: bool):
             pack_layer_experts(tmp_path / f"l{layer}.bin", meta, *plan.prepare_weights(*raw))
         )
     pool = GlobalExpertSlotPool(
-        meta, total_slots=SLOTS, slot_memory="device", prefill_scratch_in_slots=True
+        meta, total_slots=SLOTS, prefill_scratch_in_slots=True
     )
     views = [pool.register_layer(meta=meta, pack_path=path) for path in packs]
     pool.finalize_allocation()

@@ -158,6 +158,9 @@ class SparkModelRunnerMixin:
                 if pool is not None:
                     pool.pause_first_fill()  # no other thread may use CUDA during a capture
                 if not profile_only:
+                    from spark_ds41.worker.mixin import move_program_copies
+
+                    move_program_copies(self.vllm_config)  # the captures need the memory
                     prompt_memory.back_workspaces()
                 if orig_needs is not None and orig_needs(self):
                     return orig_capture(self, profile_only=profile_only)
@@ -3641,6 +3644,7 @@ class SparkModelRunnerMixin:
             getattr(self, "_dead_row_cut", None),
             sample_hidden_states=sample_hidden_states,
             bos_hidden=bos_hidden,
+            input_ids=input_batch.input_ids,
         )
         return flags
 
@@ -4072,13 +4076,6 @@ class SparkModelRunnerMixin:
             )
             assert output.num_sampled is not None and output.num_rejected is not None
             if fused:
-                from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
-
-                _pool = GlobalExpertSlotPool.get_active_pool()
-                if _pool is not None and _pool.has_pending_step_heat_journal():
-                    _pool.schedule_rejected_draft_rollback_gpu(
-                        output.num_rejected, input_batch
-                    )
                 return output, output.num_sampled, output.num_rejected
         assert output.num_sampled is not None and output.num_rejected is not None
         from spark_ds41.sampling import tilelang_sampling
@@ -4117,13 +4114,6 @@ class SparkModelRunnerMixin:
         )
         if output.sink is None:
             output.sink = SinkStepOutput(events)
-        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
-
-        _pool = GlobalExpertSlotPool.get_active_pool()
-        if _pool is not None and _pool.has_pending_step_heat_journal():
-            _pool.schedule_rejected_draft_rollback_gpu(
-                output.num_rejected, input_batch
-            )
         return output, output.num_sampled, output.num_rejected
 
     def _mark_contiguous_logits_rows(self, input_batch: InputBatch) -> InputBatch:

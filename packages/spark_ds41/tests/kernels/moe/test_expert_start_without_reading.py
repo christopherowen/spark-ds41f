@@ -55,7 +55,7 @@ class _Start:
         monkeypatch.setattr(
             cluster_features,
             "_CONFIGURED_EXPERT_OFFLOAD",
-            cluster_features.ExpertOffloadConfig(slots=8, global_slots=SLOTS),
+            cluster_features.ExpertOffloadConfig(global_slots=SLOTS),
         )
         config = FusedMoEConfig(
             num_experts=EXPERTS,

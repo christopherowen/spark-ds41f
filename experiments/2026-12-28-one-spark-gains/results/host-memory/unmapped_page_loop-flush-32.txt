@@ -1,0 +1,24 @@
+page size 65536, 32 pages
+memory   before the read                 in memory         ms  page faults  ended by
+private  used by the CPU                        32       0.02            0  itself
+private  not mapped                              0       0.77           32  itself
+private  MADV_POPULATE_READ                     32       0.04            0  itself
+private  MADV_COLD                              32       0.58           64  itself
+private  MADV_PAGEOUT                           32       0.40           98  itself
+private  mlock, MADV_PAGEOUT                    32       0.02            0  itself (MADV_PAGEOUT: Invalid argument)
+private  cudaHostRegister, MADV_PAGEOUT         32       0.02            0  itself
+shared   used by the CPU                        32       0.03            0  itself
+shared   not mapped                             32    2120.80      2666759  flush 1, after 2 s
+shared   MADV_POPULATE_READ                     32       0.04            6  itself
+shared   MADV_COLD                              32       0.34           64  itself
+shared   MADV_PAGEOUT                           32    2120.95      2704907  flush 1, after 2 s
+shared   mlock, MADV_PAGEOUT                    32       0.03            5  itself (MADV_PAGEOUT: Invalid argument)
+shared   cudaHostRegister, MADV_PAGEOUT         32      68.20       101161  itself
+file     used by the CPU                        32       0.07            0  itself
+file     not mapped                             32    2119.79      2739269  flush 1, after 2 s
+file     MADV_POPULATE_READ                     32       0.05            6  itself
+file     MADV_COLD                              32       0.48           65  itself
+file     MADV_PAGEOUT                            0      22.53        37162  itself
+file     mlock, MADV_PAGEOUT                    32       0.04            0  itself (MADV_PAGEOUT: Invalid argument)
+file     cudaHostRegister, MADV_PAGEOUT         32    2120.89      2722633  flush 1, after 2 s
+exit 0

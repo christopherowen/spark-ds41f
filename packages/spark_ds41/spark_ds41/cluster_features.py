@@ -39,21 +39,6 @@ def _parse_bool(value: Any, default: bool = False) -> bool:
     return default
 
 
-def _parse_slots(value: Any, default: int = 0) -> int:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int):
-        return value
-    raw = str(value).strip().lower()
-    if not raw:
-        return default
-    if raw == "auto":
-        return -1
-    return int(raw)
-
-
 def _current_vllm_config_or_none() -> Any:
     try:
         from vllm.config import get_current_vllm_config_or_none
@@ -93,6 +78,7 @@ _SETTLED: dict[str, Any] = {
     "expert_offload.lookahead_cap": 2,
     "expert_offload.lookahead_topk": 4,
     "expert_offload.lru_window_frac": 0.5,
+    "expert_offload.slot_memory": "device",
     "l2_prefetch.enabled": True,
     "l2_prefetch.grid": 4,
     "scheduler.idle_burst_coalesce_ms": 20,
@@ -387,49 +373,42 @@ def get_sparse_kv_pool_config(vllm_config: Any = None) -> SparseKVPoolConfig:
 @dataclass(frozen=True, slots=True)
 class ExpertOffloadConfig:
     """How much of the experts a one- or two-Spark deployment holds in memory. The rest
-    are read from its SSD, into one pool that all layers share.
+    are read from its SSD, into one pool that all layers share."""
 
-    ``slot_memory`` is the kind of memory that holds the pool: ``"device"`` (GPU memory,
-    faster to compute from, but each read needs a copy) or ``"pinned"`` (the SSD writes to
-    it directly). It is a setting of the shape: which is faster depends on how many of the
-    experts fit."""
-
-    slots: int = 0
     global_slots: int = 0
     cache_dir: str | None = None
     prefill_protect_rows: int = 24
     offload_dspark: bool = False
     dspark_slots: int = 48
-    slot_memory: str = "pinned"
     # Evict with the counts of which experts run together. Off until it is tested with the engine.
     pair_eviction: bool = False
     # Give a long prompt's slots to the layers its next chunks run, and read ahead for them.
     prefill_next_use: bool = False
     # Keep a long prompt's scratch in the memory of the last slots, which hold experts
-    # otherwise. Needs ``slot_memory`` ``"device"``.
+    # otherwise.
     prefill_scratch_in_slots: bool = False
     # How many of ``global_slots`` have memory only between long prompts, which need it for
-    # their hidden states and for the buffers of ``prompt_memory``. Needs ``slot_memory``
-    # ``"device"``.
+    # their hidden states and for the buffers of ``prompt_memory``.
     prefill_memory_slots: int = 0
 
     @property
     def enabled(self) -> bool:
-        return self.slots != 0
+        return self.global_slots > 0
 
 
 def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
+    global_slots = int(cfg.get("global_slots") or 0)
+    if global_slots <= 0:
+        raise ValueError("expert_offload needs global_slots, the experts to hold in memory")
     cache_dir_raw = cfg.get("cache_dir")
     protect_rows = cfg.get("prefill_protect_rows")
     raw_dspark_slots = int(cfg.get("dspark_slots", 0) or 0)
     return ExpertOffloadConfig(
-        slots=_parse_slots(cfg.get("slots"), 0),
-        global_slots=int(cfg.get("global_slots", 0) or 0),
+        global_slots=global_slots,
         cache_dir=str(cache_dir_raw).strip() if cache_dir_raw else None,
         prefill_protect_rows=24 if protect_rows is None else int(protect_rows),
         offload_dspark=_parse_bool(cfg.get("offload_dspark"), False),
         dspark_slots=max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48,
-        slot_memory=str(cfg.get("slot_memory", "pinned")),
         pair_eviction=_parse_bool(cfg.get("pair_eviction"), False),
         prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),
         prefill_scratch_in_slots=_parse_bool(cfg.get("prefill_scratch_in_slots"), False),
@@ -448,12 +427,10 @@ def get_expert_offload_config(vllm_config: Any = None) -> ExpertOffloadConfig:
 
 
 def configure_expert_offload(vllm_config: Any) -> ExpertOffloadConfig:
-    """Resolve the process's expert offload, and tell vLLM's ``Mxfp4MoEMethod``, which
-    reads the slot count from the environment."""
+    """Resolve the process's expert offload."""
     global _CONFIGURED_EXPERT_OFFLOAD
     cfg = get_expert_offload_config(vllm_config)
     _CONFIGURED_EXPERT_OFFLOAD = cfg if cfg.enabled else None
-    os.environ["VLLM_DS41_EXPERT_SLOTS"] = str(cfg.slots)
     return cfg
 
 

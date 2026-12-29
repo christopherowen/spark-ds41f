@@ -761,6 +761,17 @@ def test_model_state_cudagraph_specialization_with_lora_and_steering():
     assert s_lite_ultra.lite_moe.capture_enabled is None
     assert s_lite_ultra.lora_runtime.capture_enabled is None
 
+    # One Spark: stock graphs and one set for every secondary batch, with both kinds.
+    s_lite_ultra._one_secondary_graph = True
+    assert s_lite_ultra.cudagraph_capture_cases == [0, 3]
+    for req_ids, case in ((["r0"], 0), (["t1"], 3), (["l1"], 3), (["t1", "l1"], 3)):
+        assert (
+            s_lite_ultra.cudagraph_dispatch_case(SimpleNamespace(req_ids=req_ids)) == case
+        )
+    s_lite_ultra.cudagraph_capture_hook(3, 1, 1)
+    assert s_lite_ultra.lite_moe.capture_enabled is True
+    assert s_lite_ultra.lora_runtime.capture_enabled is True
+
 
 def test_lora_non_ced_prefill_disables_partial_sp_embedding(monkeypatch):
     """Non-CED LoRA prefills (e.g. ``prompt_logprobs=1`` where ``ced_indices`` is

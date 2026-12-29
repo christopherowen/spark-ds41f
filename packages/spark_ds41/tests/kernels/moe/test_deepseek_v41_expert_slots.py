@@ -18,7 +18,6 @@ from spark_ds41.expert_slots import (
     RouterLookaheadPredictor,
     alloc_pinned_aligned,
     cleanup_stale_tmp_files,
-    compute_uma_slot_budget,
     pack_layer_experts,
     plan_layer_slot_budgets,
     rank_experts_by_router_bias,
@@ -28,8 +27,6 @@ from spark_ds41.expert_slots import (
 )
 from spark_ds41.tilelang import linear, prepare
 from spark_ds41.tilelang.moe import MoeExpertsV41Plan
-
-pytestmark = pytest.mark.usefixtures("slot_memory")
 
 
 def _make_random_weights(
@@ -256,69 +253,12 @@ def test_router_bias_ranking_and_layer_slot_budget_planner():
         total_slot_budget=3 * 256,
         min_slots_per_layer=96,
         max_slots_per_layer=360,
-        dynamic_slots_per_layer=48,
     )
     assert len(budgets) == 3
-    assert sum(b[0] for b in budgets) == 3 * 256
-    for total_s, static_s in budgets:
-        assert 96 <= total_s <= 360
-        assert static_s == total_s - 48
+    assert sum(budgets) == 3 * 256
+    assert all(96 <= slots <= 360 for slots in budgets)
     # Diffuse (high-entropy) layer gets strictly more slots than peaked layer.
-    assert budgets[2][0] >= budgets[1][0] > budgets[0][0]
-
-
-def test_compute_uma_slot_budget():
-    # 115 GiB available, 8 GiB system, 12 GiB KV, 24 GiB non-routed -> 71 GiB for MoE.
-    gib = 1 << 30
-    slots_40 = compute_uma_slot_budget(
-        num_layers=40,
-        expert_bytes=9_134_080,
-        non_routed_bytes=24 * gib,
-        kv_reserve_bytes=12 * gib,
-        system_reserve_bytes=8 * gib,
-        available_bytes=115 * gib,
-    )
-    expected = (71 * gib // 40) // 9_134_080
-    assert slots_40 == expected
-    assert 64 <= slots_40 <= 384
-    # The default is DS4.1 Flash's 40 MoE layers.
-    assert (
-        compute_uma_slot_budget(
-            expert_bytes=9_134_080,
-            non_routed_bytes=24 * gib,
-            kv_reserve_bytes=12 * gib,
-            system_reserve_bytes=8 * gib,
-            available_bytes=115 * gib,
-        )
-        == slots_40
-    )
-
-    # Clamp to min_slots when available memory is tight, and max_slots when abundant.
-    assert (
-        compute_uma_slot_budget(
-            num_layers=40,
-            expert_bytes=9_134_080,
-            available_bytes=10 * gib,
-            system_reserve_bytes=8 * gib,
-            min_slots=64,
-            max_slots=384,
-        )
-        == 64
-    )
-    assert (
-        compute_uma_slot_budget(
-            num_layers=40,
-            expert_bytes=9_134_080,
-            available_bytes=256 * gib,
-            system_reserve_bytes=8 * gib,
-            min_slots=64,
-            max_slots=384,
-        )
-        == 384
-    )
-    # Also verify live /proc/meminfo fallback returns a valid clamped slot count.
-    live_slots = compute_uma_slot_budget(expert_bytes=9_134_080)
-    assert 64 <= live_slots <= 384
+    assert budgets[2] >= budgets[1] > budgets[0]
 
 
 def test_boot1_background_write_and_boot2_cached_start_skips_380_experts(
@@ -675,14 +615,14 @@ def test_load_checkpoint_router_biases_from_sharded_index(tmp_path: Path):
 
 
 def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
-    import vllm.envs as envs
+    from spark_ds41 import cluster_features
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
     from vllm.model_executor.layers.fused_moe.config import (
         FusedMoEConfig,
         FusedMoEParallelConfig,
         RoutingMethodType,
     )
-    from vllm.model_executor.layers.quantization.mxfp4 import Mxfp4MoEMethod
+    from spark_ds41.model.quant_config import SparkMxfp4MoEMethod
 
     num_experts = 16
     num_slots = 12
@@ -727,11 +667,15 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
         param.data.copy_(loaded.to(device=param.device, dtype=param.dtype))
         return True if return_success else None
 
-    # Draft layer (layer >= 40) must remain non-meta even when VLLM_DS41_EXPERT_SLOTS > 0.
-    monkeypatch.setattr(envs, "VLLM_DS41_EXPERT_SLOTS", num_slots)
+    # A draft layer (layer >= 40) keeps its weights unless offload_dspark is set.
+    monkeypatch.setattr(
+        cluster_features,
+        "_CONFIGURED_EXPERT_OFFLOAD",
+        cluster_features.ExpertOffloadConfig(global_slots=num_slots),
+    )
     draft_layer = torch.nn.Module()
     draft_layer.layer_name = "model.layers.40.ffn.experts.routed_experts"
-    draft_qm = Mxfp4MoEMethod(moe_cfg)
+    draft_qm = SparkMxfp4MoEMethod.create(moe_cfg)
     with torch.device("cuda"):
         draft_qm.create_weights(
             draft_layer,
@@ -781,7 +725,7 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
             "background_write": True,
         }
 
-        slot_qm = Mxfp4MoEMethod(moe_cfg)
+        slot_qm = SparkMxfp4MoEMethod.create(moe_cfg)
         slot_layer.quant_method = slot_qm
         with torch.device("cuda"):
             slot_qm.create_weights(
@@ -813,8 +757,8 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
         assert (tmp_path / "layer_003.bin").is_file()
         pool.finalize_allocation()
 
-        # Reference unoffloaded layer on VLLM_DS41_EXPERT_SLOTS = 0.
-        monkeypatch.setattr(envs, "VLLM_DS41_EXPERT_SLOTS", 0)
+        # The reference: a layer that keeps every expert.
+        monkeypatch.setattr(cluster_features, "_CONFIGURED_EXPERT_OFFLOAD", None)
         ref_layer = torch.nn.Module()
         ref_layer.layer_name = "model.layers.3.ffn.experts.routed_experts"
         ref_layer.apply_router_weight_on_input = False
@@ -824,7 +768,7 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
         ref_layer.expert_map = None
         ref_layer._expert_routing_tables = lambda: None
         ref_layer.e_score_correction_bias = None
-        ref_qm = Mxfp4MoEMethod(moe_cfg)
+        ref_qm = SparkMxfp4MoEMethod.create(moe_cfg)
         ref_layer.quant_method = ref_qm
         with torch.device("cuda"):
             ref_qm.create_weights(

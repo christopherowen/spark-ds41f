@@ -1752,7 +1752,7 @@ def row_cache_memory(monkeypatch):
         left = list(readings)
         monkeypatch.setattr(prepare, "available_memory_gib", lambda: left.pop(0))
         config = SimpleNamespace(
-            additional_config={"expert_offload": {"slots": 108}} if expert_offload else {},
+            additional_config={"expert_offload": {"global_slots": 5480}} if expert_offload else {},
             cache_config=SimpleNamespace(
                 kv_cache_memory_bytes=None if kv_gib is None else int(kv_gib * 2**30)
             ),

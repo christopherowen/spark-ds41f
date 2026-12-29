@@ -1,0 +1,24 @@
+page size 65536, 1024 pages
+memory   before the read                 in memory         ms  page faults  ended by
+private  used by the CPU                      1024       0.04            0  itself
+private  not mapped                              0      10.25         1010  itself
+private  MADV_POPULATE_READ                   1024       0.05            0  itself
+private  MADV_COLD                            1024      20.64         3520  itself
+private  MADV_PAGEOUT                         1024      12.49         4386  itself
+private  mlock, MADV_PAGEOUT                  1024       0.05            0  itself (MADV_PAGEOUT: Invalid argument)
+private  cudaHostRegister, MADV_PAGEOUT       1024       0.05            0  itself
+shared   used by the CPU                      1024       0.05            0  itself
+shared   not mapped                           1024    6379.13     12703967  flush 5, after 6 s
+shared   MADV_POPULATE_READ                   1024       0.08            8  itself
+shared   MADV_COLD                            1024       5.01         2284  itself
+shared   MADV_PAGEOUT                         1024    5418.19     15909952  flush 4, after 5 s
+shared   mlock, MADV_PAGEOUT                  1024       0.05            3  itself (MADV_PAGEOUT: Invalid argument)
+shared   cudaHostRegister, MADV_PAGEOUT       1024    5364.89      9347999  flush 4, after 5 s
+file     used by the CPU                      1024       0.16            3  itself
+file     not mapped                           1024    6435.44     22837027  flush 5, after 6 s
+file     MADV_POPULATE_READ                   1024       0.10            8  itself
+file     MADV_COLD                            1024       6.84         3136  itself
+file     MADV_PAGEOUT                            0    5385.00     15554700  flush 4, after 5 s
+file     mlock, MADV_PAGEOUT                  1024       0.07            3  itself (MADV_PAGEOUT: Invalid argument)
+file     cudaHostRegister, MADV_PAGEOUT       1024    5359.23     10695497  flush 4, after 5 s
+exit 0

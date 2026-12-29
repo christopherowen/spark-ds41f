@@ -244,7 +244,13 @@ def _step(monkeypatch, ranks, params, counts, logits, input_ids, grammar, **stat
         if not on_shard:
             runner._grammar_masks_on_shard = lambda: False
         batch = _batch(counts, input_ids)
-        return runner._spark_try_sample(hidden, batch, grammar), batch
+        try:
+            return runner._spark_try_sample(hidden, batch, grammar), batch
+        finally:
+            # The kernels read the sampling settings and the bitmask from this runner's
+            # pinned buffers. An engine keeps them; here they go when the runner does, and
+            # the next runner's would take their place under a kernel that still reads.
+            torch.cuda.synchronize()
 
     monkeypatch.setattr(
         runner_mixin, "get_tensor_model_parallel_world_size", lambda: ranks
@@ -280,7 +286,7 @@ def _draws(params, counts, logits):
     )
     runner = _runner(0, 1, params, None, None)
     states = runner.sampler.sampling_states
-    return gumbel_sample(
+    drawn = gumbel_sample(
         logits.float(),
         slots,
         states.temperature.gpu,
@@ -289,6 +295,8 @@ def _draws(params, counts, logits):
         apply_temperature=True,
         is_drafting=False,
     )
+    torch.cuda.synchronize()  # as in ``_step``: the runner's buffers go now
+    return drawn
 
 
 def _case(ranks, params, counts, masked, seed, kept=0.5):

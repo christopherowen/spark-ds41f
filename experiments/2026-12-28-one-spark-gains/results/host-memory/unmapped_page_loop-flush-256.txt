@@ -1,0 +1,24 @@
+page size 65536, 256 pages
+memory   before the read                 in memory         ms  page faults  ended by
+private  used by the CPU                       256       0.03            0  itself
+private  not mapped                              0       2.98          268  itself
+private  MADV_POPULATE_READ                    256       0.03            0  itself
+private  MADV_COLD                             256       3.52          578  itself
+private  MADV_PAGEOUT                          256       3.25         1244  itself
+private  mlock, MADV_PAGEOUT                   256       0.02            0  itself (MADV_PAGEOUT: Invalid argument)
+private  cudaHostRegister, MADV_PAGEOUT        256       0.03            0  itself
+shared   used by the CPU                       256       0.04            0  itself
+shared   not mapped                            256    4227.87      5706781  flush 3, after 4 s
+shared   MADV_POPULATE_READ                    256       0.04            2  itself
+shared   MADV_COLD                             256       1.91          576  itself
+shared   MADV_PAGEOUT                          256    3209.33      4098499  flush 2, after 3 s
+shared   mlock, MADV_PAGEOUT                   256       0.04            2  itself (MADV_PAGEOUT: Invalid argument)
+shared   cudaHostRegister, MADV_PAGEOUT        256    1855.16      1891940  itself
+file     used by the CPU                       256       0.08            0  itself
+file     not mapped                            256    4323.08      5235608  flush 3, after 4 s
+file     MADV_POPULATE_READ                    256       0.06            5  itself
+file     MADV_COLD                             256       2.18          640  itself
+file     MADV_PAGEOUT                            0    4285.70      6588601  flush 3, after 4 s
+file     mlock, MADV_PAGEOUT                   256       0.08            6  itself (MADV_PAGEOUT: Invalid argument)
+file     cudaHostRegister, MADV_PAGEOUT        256    4196.80      7170227  flush 3, after 4 s
+exit 0

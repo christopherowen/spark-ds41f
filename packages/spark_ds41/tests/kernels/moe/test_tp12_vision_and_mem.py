@@ -1,24 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for TP1/TP2 on-demand fast vision offload, live rejected-draft heat
-rollback wiring, Direct-to-SparkNet through slot_cache, and TP2 SP weight gating."""
+"""Tests for TP1/TP2 on-demand fast vision offload, Direct-to-SparkNet through
+slot_cache, and TP2 SP weight gating."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 import torch
 
-from spark_ds41.expert_slots.cache import (
-    ExpertPackMeta,
-    GlobalExpertSlotPool,
-    pack_layer_experts,
-)
 from spark_ds41.expert_slots.vision_offload import VisionTowerOffloader
-from spark_ds41.tilelang import linear
-from spark_ds41.tilelang.moe import MoeExpertsV41Plan
 
 
 def _small_vision_config():
@@ -122,86 +114,6 @@ def test_vision_offload_zero_ulp_parity_idle_zero_bytes_and_warm_reuse(tmp_path:
     assert offloader.pack_path.stat().st_mtime_ns == mtime_before
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_async_rejected_draft_rollback_mixed_short_prefill_and_spec_decode(
-    tmp_path: Path,
-):
-    """Verify schedule_rejected_draft_rollback_gpu + apply_pending_rejected_draft_rollback
-    handle mixed batches (req 0 short prefill num_rejected=0; req 1 spec decode
-    num_rejected=2) cleanly without false-rolling-back prompt rows."""
-    hidden = 256
-    intermediate = 128
-    topk = 2
-    num_experts = 16
-    total_slots = 12
-
-    gen = torch.Generator(device="cuda").manual_seed(9501)
-    w13 = torch.randint(0, 256, (num_experts, 2 * intermediate, hidden // 2), dtype=torch.uint8, device="cuda", generator=gen).view(torch.int8)
-    s13 = torch.randint(125, 129, (num_experts, 2 * intermediate, hidden // 32), dtype=torch.uint8, device="cuda", generator=gen)
-    w2 = torch.randint(0, 256, (num_experts, hidden, intermediate // 2), dtype=torch.uint8, device="cuda", generator=gen).view(torch.int8)
-    s2 = torch.randint(125, 129, (num_experts, hidden, intermediate // 32), dtype=torch.uint8, device="cuda", generator=gen)
-
-    pool_plan = MoeExpertsV41Plan(
-        num_experts, topk, hidden, intermediate, swiglu_limit=7.0,
-        out_dtype=torch.bfloat16, num_slots=total_slots, narrow_codes=False, slot_map=True,
-    )
-    pool_plan.declare_kernels()
-    meta = ExpertPackMeta.from_plan(pool_plan)
-    p0 = pack_layer_experts(tmp_path / "mix_l0.bin", meta, *pool_plan.prepare_weights(w13, s13, w2, s2))
-
-    pool = GlobalExpertSlotPool(meta, total_slots=total_slots, prefill_protect_rows=8)
-    try:
-        v0 = pool.register_layer(meta=meta, pack_path=p0)
-        v0.preload_experts_from_disk([0, 1, 2, 3, 4])
-        for e in (0, 1, 2, 3, 4):
-            s = int(v0.expert_to_slot_np[e])
-            v0.expert_scores[e] = 2.0
-            pool.slot_score[s] = 2.0
-            pool.slot_last_call[s] = 40
-        pool.call_counter = 100
-
-        # Batch of 5 rows:
-        #   Req 0 (rows 0..1): short prefill (2 tokens, num_rejected=0) -> experts [0,1], [1,2]
-        #   Req 1 (rows 2..4): spec verify (1 verified + 2 drafts, num_rejected=2) ->
-        #       row 2 (accepted): [0, 3]
-        #       row 3 (REJECTED): [4, 9 (cold)]
-        #       row 4 (REJECTED): [4, 10 (cold)]
-        rows = 5
-        x_q = linear.cast_mxfp8(torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda"))
-        ids = torch.tensor([[0, 1], [1, 2], [0, 3], [4, 9], [4, 10]], dtype=torch.int32, device="cuda")
-        tw = torch.softmax(torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1)
-        out = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
-
-        v0.run(pool_plan, x_q, ids, tw, out)
-        assert pool.has_pending_step_heat_journal()
-
-        fake_batch = SimpleNamespace(
-            num_reqs=2,
-            query_start_loc_np=np.array([0, 2, 5], dtype=np.int32),
-            num_scheduled_tokens=np.array([2, 3], dtype=np.int32),
-        )
-        num_rejected_gpu = torch.tensor([0, 2], dtype=torch.int32, device="cuda")
-        pool.schedule_rejected_draft_rollback_gpu(num_rejected_gpu, fake_batch)
-        n_rb = pool.apply_pending_rejected_draft_rollback()
-        assert n_rb == 3  # experts 4, 9, 10 rolled back; short-prefill [0,1,2] & accepted [3] kept!
-
-        decayed_2 = 2.0 * float(pool._decay)
-        # Req 0 short prefill expert 2 kept its +1.0 heat!
-        assert float(v0.expert_scores[2]) == pytest.approx(decayed_2 + 1.0, abs=1e-4)
-        # Req 1 accepted expert 3 kept its +1.0 heat!
-        assert float(v0.expert_scores[3]) == pytest.approx(decayed_2 + 1.0, abs=1e-4)
-        # Req 1 rejected-only resident expert 4 reverted to pre-hit score & last_call!
-        s4 = int(v0.expert_to_slot_np[4])
-        assert float(v0.expert_scores[4]) == pytest.approx(decayed_2, abs=1e-4)
-        assert int(pool.slot_last_call[s4]) == 40
-        # Req 1 rejected-only cold misses 9 & 10 demoted to probationary!
-        for ce in (9, 10):
-            sc = int(v0.expert_to_slot_np[ce])
-            assert sc >= 0 and bool(pool.slot_probationary[sc]) is True
-    finally:
-        pool.close()
-
-
 def test_direct_roce_passthrough_through_slot_cache_and_tp2_sp_gate(monkeypatch):
     """Verify (1) TileLangExperts forwards _direct_roce_handle through slot_cache
     and marks _direct_roce_fired=True for target layers (never for nowait_decode),
@@ -264,7 +176,7 @@ def test_direct_roce_passthrough_through_slot_cache_and_tp2_sp_gate(monkeypatch)
     monkeypatch.setattr(
         cluster_features,
         "get_expert_offload_config",
-        lambda *_a, **_kw: cluster_features.ExpertOffloadConfig(slots=240),
+        lambda *_a, **_kw: cluster_features.ExpertOffloadConfig(global_slots=10240),
     )
     assert DeepseekV4Attention._sp_wo_rank_groups(fake_attn) == ()
 
@@ -272,6 +184,6 @@ def test_direct_roce_passthrough_through_slot_cache_and_tp2_sp_gate(monkeypatch)
     monkeypatch.setattr(
         cluster_features,
         "get_expert_offload_config",
-        lambda *_a, **_kw: cluster_features.ExpertOffloadConfig(slots=0),
+        lambda *_a, **_kw: cluster_features.ExpertOffloadConfig(),
     )
     assert DeepseekV4Attention._sp_wo_rank_groups(fake_attn) == (8, 8)

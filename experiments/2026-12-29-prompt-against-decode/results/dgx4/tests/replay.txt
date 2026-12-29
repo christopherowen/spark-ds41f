@@ -1,0 +1,14 @@
+............................                                             [100%]
+=============================== warnings summary ===============================
+tests/kernels/attention/test_deepseek_v41_ced_replay.py: 18 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 5 durations ==============================
+18.60s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_preempted_decode_rebuilds_original_decoder_history[64-129]
+1.08s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_finite_cone_reconstructs_final_live_state[self-64-1025]
+1.07s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_finite_cone_reconstructs_final_live_state[edge_marker-64-1025]
+0.78s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_finite_cone_reconstructs_final_live_state[self-64-257]
+0.70s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_preempted_decode_rebuilds_original_decoder_history[512-257]
+28 passed, 13 deselected, 18 warnings in 27.11s
