@@ -1,6 +1,7 @@
 # What faster prompt kernels can bring on one Spark
 
-Status: read and calculated only. No kernel ran for this record and no source is changed. Code read at `09ae09fccde` (`exp/2026-12-29-proven-next`).
+Status: read and calculated; the timings below are written and not run. Code read at `09ae09fccde` (`exp/2026-12-29-proven-next`). The change of part 1 is on its own branch,
+`exp/2026-12-29-experts-without-the-copy`, and merged here so that it can be timed alone.
 
 **Result: the copy of the experts' result rows can go for 96-row tiles without touching the down kernel, because it copies every row onto its own number. That is 0.2 to 1.6 s of a
 prompt of 120,000 tokens that takes 38.2 s to its first token, and 961 MiB of scratch memory. A tenth off the output projection's first half is 0.11 s.
@@ -48,11 +49,12 @@ So nothing stands in the way at full chunks, whatever the experts' row counts, a
 To prove with the change:
 
 - Equal bits in two and three waves, at 2,048 rows, 8,192 and a full chunk.
-- The launch order. The copy has no `chain()`, so it was a full barrier between the strips and before the join. Without it, down follows down and the join follows down directly.
+- The launch order (worked out in the record of the branch). The copy has no `chain()`, so it was a full barrier between the strips and before the join. Without it, down follows down and the join follows down directly.
 - 64-row tiles (1,536 to 2,047 rows) and short steps still need the copy, since their rows are in the layout's order.
 
-**Memory, calculated:** the plan's own `y` is then unused on this path: 32,816 x 6 x 2,560 x 2 bytes = 961 MiB of about 3,415 MiB of scratch. That is about 55 expert slots more during a prompt,
-1.8% fewer reads, about 0.1 s a full pass. The path for layers with all experts in memory still uses `y`, so the size is the larger of the two needs.
+**Memory, calculated:** the plan's own `y` is then unused on this path: 32,816 x 6 x 2,560 x 2 bytes = 961 MiB of about 3,415 MiB of scratch. The scratch is lent from the gate and up part of the
+slots, 11.25 MiB each, so 85 more slots keep their experts during a prompt: about 2.9% fewer reads, 0.15 s a full pass. (First written here: 55 slots, which divided by the size of a whole slot.)
+It needs a change of its own, described in the record of that branch. The path for layers with all experts in memory still uses `y`, so the size is the larger of the two needs.
 
 **A second effect, calculated:** `2026-12-28-tall-prompt-kernels` timed one layer with all experts in memory at 32,768 rows: 132.9 ms in strips with the copy and without the join, 144.1 ms by tickets,
 join included. With two joins (about 11 ms) the two are level. Without the copy (about 19.5 ms a layer) the strips would take about 124 ms, 14% less than the tickets. In this trace no layer took
@@ -89,11 +91,20 @@ Positive is faster. Served today for these two is the general tile: two stages o
 | `mma_throughput` on the second half of the output projection | 1.25 s | As above, no timing of this size | 0 to 0.07 s |
 | Shared experts, 4608 x 5120 and 5120 x 2304, four stages of 64 or other panels, 32,816 rows | 1.22 s | No entry in the tuned table, never timed at these rows | hidden behind the drive: 0 to 0.1 s |
 
-## What to do with it
+## Timings to run, kernels alone
 
-1. The change without the copy, on its own branch: smallest change, largest certain effect, and it frees memory.
-2. One run of kernels alone, about 6 minutes: panels 2, 4, 8, 12 and none of the 96-row gate and up at 8,192 and 32,816 rows; `mma_throughput` and four stages on the two big projections at 2,048 rows.
-3. The ticket path against strips without the copy, for layers with all experts in memory.
+```
+export BASE_COMMIT=09ae09fccde BASE_FILES=moe AB_BLOCKS=5 IMAGE=... MODEL_DIR=...
+run=experiments/2026-12-28-kernel-limits-by-shape/tools/run.sh
+$run OUT/panels.jsonl      2026-12-29-room-in-prompt-kernels/expert_kernels.py panels
+$run OUT/projections.jsonl 2026-12-29-room-in-prompt-kernels/projections.py output query shared_up shared_down
+$run OUT/copy.jsonl        2026-12-29-room-in-prompt-kernels/expert_kernels.py copy
+$run OUT/whole.jsonl       2026-12-29-room-in-prompt-kernels/expert_kernels.py whole
+```
+
+In this order. Rule, before the first run: an arm wins at a row count if its bytes are equal and all its blocks are faster than what the served kernel shows against itself (`control`). It is taken over
+for the rows where it wins at each timed count. `panels` counts only if it wins with all experts in the layout and with half of them, as in a wave. `copy` has to show the copy's time gone; it is no
+condition for the change, which removes work.
 
 ## Cluster shapes
 

@@ -1,0 +1,109 @@
+"""One Spark's prompt experts alone, 384 experts of real or drawn weights and uneven routes, 96 rows a tile.   expert_kernels.py panels|copy|whole [ROWS...]
+
+`panels`  the gate and up kernel in other launch orders: `swizzle_panel` column blocks of 12 are launched for one row of tiles before the next row follows. Served: 8. 12 is all of a row.
+          Once with all experts in the layout and once with every second one, as in a wave.
+`copy`    a layer in two waves with its join: the down kernel's rows in place (`base`, served by this checkout) against the copy of before. The bytes of both strips and of the output count.
+`whole`   a layer that has all its experts in memory: today's ticket path (`base`) against one wave in strips, in place, with its join.
+"""
+import sys
+
+import torch
+
+import ab
+from base import fit, sources
+from expert_tiers import EXPERTS, HIDDEN, TOPK, weights_of
+from spark_ds41.expert_slots.cache import _scatter_valid_routes_bf16
+from spark_ds41.tilelang import moe
+from spark_ds41.tilelang.linear import cast_mxfp8
+from vllm.config import VllmConfig, set_current_vllm_config
+
+D, INTER = "cuda", 2304
+ROWS = {"panels": (8192, 32816), "copy": (2048, 8192, 32816), "whole": (2048, 8192, 32816)}
+PANELS = (2, 3, 4, 6, 12)
+
+
+def make_plan():
+    plan = moe.MoeExpertsV41Plan(EXPERTS, TOPK, HIDDEN, INTER, swiglu_limit=10.0, idx_dtypes=(torch.int64,), num_slots=EXPERTS, narrow_codes=True, slot_map=True, world_size=1)
+    used = {k: v for k, v in plan.kernels().items() if k.startswith(("prefill_", "tall_"))}
+    dispatches = tuple(plan.tall_dispatch.values())
+    plan.kernels, plan._dispatches = lambda: used, lambda: dispatches
+    plan.declare_kernels()
+    return plan, used
+
+
+class Copied:
+    """The strips as they were written before: down into the plan's own buffer, then every row copied to its strip. Asked for the next strip, it launches the copy of the last one."""
+
+    def __init__(self, plan, buffer, strips, route_pos):
+        self.plan, self.strips, self.route_pos = plan, strips, route_pos
+        self.y = buffer.view(-1)[: strips[0].numel()].view(strips[0].shape)
+
+    def copy(self, strip):
+        _scatter_valid_routes_bf16(self.y, self.route_pos, self.strips[strip], self.plan.strip_cols)
+
+    def __getitem__(self, strip):
+        if strip:
+            self.copy(strip - 1)
+        return self.y
+
+
+def main():
+    mode = sys.argv[1]
+    ab.HOST_US, ab.PAIRS = 2000, 4
+    gen = torch.Generator(device=D).manual_seed(29)
+    with set_current_vllm_config(VllmConfig()):
+        plan, used = make_plan()
+        weights = plan.prepare_weights(*weights_of(INTER, gen))
+        torch.cuda.empty_cache()
+        slot_of = torch.arange(EXPERTS, dtype=torch.int32, device=D)
+        if mode == "panels":
+            make, args, options = used["tall_gate_up"]
+            print("served:", options)
+            kernels = {"served": make(*args, **options), **{f"panel{p}": make(*args, **{**options, "swizzle_panel": p}) for p in PANELS}}
+            print(sources(kernels), fit(kernels), flush=True)
+        popularity = torch.randn(EXPERTS, device=D, generator=gen)
+        for rows in [int(r) for r in sys.argv[2:]] or ROWS[mode]:
+            assert plan.tile_height(rows) == 96 and plan._uses_column_strips(rows)
+            noise = -torch.log(-torch.log(torch.rand(rows, EXPERTS, device=D, generator=gen).clamp(1e-20, 1 - 1e-7)))
+            ids = (popularity + noise).topk(TOPK, -1).indices
+            del noise
+            tokens = cast_mxfp8((torch.randn((rows, HIDDEN), generator=gen, device=D) * 0.5).bfloat16())
+            routed = torch.softmax(torch.randn((rows, TOPK), generator=gen, device=D), -1)
+            shared = torch.randn((rows, HIDDEN), generator=gen, device=D).bfloat16()
+            specs = plan.workspace_specs(rows, torch.int64)
+            space = torch.empty(moe.workspace_bytes(specs), dtype=torch.uint8, device=D)
+            buffers, dispatch = moe.carve(space, specs), plan._dispatch_for(rows, torch.int64)
+            routes = torch.arange(rows * TOPK, dtype=torch.int32, device=D).view(rows, TOPK)
+            counts = torch.bincount(ids.flatten(), minlength=EXPERTS)
+            note = dict(mode=mode, rows=rows, tiles=int((counts + 95).div(96, rounding_mode="floor").sum()))
+            if mode == "panels":
+                held = len(dispatch.workspace_specs(rows))
+                hq, h_sf, _ = buffers[held:]
+                for experts, wave in (("all", ids), ("half", torch.where(ids % 2 == 0, ids, -1))):
+                    layout = dispatch.dispatch(wave, routed, buffers[:held], expert_to_slot=slot_of, rank_by_expert=False)
+                    given = (tokens.values, tokens.scales.view(torch.uint32), *plan._present_weight(weights[0], torch.device(D)), layout["order"], layout["tile_expert"], layout["layout_weights"], hq, h_sf)
+                    ab.compare({n: (lambda i, k=k: k(*given)) for n, k in kernels.items()}, "served", lambda i: [hq, h_sf], count=1, states=("cold",), note=dict(note, experts=experts))
+                continue
+            strips = torch.empty((plan.num_strips, rows * TOPK, plan.strip_cols), dtype=torch.bfloat16, device=D)
+            out = torch.empty((rows, HIDDEN), dtype=torch.bfloat16, device=D)
+
+            def layer(waves, copied):
+                for w in range(waves):
+                    wave = torch.where(ids % waves == w, ids, -1)
+                    into = Copied(plan, buffers[-1], strips, torch.where(wave >= 0, routes, -1)) if copied else strips
+                    last, layout = plan.run_stripped_scatter(tokens, wave, routed, weights, into, None, workspace=space, expert_to_slot=slot_of)
+                    if copied:
+                        into.copy(plan.num_strips - 1)
+                for s in range(plan.num_strips):
+                    last.combine(strips[s], {"route_pos": routes, "layout_weights": layout["layout_weights"]}, out, shared=shared, col_offset=s * plan.strip_cols)
+
+            if mode == "copy":
+                arms, written = {"base": lambda i: layer(2, False), "copied": lambda i: layer(2, True)}, [strips, out]
+            else:
+                assert plan.can_run_l2_ticket_direct(rows)
+                tickets = lambda i: plan.run_l2_ticket_direct(tokens, ids, routed, weights, out, workspace=space, shared=shared, expert_to_slot=slot_of)
+                arms, written = {"base": tickets, "strips": lambda i: layer(1, False), "strips_copied": lambda i: layer(1, True)}, [out]
+            ab.compare(arms, "base", lambda i: written, count=1, states=("cold",), note=note)
+
+
+main()
