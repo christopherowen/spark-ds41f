@@ -2000,7 +2000,8 @@ def test_open_disk_rows_prunes_stale_packed_siblings_even_on_cache_hit(
         def __init__(self, **kwargs):
             self.kwargs = kwargs
 
-        def open(self, path: str) -> None:
+        def add_packed_source(self, path: str, offset: int, **columns) -> None:
+            assert offset == 0
             opened.append(path)
 
     monkeypatch.setattr(engram_module, "EngramDiskRows", FakeDiskRows)
