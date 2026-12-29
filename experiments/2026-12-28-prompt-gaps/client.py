@@ -1,10 +1,10 @@
-"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of sizes, marks, several, mid, small, prompts, long, c1, c4, arrive, arrive1, nowarm)
+"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of sizes, marks, several, mid, small, prompts, long, c1, c4, arrive, arrive1, nowarm, pieces, code4)
 
 Prompts of ordinary source text and decode of prose and code, at temperature 0. Each group records
 its first-token time, token rate, the drive's reads (all, and up to the first token), the lowest
 memory available and a hash of every answer. ``arrive`` sends a request while a long prompt runs.
 Runs on the serving node with Sonar's checkout on PYTHONPATH."""
-import hashlib, json, re, sys, threading, time, urllib.request, uuid
+import hashlib, json, os, re, sys, threading, time, urllib.request, uuid
 from sonar.matrix import source_text
 
 URL, OUT, GROUPS = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3].split(",")
@@ -34,7 +34,7 @@ def counters():
     c = {}
     for line in get("/metrics").splitlines():
         m = re.match(r"([\w:]+)(?:\{[^}]*\})? ([\d.eE+-]+)$", line)
-        if m and re.search(r"spec_|steps_total|accepted|draft", m[1]) and "bucket" not in m[1]:
+        if m and re.search(r"spec_|steps_total|accepted|draft|iteration_tokens", m[1]) and "bucket" not in m[1]:
             c[m[1]] = c.get(m[1], 0) + float(m[2])
     return c
 
@@ -126,7 +126,7 @@ def chat_job(text, out=256, wait=0.0):
     return job
 
 
-for text in WARM if "nowarm" not in GROUPS else ():
+for text in WARM if not {"nowarm", "code4"} & set(GROUPS) else ():
     group("warm", [chat_job(text, 192)])
 if "sizes" in GROUPS:
     # The second prompts of 30K and 110K tokens and the one of 50K are answered at length: decode right after a prompt.
@@ -136,6 +136,19 @@ if "sizes" in GROUPS:
 if "marks" in GROUPS:  # for the boots with marks: a chunk alone, a few chunks, many
     for i, tokens in enumerate((12000, 30000, 110000, 110000)):
         group(f"prompt-{tokens // 1000}k", [prompt_job(tokens, 120 + i)])
+if "code4" in GROUPS:  # the four code requests alone after the start, then after the same prompts in every boot
+    CODE4 = lambda name: group(name, [chat_job(t) for t in CODE])
+    [CODE4("code-c4-start") for _ in range(2)]
+    for text in WARM:
+        group("warm", [chat_job(text, 192)])
+    for i in range(2):
+        group("prompt-110k", [prompt_job(110000, 140 + i)])
+        [CODE4(f"code-c4-after-{i}") for _ in range(4 if i == 0 else 2)]
+if "pieces" in GROUPS:  # 2026-12-29-late-copies: each prompt with another variant
+    folder = os.environ["PIECES"]
+    for i, variant in enumerate((0, 1, 4, 2, 7, 0)):
+        open(folder + "/variant", "w").write(str(variant))
+        group(f"variant-{variant}", [prompt_job(110000, 130 + i, out=8)])
 if "several" in GROUPS:  # at once
     group("three-40k", [prompt_job(40000, 101 + i) for i in range(3)])
     group("four-10k", [prompt_job(10000, 105 + i) for i in range(4)])
