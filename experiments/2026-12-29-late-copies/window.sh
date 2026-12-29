@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One window of about 40 minutes on a dgx node: the record of the late copies, a boot with 2026-12-29-read-ahead-in-attention, then four code requests repeated with even misses and with prompt gaps.
-# window.sh [ARM...]   ARM: pieces-N, ahead-unit, ahead-N, ahead-code-N, even-code-N, gaps-code-N. A boot with the read-ahead needs its unit tests passed. Needs a hold that names two-chunks-a-layer, and ~/prompt-gaps as node.sh of 2026-12-28-prompt-gaps leaves it.
+# window.sh [ARM...]   ARM: pieces-N, ahead-unit, ahead-N, ahead-code-N, even-code-N, gaps-code-N; both-unit, both-N, both-code-N are the read-ahead merged with prompt gaps. A boot with the read-ahead needs its unit tests passed. Needs a hold that names two-chunks-a-layer, and ~/prompt-gaps as node.sh of 2026-12-28-prompt-gaps leaves it.
 #   cd ~/prompt-gaps/repo && git fetch -q origin exp/2026-12-29-late-copies && git checkout -q --detach FETCH_HEAD \
 #     && setsid -f bash experiments/2026-12-29-late-copies/window.sh > ~/prompt-gaps/window.txt 2>&1 < /dev/null
 set -uo pipefail
@@ -11,7 +11,9 @@ arms=("$@"); (( $# )) || arms=(${ARMS:-pieces-1 ahead-unit ahead-1 even-code-1 g
 export SONAR=$(ls -d ~/projects/spark-ds41f/.work/sonar/"$(jq -r .revision config/sonar.json)") || exit 1
 echo "$(date -u +%T) at $(git log --oneline -1)"
 ahead=82992b43ad47ff8453306e3fb11bdcf5584614d3
+both=d3fe8bc564a076f0907103470828575ae938c8c3
 git cat-file -e "$ahead^{commit}" 2>/dev/null || git fetch -q origin exp/2026-12-29-read-ahead-in-attention
+git cat-file -e "$both^{commit}" 2>/dev/null || git fetch -q origin exp/2026-12-29-prompt-gaps-with-read-ahead
 for arm in "${arms[@]}"; do
     [[ -e ~/prompt-gaps/stop ]] && { echo "stopped before $arm"; exit 3; }
     [[ $(jq -r .holder ~/spark-hold.json 2>/dev/null) == *two-chunks-a-layer* ]] || { echo "the hold does not name two-chunks-a-layer, stopped before $arm"; exit 3; }
@@ -25,9 +27,11 @@ for arm in "${arms[@]}"; do
             READER=1ffdec0efaa $here/unit.sh ahead-old-reader "$ahead" $out/unit-ahead-old-reader.txt tests/test_native_reader_failures.py -k any_number \
                 && echo "the test of the reader passes without its fix"
             $here/unit.sh ahead "$ahead" $out/unit-ahead.txt ;;
-        ahead-*) grep -q "^exit 0" $out/unit-ahead.txt || { echo "no passed unit tests, $arm left out"; continue; }
-            groups=sizes; [[ $arm == ahead-code-* ]] && groups=code4
-            $here/arm.sh "$arm" "$ahead" $groups $out > $out/$arm.log 2>&1 ;;
+        both-unit) $here/unit.sh both "$both" $out/unit-both.txt ;;
+        ahead-*|both-*) kind=${arm%%-*}
+            grep -q "^exit 0" $out/unit-$kind.txt || { echo "no passed unit tests, $arm left out"; continue; }
+            groups=sizes; [[ $arm == *-code-* ]] && groups=code4
+            $here/arm.sh "$arm" "${!kind}" $groups $out > $out/$arm.log 2>&1 ;;
         even-*) $here/arm.sh "$arm" 45182f57d33 code4 $out > $out/$arm.log 2>&1 ;;
         gaps-*) $here/arm.sh "$arm" 9898f30a6fa code4 $out > $out/$arm.log 2>&1 ;;
     esac || echo "$arm failed"
