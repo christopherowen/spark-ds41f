@@ -87,7 +87,8 @@ the answers, first / second recording:
 | both | 53,204 / 52,491 | 13,038 / 13,270 | 13,851 / 13,954 | 42,572 / 43,219 |
 
 **The column of four copies is wrong for one Spark.** Four copies run steps of 33 to 64 rows. One Spark gives these to the prompt's rule (`prefill_protect_rows` 32), in which neither own uses nor the hold act; the replay ran them by the answer's rule. So the 8.5% fewer experts for four copies, here and in the
-tables above, do not hold there. `other.py` has the limit since; the new count is running on `storage` (`~/know-the-next-step/wide-0.txt` without the hold, `wide-1.txt` with it). The other three columns are not affected, their steps are at most 32 rows: own uses keep 0.3 to 0.8%. With the slots of two Sparks the
+tables above, do not hold there. `other.py` has the limit since; counted again with it, own uses read, first / second recording: **0.9 / 1.1% fewer experts for four copies**, 0.5 / 0.7% for four prose, 0.4 / 0.6% for four code, 0.2 / 0.2% for eight questions, and 1.6 / 1.3% for four long prompts (`wide-0.txt` of `../2026-12-29-know-the-next-step`,
+branch `exp/2026-12-29-know-the-next-step`). The same with the hold was still running: `~/know-the-next-step/wide-1.txt` on `storage`. With the slots of two Sparks the
 limit is 64 rows, so there nothing changes: the hold gives nothing in any group, and own uses read 3 to 4% fewer for four copies and between 0.5% fewer and 0.3% more in the other groups.
 
 ## Unit tests
