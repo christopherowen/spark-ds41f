@@ -1636,47 +1636,6 @@ def sink_flags_and_cut_cols(
 
 
 @tilelang.jit(pass_configs=_PASS)
-def sink_select_top_rows_kernel(k: int):
-    """Select each request's bonus row from per-row ``row_topk[num_logits, 2*k]``
-    into ``packed[num_reqs, 2*k]`` for ``sink_merge``."""
-    num_logits, cu_len, num_reqs = T.dynamic("num_logits, cu_len, num_reqs")
-    width = 2 * k
-
-    @T.prim_func
-    def sink_select_top_rows(
-        row_topk: T.Tensor((num_logits, width), T.float32),
-        cu_num_logits: T.Tensor((cu_len,), T.int32),
-        num_sampled: T.Tensor((num_reqs,), T.int32),
-        packed: T.Tensor((num_reqs, width), T.float32),
-    ):
-        with T.Kernel(T.ceildiv(num_reqs * width, _THREADS), threads=_THREADS) as bx:
-            idx = bx * _THREADS + T.get_thread_binding()
-            if idx < num_reqs * width:
-                req = idx // width
-                j = idx % width
-                row = cu_num_logits[req] + T.max(num_sampled[req] - 1, 0)
-                packed[req, j] = row_topk[row, j]
-
-    return sink_select_top_rows
-
-
-def sink_select_top_rows(
-    row_topk: torch.Tensor,
-    cu_num_logits: torch.Tensor,
-    num_sampled: torch.Tensor,
-    k: int,
-) -> torch.Tensor:
-    """Packed candidates of each request's bonus row from ``row_topk``."""
-    num_reqs = num_sampled.shape[0]
-    packed = torch.empty((num_reqs, 2 * k), dtype=torch.float32, device=row_topk.device)
-    if num_reqs:
-        _kernel(sink_select_top_rows_kernel, k)(
-            row_topk, cu_num_logits, num_sampled, packed
-        )
-    return packed
-
-
-@tilelang.jit(pass_configs=_PASS)
 def sink_shard_top_kernel(logits_dtype: str, k: int):
     """The candidates of ``SinkSampler.alternates_of_greedy_shards`` on this rank, a
     block a request: the ``k`` best columns (``_ranks_above``: NaN first as in
@@ -1768,95 +1727,21 @@ def sink_shard_top_kernel(logits_dtype: str, k: int):
 
 
 @tilelang.jit(pass_configs=_PASS)
-def sink_merge_kernel(
-    packed: bool, k: int, num_alternates: int, row_indexed: bool = False
-):
+def sink_merge_kernel(packed: bool, k: int, num_alternates: int):
     """``SinkSampler._merge``, a block a request: the candidates (``packed``: the
     ranks' gathered rows of ``k`` values then ``k`` indices; else values and indices
     tensors) with the request's last sampled token and NaN scores excluded, the
     ``num_alternates`` best in a stable descending sort of the values (equal values in
-    candidate order), and -1 where the value is -inf. When ``row_indexed`` is True
-    (with ``packed``), ``values`` has shape ``[num_logits, width]`` and each request
-    indexes its bonus row ``cu_num_logits[req] + max(num_sampled[req] - 1, 0)``
-    directly without ``sink_select_top_rows``."""
-    val_rows, num_reqs, width, sampled_width, sampled_stride = T.dynamic(
-        "val_rows, num_reqs, width, sampled_width, sampled_stride"
+    candidate order), and -1 where the value is -inf."""
+    num_reqs, width, sampled_width, sampled_stride = T.dynamic(
+        "num_reqs, width, sampled_width, sampled_stride"
     )
     index_rows, index_width, index_stride = T.dynamic(
         "index_rows, index_width, index_stride"
     )
-    cu_len = T.dynamic("cu_len")
     threads = _SINK_MERGE_THREADS
     # A packed row holds each rank's k values, then its k indices.
     candidates = width // 2 if packed else width
-
-    if row_indexed:
-
-        @T.prim_func
-        def sink_merge_rows_fn(
-            values: T.Tensor((val_rows, width), T.float32),
-            cu_num_logits: T.Tensor((cu_len,), T.int32),
-            sampled: T.StridedTensor(
-                (num_reqs, sampled_width), (sampled_stride, 1), T.int64
-            ),
-            num_sampled: T.Tensor((num_reqs,), T.int32),
-            alternates: T.Tensor((num_reqs, num_alternates), T.int64),
-        ):
-            with T.Kernel(num_reqs, threads=threads) as req:
-                tx = T.get_thread_binding()
-                take = T.alloc_local((1,), T.bool)
-                best = T.alloc_local((1,), T.float32)
-                best_index = T.alloc_local((1,), T.int32)
-                partial = T.alloc_shared((threads // 32,), T.float32)
-                partial_index = T.alloc_shared((threads // 32,), T.int32)
-                picked = T.alloc_shared((num_alternates,), T.int32)
-                last_pos = T.alloc_var(T.int32, init=T.max(num_sampled[req] - 1, 0))
-                src_row = T.alloc_var(T.int32, init=cu_num_logits[req] + last_pos)
-                last = T.alloc_var(T.int64, init=sampled[req, last_pos])
-                for rank in T.unroll(num_alternates):
-                    best[0] = -T.infinity(T.float32)
-                    best_index[0] = _NO_INDEX
-                    for step in T.serial(T.ceildiv(candidates, threads)):
-                        j = step * threads + tx
-                        if j < candidates:
-                            value = values[src_row, (j // k) * 2 * k + j % k]
-                            index = T.cast(
-                                values[src_row, (j // k) * 2 * k + k + j % k], T.int64
-                            )
-                            free = T.alloc_var(T.int32, init=1)
-                            for r in T.serial(rank):
-                                free = free & T.cast(picked[r] != j, T.int32)
-                            score = T.if_then_else(
-                                (index == last) | T.isnan(value),
-                                -T.infinity(T.float32),
-                                value,
-                            )
-                            if free != 0:
-                                _ranks_above(best[0], best_index[0], score, j, take)
-                                if take[0]:
-                                    best[0] = score
-                                    best_index[0] = j
-                    _block_best(
-                        best, best_index, take, partial, partial_index, tx, threads
-                    )
-                    if tx == 0:
-                        picked[rank] = best_index[0]
-                        if best[0] == -T.infinity(T.float32):
-                            alternates[req, rank] = T.int64(-1)
-                        else:
-                            chosen = T.cast(
-                                values[
-                                    src_row,
-                                    (best_index[0] // k) * 2 * k
-                                    + k
-                                    + best_index[0] % k,
-                                ],
-                                T.int64,
-                            )
-                            alternates[req, rank] = chosen
-                    T.sync_threads()
-
-        return sink_merge_rows_fn
 
     @T.prim_func
     def sink_merge(
@@ -1972,32 +1857,6 @@ def sink_merge(
         _kernel(sink_merge_kernel, packed, k if packed else 0, num_alternates)(
             values,
             sampled if packed else indices,
-            sampled,
-            num_sampled,
-            alternates,
-        )
-    return alternates
-
-
-def sink_merge_rows(
-    row_topk: torch.Tensor,
-    cu_num_logits: torch.Tensor,
-    sampled: torch.Tensor,
-    num_sampled: torch.Tensor,
-    num_alternates: int,
-    k: int,
-) -> torch.Tensor:
-    """``sink_merge`` reading each request's bonus row directly from gathered
-    per-row ``row_topk[num_logits, 2 * k * tp_size]`` without
-    ``sink_select_top_rows``."""
-    num_reqs = num_sampled.shape[0]
-    alternates = torch.empty(
-        (num_reqs, num_alternates), dtype=torch.int64, device=row_topk.device
-    )
-    if num_reqs and num_alternates:
-        _kernel(sink_merge_kernel, True, k, num_alternates, True)(
-            row_topk,
-            cu_num_logits,
             sampled,
             num_sampled,
             alternates,
@@ -6199,7 +6058,6 @@ def sink_calls(
     ]
     calls += [
         _call(sink_cut_cols_kernel, "int32"),
-        _call(sink_select_top_rows_kernel, num_alternates + 1),
         *(
             _call(sink_flags_and_cut_cols_kernel, dead_rows, "int32")
             for dead_rows in (False, True)
@@ -6207,7 +6065,6 @@ def sink_calls(
     ]
     calls += [
         _call(sink_merge_kernel, True, num_alternates + 1, num_alternates),
-        _call(sink_merge_kernel, True, num_alternates + 1, num_alternates, True),
         _call(sink_merge_kernel, False, 0, num_alternates),
         _call(sink_pack_candidates_kernel, num_alternates + 1),
         _call(

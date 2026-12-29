@@ -677,6 +677,16 @@ def test_screen_tile_config_128_uses_matched_two_stage_pipeline():
     assert "act_stages" not in cfg
 
 
+def _bonus_row_alternates(sink, row_topk, cu, num_sampled, sampled):
+    """The sink's alternates from the best candidates of each request's last sampled row."""
+    from spark_ds41.sampling import tilelang_sampling
+
+    rows = cu[:-1] + (num_sampled - 1).clamp(min=0)
+    return tilelang_sampling.sink_merge(
+        row_topk[rows], None, sampled, num_sampled, sink.num_alternates, sink.num_candidates
+    )
+
+
 @pytest.mark.parametrize("n,k", [(64, 256), (1000, 512), (32320, 5120)])
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
 def test_packed_head_greedy_pairs_sink_cut_and_topk_exact(n, k, out_dtype):
@@ -686,6 +696,7 @@ def test_packed_head_greedy_pairs_sink_cut_and_topk_exact(n, k, out_dtype):
         greedy_rejection_sample,
         vocab_parallel_pairs,
         vocab_parallel_pairs_from_head,
+        vocab_parallel_topk_from_head,
     )
 
     weight = _head(n, k, seed=n + 701)
@@ -750,20 +761,16 @@ def test_packed_head_greedy_pairs_sink_cut_and_topk_exact(n, k, out_dtype):
             )
 
             cut_cols = sink.cut_cols(flags, drafts, cu, num_reqs, vocab_start, vocab)
-            actual_pairs, row_topk = vocab_parallel_pairs_from_head(
-                layer,
-                part,
-                vocab,
-                vocab_start,
-                tp_size=1,
-                cut_cols=cut_cols,
-                top_k=sink.num_candidates,
+            head = (layer, part, vocab, vocab_start, 1)
+            actual_pairs = vocab_parallel_pairs_from_head(*head, cut_cols=cut_cols)
+            row_topk = vocab_parallel_topk_from_head(
+                *head, cut_cols=cut_cols, top_k=sink.num_candidates
             )
             act_sampled, act_num_sampled = greedy_rejection_sample(
                 actual_pairs, drafts, cu, 5
             )
-            actual_alts = sink.alternates_of_greedy_top_candidates(
-                row_topk, cu, act_num_sampled, act_sampled, tp_size=1
+            actual_alts = _bonus_row_alternates(
+                sink, row_topk, cu, act_num_sampled, act_sampled
             )
 
             assert torch.equal(
@@ -794,6 +801,7 @@ def test_packed_head_greedy_pairs_sink_tp4_and_cudagraph(monkeypatch):
         greedy_rejection_sample,
         vocab_parallel_pairs,
         vocab_parallel_pairs_from_head,
+        vocab_parallel_topk_from_head,
     )
 
     n, k, tp_size = 512, 256, 4
@@ -834,11 +842,11 @@ def test_packed_head_greedy_pairs_sink_tp4_and_cudagraph(monkeypatch):
     exp_alts = sink.alternates_of_greedy_shards(logits_ref, cu, exp_n, exp_sampled, 32320, n, tp_size)
 
     cut_cols = sink.cut_cols(flags, drafts, cu, 2, 32320, n)
-    act_pairs, row_topk = vocab_parallel_pairs_from_head(
-        layer, x, n, 32320, tp_size=tp_size, cut_cols=cut_cols, top_k=sink.num_candidates
-    )
+    head = (layer, x, n, 32320, tp_size)
+    act_pairs = vocab_parallel_pairs_from_head(*head, cut_cols=cut_cols)
+    row_topk = vocab_parallel_topk_from_head(*head, cut_cols=cut_cols, top_k=sink.num_candidates)
     act_sampled, act_n = greedy_rejection_sample(act_pairs, drafts, cu, 5)
-    act_alts = sink.alternates_of_greedy_top_candidates(row_topk, cu, act_n, act_sampled, tp_size=tp_size)
+    act_alts = _bonus_row_alternates(sink, row_topk, cu, act_n, act_sampled)
 
     assert torch.equal(
         act_pairs.view(-1, tp_size, 4)[..., :2].view(torch.int32),
@@ -854,11 +862,10 @@ def test_packed_head_greedy_pairs_sink_tp4_and_cudagraph(monkeypatch):
     torch.cuda.synchronize()
     with torch.cuda.graph(graph):
         g_cut = sink.cut_cols(flags, drafts, cu, 2, 32320, n)
-        g_pairs, g_topk = vocab_parallel_pairs_from_head(
-            layer, x, n, 32320, tp_size=tp_size, cut_cols=g_cut, top_k=sink.num_candidates
-        )
+        g_pairs = vocab_parallel_pairs_from_head(*head, cut_cols=g_cut)
+        g_topk = vocab_parallel_topk_from_head(*head, cut_cols=g_cut, top_k=sink.num_candidates)
         g_sampled, g_n = greedy_rejection_sample(g_pairs, drafts, cu, 5)
-        g_alts = sink.alternates_of_greedy_top_candidates(g_topk, cu, g_n, g_sampled, tp_size=tp_size)
+        g_alts = _bonus_row_alternates(sink, g_topk, cu, g_n, g_sampled)
     graph.replay()
     assert torch.equal(
         g_pairs.view(-1, tp_size, 4)[..., :2].view(torch.int32),
