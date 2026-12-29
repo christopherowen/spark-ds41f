@@ -1,7 +1,7 @@
 # One Spark: know the next step's experts and tokens beforehand
 
 - **Date:** 2026-12-29
-- **Status:** open; the recording runs on dgx2, nothing is fitted yet
+- **Status:** open; recorded, the fits run
 - **Base commit:** `46bd4894738` (`exp/2026-12-28-better-draft-choice`, for its replays); the recording runs candidate-91 r10 (`3110838d417`), shape `tp1`, 64 KiB pages, one request at a time
 - **Builds on:** `2026-12-28-better-draft-choice` (what a better choice of drafts would give, and what serving alone cannot learn), `2026-12-28-read-two-layers-ahead` (reads ahead within a step),
   `2026-12-28-send-guesses-well` (the read-ahead that is built), `2026-12-28-experts-of-unverified-drafts` (the question for the next step's reads)
@@ -39,7 +39,8 @@ experiments/2026-12-29-know-the-next-step/record.sh all-1 ~/know-the-next-step-o
 Runs:
 
 - `failed-1`, 00:02 UTC: the engine stopped during its start. The recorder took the layer's input in its packed form. Fixed, and tested since with `test_route_log.py` before a boot.
-- `all-1`, 00:04 UTC: the recording.
+- `all-1`, 00:04 UTC: the recording. All 64 planned prompts and 4 of the 84 extra ones, 8,459 positions. It ended early, at 00:32 instead of 00:57 UTC: a trial of the fit scripts on the same node took 1.4 GB while the
+  engine left 4.4 GB free, 2.8 GB were free when the engine stopped, and its memory guard acts at 3 GiB. The guard kept no evidence, so this cause is inferred from the times. The unfinished 69th answer is left out.
 
 ## The replay
 

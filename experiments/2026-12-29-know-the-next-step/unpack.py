@@ -11,7 +11,7 @@ import numpy as np
 rec, inputs, client, model, out = sys.argv[1:6]
 ROWS, DRAFTS = 8, 7
 os.makedirs(out, exist_ok=True)
-asked = json.load(open(client))["requests"]; starts = np.array([a["started"] for a in asked])
+asked = json.load(open(client))["requests"]; starts = np.array([a["started"] for a in asked]); ends = starts + [a["ttft"] + (a["out"] - 1) / a["tps"] + .3 for a in asked]
 S = {k: [] for k in ("ask", "t", "at", "n", "ids", "conf", "routes", "missing", "input", "state", "target", "cutoff", "price")}; P, prompt, odd = [], {}, []
 shape = None
 with open(rec, "rb") as f:
@@ -19,7 +19,7 @@ with open(rec, "rb") as f:
         try: kind, t, *rest = pickle.load(f)
         except (EOFError, pickle.UnpicklingError): break
         i = int(np.searchsorted(starts, t)) - 1
-        if i < 0: continue
+        if i < 0 or t > ends[i]: continue  # not of a finished answer
         if kind == "prefill": P.append((i, rest[0], rest[2])); continue
         s = rest[0]; shape = s["inputs_shape"]
         if not s["staged"]:  # a short prompt runs like a decode step, without drafts
