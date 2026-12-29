@@ -432,9 +432,9 @@ class RestartTest(unittest.TestCase):
         self.assertEqual({s: new.child_count[s] for s in order}, children)
         self.assertEqual(new.ordered_occupied_keys(), [keys[s] for s in order])
         self.assertEqual((new.num_ready, new.num_pinned_slots), (len(order), 0))
-        handed_out = [new.acquire_one_slot(eviction_policy="leaf_first")[0] for _ in range(64)]
+        handed_out = [new.acquire_one_slot()[0] for _ in range(64)]
         self.assertEqual(sorted(handed_out), list(range(64)))
-        self.assertIsNone(new.acquire_one_slot(eviction_policy="leaf_first")[0])
+        self.assertIsNone(new.acquire_one_slot()[0])
 
     def test_random_traffic_faults_and_restarts_never_give_a_wrong_block(self) -> None:
         for seed in range(5):

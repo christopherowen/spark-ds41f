@@ -664,6 +664,53 @@ class TestDS41NVMeKVOffload(unittest.TestCase):
         self.assertEqual(stream_handle(types.SimpleNamespace(cuda_stream=0)), 1)
         self.assertEqual(stream_handle(types.SimpleNamespace(cuda_stream=0x7F00)), 0x7F00)
 
+    def test_the_oldest_block_goes_while_every_end_of_a_chain_is_in_use(self) -> None:
+        mgr = SparkNVMeOffloadingManager(
+            num_slots=8,
+            slab_bytes=DS41_SLAB_BYTES,
+            boot_epoch=0x55667788,
+            min_offload_tokens=0,
+        )
+
+        def stored(keys, context) -> None:
+            transfer = CompletedTransfer(
+                keys=tuple(keys),
+                req_context=context,
+                trigger=StoreTrigger.ON_COMPUTE,
+                success=True,
+            )
+            mgr.on_step_end(StepEndContext(transfers=(transfer,)))
+
+        # One conversation fills the ring, and its last block is still being written: the
+        # only end of a chain is pinned, and every stored block has a block after it.
+        ctx_a = _TestReqContext(req_id="a", num_prompt_tokens=2048, num_tokens=2048)
+        chain = [make_offload_key(f"A_{i}".encode(), 0) for i in range(8)]
+        mgr.prepare_store(chain[:7], ctx_a, trigger=StoreTrigger.ON_COMPUTE)
+        stored(chain[:7], ctx_a)
+        mgr.prepare_store(chain[7:], ctx_a, trigger=StoreTrigger.ON_COMPUTE)
+
+        # Another request's blocks still get their slots: the longest unused ones.
+        ctx_b = _TestReqContext(req_id="b", num_prompt_tokens=768, num_tokens=768)
+        blocks = [make_offload_key(f"B_{i}".encode(), 0) for i in range(3)]
+        out = mgr.prepare_store(blocks[:2], ctx_b, trigger=StoreTrigger.ON_COMPUTE)
+        assert out is not None
+        self.assertEqual(out.keys_to_store, blocks[:2])
+        self.assertEqual(out.evicted_keys, chain[:2])
+
+        # With the last block written there is an end that can go again, and it goes first.
+        stored(chain[7:], ctx_a)
+        out = mgr.prepare_store(blocks[2:], ctx_b, trigger=StoreTrigger.ON_COMPUTE)
+        assert out is not None
+        self.assertEqual(out.evicted_keys, chain[7:])
+
+        # Nothing stored is free of pins: the store waits, and nothing is evicted.
+        mgr.reset_cache()
+        mgr.prepare_store(chain, ctx_a, trigger=StoreTrigger.ON_COMPUTE)
+        out = mgr.prepare_store(blocks[:1], ctx_b, trigger=StoreTrigger.ON_COMPUTE)
+        assert out is not None
+        self.assertEqual((out.keys_to_store, out.evicted_keys), ([], []))
+        self.assertEqual(out.keys_to_retry, blocks[:1])
+
     def test_manager_leaf_first_eviction_preserves_prefixes_and_shared_roots(self) -> None:
         mgr = SparkNVMeOffloadingManager(
             num_slots=8,

@@ -1059,9 +1059,10 @@ KV_OFFLOAD_KEYS = frozenset({
     "read_qd",
     "write_qd",
     "failure_policy",
-    "eviction_policy",
-    "defer_stores_during_expert_io",
 })
+# Former settings, and the only value each has, in the images that read them too: a profile
+# may still name that value, and nothing passes it on.
+KV_OFFLOAD_SETTLED = {"eviction_policy": "leaf_first", "defer_stores_during_expert_io": True}
 
 
 def _is_int(value: object) -> bool:
@@ -1854,7 +1855,7 @@ def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
         return None
     if not isinstance(kv_cfg, dict):
         raise SystemExit("kv_offload must be an object, false, or null")
-    unknown = sorted(set(kv_cfg) - KV_OFFLOAD_KEYS)
+    unknown = sorted(set(kv_cfg) - KV_OFFLOAD_KEYS - set(KV_OFFLOAD_SETTLED))
     if unknown:
         raise SystemExit(f"kv_offload has unsupported keys: {', '.join(unknown)}")
     enabled = kv_cfg.get("enabled", True)
@@ -1895,24 +1896,10 @@ def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
             if not _is_int(val) or val < 1:
                 raise SystemExit(f"kv_offload.{key} must be an integer >= 1, got {val!r}")
             out[key] = val
-    if "eviction_policy" in kv_cfg and kv_cfg["eviction_policy"] is not None:
-        val = kv_cfg["eviction_policy"]
-        if val not in ("leaf_first", "lru"):
-            raise SystemExit(
-                f"kv_offload.eviction_policy must be 'leaf_first' or 'lru', got {val!r}"
-            )
-        out["eviction_policy"] = val
-    if (
-        "defer_stores_during_expert_io" in kv_cfg
-        and kv_cfg["defer_stores_during_expert_io"] is not None
-    ):
-        val = kv_cfg["defer_stores_during_expert_io"]
-        if not isinstance(val, bool):
-            raise SystemExit(
-                "kv_offload.defer_stores_during_expert_io must be true or false, "
-                f"got {val!r}"
-            )
-        out["defer_stores_during_expert_io"] = val
+    for key, only in KV_OFFLOAD_SETTLED.items():
+        val = kv_cfg.get(key)
+        if val is not None and val != only:
+            raise SystemExit(f"kv_offload.{key} is {val!r}, and there is only {only!r}: drop the setting")
     return out
 
 
@@ -1967,12 +1954,6 @@ def _with_kv_offload(cluster: dict, *, had_managed_kv_offload: bool = False) -> 
             extra["nvme_read_qd"] = cfg["read_qd"]
         if "write_qd" in cfg:
             extra["nvme_write_qd"] = cfg["write_qd"]
-        if "eviction_policy" in cfg:
-            extra["nvme_eviction_policy"] = cfg["eviction_policy"]
-        if "defer_stores_during_expert_io" in cfg:
-            extra["nvme_defer_stores_during_expert_io"] = cfg[
-                "defer_stores_during_expert_io"
-            ]
         payload = json.dumps(
             {
                 "kv_connector": "SparkNVMeKVConnector",

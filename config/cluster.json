@@ -313,9 +313,7 @@
         "enabled": true,
         "backend": "spark_nvme",
         "capacity_gb": 64,
-        "min_offload_tokens": 4096,
-        "eviction_policy": "leaf_first",
-        "defer_stores_during_expert_io": true
+        "min_offload_tokens": 4096
       },
       "ced": {
         "prefix_extend": true
@@ -364,10 +362,6 @@
         "ffn_mb": 8,
         "next_mb": 8
       },
-      "kv_offload": {
-        "eviction_policy": null,
-        "defer_stores_during_expert_io": null
-      },
       "environment": {
         "SPARKNET_ROCE_DIRECT_MESH_MB": "640"
       },
@@ -387,10 +381,6 @@
         "wo_mb": 8,
         "ffn_mb": 8,
         "next_mb": 8
-      },
-      "kv_offload": {
-        "eviction_policy": null,
-        "defer_stores_during_expert_io": null
       },
       "environment": {
         "SPARKNET_ROCE_DIRECT_MESH_MB": "608"
@@ -412,10 +402,6 @@
         "ffn_mb": 8,
         "next_mb": 8
       },
-      "kv_offload": {
-        "eviction_policy": null,
-        "defer_stores_during_expert_io": null
-      },
       "environment": {
         "SPARKNET_ROCE_DIRECT_MESH_MB": "704"
       },
@@ -435,10 +421,6 @@
         "wo_mb": 10,
         "ffn_mb": 8,
         "next_mb": 10
-      },
-      "kv_offload": {
-        "eviction_policy": null,
-        "defer_stores_during_expert_io": null
       },
       "environment": {
         "SPARKNET_ROCE_DIRECT_MESH_MB": "800"
@@ -718,9 +700,7 @@
         "capacity_gb": 128,
         "min_offload_tokens": 1024,
         "read_qd": 32,
-        "write_qd": 2,
-        "eviction_policy": "leaf_first",
-        "defer_stores_during_expert_io": true
+        "write_qd": 2
       },
       "ced": {
         "prefix_extend": true
@@ -834,9 +814,7 @@
         "capacity_gb": 128,
         "min_offload_tokens": 1024,
         "read_qd": 16,
-        "write_qd": 2,
-        "eviction_policy": "leaf_first",
-        "defer_stores_during_expert_io": true
+        "write_qd": 2
       },
       "ced": {
         "prefix_extend": true
