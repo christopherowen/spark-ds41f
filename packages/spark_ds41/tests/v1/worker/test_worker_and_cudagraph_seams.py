@@ -287,6 +287,7 @@ def test_one_sampled_token_counts_without_a_fill(requests, index_dtype):
 
 def _make_capture_runner(captured: bool) -> GPUModelRunner:
     runner = GPUModelRunner.__new__(GPUModelRunner)
+    runner.vllm_config = SimpleNamespace()
     runner.model_state = SimpleNamespace(supports_mm_inputs=False)
     runner.cudagraph_manager = SimpleNamespace(
         needs_capture=lambda: captured,

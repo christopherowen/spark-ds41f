@@ -1,0 +1,33 @@
+== 22:56:49 before
+/sys/module/nvidia_uvm/parameters/uvm_ats_mode:1
+/sys/module/nvidia_uvm/parameters/uvm_disable_hmm:Y
+crw-rw-rw- 1 root root 499, 0 Dec 27 21:46 /dev/nvidia-uvm
+crw-rw-rw- 1 root root 499, 1 Dec 27 21:46 /dev/nvidia-uvm-tools
+499 nvidia-uvm
+nvidia_uvm 1966080 0 - Live 0x0000000000000000 (O)
+54
+== 22:56:49 with uvm_ats_mode=0
+/sys/module/nvidia_uvm/parameters/uvm_ats_mode:0
+/sys/module/nvidia_uvm/parameters/uvm_disable_hmm:Y
+crw-rw-rw- 1 root root 499, 0 Dec 27 21:46 /dev/nvidia-uvm
+crw-rw-rw- 1 root root 499, 1 Dec 27 21:46 /dev/nvidia-uvm-tools
+499 nvidia-uvm
+nvidia_uvm 1966080 0 - Live 0x0000000000000000 (O)
+cudaMalloc: initialization error
+cudaHostRegister: initialization error
+cudaHostRegister: initialization error
+cudaMallocHost: initialization error
+cudaHostRegister: initialization error
+[90884.258290] NVRM: nvCheckOkFailedNoLog: Check failed: Out of memory [NV_ERR_NO_MEMORY] (0x00000051) returned from rmStatus @ system_mem.c:330
+[91803.508184] NVRM: Xid (PCI:000f:01:00): 31, pid=645387, name=unmapped_page_l, channel 0x00000002, intr 00000000. MMU Fault: ENGINE GRAPHICS GPC1 GPCCLIENT_T1_0 faulted @ 0xe693_b0280000. Fault is of type FAULT_PTE ACCESS_TYPE_VIRT_READ
+[91995.876029] NVRM: Xid (PCI:000f:01:00): 31, pid=646165, name=unmapped_page_l, channel 0x00000002, intr 00000000. MMU Fault: ENGINE GRAPHICS GPC1 GPCCLIENT_T1_1 faulted @ 0xfc09_91820000. Fault is of type FAULT_PTE ACCESS_TYPE_VIRT_READ
+[92261.846943] NVRM: Going over RM unhandled interrupt threshold for irq 430
+== 22:56:53 putting the normal module back
+== 22:56:53 after
+/sys/module/nvidia_uvm/parameters/uvm_ats_mode:1
+/sys/module/nvidia_uvm/parameters/uvm_disable_hmm:Y
+crw-rw-rw- 1 root root 499, 0 Dec 27 21:46 /dev/nvidia-uvm
+crw-rw-rw- 1 root root 499, 1 Dec 27 21:46 /dev/nvidia-uvm-tools
+499 nvidia-uvm
+nvidia_uvm 1966080 0 - Live 0x0000000000000000 (O)
+== 22:56:53 all parameters as before

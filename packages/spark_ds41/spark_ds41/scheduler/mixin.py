@@ -159,10 +159,12 @@ class SparkSchedulerMixin:
             get_prefill_layer_segments_config,
         )
         from spark_ds41.model.ced_cache import install_prefix_restore
+        from spark_ds41.model.shared_window import install_shared_windows
         from spark_ds41.sampling.sink import SinkConfig
 
         configure_cluster_features(getattr(self, "vllm_config", None))
         install_sparse_grammar_output_wire()
+        install_shared_windows(self)
         install_prefix_restore(self)
         spec_cfg = getattr(self.vllm_config, "speculative_config", None)
         self.sink_config = SinkConfig.for_model(self.vllm_config)
