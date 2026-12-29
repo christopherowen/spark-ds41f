@@ -1,0 +1,27 @@
+2026-12-29T12:49:19Z
+scripts db788ef381e7a911468fb7183d2d85f695f3f8f6, engine db788ef381e7a911468fb7183d2d85f695f3f8f6, profile experiments/2026-12-29-two-spark-memory-to-slots/slots.json
+up since 2026-12-29 09:47:59 2026-12-29 09:47:56 
+free memory on the CPUs' own lists: 0.17 GiB, after 0 s 0.17 GiB
+free memory on the CPUs' own lists: 0.29 GiB, after 0 s 0.29 GiB
+start exit 0 12:50:27
+head: global_slots10900 kv-cache-memory-bytes2467279360 
+peer: global_slots10900 kv-cache-memory-bytes2467279360 
+2026-12-29T12:50:19.855463965Z (Worker_TP0 pid=96) INFO 12-29 12:50:19 [mixin.py:342] Moved 1212 host copies of GPU programs, 0.8 GiB, to a file in /cache/ds41_expert_slots in 0.5 s; the engine's ordinary memory fell by 0.79 GiB
+2026-12-29T12:50:23.707520411Z (Worker_TP0 pid=96) INFO 12-29 12:50:23 [model_runner.py:1579] Graph capturing finished in 4 secs, took 1.48 GiB
+2026-12-29T12:50:25.141816524Z (Worker_TP0 pid=96) INFO 12-29 12:50:25 [mixin.py:342] Moved 848 host copies of GPU programs, 0.0 GiB, to a file in /cache/ds41_expert_slots in 0.2 s; the engine's ordinary memory fell by 0.0 GiB
+2026-12-29T12:50:25.142084701Z (Worker_TP0 pid=96) INFO 12-29 12:50:25 [mixin.py:416] [memory_breakdown] rank=0 weights=7.31 GiB kv_cache=2.3 GiB workspace=1.93 GiB other_torch_allocated=0.73 GiB torch_allocated=12.26 GiB torch_reserved=12.45 GiB torch_allocator_slack=0.19 GiB peak_activation=0.0 GiB cudagraph=1.48 GiB non_torch_cuda=102.96 GiB free_memory=8.37 GiB
+2026-12-29T12:50:27.303529642Z INFO:     Application startup complete.
+2026-12-29T12:50:19.871040429Z (Worker_TP1 pid=1) INFO 12-29 12:50:19 [mixin.py:342] Moved 1194 host copies of GPU programs, 0.8 GiB, to a file in /cache/ds41_expert_slots in 0.6 s; the engine's ordinary memory fell by 0.79 GiB
+2026-12-29T12:50:23.791299765Z (Worker_TP1 pid=1) INFO 12-29 12:50:23 [model_runner.py:1579] Graph capturing finished in 4 secs, took 1.46 GiB
+2026-12-29T12:50:25.200920413Z (Worker_TP1 pid=1) INFO 12-29 12:50:25 [mixin.py:342] Moved 838 host copies of GPU programs, 0.0 GiB, to a file in /cache/ds41_expert_slots in 0.3 s; the engine's ordinary memory fell by 0.0 GiB
+2026-12-29T12:50:25.200952861Z (Worker_TP1 pid=1) INFO 12-29 12:50:25 [mixin.py:416] [memory_breakdown] rank=1 weights=7.31 GiB kv_cache=2.3 GiB workspace=1.93 GiB other_torch_allocated=0.73 GiB torch_allocated=12.27 GiB torch_reserved=12.45 GiB torch_allocator_slack=0.18 GiB peak_activation=0.0 GiB cudagraph=1.46 GiB non_torch_cuda=101.36 GiB free_memory=9.98 GiB
+==> /home/swank/two-spark-slots-out/slots-2/head.guard <==
+guard: watching spark-ds41f-two-spark-slots, limit 0 GiB set
+guard: lowest 3.17 GiB available
+
+==> /home/swank/two-spark-slots-out/slots-2/peer.guard <==
+guard: watching spark-ds41f-two-spark-slots, limit 0 GiB set
+guard: lowest 5.67 GiB available
+slots-2: head lowest 8.11 GiB while starting, 50 s after its first line; 8.11 GiB before the first request
+slots-2: peer lowest 9.88 GiB while starting, 51 s after its first line; 9.89 GiB before the first request
+boot slots-2 done 13:01:22, exit 0

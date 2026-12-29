@@ -69,3 +69,15 @@ Planned for the afternoon of 29 December on dgx1 and dgx2, about 20 minutes each
 - **Three Sparks and more** hold every expert in memory and have no slots; nothing changes there.
 - **`tp3-triangle-4k`, if it were extended, by calculation:** about 1.0 GiB more headroom on each Spark. About 0.83 GiB from the program copies, 138 MiB from 637 blocks of the KV pool, 64 MiB from the position tables, since it serves 262,144 tokens and not a million. Nothing from the
   graphs: it has neither GLP nor LoRA. It would need a folder on the drive. Not changed.
+
+## Results of the six-boot two-Spark window on dgx1 and dgx2 (29 December)
+
+Six fresh boots (`base-1`, `pairs-1`, `slots-1`, `slots-2`, `pairs-2`, `base-2`, `results/compare.txt`) against candidate-91 r20 (`a4c9f246de4`). Every boot produced `109 of 109` identical greedy answers and `4 of 4` identical repeat answers after the end-of-boot memory and LoRA stress checks.
+
+- **`memory-savers-two-sparks` (`slots`, 10,900 slots/rank, +660):**
+  - Decode: `+2.3%` (`one prose`), `+2.6%` (`one code`), `+2.8%` (`four prose`), `+3.5%` (`four code`), `+4.9%` (`eight`), `+8.4%` (`mix`), `+2.0%` (`again prose`), `+2.4%` (`again code`) — both `slots` boots beat both `base` boots in every group.
+  - First token: `-24.1%` (`one prose`), `-25.2%` (`one code`), `-16.8%` (`four prose`), `-15.3%` (`four code`), `-15.1%` (`eight`), `-12.8%` (`mix`), `-15.4%` (`short`), `-15.7%` (`300`), `-14.5%` (`1,500`), `-12.4%` (`4,000`), `-6.1%` (`16,000`), `-4.3%` (`40,000`), `-2.3%` (`100,000`), `-16.2%` (`again prose`), `-12.3%` (`again code`).
+  - Memory floor (`results/slots-1/after.txt`, `results/slots-2/after.txt`): steady serving `>= 4.5 GiB` on dgx1 (connected screen) and `>= 6.5 GiB` on dgx2; across the full 1M context, rising prompt lengths, three 1M `/tokenize` counts, and `TinyERC5` `ultra` LoRA requests, `MemAvailable` stayed `>= 3,331 MiB` (`3.25 GiB`, above the `2.6 GiB` floor) on dgx1 and `>= 5,839 MiB` (`5.70 GiB`) on dgx2, with `0` NaN/sink quarantines.
+- **`pair-eviction-two` (`pairs`, with `pair-counts-after-launch`):**
+  - Decode: `+0.4%` (`one prose`), `+1.0%` (`one code`), `+2.1%` (`four prose`), `+4.9%` (`four code`), `+3.2%` (`eight`), `+3.6%` (`mix`), `+1.0%` (`again prose`), `+2.1%` (`again code`).
+  - First token: `-31.5%` (`short`), `-11.9%` (`one code`), `-3.5%` to `-6.7%` (`300..4,000`), `-2.4%` (`16,000`); known regression `+14.6%` on `four prose` (`0.816/0.817 s` vs `0.712/0.713 s`).
