@@ -44,7 +44,8 @@ few. So the limit is a second rule on top. What is left for it is the engine: up
 
 - **24 drafts:** copying 3 to 7% faster than with 15, the best of the four. **30:** 0 to 4% faster. The reading ahead of copied text hides part of the misses and may bring both nearer together.
 - **Code requests after copying:** level within 2% at every length. On 27 December they were 7 to 11% slower with 30.
-- `edit` with 24 and 30: level within 2%.
+- `edit` with 24 and 30: level within 2%. Added on 29 December, still before the first boot: in a replay with a modelled drafter (`exp/2026-12-29-back-to-the-copy`) 24 drafts are 0.4 to 0.6% slower on a file with renamed parameters and 1.8 to
+  2.3% slower on a text with one word replaced. So `edit-docs` is a group too, expected 1 to 3% slower.
 
 **Decision, written before the first boot:**
 
@@ -53,7 +54,7 @@ few. So the limit is a second rule on top. What is left for it is the engine: up
 - 30 is faster while copying but a group after it is slower: `why.txt` says whether that group misses more experts, which ones and who evicted them, whether it drafts otherwise, or
   whether its steps are slower at the same work. That cause is repaired first. 20 and 24 then show whether the loss grows with the length.
 - 30 is not faster while copying: the same table for the copying groups, and the budget's price of a copied row is looked at before the limit.
-- `edit`, a copy that breaks off often, has to be no slower with 30 than with 15. If it is, the acceptance estimate is too slow to follow a break.
+- `edit` and `edit-docs`, copies that break off often, have to be no slower with 30 or 24 than with 15. If it is, the acceptance estimate is too slow to follow a break.
 - All answers at temperature 0 are the same in all boots, or the round stops.
 
 `plain` leaves the copying out. It shows what copying costs later work at any length, which no boot has shown so far. It is worth its boot if a group after copying is slower;
@@ -70,10 +71,10 @@ work or something else. It was tried on a converted recording of 28 December.
 
 | | boots | time |
 |---|---|---|
-| first round | `copy15-1 copy24-1 copy30-1 copy30-2 copy24-2 copy15-2` | 1 h 25 min |
+| first round | `copy15-1 copy24-1 copy30-1 copy30-2 copy24-2 copy15-2` | 1 h 30 min |
 | second round, only if it is needed | `copy20-1 plain-1 plain-2 copy20-2` | 45 min |
 
-12.5 minutes a boot, 8 for `plain`, and one start of 2 minutes for each number of drafts, whose kernels have to be compiled once. The first round answers the main question.
+About 13.5 minutes a boot, 8 for `plain`, and one start of 2 minutes for each number of drafts, whose kernels have to be compiled once. The first round answers the main question.
 
 ## How to run
 

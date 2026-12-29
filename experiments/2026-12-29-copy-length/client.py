@@ -1,12 +1,13 @@
 """usage: client.py URL OUT.json [plain]
 
-At temperature 0, on the serving node, about 11 minutes; `plain` leaves the copying out, about 6 minutes:
+At temperature 0, on the serving node, about 12 minutes; `plain` leaves the copying out, about 6 minutes:
   four-code, four-prose    before any copying
   copy                     three times one request that repeats 1,400 tokens of Python source
   code-after, one-after    the four code requests directly after it, then one prose and one code request
   copy-four                four requests at once that repeat 900 tokens each
   code-after-four          the four code requests directly after that; prose-after the four prose ones
   edit                     twice one request that repeats 1,000 tokens of source with one name changed: a copy that breaks off often
+  edit-docs                one request that repeats 1,000 tokens of documentation with one word changed
   one-later, code-later    one prose and one code request, then the four code requests once more
 Each group records its first-token time, its rate and the drive's reads; each request a hash of its answer."""
 import hashlib, json, pathlib, random, re, sys, sysconfig, threading, time, urllib.request, uuid
@@ -117,6 +118,11 @@ def edit(seed, tokens):
             + source(seed, tokens), tokens - 100, False)
 
 
+def edit_docs(tokens):
+    text = open("docs/setup.md").read()[6000:][: 4 * tokens]
+    return ("Write the following text again in full with the word `node` replaced by `machine` everywhere. Write nothing else.\n\n" + text, tokens - 100, False)
+
+
 threading.Thread(target=watch, daemon=True).start()
 time.sleep(0.2)
 prose, code = [(t, 256) for t in PROSE], [(t, 256) for t in CODE]
@@ -137,6 +143,7 @@ group("prose-after", prose)
 if not PLAIN:
     for seed in (31, 32):
         group("edit", [edit(seed, 1100)])
+    group("edit-docs", [edit_docs(1100)])
 group("one-later", [prose[1]])
 group("one-later", [code[1]])
 group("code-later", code)
