@@ -126,13 +126,24 @@ def test_each_request_counts_by_its_own_rows(pool):
     start(pool, [10, 1000], later=2, later_rows=[10, 128])
     ids = np.concatenate([np.full((10, 1), 5), np.full((1000, 1), 6)])
     count(pool, 0, ids)
-    np.testing.assert_allclose(pool._prompt_need[0, [5, 6, 7]], [1, 1, 0], atol=1e-6)
+    half = 1 - np.exp(-cache.ANSWER_ROWS_FEW_SLOTS * 0.5)
+    np.testing.assert_allclose(pool._prompt_need[0, [5, 6, 7]], [half, half, 0], atol=1e-6)
     # The prompts' rate goes by the rows of the step.
     np.testing.assert_allclose(pool._prompt_rate[0, [5, 6]] * 8, [10 / 1010, 1000 / 1010], atol=1e-6)
     count(pool, 2, ids[:138])
-    np.testing.assert_allclose(pool._prompt_need[2, [5, 6, 7]], [1, 1, 0], atol=1e-6)
+    np.testing.assert_allclose(pool._prompt_need[2, [5, 6, 7]], [half, half, 0], atol=1e-6)
     count(pool, 3, ids[:100])  # other rows than announced
-    assert pool._prompt_need[3, 5] == pytest.approx(1 - np.exp(-cache.ANSWER_ROWS * 0.1))
+    assert pool._prompt_need[3, 5] == pytest.approx(1 - np.exp(-cache.ANSWER_ROWS_FEW_SLOTS * 0.1))
+
+
+def test_the_look_ahead_is_short_only_if_the_slots_hold_less_than_half_of_the_experts(pool):
+    """32 slots hold a quarter of the 128 experts of the four layers, and half of those of two."""
+    assert cache.ANSWER_ROWS_FEW_SLOTS < cache.ANSWER_ROWS
+    for layers, rows in ((LAYERS, cache.ANSWER_ROWS_FEW_SLOTS), (LAYERS // 2, cache.ANSWER_ROWS)):
+        pool._n_target_views = layers
+        start(pool, [100], step=layers)
+        count(pool, 0, np.arange(100).reshape(-1, 1) // 5)
+        assert pool._prompt_need[0, 5] == pytest.approx(1 - np.exp(-rows * 0.05))
 
 
 def test_a_paused_step_remembers_the_layers_that_have_run(pool):
