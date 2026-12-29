@@ -15,6 +15,7 @@ free='test -z "$(docker ps -q)" && test -z "$(docker ps -aq --filter name=^spark
 both() { bash -c "$1" && far "$1"; }
 [[ $(hostname) == dgx1 && $(far hostname) == dgx2 ]] || stop "this is not dgx1 with dgx2 beside it"
 both "$ours" || stop "a hold does not name $holder"
+both "sudo -n true" || stop "no sudo for the memory guard"
 both "$free" || stop "a container runs or is left from before, or less than 90 GiB of a disk are free"
 [[ ! -e $out ]] || stop "$out is there from before"
 (( $(left) >= 60 )) || stop "60 minutes for the tests and a pair of boots do not fit"

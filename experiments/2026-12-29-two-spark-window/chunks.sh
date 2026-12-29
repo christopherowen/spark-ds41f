@@ -12,6 +12,7 @@ both() { bash -c "$1" && far "$1"; }
 grep -q "^WINDOW DONE" ~/two-spark-window.txt || stop "the window has not ended well"
 both "$ours" || stop "a hold does not name $holder"
 both 'test -z "$(docker ps -q)"' || stop "a container runs"
+both "sudo -n true" || stop "no sudo for the memory guard"
 [[ ! -e $out ]] || stop "$out is there from before"
 (( $(left) >= 48 )) || stop "four boots do not fit"
 cd ~/projects/two-spark-window || stop "no checkout"

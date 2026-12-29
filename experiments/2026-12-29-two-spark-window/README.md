@@ -91,6 +91,20 @@ When `~/spark-hold.json` on both nodes names "one-spark work: two-spark-window" 
 It copies the image from dgx2 to dgx1 if needed, makes `~/projects/two-spark-window` on both nodes, runs the unit tests on both (about 10 minutes) and then the arms, about 18 minutes each. It starts no boot
 with less than 23 minutes left, checks both holds before each, compares after each, and ends with no engine running. All eight boots need about two and a half hours. `touch ~/two-spark-out/stop` on dgx1 ends it after the running boot.
 
+**Dry run.** `dry/dry.sh` runs both scripts from the first to the last line on one machine without a GPU, with two directories as the two nodes. The checkouts, the client, the guards, the samplers and the
+comparisons are the real ones; `ssh`, `docker`, the start, the stop and the engine are stand-ins. Done on 29 December before the window:
+
+| Case | Result |
+| --- | --- |
+| dgx2 falls to 1.4 GiB in the second boot | its guard ends the engine, the client stops at once although the other engine only hangs, both engines are stopped, no further boot |
+| the same on dgx1 in the first boot | the same |
+| dgx2 cannot start its guard | the boot counts as failed before the first request, no further boot |
+| a unit test fails on dgx2 | no boot |
+| dgx2 runs another package than dgx1 | the boot counts as failed before the first request, no further boot |
+| WHOLE |
+
+It says nothing about the real image, the engine's start, the direct link's speed or the paths on the nodes. `window.sh` checks the image, the files and the holds on both nodes before its first test.
+
 ## After the window: prompt chunks of 32,768 tokens
 
 The planned boots do not change for this. If the window has ended well and 48 minutes are left before 07:30 UTC, `chunks.sh` boots `chunk16k-1 chunk32k-1 chunk32k-2 chunk16k-2`; else they go into the next window.
