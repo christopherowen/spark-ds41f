@@ -3,7 +3,8 @@
 Status: measured on 29 December 2026 on dgx3. Nothing promoted. The closing comparison of the finished candidate is still to run.
 
 **Result:** the best test build decodes 1.8 to 4.7% faster than line 2 in every group, with two counted starts each and identical answers. In a copying step (18 to 19 ms)
-the difference is, in this order: expert slots, the read-ahead for copied text, the slots that are still missing, and the output head in two passes.
+most of the difference is expert slots; the read-ahead for copied text helps with code, and the output head in two passes gives 1.4 ms in every step.
+Rounds four to six together are level with the best build or ahead of it with one request, 1.3 to 1.5% behind while copying and 3.9% behind with eight code requests (one start each).
 
 **Question:** changes that win in tests wait on their own branches. How much of what the best test build reaches does the candidate reach, group by group? The gap is
 the measure of whether finished work arrives in the candidate; it is measured again for every new revision.
@@ -15,6 +16,8 @@ the measure of whether finished work arrives in the candidate; it is measured ag
 | `best` | the one-Spark test build 2, `445c3f4be4d` on `exp/2026-12-29-one-spark-test-build-2`, r12 image, its package and two tokenizer files mounted | its own: 5,904 slots, 563 for prompts, KV 1148313600 |
 | `line2` | what the candidate becomes: `5476c4f6747` on `exp/2026-12-29-proven-for-candidate-91`, r12 image, its package and the two tokenizer files of its last vLLM patch mounted | its own `tp1.json`: 5,781 slots, 563 for prompts |
 | `copied` | line 3 (`84301477269`) with copied text read ahead: `a657d55e901`, set up like `line2` | its own: 5,869 slots, KV 1148313600 |
+| `base` | rounds four and five for the candidate: `ccfd78ff9b5`, set up like `line2` | its own: 5,869 slots, KV 1148313600 |
+| `round6` | rounds four to six, so `base` with the head and copied text: `8705c124767`, set up like `line2` | its own: 5,869 slots, KV 1148313600 |
 | `head` | line 3 with the output head in two passes and locked host memory: `02867c9c9e5`, set up like `line2` | its own: 5,869 slots, KV 1148313600 |
 
 ## Results
@@ -42,6 +45,23 @@ A copying step, prose / code, of 19.4 / 18.3 ms between line 2 and best:
 | Rest | 3.4 / 3.2 | best reads about 3.6 experts fewer than `copied`, which fits its 35 extra slots |
 | Head in two passes | 1.4 | measured on its kernels: 4.3 to 2.9 ms, the same with prose |
 
+**Round six against its own base** (`results/round-six.txt`, `results/round-six-steps.txt`), one start each, the same list and history, 28 of 28 answers as in the other starts, no errors:
+
+| | base | round6 | | best | round6 against best |
+|---|---:|---:|---:|---:|---:|
+| one request, prose | 20.32 | 20.48 | +0.8% | 20.32 | +0.8% |
+| one request, code | 25.13 | 25.38 | +1.0% | 24.93 | +1.8% |
+| eight, prose | 31.58 | 31.64 | +0.2% | 31.49 | +0.5% |
+| eight, code | 31.09 | 31.05 | -0.1% | 32.31 | -3.9% |
+| copying prose | 37.22 | 37.31 | +0.2% | 37.86 | -1.5% |
+| copying code | 45.91 | 46.79 | +1.9% | 47.43 | -1.3% |
+
+- No group is slower than the base beyond the scatter.
+- **This corrects the table of parts above.** While copying, round six reads 9 to 10 experts more a step than its base. With code a step is 6.0 ms shorter, about 4.6 of them from copied text; with prose only 0.9 ms,
+  less than the head alone, so copied text gains nothing measurable there. The pair is direct, the table above partly calculated.
+- **A limit set before the run was missed:** eight requests with code should have reached +3.0% against line 2 and reached +1.7%. The base has the same (+1.8%), so it comes with rounds four and five: they check 18.2 rows
+  a step there instead of 17.0. Suspected, not proven: the fixed price for a drafted row (`5c38cdf9a92`).
+
 **Kernels and waits** (`results/steps/`, 20 copying steps and 40 with one prose request, the same steps of the same answers): while copying, best is 16.5 ms a step faster than line 2, its kernels take 2.4 ms more
 and the GPU waits 18.9 ms less. The recorded traces themselves (2 MB a start) are not in the repository.
 
@@ -54,8 +74,11 @@ and the GPU waits 18.9 ms less. The recorded traces themselves (2 MB a start) ar
 - An earlier trace of best (`best-0`) came from a fresh start and is not comparable: fresh, it reads more a step while copying.
 
 **Still open:**
-- 5,904 slots in the candidate need 0.58 GiB more. The lowest free memory in the short starts was 4.30 GiB (`copied`), 4.59 (`head`) and 3.73 (best); with the full list best went down to 2.77 GiB.
-- By commit id these are in none of the three other builds and were not measured alone: `a44688d3d80`, `b73c19f1394`, `2c7a7ae3682`, `dd400c54f34`, `47fc2b80e3b`.
+- Slots: `exp/2026-12-29-round-seven` has 5,927, 23 more than best. Its boots are still to come.
+- Kernel limits (`b73c19f1394`), attention limits (`2c7a7ae3682`) and the high-throughput directive (`a44688d3d80`) are in the kernel branch, `exp/2026-12-29-kernels-for-the-ring`, not measured alone here. Expert tiles from 96 rows
+  are in round six as `45bd6f129d8`; the index of six rows is replaced there by an index over all positions.
+- The draft price with several requests: round six with only `5c38cdf9a92` taken back.
+- The free memory of round six with a prompt of 120,000 tokens. With short requests it was 4.52 GiB at the lowest; best went down to 2.77 GiB in the full list.
 - In two of the counted starts a profiler ran after the last counted request and took the free memory to 1.98 and 1.00 GiB; those minima are not the engine's.
 
 ## Commands
