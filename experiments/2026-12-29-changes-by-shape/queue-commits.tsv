@@ -206,6 +206,7 @@ copied-text-ahead	933baa606a0	older	Move the reading ahead of copied text to a b
 copied-text-ahead	e3510ed5b65	-	Copied text ahead: the test of a prompt's rows has a pool without copied text
 copied-text-ahead	fb42429453e	-	Name the experts of copied text from where it was first, and read them ahead
 read-ahead	17160276f6e	-	Read-ahead: tests that it goes on until the mark, and that kernels start before more reads
+read-ahead	1add62ead3e	-	Read-ahead: after a prompt's first chunk only what the chunks before used
 read-ahead	3c193ffed90	-	Read a prompt's next layer's experts during its attention, and go on without the late ones
 read-ahead	4f291c1bef9	-	Test of a planned prompt: waits and reads each have their limit
 read-ahead	61bdcb287e7	-	Read-ahead: the plan of its last test leaves a layer out
@@ -250,8 +251,9 @@ compile-memory	471c2f45789	-	Count one GiB for a compile process, as measured
 compile-memory	aefc8f2fe68	-	Give the tests of the compile pool memory for nine processes of 1 GiB
 two-pass-layer	5d9cc412feb	-	Import numpy in the expert slot tests
 two-pass-layer	9efb14c779b	-	Leave a batch of padding rows to the plain path, and test two passes with padding
-shared-expert-first	5e473454b79	-	Compute the shared expert while the host reads a decode layer's routes
+shared-expert-first	5e473454b79	older	Compute the shared expert while the host reads a decode layer's routes
 shared-expert-first	8b226fd98b3	-	Start a layer's shared expert before the host has the routes
+dispatch-before-wait	60cb860f864	-	Split the expert kernels of a small step into two halves
 weights-in-l2	be5109df3e4	-	Load the next layer's weights into the L2 while a layer waits for the drive
 weights-in-l2	db0eb35acf2	-	Test when the next layer's weights are loaded
 head-middle-pass	dc0a229f609	-	Middle pass over 512 coded directions; results of the grouped bound, held out and shipped
