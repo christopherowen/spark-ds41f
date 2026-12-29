@@ -1,4 +1,4 @@
-"""One Spark's prompt experts alone, 384 experts of real or drawn weights and uneven routes, 96 rows a tile.   expert_kernels.py panels|copy|whole|agree|steady [ROWS...]
+"""One Spark's prompt experts alone, 384 experts of real or drawn weights and uneven routes, 96 rows a tile.   expert_kernels.py panels|copy|whole|agree|steady|discard [ROWS...]
 
 `panels`  the gate and up kernel in other launch orders: `swizzle_panel` column blocks of 12 are launched for one row of tiles before the next row follows. Served: 8. 12 is all of a row.
           Once with all experts in the layout and once with every second one, as in a wave.
@@ -7,7 +7,9 @@
 `agree`   no timing: which rows do the ways of that layer write differently? Tickets, one wave, two waves, one strip after the other through `run`, each three times, the second time
           with other bytes in the scratch before it. For every way that differs from the tickets: how many rows, and the experts that these rows have in common.
 `steady`  no timing: which way is wrong? The sum is computed again with PyTorch from the experts' result rows, in the order of the experts, and every way runs 12 times against it: the
-          tickets, the tickets without `discard`, one wave, two waves. For the first value that is wrong: the orders of adding that give what the way wrote.
+          tickets, the tickets without `discard` and with it in the last piece of the columns only, one wave, two waves. For the first value that is wrong: the orders of adding that give what
+          the way wrote.
+`discard` the time of these three ticket kernels, as a whole layer.
 """
 import itertools, sys
 
@@ -22,7 +24,7 @@ from spark_ds41.tilelang.linear import cast_mxfp8
 from vllm.config import VllmConfig, set_current_vllm_config
 
 D, INTER = "cuda", 2304
-ROWS = {"panels": (8192, 32816), "copy": (2048, 8192, 32816), "whole": (2048, 8192, 32816), "steady": (2048, 2048, 1300, 3072, 8192), "agree": (600, 1024, 1300, 1535, 1536, 1800, 2047, 2048, 2048, 2048, 2049, 3072, 4096, 6144, 8192)}
+ROWS = {"panels": (8192, 32816), "copy": (2048, 8192, 32816), "whole": (2048, 8192, 32816), "steady": (2048, 2048, 1300, 3072, 8192), "discard": (2048, 8192, 32816), "agree": (600, 1024, 1300, 1535, 1536, 1800, 2047, 2048, 2048, 2048, 2049, 3072, 4096, 6144, 8192)}
 PANELS = (2, 3, 4, 6, 12)
 
 
@@ -87,28 +89,34 @@ def agree(plan, tokens, ids, routed, weights, space, shared, slot_of, out, layer
         print(note["rows"], name, n, text, flush=True)
 
 
-def without_discard(plan):
-    """The served ticket kernel for many rows, with the line taken out that drops a finished row's sums from the L2 cache."""
+def ticket_kernels(plan):
+    """The served ticket kernel for many rows, and two that treat a finished row's sums in the L2 cache otherwise: they stay there, or go only after the last piece of the columns.
+    In between the next piece overwrites them, so nothing is written back for want of the `discard`."""
     make, args, options = plan.kernels()["tall_down_l2_ticket"]
     header, line = moe._W2_L2_TICKET_HEADER, next(l for l in moe._W2_L2_TICKET_HEADER.splitlines() if "discard.global.L2" in l)
+    kernels = {"tickets": plan.tall_down_l2_ticket}
     try:
-        moe._W2_L2_TICKET_HEADER = header.replace(line, "")
-        return make(*args, **options)
+        for name, other in (("tickets without discard", ""), ("tickets, discard in the last piece", line.replace("if (lane < 8)", "if (is_last_sub && lane < 8)"))):
+            assert other != line
+            moe._W2_L2_TICKET_HEADER = header.replace(line, other)
+            kernels[name] = make(*args, **options)
     finally:
         moe._W2_L2_TICKET_HEADER = header
+    return kernels
 
 
-def steady(plan, plain, tokens, ids, routed, weights, space, shared, slot_of, out, layer, strips, joined, note):
-    rows, served = note["rows"], plan.tall_down_l2_ticket
+def with_kernel(plan, kernel, *args, **rest):
+    served, plan.tall_down_l2_ticket = plan.tall_down_l2_ticket, kernel
+    try:
+        plan.run_l2_ticket_direct(*args, **rest)
+    finally:
+        plan.tall_down_l2_ticket = served
+
+
+def steady(plan, kernels, tokens, ids, routed, weights, space, shared, slot_of, out, layer, strips, joined, note):
+    rows = note["rows"]
     if plan.tile_height(rows) != 96:
         return print(rows, "not 96 rows a tile", flush=True)
-
-    def tickets(kernel):
-        plan.tall_down_l2_ticket = kernel
-        try:
-            plan.run_l2_ticket_direct(tokens, ids, routed, weights, out, workspace=space, shared=shared, expert_to_slot=slot_of)
-        finally:
-            plan.tall_down_l2_ticket = served
 
     strips.fill_(float("nan")); layer(1, False); torch.cuda.synchronize()
     routes = torch.cat(list(strips), 1).clone()  # one BF16 row a route
@@ -123,7 +131,7 @@ def steady(plan, plain, tokens, ids, routed, weights, space, shared, slot_of, ou
         for k in range(1, TOPK):
             total = total + parts[:, k]
         right[at:at + 1024] = (total + shared[at:at + 1024].float()).bfloat16()
-    ways = {"tickets": lambda: tickets(served), "tickets without discard": lambda: tickets(plain), "one wave": lambda: layer(1, False), "two waves": lambda: layer(2, False)}
+    ways = {**{name: lambda k=k: with_kernel(plan, k, tokens, ids, routed, weights, out, workspace=space, shared=shared, expert_to_slot=slot_of) for name, k in kernels.items()}, "one wave": lambda: layer(1, False), "two waves": lambda: layer(2, False)}
     for name, way in ways.items():
         found, shown = [], None
         for n in range(12):
@@ -146,8 +154,8 @@ def main():
     ab.HOST_US, ab.PAIRS = 2000, 4
     gen = torch.Generator(device=D).manual_seed(29)
     with set_current_vllm_config(VllmConfig()):
-        plan, used = make_plan(mode in ("agree", "steady"))
-        plain = without_discard(plan) if mode == "steady" else None
+        plan, used = make_plan(mode in ("agree", "steady", "discard"))
+        kernels = ticket_kernels(plan) if mode in ("steady", "discard") else None
         weights = plan.prepare_weights(*weights_of(INTER, gen))
         torch.cuda.empty_cache()
         slot_of = torch.arange(EXPERTS, dtype=torch.int32, device=D)
@@ -199,10 +207,14 @@ def main():
                 agree(plan, tokens, ids, routed, weights, space, shared, slot_of, out, layer, note)
                 continue
             if mode == "steady":
-                steady(plan, plain, tokens, ids, routed, weights, space, shared, slot_of, out, layer, strips, joined, note)
+                steady(plan, kernels, tokens, ids, routed, weights, space, shared, slot_of, out, layer, strips, joined, note)
                 continue
             if mode == "copy":
                 arms, written = {"base": lambda i: layer(2, False), "copied": lambda i: layer(2, True)}, [strips, out]
+            elif mode == "discard":
+                rest = dict(workspace=space, shared=shared, expert_to_slot=slot_of)
+                arms = {"base" if n == "tickets" else n: lambda i, k=k: with_kernel(plan, k, tokens, ids, routed, weights, out, **rest) for n, k in kernels.items()}
+                written = [out]
             else:
                 assert plan.can_run_l2_ticket_direct(rows)
                 tickets = lambda i: plan.run_l2_ticket_direct(tokens, ids, routed, weights, out, workspace=space, shared=shared, expert_to_slot=slot_of)
