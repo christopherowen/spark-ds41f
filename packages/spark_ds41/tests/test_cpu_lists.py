@@ -102,11 +102,11 @@ def test_only_the_cpu_that_passes_memory_on_keeps_a_list_if_all_are_long(monkeyp
 
 def test_a_process_may_empty_the_lists_of_its_own_cpus_only(monkeypatch):
     lists = {cpu: {"host": 300 * MIB} for cpu in (7, 8, 9)}
-    kernel = Kernel(monkeypatch, lists, high={8: 64 * MIB, 9: 700 * MIB, 7: MIB})
-    assert cpu_lists.empty_cpu_lists({8, 9}) > 200 * MIB
-    assert sum(kernel.lists[9].values()) < cpu_lists.LONG_LIST
+    kernel = Kernel(monkeypatch, lists, high={7: 700 * MIB, 8: 700 * MIB, 9: 700 * MIB})
+    assert cpu_lists.empty_cpu_lists({8, 9}) > 500 * MIB
+    assert max(sum(kernel.lists[cpu].values()) for cpu in (8, 9)) < cpu_lists.LONG_LIST
     assert sum(kernel.lists[7].values()) == 300 * MIB  # another process's
-    assert kernel.visited == [{9}, {8}, {5, 6, 7}]
+    assert kernel.visited == [{8}, {0}, {9}, {0}, {5, 6, 7}]  # the memory goes on through CPU 0
 
 
 def test_one_cpu_alone_keeps_its_list(monkeypatch):
