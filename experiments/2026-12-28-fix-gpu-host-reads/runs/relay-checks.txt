@@ -1,0 +1,14 @@
+cores 0-4,10-14: passed, 20 runs, 576 to 647 checks a relay, 1334 allowed
+cores 18-19: passed, 20 runs, 629 to 654 checks a relay, 1334 allowed
+cores 0-4,10-14,18-19: passed, 20 runs, 620 to 654 checks a relay, 1334 allowed
+broken relay 'spins' on cores 0-4,10-14: refused: ring4 idle relay of rank 0 (host wake 1): 147711 checks in 2.00 s (1 to 1334 allowed)
+broken relay 'spins' on cores 18-19: refused: ring4 idle relay of rank 0 (host wake 1): 103700 checks in 2.00 s (1 to 1334 allowed)
+broken relay 'untimed' on cores 0-4,10-14: refused: ring4 idle relay of rank 0 (host wake 1): 0 checks in 2.00 s (1 to 1334 allowed)
+broken relay 'untimed' on cores 18-19: refused: ring4 idle relay of rank 0 (host wake 1): 0 checks in 2.00 s (1 to 1334 allowed)
+whole simulation on cores 0-4,10-14: passed, 6m52.367s
+whole simulation on cores 0,18-19: FAILED, 10m0.005s
+
+real	10m0.005s
+user	20m39.328s
+sys	0m11.767s
+whole simulation on cores 0-4,10-14,18-19: passed, 3m51.706s
