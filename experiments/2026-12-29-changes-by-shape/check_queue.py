@@ -13,7 +13,8 @@ Faults it names:
 - a row "next" whose branch does not merge with the candidate's tip, holds 569d197ceb2, `class MappedTable` or a commit of REPAIRS without its
   repair, or that lacks a step, a person or a time, or whose time has passed;
 - a row "parked" without what it lacks, or "dropped" without a reason.
-Changes made only inside a merge commit are not seen. It reads Git and changes no branch.
+- a commit of a "next" row that is not on the row's branch, unless queue-commits.tsv calls it `older`: its newer form is there.
+Merge commits count when they add at least 5 lines that no parent has. It reads Git and changes no branch.
 """
 
 import concurrent.futures
@@ -50,6 +51,29 @@ def patches(*revisions: str) -> dict[str, str]:
     """Commit -> id of its patch."""
     log = git("log", "-p", *SINCE, "--format=commit %H", *revisions, *CODE)
     return {commit: patch for patch, commit in (line.split() for line in git("patch-id", "--stable", stdin=log).splitlines())}
+
+
+def own_merges() -> dict[str, str]:
+    """Merge commit outside the candidate -> title, for those that add lines which none of their parents has."""
+    log = git("log", "--merges", "--since-as-filter=2026-12-27T00:00:00Z", "--remerge-diff", "--format=commit %H%x09%s", "--remotes=origin/exp", "--not", CANDIDATE, *CODE)
+    added, titles, commit, file = {}, {}, "", ""
+    for line in log.splitlines():
+        if match := re.match(r"commit ([0-9a-f]{40})\t(.*)", line):
+            commit, titles[match[1]] = match[1], match[2]
+        elif line.startswith("+++ "):
+            file = line[6:]
+        elif line.startswith("+") and len(line.strip("+ ")) > 8:
+            added.setdefault(commit, []).append((file, line[1:].strip()))
+
+    def own(commit: str) -> int:
+        lines = {}
+        for parent in git("rev-list", "--parents", "-1", commit).split()[1:]:
+            for file in {file for file, _ in added[commit]}:
+                lines.setdefault(file, set()).update(line.strip() for line in run("show", f"{parent}:{file}").stdout.splitlines())
+        return sum(line not in lines[file] for file, line in added[commit])
+
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        return {commit: titles[commit] for commit, count in zip(added, pool.map(own, added)) if count >= 5}
 
 
 def read_rows(text: str) -> list[dict]:
@@ -114,17 +138,30 @@ def main() -> int:
 
     inside, outside = patches(CANDIDATE), patches("--remotes=origin/exp", "--not", CANDIDATE)
     titles = dict(line.split("\t", 1) for line in git("log", *SINCE, "--format=%H%x09%s", "--remotes=origin/exp", *CODE).splitlines())
-    known, known_titles = {}, {}
+    known, known_titles, current = {}, {}, {}
     for line in (HERE / "queue-commits.tsv").read_text().splitlines():
-        key, commit, title = line.split("\t")
+        key, commit, form, title = line.split("\t")
         if key not in keys:
             faults.append(f"queue-commits.tsv names a row that is not there: {key}")
         known[commit], known_titles[title] = key, key
+        if form != "older":
+            current.setdefault(key, []).append((commit, title))
     known_patches = {patch for commit, patch in outside.items() if commit[:11] in known}
     in_candidate = set(inside.values())
     for commit, patch in outside.items():
         if patch not in in_candidate and patch not in known_patches and titles[commit] not in known_titles:
             faults.append(f"no row: {commit[:11]} {titles[commit]}")
+
+    for commit, title in own_merges().items():
+        if commit[:11] not in known and title not in known_titles:
+            faults.append(f"no row: {commit[:11]} {title} (a merge with code of its own)")
+    for row in rows:
+        if row["state"] == "next" and row["branches"]:
+            tip = f"origin/exp/{row['branches'][0]}"
+            held = set(run("log", "--format=%s", f"{CANDIDATE}..{tip}").stdout.splitlines())
+            for commit, title in current.get(row["key"], []):
+                if title not in held and run("merge-base", "--is-ancestor", commit, tip).returncode:
+                    faults.append(f"next, {row['key']}: {commit} is not on {row['branches'][0]}: {title}")
 
     build = max(int(number) for number in re.findall(r"candidate-91 r(\d+)", git("log", "-30", "--format=%s", CANDIDATE)))
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
