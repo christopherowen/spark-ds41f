@@ -1,7 +1,7 @@
 # Kernel limits by row count, in the one-Spark engine
 
 - **Date:** 2026-12-28
-- **Status:** open; the scripts are ready, nothing has run
+- **Status:** open; the unit tests passed, no engine has been started for it
 - **Base commit:** `22cf6915478` (`exp/2026-12-28-one-spark-gains`: candidate-91 r13 with the gains of 2026-12-28), shape `tp1`, 64 KiB pages
 - **One variable:** the `packages/spark_ds41` of `exp/2026-12-28-kernel-limits-on-gains`, which is that base with `2026-12-28-kernel-limits-by-shape` merged
 
@@ -45,3 +45,10 @@ The recorder of routes (`routes.patch`) is in all four boots and writes only at 
 
 A test that fails only with the change, or an answer that differs from the first boot's, stops everything. A group is faster or slower only if both boots with the change are on the same side of both without.
 The expert tiles stay for a width if no group of that width is slower. The first start with the change compiles kernels, so only the second one's start time is compared.
+
+## Unit tests, 28 December, 21:45 to 21:54 UTC
+
+Commit `8be3fd5a803` in the image of candidate-91 r12, 17 files: 801 passed, 2 skipped (`runs/unit-tests.txt`).
+
+`test_deepseek_v41_expert_slots.py` had one failure while other test files ran beside it: `cudaHostAlloc` of 327,680 bytes returned error 2, out of memory, in
+`test_zero_copy_pinned_allocation_and_alignment`. Run alone, all 34 of its tests passed. The test does not touch the changed limits, but why so small a request failed was not looked into.
