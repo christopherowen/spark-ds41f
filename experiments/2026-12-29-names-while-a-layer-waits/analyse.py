@@ -4,6 +4,7 @@
 hit    share of the needs that the dry run names (any of the step's rows)          row: share of all rows' six experts that it names for that row
 new    share of its named experts that are neither in memory nor being read       wrong: such names that no row then uses, for each need
 guess  share of the needs among today's look-ahead's guesses, the two best of a row (the guess is made in the layer before the one that needs them)
+from w the same if only names count that have at least the weight w in a row: a wrong name costs the drive a read, so doubtful ones may be better left out
 lead   ms from the time a name is known to the time the layer's own routes are known in a plain step, if the dry run begins as soon as the
        routes of its first layer are known; "alone" counts only layers that wait for the drive. The dry run's own GPU time is in it
 """
@@ -42,6 +43,7 @@ for requests in sorted({len(s["seats"]) for s in steps}):
     W = np.array([s["whole"] for s in plain if "whole" in s])
     if len(W): print(f"   a plain step: {W[:, 0].mean():.1f} ms from its beginning to the next one's (median {np.median(W[:, 0]):.1f}), {W[:, 1].mean():.0f} MiB read in that time; at 11.8 MiB in a ms the drive is busy for {W[:, 1].mean() / 11.812:.1f} ms of it")
     print(f"   GPU for a layer of the dry run: experts {np.mean([x for v in cost_e.values() for x in v]):.3f} ms, attention and router {np.mean([x for v in cost_n.values() for x in v]):.3f} ms; keeping and putting back {np.mean(extra):.3f} ms a run (only the recorder does that so)")
+    CUTS = (0., .05, .08, .1, .12, .15, .2); C = np.zeros((4, len(CUTS), 4))  # [depth, cut] -> needs, named ones, reads, wrong reads
     A = collections.defaultdict(lambda: np.zeros(11))  # (depth, first layer's kind, layer) -> sums
     for s in dry:
         today_e, today_s = s["today"]; two = np.take_along_axis(today_e, np.argsort(-today_s.astype(np.float32), -1, kind="stable")[..., :2], -1)
@@ -54,6 +56,10 @@ for requests in sorted({len(s["seats"]) for s in steps}):
                 if not live.any(): continue
                 have = lambda e: held[t, e] or e in coming[t]
                 named, used = {int(e) for e in n_.ravel() if e >= 0}, {int(e) for e in t_.ravel()}; need = {e for e in used if not have(e)}; fresh = {e for e in named if not have(e)}
+                if d < 3:
+                    most = collections.defaultdict(float)
+                    for e, w in zip(n_.ravel(), r["weights"][d][: len(names)][live].ravel()): most[int(e)] = max(most[int(e)], float(w))
+                    for i, cut in enumerate(CUTS): sure = {e for e in fresh if most[e] >= cut}; C[d + 1, i] += len(need), len(need & sure), len(sure), len(sure - used)
                 best = {int(e) for e in two[t - 1][: len(names)][live].ravel() if e >= 0}
                 A[d + 1, stalled, t] += (1, t_.size, sum((a[:, None] == b).any(0).sum() for a, b in zip(n_, t_)), len(need), len(need & named), len(named), len(fresh), len(fresh - used), len(need & best), len(need & (best | named)), s["rows"])
     def line(sums, lead):
@@ -72,9 +78,11 @@ for requests in sorted({len(s["seats"]) for s in steps}):
         for tag, kinds in (("", (False, True)), (", first layer waits", (True,))):
             some = [v for (d_, k, t), v in A.items() if d_ == d and k in kinds]
             if some: table[f"{d} ahead{tag}"] = r = line(np.sum(some, 0), lead(d, range(L))); show(f"{d} ahead{tag}", r)
+    for d in (1, 2, 3):
+        if C[d, 0, 0]: print(f"   {d} ahead, only names from a weight on:", "  ".join(f"{cut}: hit {h / n:.3f} wrong {w / n:.3f}" for cut, (n, h, _, w) in zip(CUTS, C[d])))
     layers = {}
     for t in range(1, L):
         some = [v for (d_, _, t_), v in A.items() if d_ == 1 and t_ == t]
         if some: layers[t] = r = line(np.sum(some, 0), lead(1, [t - 1])); show(f"layer {t}, 1 ahead", r)
-    out[requests] = dict(ahead=table, layers=layers, piece_ms=[None if np.isnan(p) else round(float(p), 4) for p in piece])
+    out[requests] = dict(cuts=dict(weights=CUTS, sums=C.tolist()), ahead=table, layers=layers, piece_ms=[None if np.isnan(p) else round(float(p), 4) for p in piece])
 if len(sys.argv) > 2: json.dump(out, open(sys.argv[2], "w"), indent=1)
