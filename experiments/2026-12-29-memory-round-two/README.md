@@ -26,7 +26,8 @@ tightest point should stay about the same.
 - **Lowest available memory while serving:** with prompts of 1,024 to 4,095 tokens within 0.2 GiB of `old`, because such a step borrows about what the 58 slots took. With shorter prompts and
   while decoding 0.9 GiB less than `old`, about 3.2 GiB. After the three prompts with scores 2.7 GiB or more; below 2.6 the 58 slots are too many. Not tested here: a full context after those, the
   2.47 GiB case, which takes 7 minutes more.
-- **First start:** about a minute shorter, if the compile takes most of it. The boots of `5476c4f6747` needed 43 s for 625 traced kernels whose binaries were cached.
+- **First start:** about a minute less of six, as `2026-12-29-compile-process-memory` calculates. A first start here has nothing at all in its cache. The common boot's first start took 113 s
+  with 4 processes and compiled 633 kernels in 57 s; 378 kernels in 35 s is about ten times the speed of the earlier starts with an empty cache, so its compiled binaries must have been in the cache.
 - **Where it can hurt:** a prompt of 1,024 to 4,095 tokens that comes while an answer runs. The last 59 slots then lose their memory, the GPU stops when it goes and when it comes back (about
   30 ms together, calculated), and the running answer reads again what it misses. `while_answering.py` measures it: four such prompts beside one answer of 700 tokens, twice, then the answer alone.
 
@@ -36,9 +37,10 @@ when prompts follow one another.
 
 ## The visit
 
-`visit.sh` boots `old-1 new-1 new-2 old-2`, about 52 minutes, so that a stop half way leaves one pair; the first two are first starts with an empty kernel cache. After its own prompts each boot
-runs the recorded prose and code prompts with one and four requests, for speed and for the answers, then `while_answering.py`,
-then `lengths.py` of `2026-12-29-window-blocks-and-freed-memory` (eight rising lengths and three prompts with scores). The first prompts are those of
+`visit.sh` boots `old-1 new-1 new-2 old-2`, about 65 minutes, so that a stop half way leaves one pair; the first two are first starts with an empty kernel cache. The first start of an arm runs
+`client.py` of `2026-12-29-memory-of-middle-prompts`. Then each boot runs the recorded prose and code prompts with one and four requests, for speed and for the answers, then `while_answering.py`,
+and the second start of an arm
+`lengths.py` of `2026-12-29-window-blocks-and-freed-memory` (eight rising lengths and three prompts with scores). The first prompts are those of
 `2026-12-29-memory-of-middle-prompts/client.py`, the table is made by that folder's `table.py`.
 
 ## Cluster shapes
