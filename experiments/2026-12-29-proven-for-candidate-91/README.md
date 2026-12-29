@@ -37,7 +37,7 @@ each, so that proven work does not wait for the rest. Every change also keeps it
 | **No engine yet.** The expert reader has room for every queued read that a layer takes over. Before, from the 65th read in one call on, a read was lost without an error and its slot kept the expert from before | `6bebe3eac1d` | one and two Sparks; nothing served today takes over more than 64 | 4 of the 31 tests of the reader fail without it, all pass with it (dgx1); at 100 and 300 reads the slots held wrong bytes | one start of an engine |
 | Documents and one test: `docs/memory-management.md`, the ends of two records, and a test that no kernel reads the second half of a missing expert before its wait | `a5f6c038630` | nothing served changes | the test passes on both sizes | |
 
-**State:** on candidate-91 r17 (`50d5ef3e3d9`). Everything above but the freed memory has started together on one Spark (`cf5b716ca9b`), the freed memory by itself, nothing yet on two or more. Against the recorded stack of all
+**State:** on candidate-91 r17 (`50d5ef3e3d9`). One Spark has started everything above together (`cf5b716ca9b`), except the freed memory, which started by itself, and what no engine has run with the rest yet: the shared window blocks, the removal of the shared pool and the two rows marked so. Nothing has started yet on two or more. Against the recorded stack of all
 kernel and decode changes that build is 1.2 and 1.8% slower with one request and level to 1% faster with four; the kernel changes of that stack are not in it.
 Hand a tip over only after the experts' list has run on it. The last one it ran on is `9aada036532`; on this one it is still to run.
 
