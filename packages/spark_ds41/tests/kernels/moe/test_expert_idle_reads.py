@@ -133,6 +133,24 @@ def test_a_failed_read_stops_only_the_idle_reads(chat, quick, monkeypatch):
     assert pool._idle_stop.is_set() and pool.idle_reads == 0
 
 
+def test_the_log_says_when_the_idle_thread_ends(chat, quick, monkeypatch):
+    pool, views, run, prompts, answer = chat
+    prompts(6)
+    answer()
+    said = []
+    monkeypatch.setattr(cache.logger, "exception", lambda message, *args: said.append(message))
+
+    def broken(self):
+        raise RuntimeError("io_uring_submit failed: File exists")
+
+    monkeypatch.setattr(GlobalExpertSlotPool, "_plan_idle_reads", broken)
+    pool.read_while_idle()
+    wait_for(lambda: not pool._idle_thread.is_alive())
+    assert len(said) == 1 and "No more experts are read" in said[0]
+    run(0, PROMPT, prompt=True)  # the steps go on
+    run(1, PROMPT, prompt=True)
+
+
 def test_few_prompts_tell_nothing(chat):
     pool, views, run, prompts, answer = chat
     prompts(3)
