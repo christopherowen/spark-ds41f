@@ -15,7 +15,7 @@
 | Price for a drafted row | 0.20 | 0.20 |
 
 Both waiting changes are in the best side only if their own tests pass first: the memory with at least 2.6 GiB available at the lowest on dgx1, the read-ahead with its second pair of boots. If one fails, best is r19 with the
-other alone, and this file says so before the first start. They merged without a conflict, but both change `expert_slots/cache.py`, so the unit tests of the joined commit run first.
+other alone: `4da892fabea` (memory alone) or `dca8f5401f4` (read-ahead alone, `exp/2026-12-29-closing-best-read-ahead-only`), and this file says so before the first start. They merged without a conflict, but both change `expert_slots/cache.py`, so the unit tests of the joined commit run first.
 
 The best build of this morning (`445c3f4be4d`, former price 0.38, 5,904 slots) is not run again. Its two recorded starts stay as a third column. It was ahead of round six with eight code requests (+4.1%) and while
 copying (+1.4%), in one short start each.
