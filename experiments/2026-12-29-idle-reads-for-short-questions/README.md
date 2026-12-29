@@ -13,7 +13,8 @@ A bonus for these experts while the answer runs costs more in the later steps th
 ## What changes
 
 - **When:** at once. After the last answer the engine makes one more step without tokens, which takes the request out; the reads begin at the end of it. Before, a thread looked every quarter of a second whether a second had passed.
-- **Which:** the experts that a prompt of 20 rows needs with a chance of at least 0.3, by how often the rows of the recent prompts named them, the likeliest first and at most 64 a layer. Never in place of one with a chance of 0.2.
+- **Which:** the experts that a short question likely needs, the likeliest first and at most 64 a layer. How likely is the mean of two numbers: the chance that a prompt of 20 rows names the expert, by its rate in the rows of the recent prompts, and the share of
+  the recent prompt steps that used it. It reads from 0.3 on, never in place of one with 0.2. The chance alone cost four copying requests 7% more experts in their first step; the mean saves 3% there.
   Before: those that half of the recent prompt steps used, at most 16 a layer. Short prompts now count in these rates too, which also choose what a long prompt evicts (`exp/2026-12-28-prompt-victims`); the replays of that change already had them in.
 - **How long a request waits:** for 4 experts at most, before for 16. The log has one line for each idle time: experts read, the time to choose them, and what the next step waited.
 - **What a short pause costs:** an expert loses its slot only when the read into it begins. Before, all planned slots were emptied at the start, and a request after 50 ms would have lost several hundred experts for nothing.

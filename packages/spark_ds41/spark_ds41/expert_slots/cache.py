@@ -73,8 +73,8 @@ IDLE_PER_LAYER = 64  # experts at most in one pause
 IDLE_PROMPT_ROWS = 4096  # a longer prompt step uses nearly every expert, which tells nothing
 IDLE_PROMPT_STEPS = 8  # a prompt step's weight in the shares and rates is one in this many
 IDLE_NEXT_ROWS = 20  # the next prompt, a short question
-IDLE_READ_CHANCE = 0.3  # read an expert that it needs with at least this chance
-IDLE_KEEP_CHANCE = 0.2  # and never in place of one that it needs with this chance
+IDLE_READ_CHANCE = 0.3  # read an expert that is at least this likely (``question_chances``)
+IDLE_KEEP_CHANCE = 0.2  # and never in place of one that is this likely
 
 # Pair counts (``update_pair_gain``): the requests whose latest rows are kept, and the
 # limits that _reader.c has under the same names.
@@ -2902,14 +2902,15 @@ class GlobalExpertSlotPool:
         self._prompt_rates[view_id] += 1
 
     def question_chances(self, view_id: int) -> np.ndarray:
-        """The chance that a short question needs each expert of the layer, by the recent
-        prompts. All zero until there were some."""
+        """How likely a short question needs each expert of the layer, by the recent prompts:
+        the mean of the chance by the expert's rate in their rows and of the share of prompt
+        steps that used it. All zero until there were some."""
         rate, seen = self._prompt_rate[view_id], int(self._prompt_rates[view_id])
         if seen < IDLE_PROMPT_STEPS // 2:
             return np.zeros_like(rate)
         left = (1.0 - 1.0 / IDLE_PROMPT_STEPS) ** seen  # of what stood there before any
-        rate = (rate - left * 8 / rate.size) / (1.0 - left)
-        return 1.0 - np.exp(-IDLE_NEXT_ROWS * np.maximum(rate, 0.0))
+        rate = np.maximum((rate - left * 8 / rate.size) / (1.0 - left), 0.0)
+        return (1.0 - np.exp(-IDLE_NEXT_ROWS * rate) + self.prompt_shares(view_id)) / 2
 
     def prompt_shares(self, view_id: int) -> np.ndarray:
         """The share of the recent prompt steps that used each expert of the layer. All zero

@@ -202,7 +202,8 @@ def test_the_chance_is_of_the_prompts_alone(chat):
     prompts(5)
     answer()
     want = np.zeros(12)
-    want[:3] = 1 - np.exp(-cache.IDLE_NEXT_ROWS * 2 / 3)  # each is in two rows of three
+    # Each is in two rows of three, and in every prompt.
+    want[:3] = (1 - np.exp(-cache.IDLE_NEXT_ROWS * 2 / 3) + 1) / 2
     np.testing.assert_allclose(pool.question_chances(0), want, atol=1e-4)
 
 
