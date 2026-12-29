@@ -90,6 +90,11 @@ PAIR_TOPK_MAX = 16
 # text's pairs.
 OWN_KEEP = 0.9715319411536059  # 2 ** (-1 / 24)
 OWN_WEIGHT = 0.5
+# Going by them, the answers would push out what the next prompt needs first. An expert that at least
+# this share of the recent prompt steps used counts with no fewer uses than this, so that neither the
+# next prompt nor the answers wait longer than with the one count.
+OWN_HELD_SHARE = 0.9
+OWN_HELD_USES = 0.3
 # An expert that at least this share of the recent prompt steps used has no smaller weight than
 # this in an answer: another text's experts go first, but the next prompt still finds most of its own.
 # An answer also pushes out what only another kind of prompt uses, and holding that as well costs
@@ -2653,7 +2658,8 @@ class GlobalExpertSlotPool:
             (self.layer_slot_count.size, meta_template.num_experts), dtype=np.float32
         )
         self._prompt_steps = np.zeros(self.layer_slot_count.size, dtype=np.int64)
-        self._prompt_held: dict[int, np.ndarray] = {}  # by layer: PROMPT_HELD_SHARE
+        # By layer: the experts of PROMPT_HELD_SHARE and those of OWN_HELD_SHARE.
+        self._prompt_held: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         # A step of prompts (``start_prompt``): the chance that a layer's expert is needed again,
         # and how many routes of a prompt's row name it, over the recent ones. Before a layer
         # has seen any, as if each row named 8 at random.
@@ -2908,7 +2914,10 @@ class GlobalExpertSlotPool:
         self._prompt_steps[view_id] += 1
         if self.pair_gain is not None:
             shares = self.prompt_shares(view_id, least=2)
-            self._prompt_held[view_id] = np.flatnonzero(shares >= PROMPT_HELD_SHARE)
+            self._prompt_held[view_id] = (
+                np.flatnonzero(shares >= PROMPT_HELD_SHARE),
+                np.flatnonzero(shares >= OWN_HELD_SHARE),
+            )
 
     def prompt_shares(self, view_id: int, least: int = IDLE_PROMPT_STEPS // 2) -> np.ndarray:
         """The share of the recent prompt steps that used each expert of the layer. All zero
@@ -4488,10 +4497,12 @@ class GlobalExpertSlotPool:
             start = end
 
     def _hold_prompt_experts(self, view_id: int) -> None:
-        held = self._prompt_held.get(view_id)
-        if held is not None:
-            gain = self.pair_gain[view_id]
-            gain[held] = np.maximum(gain[held], np.float32(PROMPT_HELD_WEIGHT))
+        if view_id not in self._prompt_held:
+            return
+        by_weight, by_uses = self._prompt_held[view_id]
+        gain, need = self.pair_gain[view_id], self.own_need[view_id]
+        gain[by_weight] = np.maximum(gain[by_weight], np.float32(PROMPT_HELD_WEIGHT))
+        need[by_uses] = np.maximum(need[by_uses], np.float32(OWN_HELD_USES))
 
     def _pair_args(self, is_prefill: bool) -> tuple[int, ...]:
         """The last arguments of ``pool_select_victims``. Taken anew for every call,

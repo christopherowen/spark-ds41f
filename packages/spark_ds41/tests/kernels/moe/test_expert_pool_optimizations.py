@@ -718,6 +718,29 @@ def test_what_most_prompts_use_keeps_some_weight(in_c: bool):
     assert weights[1][12:16].max() < least < weights[1][:8].min()
 
 
+@pytest.mark.parametrize("in_c", [False, True])
+def test_what_nearly_every_prompt_uses_counts_as_used_by_several_requests(in_c: bool):
+    """Experts 8..11 run in every prompt, 12..15 in four of five, which is enough for a weight
+    but not here. Two long answers use none of them; what they do use is not changed."""
+    rng = np.random.default_rng(4)
+    pools = [_pair_pool(_load_native() if in_c else None) for _ in range(2)]
+    for i in range(10):
+        used = [8, 9, 10, 11] + [12, 13, 14, 15] * (i % 5 != 2)
+        pools[1].count_prompt_experts(0, np.array(used))
+    shares = pools[1].prompt_shares(0)
+    assert shares[8:12].min() >= slot_cache.OWN_HELD_SHARE > shares[12:16].max()
+    assert shares[12:16].min() >= slot_cache.PROMPT_HELD_SHARE
+    for _ in range(100):
+        ids = _routes(rng, 6) % 8
+        for pool in pools:
+            pool.set_step_requests(["a", "b"], np.array([2, 4]))
+            pool.update_pair_gain(0, ids)
+    free, held = (pool.own_need[0] for pool in pools)
+    assert not free[8:16].any() and free[:8].min() > slot_cache.OWN_HELD_USES
+    np.testing.assert_array_equal(held[8:12], np.float32(slot_cache.OWN_HELD_USES))
+    np.testing.assert_array_equal(np.delete(held, range(8, 12)), np.delete(free, range(8, 12)))
+
+
 def test_a_step_of_new_requests_forgets_the_weights_of_ended_texts():
     """A new request beside one that goes on leaves them: that one's layers still need them."""
     pool = _pair_pool()
