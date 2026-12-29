@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# pair.sh   One boot each of the proven branch without and with the prompt's order of victims, on one dgx node: about 35 minutes, and 3 more if kernels have to be compiled.
+# pair.sh   One boot each of the proven branch without and with the prompt's order of victims, on one dgx node: about 70 minutes, and 3 more if kernels have to be compiled.
+# Then one shorter boot each, the other way round, with four copying requests only (client.py ... copies).
 #   base     f56dd19caed, exp/2026-12-29-proven-for-candidate-91
 #   victims  2fe5b7949ad, exp/2026-12-29-prompt-victims-for-candidate-91
 # Waits up to five hours until the hold names prompt-victims and no container runs. LAST=0555: no boot starts after 05:55 UTC. Stops when an answer differs, and
@@ -45,8 +46,8 @@ heartbeat > /dev/null 2>&1 & heart=$!; trap 'kill $heart 2>/dev/null' EXIT
 echo "$(date -u +%T) at $(git log --oneline -1)"
 # The error line of the thread for idle times, exp/2026-12-29-idle-thread-error-on-proven: its test alone, about a minute, before the boots.
 [[ -e $out/tests-idle/summary.txt ]] || { git fetch -q origin exp/2026-12-29-idle-thread-error-on-proven; $here/tests.sh 9e62dfee5ad $out/tests-idle idle || echo "the test of the error line FAILED, the boots go on"; }
-for boot in base-1 victims-1; do
-    kind=${boot%-*}
+for boot in base-1 victims-1 victims-2 base-2; do
+    kind=${boot%-*}; [[ $boot == *-2 ]] && export GROUPS_OF_CLIENT=copies
     [[ $(tail -1 "$out/$boot/client.txt" 2>/dev/null) == ok ]] && continue
     for try in 1 2; do  # the first start of a build may compile kernels, and compiling lowers the free memory of that start
         mine || stop "the hold names somebody else, before $boot"
@@ -57,7 +58,9 @@ for boot in base-1 victims-1; do
         cp -r "$out/$boot" "$out/$boot-start-$try"
     done
     echo "$boot: $(grep -c 'io_uring_submit failed' "$out/$boot/engine.log") failed submits, $(grep -c Traceback "$out/$boot/engine.log") tracebacks"
-    [[ $boot == base-1 ]] || python3 $here/compare.py --answers $out base-1 "$boot" || stop "$boot answers otherwise than base-1"
+    [[ $boot != victims-1 ]] || python3 $here/compare.py --answers $out base-1 victims-1 || stop "victims-1 answers otherwise than base-1"
+    [[ $boot != victims-1 ]] || python3 $here/compare.py $out base-1 victims-1 | tee $out/compare.txt
+    [[ $boot == base-1 ]] || python3 $here/copies.py $out base-1 victims-1 victims-2 base-2 | tee $out/copies.txt
+    [[ ${PIPESTATUS[0]} == 0 ]] || stop "copied answers differ"
 done
-python3 $here/compare.py $out base-1 victims-1 | tee $out/compare.txt
 echo "ALL DONE $(date -u +%T)"

@@ -1,15 +1,17 @@
-"""usage: client.py URL OUT.json
+"""usage: client.py URL OUT.json [copies]
 
-At temperature 0, on the serving node, about 13 minutes:
+At temperature 0, on the serving node, about 21 minutes, or 8 with `copies` (only the warm-up and the last line):
   prose, code      four prompts each, one at a time, 256 tokens
   four-prose/code  the same four at once
   alone-N          a prompt of about N tokens after four seconds of rest, 64 tokens; once documentation, once Python source
   beside-N         the same sizes while two answers run, with the speed of those two before, during and after it
   copy-four        four requests that repeat 1,000 tokens of source each; after-copies: the four prose prompts after them
+  copying-1/2/3    the four requests of ../2026-12-28-pair-counts-by-row/client.py that repeat a file, 900 tokens each, three times in another
+                   order: after four prose requests, after four code requests, and at once after the second time
 Each group records its first-token time, its rate and the drive's reads; each request a hash of its answer."""
 import hashlib, json, pathlib, random, re, sys, sysconfig, threading, time, urllib.request, uuid
 
-URL, OUT = sys.argv[1].rstrip("/"), sys.argv[2]
+URL, OUT, ONLY_COPIES = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3:] == ["copies"]
 PROSE = ["Explain how tides form and why some coasts have two high tides a day while others have one.",
          "Describe the causes and consequences of the fall of Constantinople in 1453.",
          "Explain how vaccines train the immune system, from injection to long-term memory.",
@@ -75,7 +77,7 @@ def ask(text, tokens, ignore_eos=True, end=None):
             if end is not None and end.is_set():
                 break
     return dict(t0=t0, first=marks[0][0], last=marks[-1][0], prompt=usage.get("prompt_tokens"), out=usage.get("completion_tokens"),
-                sha=hashlib.sha256(answer.encode()).hexdigest()[:12], marks=marks, answer=answer)
+                asked=hashlib.sha256(text.encode()).hexdigest()[:8], sha=hashlib.sha256(answer.encode()).hexdigest()[:12], marks=marks, answer=answer)
 
 
 def together(jobs):
@@ -126,10 +128,25 @@ def prompt(kind, seed, tokens):
     return f"Name three functions of this source and say what each does.\n\n{source(seed, tokens)}"
 
 
+def copying():
+    """The four copying requests three times. With `copies` the orders come the other way round."""
+    texts = [random.Random(s).choice(files).read_text(encoding="utf-8", errors="replace")[:4000] for s in (21, 22, 23, 24)]
+    jobs = [(f"Repeat the following text exactly, from its first character to its last, and write nothing else.\n\n{t}", 900, False) for t in texts]
+    for i, first in enumerate((3, 2, 1) if ONLY_COPIES else (1, 2, 3)):
+        if i == 1:
+            group("between", [(t, 256) for t in CODE], 4)
+        group(f"copying-{i + 1}", jobs[first:] + jobs[:first], 4)
+
+
 threading.Thread(target=watch, daemon=True).start()
 time.sleep(0.2)
 for text in WARM:
     group("warm", [(text, 192)])
+if ONLY_COPIES:
+    group("four-prose", [(t, 256) for t in PROSE], 4)
+    copying()
+    print("ok")
+    sys.exit()
 for prose, code in zip(PROSE, CODE):
     group("prose", [(prose, 256)])
     group("code", [(code, 256)])
@@ -163,4 +180,5 @@ json.dump(result, open(OUT, "w"))
 group("copy-four", [(f"Repeat the following text exactly, from its first character to its last, and write nothing else.\n\n{source(s, 1000)}",
                      600, False) for s in (21, 22, 23, 24)], 4)
 group("after-copies", [(t, 256) for t in PROSE], 0)
+copying()
 print("ok")

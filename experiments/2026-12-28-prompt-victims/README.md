@@ -213,6 +213,25 @@ after the last prompt of 3,000 tokens.
 - **It goes back** if an answer differs or a whole group takes more than 3% longer.
 - `io_uring_submit failed` must not be in either log.
 
+### Four copying requests, also written before the boots
+
+`2fe5b7949ad` also brings the pair counts by row, and `f56dd19caed` has them not. In their own four boots four copying requests ran 5.2% slower with them (`../2026-12-28-pair-counts-by-row`). The four boots
+here had them in both arms and say nothing about it. So the pair runs the same four requests, 900 tokens each, three times a boot in another order each time (`copying-1` to `-3` in `client.py`), and after the
+two long boots come two short ones with only these groups, arms the other way round: base, victims, victims, base. That is six groups an arm in two boots. `copies.py` makes the table. All in all about 70 minutes.
+
+- **Is the loss still there? Expected: yes, in some of the groups, 0 to 5% in the mean.** Nothing that made it has changed: the fit of a draft's price is the same code in both arms as in those boots, and the
+  recipe's price is the same 0.38. The fit leaves out steps above 1.5 s. When it only sees steps of one size, it falls back to the recipe's price, too high for copied rows, and stays at about 9 drafts a request
+  and step instead of going on to 13.5. Steps of about 1.45 s are right at that limit, so which way a group goes hangs on little, and I cannot say it for a single one.
+- **Is it the draft price? Expected: yes.** With the same number of drafts the replays (simulated) miss 4% fewer experts with the pair counts.
+  - It is the price if the slower groups verified fewer drafts, and groups with nearly the same drafts (0.5 apart at most) are not more than 2% slower.
+  - It is the pair counts if groups with nearly the same drafts are more than 2% slower and read more a token.
+- **It is real** if the mean of the six groups is more than 2% slower and at least five of the six pairs are.
+- **What I would do then.** If it is the price: keep the pair counts, since one copying request gained 14.5% by them and four code requests after copying 6.8%, and bring the fixed price
+  (`exp/2026-12-28-fix-draft-price`) with them. Two things stand before that. Its boots have to show that it helps copies: its own simulation gives four copies 1.1% *less* with the price alone and a gain only together
+  with `exp/2026-12-28-hold-last-step`. And it does not merge cleanly into the proven branch, there is one conflict in `spec_decode/adaptive_verification.py`. If its boots do not show it, the pair counts go in without
+  a change of the price, and the loss with four copies at once is named in the table of the proven branch.
+  If it is the pair counts: they stay out for rows of copied text (`exp/2026-12-29-counts-of-copies` is the start of that), and the prompt's order goes in without them if its unit tests and one boot pass so.
+
 ## Parked
 
 New work waits until the finished work is in the candidate.
@@ -228,7 +247,7 @@ New work waits until the finished work is in the candidate.
 ## How to run
 
 `node.sh` does all of it on one dgx node whose hold names prompt-victims, with a checkout, a container and a file for saved conversations of its own; its head says
-how to start it. `arm.sh` is one boot, `tests.sh` the unit tests, `compare.py` the tables. `pair.sh` runs the pair on the proven branch.
+how to start it. `arm.sh` is one boot, `tests.sh` the unit tests, `compare.py` and, for copying requests, `copies.py` the tables. `pair.sh` runs the pair on the proven branch.
 
 ## Files
 

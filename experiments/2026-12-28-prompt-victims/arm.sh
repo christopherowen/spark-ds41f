@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One boot on this node: arm.sh NAME COMMIT OUTDIR [prepare]
 # Starts the engine with that commit's spark_ds41, runs client.py, keeps the log and stops the engine. `prepare`: a start that only
-# writes one Spark's Engram rows. node.sh has checked the hold, the disk and the node map.
+# writes one Spark's Engram rows. GROUPS_OF_CLIENT=copies: only the copying requests. node.sh has checked the hold, the disk and the node map.
 set -uo pipefail
 name=$1 commit=$2 only=${4:-}; out=$(realpath -m "$3")/$1
 cd "$(git rev-parse --show-toplevel)" || exit 1
@@ -26,7 +26,7 @@ if [[ $code == 0 ]]; then
     for file in expert_slots/cache.py expert_slots/_reader.c model/model_state.py; do
         [[ $(docker exec $own sha256sum /usr/local/lib/python3.14/dist-packages/spark_ds41/$file | cut -c1-16) == $(git show "$commit:packages/spark_ds41/spark_ds41/$file" | sha256sum | cut -c1-16) ]] || { echo "the engine does not run $commit's $file" | tee -a "$out/summary.txt"; code=1; }
     done
-    [[ $code != 0 || -n $only ]] || python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" 2>&1 | tee "$out/client.txt"
+    [[ $code != 0 || -n $only ]] || python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" ${GROUPS_OF_CLIENT:-} 2>&1 | tee "$out/client.txt"
     nvidia-smi --query-gpu=clocks.sm,temperature.gpu,clocks_event_reasons.active --format=csv,noheader >> "$out/summary.txt"
 fi
 docker logs --timestamps $own > "$out/engine.log" 2>&1
