@@ -1,0 +1,75 @@
+== l2_demote
+8 MiB                                         MiB        ms
+never marked                                   12     0.236  (0.236 to 0.236)
+marked, left as it is                          12     0.255  (0.252 to 0.257)
+marked, reset of the whole cache               12     0.236  (0.236 to 0.236)
+marked, read without a window                  12     0.255  (0.252 to 0.256)
+marked, read under a normal window             12     0.236  (0.236 to 0.236)
+marked, half of it under a normal window       12     0.236  (0.236 to 0.237)
+marked, other buffer only, 3 times             12     0.256  (0.255 to 0.256)
+never marked                                   16     0.327  (0.324 to 0.357)
+marked, left as it is                          16     0.371  (0.370 to 0.613)
+marked, reset of the whole cache               16     0.328  (0.323 to 0.357)
+marked, read without a window                  16     0.370  (0.369 to 0.372)
+marked, read under a normal window             16     0.327  (0.326 to 0.327)
+marked, half of it under a normal window       16     0.328  (0.327 to 0.422)
+marked, other buffer only, 3 times             16     0.377  (0.373 to 0.485)
+never marked                                   20     0.423  (0.420 to 0.426)
+marked, left as it is                          20     0.520  (0.514 to 0.596)
+marked, reset of the whole cache               20     0.422  (0.422 to 0.430)
+marked, read without a window                  20     0.518  (0.513 to 0.575)
+marked, read under a normal window             20     0.423  (0.420 to 0.426)
+marked, half of it under a normal window       20     0.467  (0.465 to 0.546)
+marked, other buffer only, 3 times             20     0.534  (0.524 to 0.995)
+== time_marks.py
+  rows  then a product    reset   stream     none   ms for 20, median of 12, in turn
+ 32768              no   325.27   326.23   386.08
+ 32768             yes   398.43   398.55   462.97
+  8192              no    82.98    82.90    97.10
+  8192             yes   103.79   103.26   118.75
+  4000              no    40.85    40.96    47.65
+  4000             yes    51.14    51.06    57.77
+  2048              no    21.37    21.25    24.44
+  2048             yes    27.52    26.70    30.01
+  1000              no    10.89    11.58    11.82
+  1000             yes    14.20    14.28    14.42
+   512              no     6.08     5.97     6.16
+   512             yes     8.61     7.73     7.90
+
+     way  queued work done  first copy  last copy   ms after the last launch, 96 copies of 1 MiB
+   reset             198.6       198.7      200.5
+  stream             195.2         0.4        1.9
+    none             199.4         0.4        1.9
+   reset             197.9       197.9      199.7
+  stream             196.2         0.4        1.9
+    none             199.7         0.4        1.9
+   reset             197.6       197.6      199.4
+  stream             196.2         0.4        1.9
+    none             199.4         0.4        1.9
+commit 178c338fffdeb6b351966b637ce4de2c07b9ea6f, 2026-12-29T03:31:59Z, dgx2
+
+== a first run, without time_marks.py (wrong import path)
+== l2_demote
+8 MiB                                         MiB        ms
+never marked                                   12     0.237  (0.237 to 0.238)
+marked, left as it is                          12     0.248  (0.247 to 0.249)
+marked, reset of the whole cache               12     0.237  (0.236 to 0.238)
+marked, read without a window                  12     0.248  (0.247 to 0.249)
+marked, read under a normal window             12     0.237  (0.236 to 0.255)
+marked, half of it under a normal window       12     0.237  (0.236 to 0.245)
+marked, other buffer only, 3 times             12     0.246  (0.243 to 0.378)
+never marked                                   16     0.327  (0.326 to 0.327)
+marked, left as it is                          16     0.382  (0.377 to 0.382)
+marked, reset of the whole cache               16     0.327  (0.326 to 0.385)
+marked, read without a window                  16     0.383  (0.383 to 0.397)
+marked, read under a normal window             16     0.326  (0.325 to 0.341)
+marked, half of it under a normal window       16     0.327  (0.326 to 0.329)
+marked, other buffer only, 3 times             16     0.390  (0.390 to 0.415)
+never marked                                   20     0.435  (0.429 to 0.635)
+marked, left as it is                          20     0.526  (0.522 to 0.690)
+marked, reset of the whole cache               20     0.436  (0.435 to 0.438)
+marked, read without a window                  20     0.526  (0.523 to 0.774)
+marked, read under a normal window             20     0.439  (0.437 to 0.530)
+marked, half of it under a normal window       20     0.452  (0.449 to 0.452)
+marked, other buffer only, 3 times             20     0.538  (0.529 to 0.542)
+== time_marks.py

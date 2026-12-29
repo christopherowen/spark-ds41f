@@ -1,7 +1,7 @@
 # Take the L2 cache's marks off inside the stream
 
 - **Date:** 2026-12-29
-- **Status:** unit tests passed, timings and an engine pending
+- **Status:** unit tests and timings done, an engine has not run yet
 - **Base commit:** 9c67e1da332 (`exp/2026-12-29-proven-next`: candidate-91 r17 with the proven changes)
 - **One variable:** how mHC takes the persisting mark off its scratch lines in the L2 cache at the end of a prompt entry.
 
@@ -44,10 +44,35 @@ entry of the engine itself holds the copy up, not only the probe. The other fail
 
 ## Timings
 
-`time_marks.py`, without an engine. Pending.
+dgx2, 03:31 UTC, nothing else on the GPU: `time.sh`, output in `runs/timings-dgx2.txt`.
+
+What a copy on another stream waits, with about 196 ms of kernels queued before a 32K entry (96 copies of 1 MiB, three turns within 3 ms):
+
+| Way | First copy done | Last copy done |
+|---|---:|---:|
+| reset of the whole cache, as before | 198 ms | 200 ms |
+| marks taken off in the stream | 0.4 ms | 1.9 ms |
+| no cache window | 0.4 ms | 1.9 ms |
+
+The entry itself, ms for 20 entries, alone and each followed by a product with 10 MB of weights (median of 12, in turn):
+
+| Rows | Reset | In the stream | No window | Reset, product | In the stream, product | No window, product |
+|---:|---:|---:|---:|---:|---:|---:|
+| 32,768 | 325.3 | 326.2 | 386.1 | 398.4 | 398.6 | 463.0 |
+| 8,192 | 83.0 | 82.9 | 97.1 | 103.8 | 103.3 | 118.8 |
+| 4,000 | 40.9 | 41.0 | 47.7 | 51.1 | 51.1 | 57.8 |
+| 2,048 | 21.4 | 21.3 | 24.4 | 27.5 | 26.7 | 30.0 |
+| 1,000 | 10.9 | 11.6 | 11.8 | 14.2 | 14.3 | 14.4 |
+| 512 | 6.1 | 6.0 | 6.2 | 8.6 | 7.7 | 7.9 |
+
+The cache window keeps its gain of 14 to 16% from 4,000 rows. The one slower case is 1,000 rows without a product: 0.03 ms an entry, because its only whole chunk is also its last and the 488 rows after it find no marks.
+With a product after it, as in a layer, the difference is 0.004 ms.
+
+`l2_demote.cu` (`2026-12-29-late-copies`) shows why the change has this form: lines stay marked when they are read without a window (0.518 against 0.423 ms for 20 MiB) or when other memory is read, and lose the mark when they
+are read under a window with the normal property (0.423 ms), as after a reset of the whole cache (0.422 ms).
 
 ## Cluster shapes
 
 - **Acts on:** the code runs on every shape in prompts of 512 rows a rank and more. A gain is possible only where copies are issued during attention: one and two Sparks, whose experts are read from the drive.
-- **Measured on:** pending.
+- **Measured on:** one Spark, kernels only.
 - **To test on the others:** two Sparks: the time to the first token of a 128K prompt. Three and four: that nothing got slower, the scratch's marks go one chunk earlier than before.
