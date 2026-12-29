@@ -10,7 +10,8 @@
 Four layers choose the positions that the sparse attention reads: layers 2, 8 and 14 among 524,288 positions, layer 20 among 1,048,576, where it also names the candidates of the later layers. A
 decode step used block maxima first in all four from two requests on, and in layer 20 from one. Two records had found cases where that is slower (`2026-12-29-index-scorer`, `2026-12-29-index-six-rows`),
 always at certain row counts. The cause is not the number of rows but whose they are. That scorer takes groups of four rows, and a request has six in a step. So every second group holds
-rows of two requests, which share no keys. The scorer of all positions takes three, and six is two of those.
+rows of two requests, which share no keys, and reads them row by row. The scorer of all positions takes groups of three for six rows and of four from twelve on. A mixed group there reads once for each run of rows
+with the same page, so it loses little.
 
 ## Question and rule, set before the run
 
@@ -30,7 +31,7 @@ repaired block maxima with four blocks an SM, "by request" groups that begin wit
 | 8, all six | same | 0.50 / 0.80 / 2.13 / 4.27 | 0.15 / 0.56 / 2.00 / 4.29 | 0.14 / 0.48 / 1.46 / 2.98 | **0.13 / 0.43 / 1.32 / 2.50** |
 | 8, two | same | 0.31 / 0.49 / 1.44 / 2.50 | 0.11 / 0.41 / 1.26 / 2.36 | 0.11 / 0.41 / 1.26 / 2.34 | **0.10 / 0.34 / 1.04 / 1.95** |
 
-**Where it is slower.** A request that copies text has more rows in a step, and there groups of four share more than groups of three:
+**Where it is slower.** A request that copies text has more rows in a step:
 
 | Requests x rows, all live | Text | Old | Four | All |
 |---|---|---:|---:|---:|
@@ -40,7 +41,13 @@ repaired block maxima with four blocks an SM, "by request" groups that begin wit
 | 3 x 6 and 1 x 24 | 128K / 256K | 1.40 / 2.63 | 1.28 / 2.52 | 0.98 / 1.85 |
 
 Of the decode steps timed, only two requests of 24 rows at 256K are slower than in candidate-91 (0.23 ms a step). Up to 32K tokens such steps are level within 0.02 ms. With sixteen requests at 4K,
-layers 2, 8 and 14 take 5 us more than with four blocks and layer 20 takes 7 to 10 us less, so the step is level. The repair has a name: groups that follow the requests, as in `2026-12-29-index-request-groups`, in the scorer of all positions. It is not written yet.
+layers 2, 8 and 14 take 5 us more than with four blocks and layer 20 takes 7 to 10 us less, so the step is level.
+
+**Why.** Not the groups: both scorers take four rows at a time there. The runs have an arm that scores as the block-maxima route does and then selects among all positions (`scored`). It separates the two parts. For
+two requests of 24 rows at 256K one of the layers 2, 8 and 14 takes 266 us with block maxima, 315 us with the same scorer and the selection over all positions, and 339 us in this change. So 49 of the 73 us are
+the selection, which has to read every score of 48 rows, and 24 us are the scorer. Whole requests pay for that selection too: at eight requests and 128K it takes about 35 us of 272.
+
+**The repair, not written yet:** the scorer of all positions also writes the maximum of every 32 positions, and the selection reads those first. That should help all steps from about 64K tokens on, not only copied text.
 
 Prompt chunks of 97 and 128 rows are 2 to 23% slower over all positions, so they keep block maxima. Four blocks an SM instead of five would act only there now, and they are level: 2% faster to 3% slower. That change
 is dropped, and so is the branch for six rows alone, which this one contains.
