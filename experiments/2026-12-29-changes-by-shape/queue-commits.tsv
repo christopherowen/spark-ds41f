@@ -21,6 +21,7 @@ freed-memory	c9f141b72dd	older	Give the capture tests' runners a configuration
 freed-memory	d1ca3a6c492	older	Move the program copies before the graphs are captured, and the rest after
 freed-memory	d745fdb0a51	older	Lock every row of the position tables before the step that uses it
 freed-memory	f09eb9dab87	older	Allow for the unwritten pages of a program's image in the test
+cache-back-when-low	1cbaaf21188	-	Cache back when low: also look while the engine is idle, and leave room for what other processes take
 cache-back-when-low	68d497b517a	-	Merge round seven: its middle prompts get their memory from the slots, so the cache is watched for shorter ones
 cache-back-when-low	c50594fd7de	-	Give PyTorch's cache back before little memory reaches the guard's limit
 shared-window-blocks	05bdbbdad5d	older	Tests of the admission limit of shared window blocks
@@ -99,6 +100,7 @@ drafter-head-empty-rows	877b722a549	-	Drafter's head: no work on quarters withou
 drafter-head-empty-rows	d456afd5bfd	-	Drafter's head: a full block loads three quarters without a check for each row
 small-kernel-limits	cdee45025ef	-	Prompt pieces of 128 to 207 rows: the finalize kernel leaves room for six blocks an SM
 output-projection-tiles	37373598944	-	Output projection of a split prompt: 64-row tiles up to 192 rows
+prompt-expert-tiles	3ff8df641e6	-	Let a prompt alone take its expert tiles in strips on four Sparks
 memory-tests	a6f6a8832c8	-	Name what failed in the skip, and test that a loss on a quiet node still fails
 memory-tests	e5db10e087c	-	Skip a comparison of the node's free memory that another container broke, with the reason
 expert-tiles-one-spark	45bd6f129d8	-	One Spark: taller expert tiles from 96, 192 and 1,280 rows, without the other kernel limits
@@ -238,6 +240,8 @@ copied-text-ahead	917f98738c9	-	Copied text: leave the pair weights alone in ste
 copied-text-ahead	933baa606a0	older	Move the reading ahead of copied text to a branch of its own
 copied-text-ahead	e3510ed5b65	-	Copied text ahead: the test of a prompt's rows has a pool without copied text
 copied-text-ahead	fb42429453e	-	Name the experts of copied text from where it was first, and read them ahead
+copied-text-by-time	1f291b6143a	-	Copied text: count the names of a layer faster
+copied-text-by-time	ec635b3f607	-	Copied text: read missing experts ahead by the chance of missing names and the drive's queue
 read-ahead	17160276f6e	-	Read-ahead: tests that it goes on until the mark, and that kernels start before more reads
 read-ahead	1add62ead3e	-	Read-ahead: after a prompt's first chunk only what the chunks before used
 read-ahead	3c193ffed90	-	Read a prompt's next layer's experts during its attention, and go on without the late ones
