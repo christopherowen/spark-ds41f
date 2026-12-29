@@ -62,6 +62,9 @@ One run is four prompts one after another and the same four at once, 300 tokens 
 of the experts' list 351 and 79, the changed kernels 349. Among the small steps are the two cases that had to be shown: a guess that lands between the launch and the end of the dispatch
 kernel, and a slot that is given up for a missing expert in that time.
 
+**Joined with round seven** (`exp/2026-12-29-dispatch-on-round-seven`): this change with rounds four to seven, the slots that leave 3.5 GiB, and the pair counts on round six. That is the form for the
+candidate, so the one-Spark boot runs it, with 5,927 slots. `ways.patch` applies to it.
+
 ## Cluster shapes
 
 - **Acts on:** one and two Sparks, which keep the experts in slots. Three and four Sparks hold all experts in memory and run none of this code.
