@@ -310,6 +310,13 @@ class ExpertOffloadConfig:
     def enabled(self) -> bool:
         return self.global_slots > 0
 
+    @property
+    def reads_into_slots(self) -> bool:
+        """Whether experts are read from the drive into slots, so that memory freed
+        elsewhere can hold more of them. ``cache_dir`` is also where that memory's
+        contents can wait."""
+        return self.enabled and bool(self.cache_dir)
+
 
 def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
     global_slots = int(cfg.get("global_slots") or 0)

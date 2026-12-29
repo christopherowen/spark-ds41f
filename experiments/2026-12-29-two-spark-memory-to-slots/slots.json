@@ -1,0 +1,41 @@
+{
+  "notes": "This branch's package and the sizes of its tp2-direct.json, written out so that every arm names its own.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp2-direct.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-two-spark-slots.local.json",
+    "deployment": {
+      "path": "{home}/projects/two-spark-slots"
+    },
+    "container": {
+      "name": "spark-ds41f-two-spark-slots",
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/two-spark-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/two-spark-engine",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "sizing": {
+      "kv_cache_memory_bytes": 2467279360
+    },
+    "expert_offload": {
+      "global_slots": 10900
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    }
+  }
+}

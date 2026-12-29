@@ -1,0 +1,41 @@
+{
+  "notes": "Pair eviction on two Sparks, the package of 6f0afd828c3 (exp/2026-12-29-pair-eviction-for-candidate-91), which also counts the pairs after the launch. The sizes of base.json.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp2-direct.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-two-spark-slots.local.json",
+    "deployment": {
+      "path": "{home}/projects/two-spark-slots"
+    },
+    "container": {
+      "name": "spark-ds41f-two-spark-slots",
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/two-spark-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/two-spark-engine",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "sizing": {
+      "kv_cache_memory_bytes": 3221225472
+    },
+    "expert_offload": {
+      "global_slots": 10240
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    }
+  }
+}

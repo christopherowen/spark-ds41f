@@ -150,12 +150,9 @@ def test_a_step_does_not_start_without_its_rows(tmp_path, monkeypatch):
 
 
 def test_a_table_that_cannot_be_locked_stays_in_gpu_memory(tmp_path, monkeypatch):
-    import vllm.distributed
-
     from spark_ds41 import cluster_features
 
-    monkeypatch.setattr(vllm.distributed, "get_tensor_model_parallel_world_size", lambda: 1)
-    config = SimpleNamespace(enabled=True, cache_dir=str(tmp_path))
+    config = cluster_features.ExpertOffloadConfig(global_slots=100, cache_dir=str(tmp_path))
     monkeypatch.setattr(cluster_features, "get_expert_offload_config", lambda: config)
     monkeypatch.setattr(mem_utils, "mlock_memory", lambda *_: False)
     rotary = torch.nn.Module()
@@ -166,16 +163,15 @@ def test_a_table_that_cannot_be_locked_stays_in_gpu_memory(tmp_path, monkeypatch
     assert getattr(rotary, "position_table", None) is None
 
 
-@pytest.mark.parametrize("enabled,world,moves", [(True, 1, True), (True, 2, False), (False, 1, False)])
-def test_only_one_spark_with_expert_slots_moves_its_table(
-    tmp_path, monkeypatch, enabled, world, moves
+@pytest.mark.parametrize("slots,folder,moves", [(100, True, True), (100, False, False), (0, True, False)])
+def test_a_spark_that_reads_experts_into_slots_moves_its_table(
+    tmp_path, monkeypatch, slots, folder, moves
 ):
-    import vllm.distributed
-
     from spark_ds41 import cluster_features
 
-    monkeypatch.setattr(vllm.distributed, "get_tensor_model_parallel_world_size", lambda: world)
-    config = SimpleNamespace(enabled=enabled, cache_dir=str(tmp_path))
+    config = cluster_features.ExpertOffloadConfig(
+        global_slots=slots, cache_dir=str(tmp_path) if folder else None
+    )
     monkeypatch.setattr(cluster_features, "get_expert_offload_config", lambda: config)
     rotary = torch.nn.Module()
     rotary.register_buffer("cos_sin_cache", _values(1_000), persistent=False)

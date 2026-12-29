@@ -50,5 +50,28 @@ def test_kernels_start_from_programs_moved_to_a_file():
     assert child.returncode == 0, child.stderr[-3000:]
 
 
+@pytest.mark.parametrize("slots,folder,moves", [(100, True, 1), (100, False, 0), (0, True, 0)])
+@pytest.mark.parametrize("world", [1, 2])
+def test_ranks_that_read_experts_into_slots_move_their_copies(
+    tmp_path, monkeypatch, slots, folder, moves, world
+):
+    from types import SimpleNamespace
+
+    from spark_ds41 import cluster_features
+    from spark_ds41.worker import mixin, program_copies
+
+    config = cluster_features.ExpertOffloadConfig(
+        global_slots=slots, cache_dir=str(tmp_path) if folder else None
+    )
+    monkeypatch.setattr(cluster_features, "get_expert_offload_config", lambda *_: config)
+    calls = []
+    monkeypatch.setattr(
+        program_copies, "move_programs_to_file", lambda path: calls.append(path) or (3, 2, 1)
+    )
+    parallel = SimpleNamespace(tensor_parallel_size=world)
+    mixin.move_program_copies(SimpleNamespace(parallel_config=parallel))
+    assert calls == [str(tmp_path)] * moves
+
+
 if __name__ == "__main__":
     _child()

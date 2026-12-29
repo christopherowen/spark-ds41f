@@ -1,0 +1,23 @@
+2026-12-29T13:01:25Z
+scripts db788ef381e7a911468fb7183d2d85f695f3f8f6, engine 3cac0660898, profile experiments/2026-12-29-two-spark-memory-to-slots/pairs.json
+up since 2026-12-29 09:47:59 2026-12-29 09:47:56 
+free memory on the CPUs' own lists: 0.17 GiB, after 0 s 0.17 GiB
+free memory on the CPUs' own lists: 0.28 GiB, after 0 s 0.28 GiB
+start exit 0 13:02:32
+head: global_slots10240 kv-cache-memory-bytes3221225472 
+peer: global_slots10240 kv-cache-memory-bytes3221225472 
+2026-12-29T13:02:28.634619022Z (Worker_TP0 pid=96) INFO 12-29 13:02:28 [model_runner.py:1579] Graph capturing finished in 5 secs, took 1.74 GiB
+2026-12-29T13:02:29.843592776Z (Worker_TP0 pid=96) INFO 12-29 13:02:29 [mixin.py:419] [memory_breakdown] rank=0 weights=7.81 GiB kv_cache=3.0 GiB workspace=1.93 GiB other_torch_allocated=0.73 GiB torch_allocated=13.47 GiB torch_reserved=13.65 GiB torch_allocator_slack=0.19 GiB peak_activation=0.0 GiB cudagraph=1.74 GiB non_torch_cuda=98.63 GiB free_memory=11.5 GiB
+2026-12-29T13:02:31.953700151Z INFO:     Application startup complete.
+2026-12-29T13:02:28.716635649Z (Worker_TP1 pid=1) INFO 12-29 13:02:28 [model_runner.py:1579] Graph capturing finished in 5 secs, took 1.60 GiB
+2026-12-29T13:02:29.883823698Z (Worker_TP1 pid=1) INFO 12-29 13:02:29 [mixin.py:419] [memory_breakdown] rank=1 weights=7.81 GiB kv_cache=3.0 GiB workspace=1.93 GiB other_torch_allocated=0.73 GiB torch_allocated=13.47 GiB torch_reserved=13.65 GiB torch_allocator_slack=0.18 GiB peak_activation=0.0 GiB cudagraph=1.6 GiB non_torch_cuda=96.98 GiB free_memory=13.16 GiB
+==> /home/swank/two-spark-slots-out/pairs-2/head.guard <==
+guard: watching spark-ds41f-two-spark-slots, limit 0 GiB set
+guard: lowest 7.59 GiB available
+
+==> /home/swank/two-spark-slots-out/pairs-2/peer.guard <==
+guard: watching spark-ds41f-two-spark-slots, limit 0 GiB set
+guard: lowest 9.36 GiB available
+pairs-2: head lowest 11.22 GiB while starting, 49 s after its first line; 11.22 GiB before the first request
+pairs-2: peer lowest 13.08 GiB while starting, 50 s after its first line; 13.10 GiB before the first request
+boot pairs-2 done 13:09:18, exit 0
