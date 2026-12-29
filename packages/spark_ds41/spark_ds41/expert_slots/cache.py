@@ -2689,6 +2689,7 @@ class GlobalExpertSlotPool:
         self.decode_steps: int = 0
         self.host_sync_ns: int = 0
         self.host_route_evict_ns: int = 0
+        self.before_launch_ns: int = 0  # from a layer's routes to its first kernel, without waits
         self._last_timing_snap: dict[str, int] | None = None
         self._deferred_nowait_queue: collections.deque[tuple[int, int]] = (
             collections.deque()
@@ -3371,6 +3372,7 @@ class GlobalExpertSlotPool:
             "decode_steps": int(self.decode_steps),
             "host_sync_ns": int(self.host_sync_ns),
             "host_route_evict_ns": int(self.host_route_evict_ns),
+            "before_launch_ns": int(self.before_launch_ns),
             "w13_wait_ns": int(rstats.get("w13_wait_ns", 0)),
             "w13_wait_bg_busy_ns": int(rstats.get("w13_wait_bg_busy_ns", 0)),
             "w13_wait_bg_idle_ns": int(rstats.get("w13_wait_bg_idle_ns", 0)),
@@ -3515,7 +3517,7 @@ class GlobalExpertSlotPool:
         tot_routes = max(1, d["hits"] + d["misses"])
         logger.info(
             "[expert_pool_timing] steps=%d (+%d) sync=%.2f ms/step "
-            "host_route_evict=%.2f ms/step w13_wait=%.2f ms/step "
+            "host_route_evict=%.2f ms/step before_launch=%.2f ms/step w13_wait=%.2f ms/step "
             "(bg_busy=%.2f [%d] bg_idle=%.2f [%d]) w2_wait=%.2f ms/step "
             "hit_rate=%.1f%% misses=%.2f/step la_hits=%.2f/%.2f/step "
             "draft_misses=%.2f/%.2f/step MiB=%.1f/step bg_MiB=%.1f/step prom=%d cancel=%d/%d "
@@ -3524,6 +3526,7 @@ class GlobalExpertSlotPool:
             ds,
             d["host_sync_ns"] / (ds * 1e6),
             d["host_route_evict_ns"] / (ds * 1e6),
+            d["before_launch_ns"] / (ds * 1e6),
             d["w13_wait_ns"] / (ds * 1e6),
             d["w13_wait_bg_busy_ns"] / (ds * 1e6),
             d["w13_waits_bg_busy"],
@@ -6824,6 +6827,7 @@ class PooledLayerSlotView:
             p.host_route_evict_ns += max(
                 0, (time.perf_counter_ns() - t_host0) - io_wait_ns
             )
+            p.before_launch_ns += time.perf_counter_ns() - t_host0 - io_wait_ns
             return plan.run(
                 x,
                 topk_ids,
@@ -6852,6 +6856,7 @@ class PooledLayerSlotView:
                     live_rows_hint=max_live_row,
                     live_row_mask=int(live_row_mask),
                 )
+            p.before_launch_ns += time.perf_counter_ns() - t_host0 - io_wait_ns
             res = plan.run(
                 x,
                 topk_ids,
@@ -6957,6 +6962,7 @@ class PooledLayerSlotView:
             p.host_route_evict_ns += max(
                 0, (time.perf_counter_ns() - t_host0) - io_wait_ns
             )
+            p.before_launch_ns += time.perf_counter_ns() - t_host0 - io_wait_ns
             res = plan.run(
                 x,
                 topk_ids,
@@ -7020,6 +7026,7 @@ class PooledLayerSlotView:
             and plan.hidden == p._y_all_decode_buf.shape[1]
         )
 
+        p.before_launch_ns += time.perf_counter_ns() - t_host0 - io_wait_ns
         _, layout0, y0 = plan.run_routed(
             x,
             hit_ids,
