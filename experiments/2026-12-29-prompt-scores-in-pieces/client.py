@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """What prompts with scores (prompt_logprobs) leave of the memory: client.py URL OUT.json GROUPS   (GROUPS is there for node.sh; not used)
 
-In this order, all at temperature 0 and new to the engine: a warm-up, one stream (prose, code), four streams, a prompt of 30,000 tokens, 18 rising
-lengths from 50 to 4,095 tokens, three prompts with scores (330, 560, 800 tokens), then 14 more of 100 to 789 tokens. Everything up to the three is
-the text of the boot `freed-1` in ../2026-12-29-memory-of-many-lengths, so its answers and scores can be compared. After each answer it notes the
+In this order, all at temperature 0 and new to the engine: a warm-up; the prompt of 41,227 tokens that was slow in results/joined-1.json, as the first long
+one ("41K-first"), then one of 138,000 tokens, the same 41,227 again ("41K-after") and another text of that length ("41K-other"); a prompt of 30,000 tokens,
+18 rising lengths from 50 to 4,095 tokens, three prompts with scores (330, 560, 800 tokens), then 14 more of 100 to 789 tokens. The warm-up and
+everything from the 30,000 to the three is the text of the boot `freed-1` in ../2026-12-29-memory-of-many-lengths, so answers and scores can be compared. After each answer it notes the
 available memory (lowest of the next second), the pages on the CPUs' lists, SecPageTables and the free blocks of Linux's largest size. Stops sending new
 requests after LIMIT_S seconds or below STOP_GIB, so that the guard is not what ends the boot. Runs on the serving node, from a folder with docs/.
 """
-import hashlib, json, os, random, sys, threading, time, urllib.request, uuid
+import glob, hashlib, json, os, random, sys, time, urllib.request, uuid
 
 URL, OUT = sys.argv[1].rstrip("/"), sys.argv[2]
 LIMIT_S, STOP_GIB = float(os.environ.get("LIMIT_S", 540)), float(os.environ.get("STOP_GIB", 2.25))
@@ -92,20 +93,12 @@ def note(group, answers):
     return result["stopped"] is None
 
 
-def together(prompts, out):
-    got = [None] * len(prompts)
-    threads = [threading.Thread(target=lambda i=i: got.__setitem__(i, ask(prompts[i], out))) for i in range(len(prompts))]
-    [t.start() for t in threads]; [t.join() for t in threads]
-    return got
+def chat(text, **template):
+    body = dict(messages=[dict(role="user", content=text)], add_generation_prompt=True)
+    if template: body["chat_template_kwargs"] = template
+    return json.loads(post("/tokenize", body).read())["tokens"]
 
 
-def chat(text):
-    return json.loads(post("/tokenize", dict(messages=[dict(role="user", content=text)], add_generation_prompt=True)).read())["tokens"]
-
-
-PROSE = ["Explain how tides form and why some coasts have two high tides a day while others have one.", "Write a short story about a lighthouse keeper who finds a message in a bottle."]
-CODE = ["Write a complete Python implementation of an LRU cache using only the standard library, with type hints and tests.",
-        "Write a Rust function that parses a CSV line with quoted fields, and unit tests for the edge cases."]
 rising = [50, 130, 250, 420, 620, 850, 1100, 1350, 1620, 1900, 2180, 2460, 2740, 3020, 3300, 3580, 3860, 4095]
 mixed = random.Random(5).sample(rising, 10)
 
@@ -113,9 +106,12 @@ mixed = random.Random(5).sample(rising, 10)
 def main():
     for q in ("Summarise the plot of Hamlet.", "Write a C++ matrix class with operator overloading."):
         if not note("warm", [ask(chat(q), 128)]): return
-    for a, b in zip(PROSE, CODE):
-        if not note("one-prose", [ask(chat(a), 256)]) or not note("one-code", [ask(chat(b), 256)]): return
-    if not note("four", together([chat(q) for q in PROSE + CODE], 192)): return
+    source = "".join(open(p).read() for p in sorted(glob.glob("docs/*.md")))
+    about = "Say in a few sentences what this text is about.\n\n"
+    long = about + source[5000:][:120000]
+    # The 138,000 tokens contain the 41,227; the other text is from a folder that they do not contain.
+    for group, prompt in (("41K-first", long), ("138K", "Part 0. " + about + source[:480000]), ("41K-after", long), ("41K-other", about + text[-125000:][:120000])):
+        if not note(group, [ask(chat(prompt, thinking=False, enable_thinking=False), 16)]): return
     if not note("30K", [ask(take(30000), 128)]): return
     for n in rising:
         if not note("rising", [ask(take(n), 4)]): return

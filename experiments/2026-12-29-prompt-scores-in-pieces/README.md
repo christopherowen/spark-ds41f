@@ -1,6 +1,6 @@
 # Prompt scores in pieces of 256 rows
 
-**Status: written; unit tests and one boot to come.**
+**Status: unit tests pass; one boot to come.**
 
 Base: `9aada036532` (`exp/2026-12-29-proven-next-with-freed-memory`). Branch: `exp/2026-12-29-prompt-scores-in-pieces`. One variable: how many prompt
 rows have their logits in memory at a time when a request asks for scores (`prompt_logprobs`): 256 instead of 1,024.
@@ -39,12 +39,24 @@ IMAGE=spark-ds41f:exp-candidate-91-r12 experiments/2026-12-28-one-spark-gains/te
 experiments/2026-12-29-prompt-scores-in-pieces/boot.sh HOLDER      # one boot on one Spark, about 10 minutes
 ```
 
-`client.py` sends the prompts of `freed-1` in the same order, then its three prompts with scores, then 14 more of 100 to 789 tokens. `compare.py` tells
-which answers and scores are equal and what the prompts with scores took.
+`client.py` sends the prompts of `freed-1` in the same order (without its short questions for speed), then its three prompts with scores, then 14 more of 100 to
+789 tokens. `compare.py` tells which answers and scores are equal and what the prompts with scores took.
+
+**The boot answers a second question.** In the first boot of the base (`results/joined-1.json`) a prompt of 41,227 tokens took 22.3 s to its first token; two earlier
+boots needed 19.9 and 20.2 s. There a prompt of 138,000 tokens that contains the same text had gone before, here it was the first long one. It also
+read more from the drive before the first token: 207 GB against 187 and 188. So the client sends it as the first long prompt, again after the 138,000 tokens, and then another
+text of about that length. If the first is slow and the second is not, the order explains it; the third tells whether the known text or any long prompt
+before it is what helps.
 
 ## Results
 
-None yet.
+**Unit tests** (`dgx4`, 29 December 2026, 02:48 UTC, `8a04d7281bc`, r12 image): 56 passed, none failed.
+
+- 256 and 1,024 rows at a time give the same bits for prompts of 255 to 2,048 rows, as log-probabilities and as raw logits.
+- After 14 prompts of 100 to 789 rows PyTorch keeps less than a third of what it kept with 1,024 rows, and less than 379 MiB. The most in use at once is
+  below 152 MiB; with 1,024 rows it was at least 389.
+
+**In the engine:** not run yet.
 
 ## Cluster shapes
 
