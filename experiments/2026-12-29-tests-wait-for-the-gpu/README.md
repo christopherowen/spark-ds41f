@@ -33,8 +33,12 @@ variant with a wait after every kernel did not start (`ImportError`), and a firs
 changed while it ran.
 
 `test_prompt_memory.py` had no illegal access any more. Two of its tests still failed in both runs (`test_a_dropped_buffer_frees_its_memory`,
-`test_long_prompts_leave_no_memory_on_other_cpus`): they compare the free memory of the whole node and need a node without other containers. That run
-is still to come.
+`test_long_prompts_leave_no_memory_on_other_cpus`): they compare the free memory of the whole node and need a node without other containers. On the empty dgx4 the file passed,
+12 of 12 (`5275374613e`, 02:16 UTC) and 14 of 14 (`9aada036532`, 02:47 UTC).
+
+**A skip with a reason** (`e5db10e087c`, `exp/2026-12-29-memory-tests-beside-others`): if one of the four tests that compare the free memory fails, it watches that memory for two seconds. If it
+moves by 8 MiB or more without the test, the test is skipped and says by how much; if not, it fails as before. Three runs on dgx1 beside three other containers: 12, 13 and 13 passed, 2, 1 and
+1 skipped, with 653 to 1,932 MiB moved by others. So a skip there means: run the file alone. It does not mean that it passed.
 
 ## Change
 
