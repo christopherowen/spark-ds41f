@@ -1,0 +1,89 @@
+stopped: None
+recorded answers: 42 of 42 answers the same, different: none; lite: 0 of 0 the same
+  rising, 330 tokens: equal
+  rising, 560 tokens: equal
+  rising, 800 tokens: equal
+  41K-first, 41227 tokens: equal
+  full, 1046941 tokens: equal
+  41K-after, 41227 tokens: equal
+  not sent, or with another number of tokens: none
+  scores after the full context as before it: 6 of 6 
+lowest available memory in GiB, in brackets with the CPUs' lists:
+  recorded answers 4.68
+  rising: 4.09 (4.22); at the end of each, with the lists: 330: 4.45, 400: 4.44, 450: 4.44, 500: 4.44, 560: 4.41, 630: 4.41, 700: 4.41, 800: 4.40, 900: 4.40, 1010: 4.26
+  41K-first: 3.92 (4.08); at the end of each, with the lists: 41227: 4.58
+  full: 3.77 (3.91); at the end of each, with the lists: 1046941: 3.94
+  scores: 3.48 (3.61); at the end of each, with the lists: 330: 3.77, 560: 3.77, 800: 3.77, 450: 3.76, 700: 3.76, 1010: 3.62
+  mid: 3.18 (3.31); at the end of each, with the lists: 366: 3.61, 1023: 3.62, 1360: 3.61, 1961: 3.44, 2810: 3.39, 2955: 3.35
+  edge: 2.95 (3.08); at the end of each, with the lists: 3020: 3.34, 4050: 3.12
+  138K: 2.73 (2.91); at the end of each, with the lists: 138574: 3.95
+  41K-after: 3.58 (3.85); at the end of each, with the lists: 41227: 3.95
+41K-first: 41227 tokens, first token after 21.436 s, lent slots back 0.03 s after it, 10.41 tok/s
+full: 1046941 tokens, first token after 280.335 s, lent slots back 0.0 s after it, 14.21 tok/s
+138K: 138574 tokens, first token after 42.617 s, lent slots back 0.02 s after it, 11.2 tok/s
+41K-after: 41227 tokens, first token after 19.187 s, lent slots back 0.03 s after it, 11.48 tok/s
+anonymous memory of the API server, the engine and the client, and what is available, in MiB:
+  before 41K-first: server 1040, engine 2182, client 22, available 4205, with_lists 4361
+  after 41K-first: server 1043, engine 2186, client 23, available 4370, with_lists 4688
+  before the full context: server 1043, engine 2186, client 54, available 4315, with_lists 4648
+  after its answer: server 1170, engine 2661, client 54, available 3895, with_lists 4036
+  before the server counts the full text's tokens: server 1174, engine 2648, client 55, available 3884, with_lists 4050
+  after: server 1397, engine 2648, client 65, available 3417, with_lists 3814
+  after once more: server 1402, engine 2648, client 66, available 3421, with_lists 3806
+  the first 20 s of the full context:
+    0.0 s: 1084/2186/54/4306
+    0.2 s: 1135/2186/54/4232
+    0.4 s: 1167/2186/54/4208
+    0.6 s: 1197/2186/54/4173
+    0.8 s: 1194/2269/54/4122
+    1.0 s: 1194/2867/54/11322
+    1.2 s: 1194/3153/54/11115
+    1.4 s: 1194/3240/54/8498
+    1.6 s: 1194/3241/54/7174
+    1.8 s: 1194/3240/54/7035
+    2.0 s: 1194/3241/54/5565
+    2.4 s: 1194/3302/54/5552
+    9.7 s: 1194/3320/54/5532
+    11.7 s: 1194/3314/54/5509
+    12.1 s: 1194/3311/54/5500
+    15.9 s: 1194/3300/54/5518
+    17.9 s: 1194/3325/54/5488
+    18.7 s: 1194/3319/54/5501
+held after each part, in GiB:
+  recorded: CUDA 110.98, engine process 3.15, API server 1.23, MemAvailable 4.77, Cached 3.82, Slab 1.1, SUnreclaim 0.89, SecPageTables 0.05
+  rising: CUDA 111.57, engine process 3.16, API server 1.24, MemAvailable 4.11, Cached 3.83, Slab 1.1, SUnreclaim 0.89, SecPageTables 0.05
+  41K-first: CUDA 111.25, engine process 3.18, API server 1.25, MemAvailable 4.28, Cached 3.83, Slab 1.1, SUnreclaim 0.89, SecPageTables 0.05
+  full: CUDA 111.25, engine process 3.64, API server 1.37, MemAvailable 3.8, Cached 3.86, Slab 1.1, SUnreclaim 0.89, SecPageTables 0.06
+  scores: CUDA 111.57, engine process 3.64, API server 1.37, MemAvailable 3.5, Cached 3.76, Slab 1.1, SUnreclaim 0.89, SecPageTables 0.06
+  mid: CUDA 111.83, engine process 3.66, API server 1.37, MemAvailable 3.22, Cached 3.56, Slab 1.1, SUnreclaim 0.89, SecPageTables 0.06
+  41K-after: CUDA 111.25, engine process 3.63, API server 1.37, MemAvailable 3.79, Cached 3.02, Slab 1.1, SUnreclaim 0.89, SecPageTables 0.06
+  end: CUDA 111.25, engine process 3.63, API server 1.60, MemAvailable 3.62, Cached 3.03, Slab 1.1, SUnreclaim 0.89, SecPageTables 0.06
+next turns:
+  known 0: first answer the same; next turn the same to the bit, cached 262 (then 264)
+  known 2: first answer the same; next turn the same to the bit, cached 312 (then 314)
+  known 3: first answer the same; next turn the same to the bit, cached 338 (then 338)
+  start tokens at words [61] of the first answer
+  start: first answer ended after 63 words, cached 286 of 365: the first of its kind
+  start: first answer ended after 64 words, cached 288 of 365: the same to the bit
+  start: first answer ended after 94 words, cached 318 of 365: the same to the bit
+  saved: 8,000 tokens, first answer again the same; next turn whole 11.33 s, from memory 3.27 s (cached 8,000); one against the other: the same words, probabilities differ by up to 0.17
+  saved: 30,000 tokens, first answer again the same; next turn whole 15.49 s, from memory 2.65 s (cached 30,064); one against the other: the same words, probabilities differ by up to 0.12
+  ok
+start exit 0 after 117 s
+lowest MemAvailable while serving: 2.95 GiB, on the CPUs' lists then 0.16, lowest sum 3.09
+lowest MemAvailable while starting: 4.72 GiB, on the CPUs' lists then 0.27, lowest sum 4.99
+lent slots refused their memory: 0 times
+GPU KV cache size: 1,051,106 tokens
+total_slots=5869
+errors: 0, of the drive: 0
+warm             21.43   1.14 s |  21.37   1.15 s |  21.92   1.11 s |  23.46   1.39 s |  22.15   1.11 s
+straight-prose   19.79   1.59 s |  19.90   1.59 s |  19.95   1.45 s |                 |  20.16   1.45 s
+straight-code    24.17   1.46 s |  24.08   1.46 s |  24.39   1.31 s |                 |  24.71   1.32 s
+lite             33.71   1.15 s |  34.15   1.15 s |                 |                 |                
+four-prose       30.20   3.37 s |  30.34   3.40 s |  31.87   2.77 s |                 |  32.16   2.78 s
+four-code        31.89   3.21 s |  32.01   3.20 s |  34.38   2.84 s |                 |  34.23   2.80 s
+mid              20.12   7.61 s |  20.17   7.62 s |                 |  21.86   5.89 s |  21.14   5.43 s
+long             20.23  19.04 s |  19.98  19.02 s |                 |  20.05  18.74 s |                
+longer           19.50  45.12 s |  19.66  45.10 s |                 |  18.94  42.18 s |                
+edge-long                       |                 |                 |  14.73  19.55 s |                
+edge                            |                 |                 |  17.32   7.93 s |                
