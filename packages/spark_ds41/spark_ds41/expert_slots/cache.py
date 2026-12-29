@@ -2526,13 +2526,14 @@ MEMORY_BACK_MIN_SLOTS = 8
 # - PyTorch keeps blocks of prompt steps below ``BORROW_MIN_ROWS``: 0.34 GiB after steps of ten
 #   lengths, 0.61 after 25.
 SHORT_PROMPTS_KEEP = 620 << 20
-# - The API server counts the tokens of a text as long as the context: 466 MiB for a second.
+# - The API server counts the tokens of a text as long as the context: 466 MiB for a second. It
+#   keeps 260 of them after the first time, and the next count takes 230 to 320 more.
 COUNT_TAKES = 480 << 20
 # - The rest: both processes grow between two long prompts, and pages wait on the CPUs' lists.
 MEMORY_MARGIN = 440 << 20
-# And until it has happened, what both processes grow by after the start: the API server keeps
-# 270 MiB of its first long count, the engine 120 of its first prompts, and both take some to get
-# ready.
+# And what the first requests take for good, until both processes have grown by as much: the
+# engine 110 MiB of its own, the driver 290 for the programs that they load, and both processes
+# some to get ready. Only the processes' own memory tells when it has happened.
 PROCESSES_GROW = 440 << 20
 
 

@@ -419,8 +419,8 @@ def test_the_last_slots_get_no_memory_during_the_start(monkeypatch):
 
 
 def test_the_slots_count_for_growth_until_it_has_happened(monkeypatch):
-    """dgx1, 2026-12-29: the slots took all but the memory to leave right after the start. The API
-    server and the engine then grew by 0.4 GiB with their first requests."""
+    """dgx1, 2026-12-29: the slots took all but the memory to leave right after the start. The
+    first prompts then took 0.4 GiB for good, and a count left 2.31."""
     slot, slots, lent = 15 << 20, 100, 40
     assert cache._processes_memory() > 100 << 20  # this process has loaded PyTorch
     pool = _pool_of_slots(slot, slots, lent)
