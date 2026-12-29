@@ -725,8 +725,8 @@ def test_preallocate_skips_under_expert_offload_without_expandable_segments(monk
 
 
 def test_release_held_buddy_sponges_and_offload_front_guard_cleanup(monkeypatch):
-    """Held buddy sponges must release before GlobalExpertSlotPool allocates pinned
-    host slots while preserving _direct_hot_tier_guard, and _direct_pool_front_guard
+    """Held buddy sponges must release for GlobalExpertSlotPool's slots, the largest
+    pieces first, while preserving _direct_hot_tier_guard, and _direct_pool_front_guard
     must release on hold_weight_arena_sponge exit when expert offload is active."""
     from spark_ds41.expert_slots.cache import ExpertPackMeta, GlobalExpertSlotPool
 
@@ -766,13 +766,18 @@ def test_release_held_buddy_sponges_and_offload_front_guard_cleanup(monkeypatch)
         assert est > (100 * (18 << 20))
 
         model = torch.nn.Linear(4, 4)
-        model._direct_buddy_sponge = [torch.zeros(16)]
+        small, large = torch.zeros(16), torch.zeros(16)
+        model._direct_buddy_sponge = [small, large]
         model._direct_buddy_sponge_target_bsz = 512 << 20
         model._direct_hot_tier_guard = torch.zeros(16)
         model._direct_pool_front_guard = torch.zeros(16)
 
         with direct_loader.hold_weight_arena_sponge(torch.device("cpu")):
             assert direct_loader.defer_weight_arena_sponge_release(model) is True
+            direct_loader.release_held_buddy_sponges(torch.device("cpu"), -1)
+            assert len(model._direct_buddy_sponge) == 2
+            direct_loader.release_held_buddy_sponges(torch.device("cpu"), 1)
+            assert [chunk is small for chunk in model._direct_buddy_sponge] == [True]
             direct_loader.release_held_buddy_sponges(torch.device("cpu"))
             assert not hasattr(model, "_direct_buddy_sponge")
             assert hasattr(model, "_direct_hot_tier_guard")
@@ -782,3 +787,46 @@ def test_release_held_buddy_sponges_and_offload_front_guard_cleanup(monkeypatch)
         assert not hasattr(model, "_direct_pool_front_guard")
     finally:
         GlobalExpertSlotPool.set_active_pool(None)
+
+
+def test_slots_are_allocated_while_the_loader_holds_the_small_pieces(monkeypatch):
+    """The sponge goes after the slots have their memory, or before as far as that is short."""
+    from spark_ds41.expert_slots import cache
+
+    events: list = []
+
+    class Stop(Exception):
+        pass
+
+    def allocate(shape, dtype, **_kwargs):
+        events.append("slots")
+        return torch.empty(shape, dtype=dtype, device="meta")
+
+    def staging(*_args, **_kwargs):
+        raise Stop
+
+    pool = cache.GlobalExpertSlotPool.__new__(cache.GlobalExpertSlotPool)
+    pool._allocated, pool.device = False, torch.device("cpu")
+    pool.total_slots = pool.mapped_slots = 10
+    pool.memory_slots, pool.slot_memory = 0, "device"
+    pool._requested_meta_staging_slots = 1
+    pool.meta = cache.ExpertPackMeta(
+        num_experts=384, hidden=64, intermediate=64, block_N=64, n_blocks_13=2, k_full_13=1,
+        k_blocks_13=1, tail_13=0, n_blocks_2=1, k_full_2=1, k_blocks_2=1, tail_2=0,
+        w13_tiles_slot_bytes=8192, w13_codes_slot_bytes=64, w13_tails_slot_bytes=0,
+        w13_base_slot_bytes=128, w13_meta_aligned_bytes=4096, w2_tiles_slot_bytes=4096,
+        w2_codes_slot_bytes=32, w2_tails_slot_bytes=0, w2_base_slot_bytes=64,
+        w2_meta_aligned_bytes=4096,
+    )
+    need = pool.estimated_allocation_bytes()
+    monkeypatch.setattr(cache, "alloc_device_aligned", allocate)
+    monkeypatch.setattr(cache, "alloc_pinned_aligned", staging)
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: need + (5 << 30))
+    monkeypatch.setattr(
+        direct_loader,
+        "release_held_buddy_sponges",
+        lambda device, nbytes=None: events.append(("release", nbytes)),
+    )
+    with pytest.raises(Stop):
+        pool._ensure_allocated()
+    assert events == [("release", 3 << 30), *["slots"] * 6, ("release", None)]

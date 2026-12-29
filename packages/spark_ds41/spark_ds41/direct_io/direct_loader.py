@@ -604,24 +604,26 @@ def held_sponge_bytes() -> int:
     )
 
 
-def release_held_buddy_sponges(device: torch.device | None = None) -> None:
-    """Release any retained ``_direct_buddy_sponge`` across active hold scopes
-    before large deferred host-pinned allocations (e.g. ``GlobalExpertSlotPool``),
-    preserving ``_direct_hot_tier_guard`` for subsequent drafter/workspace placement."""
-    if not _HELD_SPONGE_STACK:
-        return
-    had_sponge = False
-    for frame in _HELD_SPONGE_STACK:
-        for model in list(frame):
-            sponge = getattr(model, "_direct_buddy_sponge", None)
-            if hasattr(model, "_direct_buddy_sponge"):
-                delattr(model, "_direct_buddy_sponge")
+def release_held_buddy_sponges(
+    device: torch.device | None = None, nbytes: float = float("inf")
+) -> None:
+    """Release the retained ``_direct_buddy_sponge`` of every active hold scope, or only
+    the last ``nbytes`` of them: a sponge takes the smallest free pieces first, so those are
+    its largest. ``_direct_hot_tier_guard`` stays for the drafter and the workspaces."""
+    models = [
+        m for frame in _HELD_SPONGE_STACK for m in frame if hasattr(m, "_direct_buddy_sponge")
+    ]
+    released = False
+    for model in reversed(models):
+        sponge = model._direct_buddy_sponge
+        while sponge and nbytes > 0:
+            nbytes -= sponge.pop().nbytes
+            released = True
+        if not sponge:
+            del model._direct_buddy_sponge
             if hasattr(model, "_direct_buddy_sponge_target_bsz"):
-                delattr(model, "_direct_buddy_sponge_target_bsz")
-            if sponge:
-                had_sponge = True
-                sponge.clear()
-    if had_sponge:
+                del model._direct_buddy_sponge_target_bsz
+    if released:
         reclaim_uma_memory(
             device,
             synchronize=device is not None and device.type == "cuda",
