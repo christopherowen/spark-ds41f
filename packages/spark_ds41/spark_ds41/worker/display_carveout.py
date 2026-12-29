@@ -732,6 +732,8 @@ class _Carveout:
         if getattr(self, "_closed", True):
             return
         self._closed = True
+        if self._mapped:
+            torch.cuda.synchronize(self.device_index)  # no kernel may still use it
         self._drop(0)
         if self.pointer.value:
             _cuda().cuMemAddressFree(self.pointer, ctypes.c_size_t(self._address_bytes))
