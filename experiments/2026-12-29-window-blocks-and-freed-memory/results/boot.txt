@@ -1,0 +1,59 @@
+spark-lab: one-spark work: window-and-memory
+03:07:51 dgx1, 7.0.0-1027-nvidia-64k, 8480b70aa Run the answers first, then next turns, memory and long prompts, 326G of disk free
+03:09:50 boot-1 ready. code:    spark_ds41 3b224bf0fa64 mounted from ~/window-and-memory/arm/spark_ds41, as in commit 8480b70aa793
+03:16:45 boot-1, straight,four: lowest MemAvailable GiB 4.07 ok
+03:16:45 boot-1, answers against the recorded ones: 36 of 36 answers the same, different: none; lite: 0 of 0 the same
+03:19:31 next turns: exit 0
+known 0: first answer the same; next turn the same to the bit, cached 262 (then 264)
+known 2: first answer the same; next turn the same to the bit, cached 314 (then 314)
+known 3: first answer the same; next turn the same to the bit, cached 338 (then 338)
+start tokens at words [61] of the first answer
+start: first answer ended after 63 words, cached 286 of 365: the first of its kind
+start: first answer ended after 64 words, cached 288 of 365: the same to the bit
+start: first answer ended after 94 words, cached 318 of 365: the same to the bit
+saved: 8,000 tokens, first answer again the same; next turn whole 11.42 s, from memory 3.76 s (cached 8,000); one against the other: the same words, probabilities differ by up to 0.17
+saved: 30,000 tokens, first answer again the same; next turn whole 15.35 s, from memory 2.82 s (cached 30,064); one against the other: the same words, probabilities differ by up to 0.12
+ok
+03:19:34 boot-1: the engine still runs: 1
+03:19:38 boot-1: slots without memory 0, errors 0, io_uring_submit failed 0
+03:20:50 boot-2 ready. code:    spark_ds41 3b224bf0fa64 mounted from ~/window-and-memory/arm/spark_ds41, as in commit 8480b70aa793
+03:21:32 after the restart: exit 0
+back from the drive: 7,936 of 8,078 tokens cached, 7.74 s against 11.42 s whole; against the turn before the restart, computed whole: the same to the bit; from memory: the same words, probabilities differ by up to 0.17
+  computed whole again after the restart: the same to the bit, cached 0
+back from the drive: 29,696 of 30,078 tokens cached, 7.46 s against 15.35 s whole; against the turn before the restart, computed whole: the same to the bit; from memory: the same words, probabilities differ by up to 0.12
+  computed whole again after the restart: the same to the bit, cached 0
+ok
+03:23:56 rising lengths: exit 0
+  300 tokens:   5.1 s, lowest 4.13 GiB, 4.34 with the lists
+  700 tokens:   5.4 s, lowest 4.09 GiB, 4.27 with the lists
+ 1200 tokens:   6.0 s, lowest 4.03 GiB, 4.19 with the lists
+ 1900 tokens:   7.3 s, lowest 3.78 GiB, 3.93 with the lists
+ 2700 tokens:   8.2 s, lowest 3.75 GiB, 3.90 with the lists
+ 3500 tokens:   8.1 s, lowest 3.60 GiB, 3.73 with the lists
+ 4050 tokens:   8.5 s, lowest 3.44 GiB, 3.57 with the lists
+ 4090 tokens:  10.4 s, lowest 3.44 GiB, 3.58 with the lists
+  330 tokens:   6.9 s, lowest 3.19 GiB, 3.33 with the lists, with scores
+  560 tokens:  16.8 s, lowest 2.91 GiB, 3.03 with the lists, with scores
+  800 tokens:  10.1 s, lowest 3.99 GiB, 4.15 with the lists, with scores
+lowest of all 2.91 GiB
+03:30:55 full context: exit 0, 2.7 GB written to the drive ok
+03:36:44 boot-2, edge,mid,long,longer: lowest MemAvailable GiB 2.47 ok
+03:36:44 boot-2, answers against the recorded ones: 19 of 19 answers the same, different: none; lite: 0 of 0 the same
+03:36:44 boot-2: the engine still runs: 1
+03:36:48 boot-2: slots without memory 9, errors 0, io_uring_submit failed 0
+warm             21.43   1.14 s |  21.37   1.15 s |  21.48   1.15 s |  21.73   1.30 s |  21.92   1.11 s |  23.46   1.39 s
+straight-prose   19.79   1.59 s |  19.90   1.59 s |  19.59   1.52 s |  19.63   1.53 s |  19.95   1.45 s |                
+straight-code    24.17   1.46 s |  24.08   1.46 s |  23.69   1.39 s |  23.71   1.38 s |  24.39   1.31 s |                
+lite             33.71   1.15 s |  34.15   1.15 s |                 |                 |                 |                
+four-prose       30.20   3.37 s |  30.34   3.40 s |  30.76   2.87 s |  30.41   2.85 s |  31.87   2.77 s |                
+four-code        31.89   3.21 s |  32.01   3.20 s |  32.59   2.96 s |  31.85   2.89 s |  34.38   2.84 s |                
+mid              20.12   7.61 s |  20.17   7.62 s |                 |  20.45   6.22 s |                 |  21.86   5.89 s
+long             20.23  19.04 s |  19.98  19.02 s |                 |  19.18  18.98 s |                 |  20.05  18.74 s
+longer           19.50  45.12 s |  19.66  45.10 s |                 |  18.66  42.95 s |                 |  18.94  42.18 s
+edge-long                       |                 |                 |                 |                 |  14.73  19.55 s
+edge                            |                 |                 |                 |                 |  17.32   7.93 s
+03:36:48 lowest memory available: 2.62 GiB at 03:33:02
+03:36:48 KV and slots: GPU KV cache size: 1,051,106 tokens
+03:36:48 DONE
+spark-lab: one-spark work: two-spark-window
+GO DONE 03:36:48

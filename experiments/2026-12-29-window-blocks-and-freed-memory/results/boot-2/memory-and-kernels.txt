@@ -1,0 +1,20 @@
+(EngineCore pid=82) INFO 12-29 03:20:19 [model.py:3200] Configured DS4.1 expert slot cache across 40 MoE layers (E=384, tp=0/1, total_slots=5869, init_min=124, init_max=129, dir=/cache/ds41_expert_slots/8108c1f477ea07125394e8be834696f6f9b13cfe/tp1-rank0)
+(EngineCore pid=82) INFO 12-29 03:20:24 [prepare.py:985] TileLang warm index: 4 fast-loaded, 0 compiled/missed (warm) in 0.02 s (index=prepare-index-7765dc2ca8dcb0f6.json)
+(EngineCore pid=82) INFO 12-29 03:20:26 [prepare.py:985] TileLang warm index: 4 fast-loaded, 0 compiled/missed (warm) in 0.01 s (index=prepare-index-7765dc2ca8dcb0f6.json)
+(EngineCore pid=82) INFO 12-29 03:20:29 [display_carveout.py:1290] Display carve-out holds 1960.0 MiB of streamed weights in 3 buffers (8 pieces), loaded in place (language_model.model.embed_tokens.weight, language_model.lm_head.weight, model.markov_head.markov_w1.weight); debug integrity check off
+(EngineCore pid=82) INFO 12-29 03:20:29 [model_runner.py:554] Model loading took 8.41 GiB memory and 14.550128 seconds
+(EngineCore pid=82) INFO 12-29 03:20:33 [prepare.py:985] TileLang warm index: 377 fast-loaded, 0 compiled/missed (warm) in 2.90 s (index=prepare-index-7765dc2ca8dcb0f6.json)
+(EngineCore pid=82) INFO 12-29 03:20:33 [cpu_lists.py:148] Free memory on the lists of 2 CPUs is back in the shared free memory: 0.04 GiB in 6 ms
+(EngineCore pid=82) INFO 12-29 03:20:34 [cpu_lists.py:148] Free memory on the lists of 1 CPUs is back in the shared free memory: 0.25 GiB in 12 ms
+(EngineCore pid=82) INFO 12-29 03:20:36 [prepare.py:985] TileLang warm index: 247 fast-loaded, 0 compiled/missed (warm) in 1.07 s (index=prepare-index-7765dc2ca8dcb0f6.json)
+(EngineCore pid=82) INFO 12-29 03:20:36 [kv_cache_utils.py:1242] GPU KV cache size: 1,051,106 tokens, Maximum concurrency for 1,048,576 tokens per request: 1.00x
+(EngineCore pid=82) INFO 12-29 03:20:48 [mixin.py:419] [memory_breakdown] rank=0 weights=8.41 GiB kv_cache=1.07 GiB workspace=0.66 GiB other_torch_allocated=0.0 GiB torch_allocated=9.96 GiB torch_reserved=10.09 GiB torch_allocator_slack=0.13 GiB peak_activation=0.0 GiB cudagraph=0.97 GiB non_torch_cuda=109.42 GiB free_memory=4.27 GiB
+(EngineCore pid=82) WARNING 12-29 03:29:42 [cache.py:4040] 563 expert slots stay without memory: 10.17 GiB is available and they need 7.22 (0.11 more waits on the lists of other CPUs)
+(EngineCore pid=82) WARNING 12-29 03:30:04 [cache.py:4040] 563 expert slots stay without memory: 10.22 GiB is available and they need 7.22 (0.14 more waits on the lists of other CPUs)
+(EngineCore pid=82) WARNING 12-29 03:30:18 [cache.py:4040] 563 expert slots stay without memory: 10.22 GiB is available and they need 7.22 (0.14 more waits on the lists of other CPUs)
+(EngineCore pid=82) WARNING 12-29 03:30:36 [cache.py:4040] 563 expert slots stay without memory: 10.18 GiB is available and they need 7.22 (0.18 more waits on the lists of other CPUs)
+(EngineCore pid=82) WARNING 12-29 03:30:53 [cache.py:4040] 563 expert slots stay without memory: 10.12 GiB is available and they need 7.22 (0.21 more waits on the lists of other CPUs)
+(EngineCore pid=82) WARNING 12-29 03:33:55 [cache.py:4040] 563 expert slots stay without memory: 10.22 GiB is available and they need 7.22 (0.14 more waits on the lists of other CPUs)
+(EngineCore pid=82) WARNING 12-29 03:34:48 [cache.py:4040] 563 expert slots stay without memory: 10.22 GiB is available and they need 7.22 (0.14 more waits on the lists of other CPUs)
+(EngineCore pid=82) WARNING 12-29 03:35:41 [cache.py:4040] 563 expert slots stay without memory: 10.22 GiB is available and they need 7.22 (0.11 more waits on the lists of other CPUs)
+(EngineCore pid=82) WARNING 12-29 03:36:07 [cache.py:4040] 563 expert slots stay without memory: 10.21 GiB is available and they need 7.22 (0.12 more waits on the lists of other CPUs)
