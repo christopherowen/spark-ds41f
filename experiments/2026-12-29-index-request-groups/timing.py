@@ -4,10 +4,11 @@
     twenty   layer 20's whole selection at its real width, 1,048,576 positions, which also publishes candidates
     losses   the scorer where four blocks lost in the first timing, and at two requests
     layers   the whole selection of layers 2, 8 and 14, and the route over all positions
+    build    only builds the kernels
     rest     one request, sixteen, copied text, and steps that mix them
 
-Arms: `old` candidate-91; `five` and `four` blocks an SM with the three faults fixed; `six` groups of six rows, `six96` with 96 blocks a group; `requests` groups that
-begin with each request, 192 blocks in all; `all` positions; `scored` the scorer of `requests`, then the selection over all positions.
+Arms: `old` candidate-91; `five` and `four` blocks an SM with the three faults fixed; `six96` groups of six rows with 96 blocks each; `requests` groups of up
+to six rows that begin with each request, 192 blocks in all, `requests4` of up to four; `all` positions; `scored` the scorer of `requests`, then the selection over all positions.
 A step is a list of requests (launched rows, live rows); `inputs` and the method are the index scorer record's.
 """
 import functools
@@ -23,8 +24,8 @@ from spark_ds41.tilelang import indexer as new
 from vllm.config import VllmConfig, set_current_vllm_config
 
 K = 1024
-VARIANTS = {"five": dict(row_group=4, min_blocks=5), "four": dict(row_group=4), "six": dict(row_group=6), "six96": dict(row_group=6, max_ctas=96),
-            "requests": dict(row_group=6, request_blocks=192)}
+VARIANTS = {"five": dict(row_group=4, min_blocks=5), "four": dict(row_group=4), "six96": dict(row_group=6, max_ctas=96),
+            "requests": dict(row_group=6, request_blocks=192), "requests4": dict(row_group=4, request_blocks=192)}
 TRIED = {"b192s4": dict(row_group=6, request_blocks=192, request_spread=4), "b192s16": dict(row_group=6, request_blocks=192, request_spread=16),
          "r4s4": dict(row_group=4, request_blocks=192, request_spread=4), "r4s1": dict(row_group=4, request_blocks=192, request_spread=1)}
 gen, start = torch.Generator(device=DEVICE).manual_seed(29), time.time()
@@ -45,7 +46,7 @@ def scorers(width):
 def plans(width):
     publishes, kernels = width > 524288, scorers(width)
     made = {"old": load("indexer").IndexerV41Plan(width, PAGE, candidate_blocks=publishes)}  # with its own route
-    for arm in ("four", "six96", "requests", "all", "scored"):
+    for arm in ("four", "six96", "requests", "requests4", "all", "scored"):
         plan = made[arm] = new.IndexerV41Plan(width, PAGE, candidate_blocks=publishes)
         plan._should_use_blockmax = lambda rows, blocks=arm not in ("all", "scored"): blocks
         if arm in kernels:
@@ -124,7 +125,7 @@ def rest():
         score(step, contexts, ("cold",))
 
 
-STAGES = {"eight": eight, "twenty": lambda: layer(1048576), "losses": losses, "layers": lambda: layer(524288), "rest": rest, "tune": tune}
+STAGES = {"eight": eight, "twenty": lambda: layer(1048576), "losses": losses, "layers": lambda: layer(524288), "rest": rest, "tune": tune, "build": lambda: None}
 
 
 def main():
