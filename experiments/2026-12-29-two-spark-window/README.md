@@ -88,8 +88,8 @@ the client's record, the free memory and the pool's own times. Means of the boot
 **The plan for long prompts alone (`no-pairs`) has no loss.** Its decode is level with `proven`, with the same missing experts in every step. At 40,000 tokens it takes 3.6% off `proven`'s first token and at 100,000 tokens 4.0%, with 3,785 experts read instead of 5,992.
 So it wins from three chunks of 16,384 on, where a loss of up to 2 s was expected, and the later first token of `proven` at 100,000 tokens is gone. Up to one chunk no plan runs. By rule 8 the setting goes.
 
-**Pair eviction gains in answers and in prompts after another prompt, and loses where the kind of text changes.** It misses 25 to 33% fewer experts in answers with four requests, and the first token after a long prompt comes 30% sooner. But four prose questions right after
-an answer in code read 660 experts before the first token instead of 543, and after four code answers 1,060 instead of 928: while code is written, prose's experts are evicted more thoroughly. By rule 5 it waits for a repair.
+**Pair eviction gains in answers and where the kind of text stays, and loses where it changes.** It misses 25 to 33% fewer experts in answers with four requests, and four short code questions at once, one group after the other, get their first token 32% sooner (rule 5 is met). But four prose questions right after
+an answer in code read 660 experts before the first token instead of 543, and after four code answers 1,060 instead of 928: while code is written, prose's experts are evicted more thoroughly. By rule 8 it waits for a repair.
 
 ### What a missing expert costs on two Sparks
 
