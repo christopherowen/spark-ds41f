@@ -20,11 +20,14 @@ def on(monkeypatch):
     monkeypatch.setattr(prompt_memory, "_buffers", [])
 
 
+_lists = cache._cpu_list_bytes  # a test may replace what the engine reads
+
+
 def free() -> int:
     """Free memory with what Linux holds back for its CPUs: with 64 KiB pages that is up to 0.8
     GiB a CPU of what the driver has just freed, and the driver's own number leaves it out."""
     torch.cuda.synchronize()
-    return torch.cuda.mem_get_info()[0] + cache._cpu_list_bytes()
+    return torch.cuda.mem_get_info()[0] + _lists()
 
 
 def test_rows_past_the_body_come_and_go():
