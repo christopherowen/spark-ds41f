@@ -69,7 +69,7 @@ From the timings of 28 December (`2026-12-28-kernel-limits-by-shape/runs`), us a
 
 1. **The empty tiles do not explain the 17.6 us.** Launched for the tiles with routes only, both kernels take the same time at six rows, whatever number is live. From 24 rows on, with one or two of six
    rows live, the second kernel gains 0.6 to 1.5% that way (4 to 14 us a layer), but only a host that knew the number of tiles with routes could launch it so. With all rows live it is level.
-2. **What does explain it on four Sparks:** a launch of one or two rows gets other kernels, made for them. They are 8.1% (10.5 us) faster at one row and 3.2% (7.8 us, but one block of pairs in five lost) at two; at three live rows, where the plan has no such kernel, launching only the live
+2. **What does explain it on four Sparks:** a launch of one or two rows gets other kernels, made for them. They are 8.1% (10.5 us) faster at one row and 3.2% (7.8 us, but at least one block of pairs in five lost) at two; at three live rows, where the plan has no such kernel, launching only the live
    rows gains nothing. On three Sparks it gains nothing at one or two rows either.
 3. **The change loses everywhere.** Its first kernel needs 149 registers a thread on four Sparks and 162 on three, instead of 107, so three blocks fit on an SM instead of four. A block also has a fixed share of the
    tiles, while the GPU gives each new block to the first SM that is free.
