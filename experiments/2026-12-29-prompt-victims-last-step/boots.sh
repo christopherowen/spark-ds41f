@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# boots.sh   Six boots of one Spark, about 90 minutes: the common tip of the proven changes twice, and twice each with one change on top.
+#   base     84301477269, exp/2026-12-29-proven-next
+#   rows     ce1a1d4dcd0, exp/2026-12-29-prompt-victims-last-step: a prompt keeps for its answer what the next 8 rows use, not the next 60
+#   copied   8e6d528421b, exp/2026-12-29-copied-text-ahead-for-candidate-91: the experts of copied text are read ahead
+# In the order base rows rows base, then copied copied. BOOTS="..." takes others. LAST=0955: no boot starts after 09:55 UTC.
+# Only while the hold names prompt-victims and no container runs. Stops when an answer differs. Refreshes the heartbeat, leaves the hold as it is.
+# Results in ~/prompt-victims/six. In a clean checkout of this branch at ~/projects/prompt-victims, from a copy of this file outside it:
+#   setsid -f bash ~/prompt-victims/boots.sh > ~/prompt-victims/six.txt 2>&1 < /dev/null
+set -uo pipefail
+declare -A version=([base]=84301477269 [rows]=ce1a1d4dcd0 [copied]=8e6d528421b)
+main=~/projects/spark-ds41f repo=~/projects/prompt-victims out=~/prompt-victims/six image=spark-ds41f:exp-candidate-91-r12
+here=experiments/2026-12-29-prompt-victims-last-step tools=experiments/2026-12-28-pair-counts-by-row name=spark-ds41f-prompt-victims url=http://127.0.0.1:8000
+say() { echo "$(date -u +%T) $*"; }
+stop() { say "STOP: $*"; exit 1; }
+mine() { [[ $(jq -r .holder ~/spark-hold.json 2> /dev/null) == *prompt-victims* ]]; }
+available() { awk '/MemAvailable/{print int($2 / 1048576)}' /proc/meminfo; }
+drive() { sudo -n nvme smart-log /dev/nvme0 2> /dev/null | grep -iE "^temperature|Thermal Management" | tr -s ' \t' ' ' | tr '\n' ';'; echo; }  # it slows down when hot
+mine || stop "the hold does not name prompt-victims"
+[[ -z $(docker ps -q) ]] || stop "a container runs on this node"
+[[ $(getconf PAGESIZE) == 65536 ]] || stop "this node has other pages than the profile"
+docker image inspect $image > /dev/null 2>&1 || stop "the r12 image is not on this node"
+engram=$(ls $main/cache/spark-ds41f/engram-*/engram-layer14-tp1-rank0-*.packed 2> /dev/null | head -1)
+[[ -n $engram ]] || stop "one Spark's Engram files are missing"
+(( $(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) > 40 )) || stop "less than 40 GiB of the disk are free"
+cd $repo && [[ -z $(git status --porcelain) ]] || stop "the checkout"
+$tools/setup.sh "${version[@]}" || stop "the node map"
+mkdir -p "$out"
+heartbeat() {
+    while mine; do
+        python3 - <<'H'
+import fcntl, json, os, time
+from pathlib import Path
+hold = Path.home() / "spark-hold.json"
+with open(Path.home() / "spark-hold.lock", "a") as handle:
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    found = json.loads(hold.read_text())
+    if "prompt-victims" in found["holder"]:
+        found["heartbeat"] = time.strftime("%FT%TZ", time.gmtime())
+        new = hold.with_name(f"spark-hold.json.{os.getpid()}"); new.write_text(json.dumps(found, indent=2) + "\n"); os.replace(new, hold)
+H
+        sleep 120
+    done
+}
+heartbeat > /dev/null 2>&1 & heart=$!; trap 'kill $heart 2> /dev/null' EXIT
+spark() { bin/spark --cluster-config $here/boot.json "$@"; }
+
+boot() {  # boot NAME COMMIT
+    local to=$out/$1 arm=$repo/cache/prompt-victims/arm start code
+    mkdir -p "$to" $repo/cache/prompt-victims-kv && rm -rf $repo/cache/prompt-victims/arm && mkdir -p $arm/vllm
+    sudo -n rm -f $repo/cache/prompt-victims-kv/kv_slots.bin  # every boot begins without saved conversations
+    git archive "$2:packages/spark_ds41" spark_ds41 | tar -x -C $arm || return 1
+    docker run --rm --network none --entrypoint tar $image -C /opt/spark-ds41f/candidate/vllm -c vllm/tokenizers tests/tokenizers_ | tar -x -C $arm/vllm \
+        && patch -s -p1 -d $arm/vllm < "$(ls experiments/2026-12-27-candidate-91/vllm-shared-vocabulary/0061-*.patch)" || return 1
+    { date -u +%FT%TZ; hostname; uname -r; echo "scripts $(git rev-parse HEAD), engine $(git rev-parse "$2")"; drive; python3 $tools/drive.py "$engram"; } | tee "$to/summary.txt"
+    for start in 1 2; do  # the first start of new kernels compiles them beside the loaded model, and the memory guard may stop it
+        for i in {1..300}; do (( $(available) > 110 )) && break; sleep 2; done
+        (( $(available) > 110 )) || { say "less than 110 GiB available"; return 1; }
+        spark cluster start --apply --replace --change-shape --unqualified-shape > "$to/start-$start.txt" 2>&1; code=$?
+        [[ $code == 0 ]] && break
+        docker logs --timestamps $name > "$to/engine-start-$start.log" 2>&1; say "$1: start $start failed: $(grep -m1 "ERROR\|FAIL\|refuse" "$to/start-$start.txt" | cut -c1-300)"
+    done
+    if [[ $code == 0 ]]; then
+        docker inspect $name --format '{{index .Config.Labels "spark.code"}}' | tee "$to/code.txt"
+        [[ $(docker exec $name sha256sum /usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py | cut -c1-16) == $(git show "$2:packages/spark_ds41/spark_ds41/expert_slots/cache.py" | sha256sum | cut -c1-16) ]] || { say "the engine does not run $2"; code=1; }
+        [[ $code != 0 ]] || python3 $here/client.py $url "$to/client.json" 2>&1 | tee "$to/client.txt"
+    fi
+    docker logs --timestamps $name > "$to/engine.log" 2>&1
+    spark cluster stop --apply > "$to/stop.txt" 2>&1; docker rm $name >> "$to/stop.txt" 2>&1; drive >> "$to/summary.txt"
+    say "$1: $(grep -c 'io_uring_submit failed' "$to/engine.log") failed submits, $(grep -cE ' ERROR |Traceback' "$to/engine.log") errors, client $(tail -1 "$to/client.txt" 2> /dev/null)"
+    [[ $code == 0 && $(tail -1 "$to/client.txt" 2> /dev/null) == ok ]]
+}
+
+say "at $(git log --oneline -1)"; done=()
+for one in ${BOOTS:-base-1 rows-1 rows-2 base-2 copied-1 copied-2}; do
+    if [[ $(tail -1 "$out/$one/client.txt" 2> /dev/null) != ok ]]; then
+        mine || stop "the hold names somebody else, before $one"
+        [[ -z $(docker ps -q) ]] || stop "a container runs on this node, before $one"
+        [[ -z ${LAST:-} ]] || (( 10#$(date -u +%H%M) < 10#$LAST )) || stop "after $LAST UTC, before $one"
+        say "$one ${version[${one%-*}]}"; boot "$one" "${version[${one%-*}]}" < /dev/null || stop "$one"
+    fi
+    done+=("$one"); (( ${#done[@]} > 1 )) || continue
+    python3 $here/compare.py --answers "$out" "${done[@]}" || stop "$one answers otherwise than ${done[0]}"
+    python3 $here/compare.py "$out" "${done[@]}" > "$out/compare.txt"
+done
+cat "$out/compare.txt"; say "ALL DONE"

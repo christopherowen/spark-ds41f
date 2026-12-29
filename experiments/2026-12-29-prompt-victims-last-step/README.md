@@ -3,7 +3,7 @@
 - **Date:** 2026-12-29
 - **Status:** replays done (simulated), unit tests and boots still to come. No measurement in the engine yet.
 - **Change:** `ANSWER_ROWS_FEW_SLOTS = 8` in `expert_slots/cache.py`
-- **Base commit:** `47ea3ae06b1` (`exp/2026-12-29-proven-next`), which contains the prompt's order of victims (`exp/2026-12-28-prompt-victims`)
+- **Base commit:** written on `47ea3ae06b1` (`exp/2026-12-29-proven-next`), which contains the prompt's order of victims (`exp/2026-12-28-prompt-victims`); merged with its tip `84301477269` in `ce1a1d4dcd0`, the base of the boots
 - **One variable:** how many rows of an answer a prompt step looks ahead when it chooses which experts of the layers that have run may go: 8 instead of 60 where the slots hold less than half of all experts
 
 ## Question
@@ -75,7 +75,7 @@ token long in all 7 copying requests, but also in 4 of the 7 questions. The sign
 
 ## Expected, written before any boot
 
-Against `47ea3ae06b1`, one Spark, temperature 0:
+Against `84301477269` with 5,869 slots, one Spark, temperature 0:
 
 - **Answers:** the same, byte for byte. The change only moves which expert is read when.
 - **First token:** 1 to 3% sooner at 3,000 tokens, 2 to 4% at 12,000 and 30,000, level within 1% below 2,000.
@@ -84,7 +84,10 @@ Against `47ea3ae06b1`, one Spark, temperature 0:
 - **One copying request:** 0 to 1% slower. Four: level within 1%.
 - **It goes back** if an answer differs, or if a copying group is more than 2% slower in both boots with it than in both without.
 
-Planned after 08:00 UTC on 29 December: `47ea3ae06b1`, this branch and `exp/2026-12-29-copied-text-ahead-for-candidate-91`, two boots each, so that each change is measured alone against the same base.
+**The boots** (`boots.sh`, about 90 minutes, after 08:00 UTC on 29 December): `84301477269`, this change, this change, `84301477269`, then twice the reading ahead of copied text (`8e6d528421b`,
+`exp/2026-12-29-copied-text-ahead-for-candidate-91`). So each change is measured alone against the same base. `client.py` runs prompts of 1,500 to 30,000 tokens with the first 60 tokens of the answer and the
+rest apart, three single copying requests, one of them with a prompt of 3,000 tokens, and four at once; `compare.py` makes the tables, also the drive's rate while copying. The replays had 5,600 slots; the
+269 more are not expected to change a sign.
 
 ## Cluster shapes
 
@@ -104,4 +107,4 @@ recorded boots (60 MB each, not in the repository; recorded for `exp/2026-12-28-
     python3 groups.py runs/rec-base; python3 groups2.py runs/rec-base
     python3 beside4.py runs/rec-base; python3 two2.py runs/rec-base; python3 sign.py runs/rec-base
 
-Unit tests: `experiments/2026-12-29-proven-for-candidate-91/unit.sh OUTDIR COMMIT @experts`.
+Unit tests: `experiments/2026-12-29-proven-for-candidate-91/unit.sh OUTDIR COMMIT @experts`. The boots: the head of `boots.sh`.
