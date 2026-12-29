@@ -12,7 +12,7 @@ import torch
 import ab
 from base import fit, sources
 from expert_tiers import EXPERTS, HIDDEN, TOPK, weights_of
-from spark_ds41.expert_slots.cache import _scatter_valid_routes_bf16
+from spark_ds41.expert_slots.cache import _make_combine_route_pos, _scatter_valid_routes_bf16
 from spark_ds41.tilelang import moe, prepare
 from spark_ds41.tilelang.linear import cast_mxfp8
 from vllm.config import VllmConfig, set_current_vllm_config
@@ -76,6 +76,7 @@ def main():
             space = torch.empty(moe.workspace_bytes(specs), dtype=torch.uint8, device=D)
             buffers, dispatch = moe.carve(space, specs), plan._dispatch_for(rows, torch.int64)
             routes = torch.arange(rows * TOPK, dtype=torch.int32, device=D).view(rows, TOPK)
+            joined = _make_combine_route_pos(ids, ids >= 0, routes.flatten(), plan, EXPERTS)  # the engine's order: by expert, as the ticket path adds
             counts = torch.bincount(ids.flatten(), minlength=EXPERTS)
             note = dict(mode=mode, rows=rows, tiles=int((counts + 95).div(96, rounding_mode="floor").sum()))
             if mode == "panels":
@@ -97,7 +98,7 @@ def main():
                     if copied:
                         into.copy(plan.num_strips - 1)
                 for s in range(plan.num_strips):
-                    last.combine(strips[s], {"route_pos": routes, "layout_weights": layout["layout_weights"]}, out, shared=shared, col_offset=s * plan.strip_cols)
+                    last.combine(strips[s], {"route_pos": joined, "layout_weights": layout["layout_weights"]}, out, shared=shared, col_offset=s * plan.strip_cols)
 
             if mode == "copy":
                 arms, written = {"base": lambda i: layer(2, False), "copied": lambda i: layer(2, True)}, [strips, out]
