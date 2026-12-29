@@ -11,26 +11,31 @@ profile=$round/tp1.json; [[ $name == new-* ]] && profile=$round/tp1-more.json  #
 clients=46cc49111f1 texts=917ff6c7bd0  # the client whose answers are recorded, and the documents it reads
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node"; exit 1; }
 sudo -n rm -rf cache/engine cache/kv
-[[ ${4:-} == cold ]] && sudo -n rm -rf cache/cold
+[[ ${4:-} == cold && -e cache/cold ]] && sudo -n mv cache/cold "cache/cold-before-$name-$(date -u +%H%M%S)"  # this checkout's own cache; the node's is not touched
 mkdir -p "$out" cache/engine cache/cold cache/kv
 git archive "$version:packages/spark_ds41" spark_ds41 | tar -x -C cache/engine && mkdir cache/engine/vllm || exit 1
 docker run --rm --network none --entrypoint tar spark-ds41f:exp-candidate-91-r12 -C /opt/spark-ds41f/candidate/vllm -c vllm/tokenizers tests/tokenizers_ | tar -x -C cache/engine/vllm || exit 1
 patch -s -p1 -d cache/engine/vllm < experiments/2026-12-27-candidate-91/vllm-shared-vocabulary/0061-*.patch || exit 1
-python3 $here/marks.py cache/engine/spark_ds41/expert_slots/cache.py || exit 1  # the same lines in the log of every arm
+[[ $name == old-1 ]] || python3 $here/marks.py cache/engine/spark_ds41/expert_slots/cache.py || exit 1  # the same lines in the log of every arm; old-1 runs exactly the commit
 for _ in {1..60}; do (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )) && break; sleep 2; done
 { date -u +%FT%TZ; hostname; uname -r; git rev-parse HEAD "$version"; cat /proc/sys/vm/percpu_pagelist_high_fraction; } > "$out/summary.txt"
-python3 $here/watch.py "$out/lists.jsonl" 14 0.1 & watch=$!
+python3 $here/watch.py "$out/lists.jsonl" 30 0.1 & watch=$!
 trap 'kill $watch 2>/dev/null' EXIT
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
 code=$?
 echo "start exit $code at $(date -u +%T)" | tee -a "$out/summary.txt"
+docker logs --timestamps $engine > "$out/engine-start.log" 2>&1
+python3 $round/start_numbers.py "$out/lists.jsonl" "$out/engine-start.log" "$(docker inspect -f '{{.State.StartedAt}}' $engine)" 2>&1 | tee -a "$out/summary.txt" "$out/start-numbers.txt"
+journalctl -t spark-memguard --since "-30 min" --no-pager 2>/dev/null | tail -40 > "$out/guard.txt"
 if [[ $code == 0 ]]; then
     for file in expert_slots/cache.py tilelang/prepare.py; do
         [[ $(docker exec $engine sha256sum /usr/local/lib/python3.14/dist-packages/spark_ds41/$file | cut -c1-64) == $(sha256sum cache/engine/spark_ds41/$file | cut -c1-64) ]] ||
             { echo "the engine runs another $file" | tee -a "$out/summary.txt"; code=1; }
     done
 fi
-if [[ $code == 0 ]]; then
+if [[ $code == 0 && -n ${START_ONLY:-} ]]; then
+    ( mkdir -p cache/client && cd cache/client && git -C ../.. show $clients:experiments/2026-12-28-memory-for-experts/client.py > client.py && timeout 120 python3 client.py http://127.0.0.1:8000 "$out/one.json" straight ) > "$out/one.txt" 2>&1
+elif [[ $code == 0 ]]; then
     python3 $here/threads.py $engine > "$out/threads-start.txt" 2>&1
     [[ $name == *-1 ]] && timeout 360 python3 $here/client.py http://127.0.0.1:8000 "$out/client.json" > "$out/client.txt" 2>&1
     sudo -n rm -rf cache/client; mkdir cache/client && git archive $texts docs | tar -x -C cache/client

@@ -30,7 +30,7 @@ for boot in old-1 new-1 new-2 old-2; do  # a stop half way still leaves one pair
     need=840; [[ $cold ]] && need=1260; (( $(left) > need )) || { echo "no time for $boot"; break; }
     echo "$(date -u +%T) $boot"
     timeout --signal=TERM $(( $(left) - 60 )) $here/boot.sh $boot "${!kind}" $out $cold > $out/$boot.log 2>&1 ||
-        { echo "$boot failed: $(tail -3 $out/$boot/start.txt | cut -c1-300)"; docker logs --timestamps memory-round-two > $out/$boot/engine-failed.log 2>&1; docker rm -f memory-round-two > /dev/null 2>&1; break; }
+        { echo "$boot failed: $(tail -3 $out/$boot/start.txt | cut -c1-300)"; docker logs --timestamps memory-round-two > $out/$boot/engine-failed.log 2>&1; docker rm -f memory-round-two > /dev/null 2>&1; [[ $boot == old-1 ]] || break; }  # a first start that the guard stops is a result; go on
 done
 python3 experiments/2026-12-29-memory-of-middle-prompts/table.py $out | tee $out/table.txt
 python3 experiments/2026-12-29-proven-for-candidate-91/speeds.py $(ls $out/{old,new}-{1,2}/speed.json 2> /dev/null) | tee $out/speeds.txt
