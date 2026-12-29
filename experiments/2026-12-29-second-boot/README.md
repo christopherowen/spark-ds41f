@@ -5,7 +5,7 @@
 - **Image:** `spark-ds41f:exp-candidate-91-r12` with the checkout's `spark_ds41` mounted, 5,640 expert slots, KV 2,751,463,424 bytes
 - **Script:** `experiments/2026-12-29-proven-for-candidate-91/first-boot.sh`
 - **Status:** done. The first build did not start on this node, and the cause is known. **The second build starts and gives all 46 recorded answers**; its next turns and the conversations from the drive are right.
-  Prompts start sooner. One request alone answers 1.2 to 1.8% slower than the recorded stack, and 4.6% slower after prompts of 30,000 tokens and more; see "What got slower, and why"
+  Prompts start sooner. One request alone answers 1.2 to 1.8% slower than the recorded stack, and 4.6% slower after prompts of 41,000 tokens and more; see "What got slower, and why"
 
 | Build | Commit | What it is |
 | --- | --- | --- |
@@ -70,22 +70,22 @@ Words a second after the first one, and seconds to the first one. Recorded: `bas
 | one request, code | 24.17, 24.08; 1.46 s | 23.69; 1.39 s | 23.71; 1.38 s |
 | four, prose | 30.20, 30.34; 3.37, 3.40 s | 30.76; 2.87 s | 30.41; 2.85 s |
 | four, code | 31.89, 32.01; 3.21, 3.20 s | 32.59; 2.96 s | 31.85; 2.89 s |
-| after 400 to 3,500 tokens | 20.12, 20.17; 7.61, 7.62 s | | 20.45; 6.22 s |
-| after about 30,000 | 20.23, 19.98; 19.0 s | | 19.18; 19.0 s |
-| after about 120,000 | 19.50, 19.66; 45.1 s | | 18.66; 43.0 s |
+| after 366 to 2,955 tokens | 20.12, 20.17; 7.61, 7.62 s | | 20.45; 6.22 s |
+| after about 41,400 | 20.23, 19.98; 19.0 s | | 19.18; 19.0 s |
+| after about 138,400 | 19.50, 19.66; 45.1 s | | 18.66; 43.0 s |
 
 **What got slower, and why.** The two stacks differ in both directions, so this is a comparison of builds, not of one change:
 
 - **Kernels that the second build lacks.** The recorded stack has the head in two halves with one candidate a row (1.3 ms of about 142 a step by the GPU's marks, `2026-12-28-two-pass-head`), and attention and small kernels
   (0.8 to 0.9 ms of 114, `2026-12-28-kernel-limits-by-shape`). Together near 1.7%, calculated from their records.
-- **The order of a prompt's victims (`2fe5b7949ad`).** It saves reads before the first token and costs some after it. While answering, one request reads 0.8% (prose) and 1.7 and 2.8% (code) more than recorded, and 5% more after prompts of 30,000 tokens.
+- **The order of a prompt's victims (`2fe5b7949ad`).** It saves reads before the first token and costs some after it. While answering, one request reads 0.8% (prose) and 1.7 and 2.8% (code) more than recorded, and 5% more after prompts of 41,400 tokens.
   Two boots with that change alone against two without, on this node with 5,600 slots, show the same: 0.7 and 2.2% more reads with one request; after prompts of 3,000, 4,000, 12,000 and 30,000 tokens 4 to 12% more reads and answers of 64 tokens that are
   1.3, 4.0, 6.2 and 2.8% slower, while the first token comes 14, 13, 11 and 7.5% sooner. Prompt and answer together were faster at every size. How long the loss lasts in a longer answer is not measured.
-- **After 120,000 tokens** the reads are 6% more too. Whether that is the same change is open: chunks with a plan keep their old order, and only the last chunk has none.
+- **After 41,400 and 138,400 tokens** the reads are 5 and 6% more. That fits the same change but does not prove it: such prompts have chunks with a plan, which keep their old order, and only their last chunk has none.
 
 The even spread of a long prompt's misses (`45182f57d33`) is hardly the cause: in its own boots the first 48 tokens after such prompts were between 1.5% slower and 2.5% faster.
 
-**Memory while answering:** lowest 3.41 GiB with one and four requests, 2.98 during the prompts of 400 to 3,500 tokens. The guard stops at 2 GiB there. The first build on dgx2 (no screen) had 2.96 GiB at such prompts.
+**Memory while answering:** lowest 3.41 GiB with one and four requests, 2.98 during the prompts of 366 to 2,955 tokens. The guard stops at 2 GiB there. The first build on dgx2 (no screen) had 2.96 GiB at such prompts.
 
 ## Unit tests before the start
 
