@@ -27,7 +27,7 @@ Simulated, two recorded boots, `runs/replay.txt`. Missing experts:
 | counts by row | 15.4 / 15.0 / 14.7 / 16.1 | 123 / 135 / 134 / 134 / 133 |
 | and the step before held | 15.4 / 15.0 / 14.6 / 14.1 | 123 / 135 / 134 / 134 / 133 |
 
-(first recording; the second says the same for the first line, see the file.)
+(first recording. In the second the four code requests miss 183 / 225 / 234 / 239 / 246 as on 27 December and 163 / 180 / 179 / 178 / 178 with the counts by row.)
 
 - **The old counts explain the loss:** 31 rows a step leave four code requests 13% more misses than 16 rows do. They counted every pair of a step's experts as related.
 - **Counted by row, the length of a copy no longer matters afterwards.** Copying as such still does: 9% more misses than with nothing copied, because the slots hold the copy's text.
@@ -76,4 +76,5 @@ that `add_step_log.py` still fits that build's code (it stops if not).
 
 - **Acts on:** one Spark; the length of a copy is set for each shape (15 on one, 23 on two, 30 on three and four Sparks).
 - **Measured on:** nothing yet.
-- **To test on the others:** two Sparks have 23 for the same reason as one has 15, and no pair counts. If the limit follows from the rows here, the same rule gives 30 there.
+- **To test on the others:** two Sparks run steps of up to 64 rows as an answer's, have no pair counts, and price rows otherwise. Why their limit is 23 was not looked up, and nothing
+  here says what it should be.
