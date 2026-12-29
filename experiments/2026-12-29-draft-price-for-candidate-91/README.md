@@ -2,7 +2,7 @@
 
 **State: boots running, not for a candidate yet.** The unit tests of this branch and one boot of it are open; the four boots that decide run on 29 December.
 
-- **Base commit:** `274d3c7a116`, candidate-91 r18. The merge adds the same lines as on the proven branch `5476c4f6747`, whose code r18 has.
+- **Base commit:** `84301477269` (`exp/2026-12-29-proven-next`): candidate-91 r18 with the shared window blocks and 5,869 slots on one Spark. The merge adds the same lines as on r18 itself (`274d3c7a116`) and on the proven branch `5476c4f6747`.
 - **One variable:** `adaptive_verification_row_cost`, the share of a step's fixed time that the engine charges for one more row to check. Before, one Spark fitted it to step times while it served and started at 0.38. Now it is 0.2,
   and nothing is fitted: 0.45 in the step that an answer's first token waits for, and 0.7 of it for rows past the 32nd. A profile that still says 0.38 on one Spark is refused with that hint.
 - **Changes:** `fix-draft-price` (`a63c35b9f47`), with its tests in this branch's names. Record of the boots, the replays and the rules: `experiments/2026-12-28-draft-price-boots` on `exp/2026-12-29-eviction-boots`.
@@ -33,13 +33,14 @@ Open.
 
 ## Confirming boot on this base
 
-r18 also has the order of a prompt's victims, which changes how many experts an added draft misses, so the boots of the older code do not settle rows, tokens and time a step here. `confirm.sh OUTDIR HOLDER` starts this checkout's code in the
+The base also has the order of a prompt's victims and 229 more slots, which change how many experts an added draft misses, so the boots of the older code do not settle rows, tokens and time a step here. `confirm.sh OUTDIR HOLDER` starts this checkout's code in the
 image of r12 (`boot.json`, as the proven branch did for its first start), sends the prose and code questions alone and four at once, counts each step's drafts for two answers, and prints the numbers a step. About ten minutes.
 
-    bash experiments/2026-12-29-draft-price-for-candidate-91/confirm.sh ~/draft-price-r18-out "$HOLDER"
+    bash experiments/2026-12-29-draft-price-for-candidate-91/confirm.sh ~/draft-price-confirm-out "$HOLDER"
 
-Expected with one request: 2.7 to 2.8 rows and 2.1 to 2.2 tokens a step in prose, 4.3 to 4.5 rows and 3.7 to 3.8 tokens in code. The last recorded rates of the proven code without the change: 19.48 tokens a second in prose and 23.75
-in code with one request, 29.21 and 29.31 with four (one boot, `2026-12-29-kernel-limits-boots`).
+Comparison: `boot-1` of `experiments/2026-12-29-window-blocks-and-freed-memory`, the same code without the change, with the same client and questions, on dgx1. It checked 2.41 rows a step in prose and 4.14 in code, for 2.01 and 3.55 tokens, and wrote
+19.84 and 24.37 tokens a second with one request, 31.87 and 34.38 with four. Expected here with one request: 2.7 to 2.8 rows and 2.1 to 2.2 tokens in prose, 4.4 to 4.6 rows and 3.8 to 3.9 tokens in code, every answer the same, and no group slower
+by more than two boots of one build differ (2.3% with four requests).
 
 ## Cluster shapes
 
