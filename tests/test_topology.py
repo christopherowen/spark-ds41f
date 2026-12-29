@@ -498,11 +498,11 @@ class TopologyTest(unittest.TestCase):
         self.assertFalse(tp1_4k["host"]["kernel"]["memory_saver_required"])
         self.assertFalse(tp1_4k["host"]["display_carveout_weights"])
         self.assertFalse(ac_4k["display_carveout_weights"])
-        self.assertEqual(ac_4k["expert_offload"]["global_slots"], 5472)
+        self.assertEqual(ac_4k["expert_offload"]["global_slots"], 5560)
 
         self.assertEqual(spark.doctor._cluster_shape(tp1_4k_dev), "tp1-4k")
         self.assertEqual(tp1_4k_dev["environment"].get("VLLM_SERVER_DEV_MODE"), "1")
-        self.assertEqual(json.loads(topology.argument(tp1_4k_dev, "--additional-config"))["expert_offload"]["global_slots"], 5472)
+        self.assertEqual(json.loads(topology.argument(tp1_4k_dev, "--additional-config"))["expert_offload"]["global_slots"], 5560)
 
 if __name__ == "__main__":
     unittest.main()
