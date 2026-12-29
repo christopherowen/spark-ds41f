@@ -1,6 +1,6 @@
 # Decode steps score the index over all positions
 
-**Status: kernels timed on dgx1 on 29 December 2026; unit tests and an engine are missing.**
+**Status: replaced by `exp/2026-12-29-index-all-positions-alone-for-candidate-91`, the same change without the other kernels' limits, with the current record. Do not merge both.**
 
 **Base:** `exp/2026-12-29-proven-next` (`7a2b83d3d87`) with `exp/2026-12-29-kernel-limits-for-candidate-91` (`de15338cd45`), which repairs both scorers where padding rows ended the shared reads.
 **One variable:** steps of up to 96 rows no longer use block maxima. The rule that sent them there is removed; prompt chunks from 97 rows on keep block maxima.
