@@ -73,11 +73,30 @@ The runs without the change are `base-1` to `-3` and `even-1`, `-2` of `2026-12-
 
 | | |
 |---|---|
-| **Acts on** | shapes with `prefill_next_use` whose slots do not hold every expert of the prompt's layers: today one Spark |
+| **Acts on** | shapes that read experts from the drive: one and two Sparks. With `exp/2026-12-29-prompt-plan-for-candidate-91` every long prompt has a plan there, without a setting |
 | **Measured on** | nothing yet |
-| **Two Sparks** | the slots hold all experts of the 20 layers, so only the first chunk has anything to read ahead. To test there: the first token of prompts with one and two chunks. A rank reads half experts, so 128 are half as many bytes |
+| **Two Sparks** | meant for them too, see below; one boot is needed. A rank reads half experts, so 128 are half as many bytes |
 | **Three and four Sparks** | nothing to read, no effect |
 | **To look at elsewhere** | 128 and 8,192 rows come from one Spark's drive (12.5 GB/s) and attention (182 ms for 32K rows) |
+
+### Two Sparks: where there is room
+
+From the boot `no-pairs-1` of `2026-12-29-two-spark-window` (the plan without pair eviction), whose sampler noted the bytes read every 20 ms. For each rest of the drive in the first chunk, the smaller of the rest and of
+the time that the next layer's reads take at 12 GB/s, added up: more than this cannot be saved. The other two boots with the plan and the second node differ from it by at most 0.15 s.
+
+| Prompt | First token | Rests of the first chunk | To save there, at most | In the chunks after it |
+|---:|---:|---:|---:|---:|
+| 14,000 (one chunk) | 3.36 s, 3.39 s | 0.8 to 0.9 s | 0.8 to 0.9 s, 23 to 26% | - |
+| 45,000 | 8.4 s | 1.1 s | 0.8 s, 10% | 0.1 to 0.2 s |
+| 100,000 to 110,000 | 16.0 to 17.4 s | 1.4 s | 0.8 to 0.9 s, 5% | 0.3 to 0.4 s |
+
+The 20 bursts counted for a prompt of one chunk may include a few of layers 20 to 39, which this change leaves out. The samples do not name the layer.
+
+**One thing has to change before it runs there.** A chunk of 8,192 rows or more reads any missing expert, because on one Spark it uses nine of ten. On two Sparks that holds for the first chunk only. After it the layers miss
+what the prompt did not use: the second chunk reads about 65 experts in all 20 layers, the later ones about 20. Reading all that is missing would fetch several hundred for these few, and take their slots from
+layers 20 to 39, which the last chunk needs. So "any missing expert" has to hold for a prompt's first chunk only; from the second one on the chunks before say what is likely, as they already do for small chunks. That is a rule from what the
+pool counts, the same on every shape. On one Spark it should change little, since what a layer misses there was used before. The first boot shows how much: `rare` in `variants.patch` counts the experts read ahead that
+only the first rule asks for, and how many of them are used.
 
 ## Unit tests (dgx4, 2026-12-29, 01:35 to 01:52 UTC)
 
