@@ -6,7 +6,7 @@
 set -uo pipefail
 cd ~/prompt-gaps/repo || exit 1
 here=experiments/2026-12-28-prompt-gaps out=~/prompt-gaps/runs
-arms=("$@"); (( $# )) || arms=(pieces-1 even-code-1 gaps-code-1)
+arms=("$@"); (( $# )) || arms=(${ARMS:-pieces-1 even-code-1 gaps-code-1})
 [[ -f $here/tp1.local.json && -f config/nodes-tp1.local.json ]] || { echo "node.sh has not prepared this checkout"; exit 1; }
 export SONAR=$(ls -d ~/projects/spark-ds41f/.work/sonar/"$(jq -r .revision config/sonar.json)") || exit 1
 echo "$(date -u +%T) at $(git log --oneline -1)"

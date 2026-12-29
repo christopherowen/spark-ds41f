@@ -13,7 +13,7 @@ one filling of the 192 MiB of staging. The staging does not empty until attentio
 `2026-12-26-expert-read-options` ("Open: copies that finish late") and `2026-12-28-copies-during-prompts` saw the same. Ruled out there: the order of the copy engine, the speed of copies beside
 kernels (10 to 12 GB/s, enough for 100 experts), other streams, stream priority.
 
-## Three possible causes, and what the record shows for each (written before the run)
+## Four possible causes, and what the record shows for each (written before the run)
 
 A piece goes: read sent (S), arrived (A), copy issued (C), marked (M), copy done on the GPU (F, the GPU's clock), seen by the CPU (F, the CPU's clock). Then its staging is free for the next read.
 
@@ -23,7 +23,11 @@ A piece goes: read sent (S), arrived (A), copy issued (C), marked (M), copy done
 | **The GPU does not start or finish it.** Copies are issued in time but are done only when attention's kernels are. A fence after a copy waits for all writes in flight in its memory domain | many polls of 50 us, all calls short, issue to done tens of ms and ending together | 2: copies in a memory domain of their own. If not, the copies wait for something else and the time of the first kernel's end shows for what |
 | **The CPU does not notice it.** The copy is done, but its event is not asked for, or no read is sent into the free staging | issue to done short, done to seen long; or staging free and no S | none: the fault is in the reader's polling |
 
-I expect the first. `2026-12-28-copies-during-prompts` found copies at 10 to 12 GB/s beside kernels, which speaks against the second, and the reader asks for finished copies in every poll, which speaks against the third.
+| **A few small copies hold up all.** Each expert has, besides its 18 pieces, its codes and bases: two or three copies of 4 to 100 KB a role on the same stream. If the driver does not give those to the copy engine but to the one that starts kernels, each waits for a gap between attention's kernels, and all pieces issued later wait behind it | pieces issued before the first small copy are done at once, those after it late | 4: the small copies wait until attention is over |
+
+The probe of `2026-12-28-copies-during-prompts` (`copy_queue.cu`) found no late copy, but the experts' copies in it were pieces of 1 MiB only, so it says nothing about the fourth.
+
+I expected the first before I read the reader for the fourth; now one of the two. `2026-12-28-copies-during-prompts` found copies at 10 to 12 GB/s beside kernels, which speaks against the second, and the reader asks for finished copies in every poll, which speaks against the third.
 
 If the cause is found and goes, the drive can deliver up to 40 GB in the attention of a steady chunk, and the chunk reads 53. Then the GPU's waits for experts, about 1 s of 7.7, can go, if what is read ahead is
 right: the 14 a layer were right in 280 of 280, for 100 a layer that is unknown.
@@ -70,7 +74,8 @@ worth 60 and 128 slots, 1.1 and 2.3% of all, and costs about 56 and 120 more rea
 ## Measurement
 
 `pieces.patch` notes for every piece when its read is sent, when it has arrived, when its copy is issued, when the GPU has finished it, and when the CPU sees that, and how long each CUDA call held the CPU.
-`boot.sh` starts one engine and sends five prompts of 110K tokens, each with another variant: 0 as today, 1 polls do not make the main stream wait, 2 the copies in a memory domain of their own, 3 both, 0 again.
+`boot.sh` starts one engine and sends six prompts of 110K tokens, each with another variant: 0 as today, 1 polls do not make the main stream wait, 4 the small copies wait until attention is over, 2 the copies in a memory domain of their own,
+7 all three, 0 again.
 
 ```bash
 experiments/2026-12-29-late-copies/boot.sh pieces-1     # on a dgx node whose hold names this work

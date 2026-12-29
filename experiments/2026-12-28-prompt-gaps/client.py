@@ -146,7 +146,7 @@ if "code4" in GROUPS:  # the four code requests alone after the start, then afte
         [CODE4(f"code-c4-after-{i}") for _ in range(4 if i == 0 else 2)]
 if "pieces" in GROUPS:  # 2026-12-29-late-copies: each prompt with another variant
     folder = os.environ["PIECES"]
-    for i, variant in enumerate((0, 1, 2, 3, 0)):
+    for i, variant in enumerate((0, 1, 4, 2, 7, 0)):
         open(folder + "/variant", "w").write(str(variant))
         group(f"variant-{variant}", [prompt_job(110000, 130 + i, out=8)])
 if "several" in GROUPS:  # at once

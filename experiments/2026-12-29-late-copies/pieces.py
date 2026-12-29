@@ -7,6 +7,7 @@ import struct
 import sys
 
 ENTRY = struct.Struct("=QIId")
+TILE = 0  # STAGE_TILE in _reader.c
 
 
 def load(path):
@@ -23,10 +24,10 @@ def spread(values):
 for path in sys.argv[1:]:
     base, entries = load(path)
     # A mark's number counts all copies since the start: find how many came before this record.
-    issued, offset = [], None
+    issued, small_copy, offset = [], [], None
     for ns, kind, a, v in entries:
         if kind == "C":
-            issued.append(ns)
+            issued.append(ns); small_copy.append(a >> 24 != TILE)
         elif kind == "M" and offset is None:
             offset = a - len(issued)
     done, seen, at = {}, {}, 0
@@ -38,7 +39,7 @@ for path in sys.argv[1:]:
                 done[at], seen[at] = base + v * 1e6 + shift, ns
                 at += 1
     print(f"\n{path}: {len(entries)} entries, {len(issued)} copies, clocks apart {shift / 1e6:.2f} ms")
-    print("layer asked | attention polls | pieces sent, arrived, copied: at its start, at its end | issue to done: middle, longest | done to seen | "
+    print("layer asked | attention polls | pieces sent, arrived, copied: at its start, at its end | issue to done, tiles: middle, longest | small copies | done to seen | "
           "longest calls: poll copy mark wait-order send, waits for the oldest mark | left")
     windows, now = [], None
     for i, (ns, kind, a, v) in enumerate(entries):
@@ -55,9 +56,10 @@ for path in sys.argv[1:]:
         part = [(i, *entries[i]) for i in range(w["first"], w["last"] + 1)]
         count = lambda kind, until: sum(k == kind and ns <= until for _, ns, k, a, v in part)
         mine = [order[i] for i, ns, k, a, v in part if k == "C" and ns <= w["E"]]
-        a = [(done[n] - issued[n]) / 1e6 for n in mine if n in done]
+        small = [(done[n] - issued[n]) / 1e6 for n in mine if n in done and small_copy[n]]
+        a = [(done[n] - issued[n]) / 1e6 for n in mine if n in done and not small_copy[n]]
         b = [(seen[n] - done[n]) / 1e6 for n in mine if n in done]
         longest = {k: max((v / 1e3 for _, ns, kind, _, v in part if kind == k and ns <= w["E"]), default=0) for k in "DCMWUY"}
         print(f"{w['layer']:4d} {w['asked']:5.0f} | {(w['E'] - w['B']) / 1e6:7.1f} {w['polls']:5.0f} | "
               + "  ".join(f"{count(k, w['B']):4d} {count(k, w['E']):4d}" for k in "SAC")
-              + f" | {spread(a)} | {spread(b)} | " + " ".join(f"{longest[k]:6.2f}" for k in "DCMWUY") + f" | {w['left']:3d}")
+              + f" | {spread(a)} | {spread(small)} | {spread(b)} | " + " ".join(f"{longest[k]:6.2f}" for k in "DCMWUY") + f" | {w['left']:3d}")
