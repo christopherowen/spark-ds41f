@@ -36,10 +36,10 @@ def main():
         for rows in [int(r) for r in sys.argv[2:]] or ROWS[where]:
             x, x_scales = fp8(rows, GROUPS * K), scales(rows, GROUPS * scale_words(K))
             out = (torch.empty((rows, GROUPS * N), dtype=torch.float8_e4m3fn, device=DEVICE), torch.empty((rows, GROUPS * N // 32), dtype=torch.uint8, device=DEVICE))
-            sets = ab.copies([x, x_scales, *out], most=8)
-            run = lambda kernel: lambda i: kernel(sets[i][0], sets[i][1], weight, weight_scales, sets[i][2], sets[i][3])
-            # Cold: the weights are read from memory, as in a prompt, where 40 layers of other weights lie between two launches.
-            ab.compare({name: run(kernel) for name, kernel in kernels.items()}, "served", lambda i: sets[i][2:], count=1, states=("cold",), note=dict(where=where, rows=rows))
+            # Every launch of a train has its own weights: in a prompt too they come from memory, because 40 layers of other weights lie between two launches.
+            sets = ab.copies([x, x_scales, *out, weight, weight_scales], most=4)
+            run = lambda kernel: lambda i: kernel(sets[i][0], sets[i][1], sets[i][4], sets[i][5], sets[i][2], sets[i][3])
+            ab.compare({name: run(kernel) for name, kernel in kernels.items()}, "served", lambda i: sets[i][2:4], count=len(sets), states=("cold",), note=dict(where=where, rows=rows))
             del x, x_scales, out, sets
             torch.cuda.empty_cache()
 
