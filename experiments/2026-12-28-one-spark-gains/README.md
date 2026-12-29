@@ -97,7 +97,7 @@ On the lists of the processors lay another 0.12 GiB while serving and 0.5 to 1.2
 
 - `2693e80fe69`, `24d48b5f7b5`, `2e60a375081`, `33b759ab50a`: nothing. They change buffers that only the processor and the drive use. The GPU reads the rows from `HostRows`, which is locked and registered, or from `cudaHostAlloc`.
 - `569d197ceb2` lent registered memory that was not locked. `885e56d5ffc` locks it, and `5f0cf60cd6d` takes the registration back first. The first of them must not run alone. At all 13 looks while the lent memory was in use it was locked.
-- `91605afb339`: no fault on its file in three traced boots. `2056028d769`: display memory, which is the GPU's own.
+- `91605afb339`: no fault on its file in the two traced boots that had it. `2056028d769`: display memory, which is the GPU's own.
 
 **Were pages of `HostRows` aged or paged out in the boots before the repair?** Not seen directly. The engine's container may not swap, and in such a container no page was aged and no word was wrong in 8,313 rounds (see below).
 
