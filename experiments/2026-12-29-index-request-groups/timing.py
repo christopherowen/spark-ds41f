@@ -1,6 +1,7 @@
 """timing.py [STAGE...]: the index scorer's variants in the order that matters if time runs out; without names, all stages.
 
     eight    the scorer at eight requests of six rows
+    one      layer 20's whole selection for one request's six rows: which route, block maxima or all positions (2026-12-29-index-six-rows)
     twenty   layer 20's whole selection at its real width, 1,048,576 positions, which also publishes candidates
     losses   the scorer where four blocks lost in the first timing, and at two requests
     layers   the whole selection of layers 2, 8 and 14, and the route over all positions
@@ -95,6 +96,11 @@ def eight():
     score(whole(8, 2), (4 * K, 32 * K, 128 * K, 256 * K))
 
 
+def one():
+    for live in (1, 3, 6):
+        select(whole(1, live), (4 * K, 32 * K, 128 * K, 256 * K), 1048576)
+
+
 def layer(width):
     for contexts in ((4 * K, 32 * K, 128 * K), (16 * K, 64 * K, 256 * K)):
         for requests in (8, 4, 2):
@@ -125,12 +131,12 @@ def rest():
         score(step, contexts, ("cold",))
 
 
-STAGES = {"eight": eight, "twenty": lambda: layer(1048576), "losses": losses, "layers": lambda: layer(524288), "rest": rest, "tune": tune, "build": lambda: None}
+STAGES = {"eight": eight, "one": one, "twenty": lambda: layer(1048576), "losses": losses, "layers": lambda: layer(524288), "rest": rest, "tune": tune, "build": lambda: None}
 
 
 def main():
     with set_current_vllm_config(VllmConfig()):
-        stages = sys.argv[1:] or ["eight", "twenty", "losses", "layers", "rest"]
+        stages = sys.argv[1:] or ["eight", "one", "twenty", "losses", "layers", "rest"]
         if stages != ["tune"]:
             scorers(524288), plans(524288), plans(1048576)
             print(f"kernels ready after {time.time() - start:.0f} s", flush=True)
