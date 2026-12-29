@@ -49,7 +49,7 @@ if __name__ == "__main__":
         def right_in(q): lost = rng.random(x.shape) > q; other = rng.integers(0, E, x.shape).astype(np.int16); return np.where(lost, other, x), np.full(x.shape, q, np.float32)  # so many of the names are right, the others are wrong ones
         A = {q: right_in(q) for q in (1., .95, .9, .8)}
         pol = {"today's look-ahead": Policy(c, .3, near=NEAR1), "fitted": Policy(c, .3, near=one, near_low=.1), "fitted, two ahead": Policy(c, .3, near=two, near_low=.1, near_most=1), "exact names at once": Policy(c, .3, near=(x[None], np.ones((1, *x.shape), np.float32)), near_most=8)}
-        pol |= {f"run ahead, {q} right, {g_} ms, {m} wait": Policy(c, .3, near=one, near_low=.1, ahead=A[q], ahead_low=.5, ahead_most=m, ahead_gpu=g_) for q in A for g_ in (.6, 1.2) for m in (2, 8) if q == .9 or (g_ == .6 and m == 8)}
+        pol |= {f"run ahead, {q} right, {g_} ms, {m} wait": Policy(c, .3, near=one, near_low=.1, ahead=tuple(v[None] for v in A[q]), ahead_low=.5, ahead_most=m, ahead_gpu=g_) for q in A for g_ in (.6, 1.2) for m in (2, 8) if q == .9 or (g_ == .6 and m == 8)}
         compare(pol, "today's look-ahead", off=(0, 5))
     if what == "stack":  # names and expected uses on the stack's rule (STACK=1), alone and together
         two = tuple(np.stack([a, b]) for a, b in zip(files(names_dir, "near1+fit"), files(names_dir, "near2+fit"))); kw = dict(near=two, near_low=.1, near_most=1); counts, soon = (np.load(f"{names_dir}/{t}.npy", mmap_mode="r") for t in ("soon-counts", "soon"))
@@ -57,6 +57,14 @@ if __name__ == "__main__":
         pol |= {f"counts {g_}": Policy(c, .3, near=NEAR1, soon=counts, g_soon=g_) for g_ in (3., 10., 30., 100.)} | {f"states {g_}": Policy(c, .3, near=NEAR1, soon=soon, g_soon=g_) for g_ in (10., 30.)} | {f"both {g_}": Policy(c, .3, soon=counts, g_soon=g_, **kw) for g_ in (10., 30.)}
         t = compare(pol, "engine")
         for h in ("cut", "fitted", "counts", "states", "both"): verdict(t, best(t, h), "engine", h)
+    if what == "sum":  # the names from the sum that is known (partial.py), on the stack's rule: in every layer, before the next attention
+        get = lambda *t: tuple(np.stack(v) for v in zip(*(files(names_dir, k) for k in t))); two = get("near1+fit", "near2+fit"); one = get("near1+fit"); s1, s2, aft = get("near1+sum"), get("near1+sum", "near2+sum"), get("near1+after"); kw = dict(near=two, near_low=.1, near_most=1)
+        pol = {"engine": Policy(c, .3, near=NEAR1), "fitted, two ahead": Policy(c, .3, **kw)}
+        pol |= {f"sum, {d}, {m} wait from {lo}, {g_} ms": Policy(c, .3, ahead=a, ahead_low=lo, ahead_most=m, ahead_gpu=g_, ahead_early=.6, **k_) for d, a, k_ in (("after the fit", s1, kw), ("two ahead after the fit", s2, kw), ("two ahead alone", s2, {})) for m in (1, 2, 4) for lo in (.1, .2) for g_ in (.05,)}
+        pol |= {f"sum, two ahead after the fit, 2 wait from .1, {g_} ms": Policy(c, .3, ahead=s2, ahead_low=.1, ahead_most=2, ahead_gpu=g_, ahead_early=.6, **kw) for g_ in (0., .1, .2)}
+        pol |= {f"after attention, {m} wait from {lo}, {g_} ms": Policy(c, .3, ahead=aft, ahead_low=lo, ahead_most=m, ahead_gpu=g_, **kw) for m in (2, 4) for lo in (.1, .3) for g_ in (.6, 1.2)}
+        t = compare(pol, "engine", off=(0, 5))
+        for h in ("fitted", "sum, after", "sum, two ahead after", "sum, two ahead alone", "after attention"): verdict(t, best(t, h), "engine", h)
     if what == "names":
         pol = {"engine, cut 0.3": Policy(c, .3, near=NEAR1)}
         F_ = files(names_dir, "far+use"); N1 = tuple(x[None] for x in files(names_dir, "near1+far")); n2, n3 = files(names_dir, "near2+far"), files(names_dir, "near3+far"); N12 = tuple(np.stack([a[0], b]) for a, b in zip(N1, n2)); N123 = tuple(np.stack([a[0], b, d_]) for a, b, d_ in zip(N1, n2, n3))
