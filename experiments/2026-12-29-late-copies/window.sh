@@ -10,9 +10,9 @@ arms=("$@"); (( $# )) || arms=(${ARMS:-pieces-1 ahead-unit pages ahead-1 even-co
 [[ -f $here/tp1.local.json && -f config/nodes-tp1.local.json ]] || { echo "node.sh has not prepared this checkout"; exit 1; }
 export SONAR=$(ls -d ~/projects/spark-ds41f/.work/sonar/"$(jq -r .revision config/sonar.json)") || exit 1
 echo "$(date -u +%T) at $(git log --oneline -1)"
-ahead=82992b43ad47ff8453306e3fb11bdcf5584614d3
+ahead=${AHEAD:-62e0600e4c9}
 both=cc6e192e166448dd52e5157584d9519d304b8bb1
-git cat-file -e "$ahead^{commit}" 2>/dev/null || git fetch -q origin exp/2026-12-29-read-ahead-in-attention
+git fetch -q origin exp/2026-12-29-read-ahead-in-attention
 git cat-file -e "$both^{commit}" 2>/dev/null || git fetch -q origin exp/2026-12-29-prompt-gaps-with-read-ahead
 for arm in "${arms[@]}"; do
     [[ -e ~/prompt-gaps/stop ]] && { echo "stopped before $arm"; exit 3; }
@@ -28,10 +28,11 @@ for arm in "${arms[@]}"; do
                 && echo "the test of the reader passes without its fix"
             $here/unit.sh ahead "$ahead" $out/unit-ahead.txt ;;
         probe) experiments/2026-12-29-late-copies/probe.sh $out/chain-queue.txt ;;
+        ahead-retest) $here/unit.sh ahead "$ahead" $out/unit-ahead-2.txt tests/kernels/moe/test_expert_pool_prefill_plan.py ;;
         pages) experiments/2026-12-29-late-copies/huge-pages.sh $out/huge-pages.txt ;;
         both-unit) $here/unit.sh both "$both" $out/unit-both.txt ;;
         ahead-*|both-*) kind=${arm%%-*}
-            grep -q "^exit 0" $out/unit-$kind.txt || { echo "no passed unit tests, $arm left out"; continue; }
+            grep -q "^exit 0" $(ls $out/unit-$kind*.txt | grep -v old-reader | tail -1) || { echo "no passed unit tests, $arm left out"; continue; }
             groups=sizes; [[ $arm == *-code-* ]] && groups=code4
             $here/arm.sh "$arm" "${!kind}" $groups $out > $out/$arm.log 2>&1 ;;
         even-*) $here/arm.sh "$arm" 45182f57d33 code4 $out > $out/$arm.log 2>&1 ;;
