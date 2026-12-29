@@ -208,6 +208,19 @@ A prompt step finds fewer of its experts after answers whose own counts chose th
 | two requests, own uses | +3.25% | 30.6% of the prompt's experts, today 24.9% |
 | one request, the next prompt's uses x 0.3, 1, 3 | -1.3, -2.7, -5.0% | 548, 506, 470 (today 608) |
 
+**Both together** (`meet`, four requests): own uses, and a least count for what most of the recent prompts used.
+
+| | decode | missing before the first token | whole question (answers of about 95 tokens) |
+| --- | --- | --- | --- |
+| own uses alone | +5.1% | 561 | -1.1% |
+| at least 0.07 from 75% of the prompts | +2.5% | 478 | +0.4% |
+| at least 0.1 from 97% | +2.2% | 454 | +1.2% |
+| at least 0.3 from 90% | +1.5% | 415 | +2.3% |
+| at least 0.1 from 75%, halved every 16 steps since the last prompt | +2.6% | 493 | -0.2% |
+| at least 0.3 from 75%, halved every 8 steps | +1.9% | 446 | +1.3% |
+
+A hold that fades is on the same line as a constant one: the next prompt comes when an answer ends. Built is the form in which neither figure gets worse than today's 440: at least 0.3 from 90% of the prompts.
+
 ## Commands
 
 On the node, in the image, without network (`DATA` is the folder of the unpacked recording, `MODEL` the checkpoint):
