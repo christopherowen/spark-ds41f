@@ -3204,7 +3204,8 @@ class GlobalExpertSlotPool:
                     ((packed.UNPACK_PIECES + 1) * STAGING_PIECE_BYTES,), torch.uint8, device=self.device
                 )
             self._mod.set_unpacker(
-                reader, packed.unpack_function(), self._unpack_memory.data_ptr(), packed.UNPACK_PIECES
+                reader, packed.unpack_function(), self._unpack_memory.data_ptr(), packed.UNPACK_PIECES,
+                packed.UNPACK_MOST,
             )
             self._mod.set_packed(
                 reader, index, held.at.tobytes(), held.entries.tobytes(), tables.data_ptr()

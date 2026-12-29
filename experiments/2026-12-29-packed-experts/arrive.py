@@ -11,6 +11,7 @@ from spark_ds41.expert_slots import packed
 from spark_ds41.expert_slots.cache import ExpertPackMeta, GlobalExpertSlotPool
 from spark_ds41.tilelang import linear, moe
 
+packed.UNPACK_MOST = int(os.environ.get("MOST", packed.UNPACK_MOST))
 SLOTS, ROWS, TURNS = 150, int(os.environ.get("ROWS", 6)), int(os.environ.get("TURNS", 60)); AHEAD = float(os.environ.get("AHEAD", 0)); files = [Path(p) for p in sys.argv[1:]]
 plan = moe.MoeExpertsV41Plan(384, 6, 5120, 2304, swiglu_limit=10.0, out_dtype=torch.bfloat16, num_slots=SLOTS, slot_map=True, world_size=1); plan.declare_kernels(); meta = ExpertPackMeta.from_plan(plan)
 pools = []
@@ -37,4 +38,4 @@ for missing in (0, 1, 2, 3, 5, 8, 12):
         assert all(torch.equal(outs[0], o) for o in outs[1:]), "the outputs differ"
         time.sleep(0.002)
     print(f"{missing:2} missing: " + "; ".join(f"{name}: {np.median(v[5:]):6.3f} ms (mean {np.mean(v[5:]):6.3f})" for name, v in times.items()), flush=True)
-for name, pool, _ in pools: s = pool._mod.stats(pool._reader); print(name, {k: s[k] for k in ("total_bytes_read", "pieces_unpacked", "copy_wait_ns")})
+for name, pool, _ in pools: s = pool._mod.stats(pool._reader); print(name, {k: s[k] for k in ("total_bytes_read", "pieces_unpacked", "unpack_launches", "copy_wait_ns")})

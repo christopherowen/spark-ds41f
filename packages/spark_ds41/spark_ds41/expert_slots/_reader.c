@@ -78,7 +78,10 @@
 #define LATE_GUESS_CHANCE 0.5f
 #define LOW_BG_CAP_BYTES (4ull * 1024ull * 1024ull)
 #define COPY_MARKS 64u
-/* Threads in a block of the kernel that unpacks: each takes PACKED_CHUNK bytes at a time. */
+/* The kernel that unpacks takes up to UNPACK_BATCH pieces; UNPACK_BLOCKS blocks of
+ * UNPACK_THREADS threads share the chunks of each. */
+#define UNPACK_BATCH 8u
+#define UNPACK_BLOCKS 16u
 #define UNPACK_THREADS 256u
 #define MAX_HALF_PIECES 64u
 
@@ -243,7 +246,17 @@ typedef struct {
     char *unpack_memory;
     unsigned unpack_pieces;
     unsigned unpack_next;
+    /* Pieces that are on their way to the GPU and still to be unpacked: a batch of them
+     * costs the GPU about as much as one alone. launch_unpack hands them over, at the latest
+     * before anything waits for the copies. This is the kernel's argument. */
+    struct {
+        unsigned long long in[UNPACK_BATCH], tables[UNPACK_BATCH], out[UNPACK_BATCH];
+        unsigned chunks[UNPACK_BATCH];
+    } unpack;
+    unsigned unpack_count;
+    unsigned unpack_most; /* pieces in a batch */
     uint64_t pieces_unpacked;
+    uint64_t unpack_launches;
 
     /* The W13 tiles that start_first_half reads before their expert has a slot: the staging
      * pieces in order, each without a tile_dst, and how much of each has arrived. Empty
@@ -417,8 +430,21 @@ static int retire_copies(expert_slot_reader_t *r, bool wait) {
     return 0;
 }
 
+static int launch_unpack(expert_slot_reader_t *r) {
+    unsigned count = r->unpack_count;
+    if (count == 0u) return 0;
+    r->unpack_count = 0u;
+    r->unpack_launches++;
+    void *args[] = {&r->unpack};
+    return r->cuda.launch_kernel(
+               r->unpack_function, count * UNPACK_BLOCKS, 1u, 1u, UNPACK_THREADS, 1u, 1u, 0u, r->copy_stream, args,
+               NULL
+           ) == 0 ? 0 : -1;
+}
+
 /* Record an event after the copies issued since the last mark. */
 static int mark_copies(expert_slot_reader_t *r) {
+    if (launch_unpack(r) < 0) return -1;
     if (r->copy_marked == r->copy_issued) return 0;
     if (r->mark_count == COPY_MARKS && retire_copies(r, true) < 0) return -1;
     unsigned m = (r->mark_head + r->mark_count) % COPY_MARKS;
@@ -517,14 +543,21 @@ static int unpack_to_slot(expert_slot_reader_t *r, unsigned index) {
         if (copy_to_slot(r, held, src, r->tile_bytes[index]) < 0) return -1;
         src = held;
     }
-    unsigned long long in = (uintptr_t)src, tables = r->packed_tables[f];
-    unsigned long long out = (uintptr_t)r->tile_dst[index];
-    unsigned chunks = (unsigned)(plain / PACKED_CHUNK);
-    unsigned blocks = (chunks + UNPACK_THREADS - 1u) / UNPACK_THREADS;
-    void *args[] = {&in, &tables, &out, &chunks};
-    return r->cuda.launch_kernel(
-               r->unpack_function, blocks, 1u, 1u, UNPACK_THREADS, 1u, 1u, 0u, r->copy_stream, args, NULL
-           ) == 0 ? 0 : -1;
+    unsigned i = r->unpack_count++;
+    r->unpack.in[i] = (uintptr_t)src;
+    r->unpack.tables[i] = r->packed_tables[f];
+    r->unpack.out[i] = (uintptr_t)r->tile_dst[index];
+    r->unpack.chunks[i] = (unsigned)(plain / PACKED_CHUNK);
+    /* With no read under way nothing else will fill the batch. */
+    return r->unpack_count >= r->unpack_most || r->kernel_inflight == 0u ? launch_unpack(r) : 0;
+}
+
+/* A slot that changes its expert gets the same place written twice: in the order asked for. */
+static int finish_unpacking_to(expert_slot_reader_t *r, const char *dst) {
+    for (unsigned i = 0; i < r->unpack_count; i++) {
+        if (r->unpack.out[i] == (uintptr_t)dst) return launch_unpack(r);
+    }
+    return 0;
 }
 
 /* The staging is free again when the copies issued so far have finished. */
@@ -575,7 +608,9 @@ static int land_read(
             }
             return 0;
         }
-        if (what == STAGE_TILE && r->tile_plain[index] != 0u) {
+        if (what == STAGE_TILE && finish_unpacking_to(r, r->tile_dst[index]) < 0) {
+            ret = -1;
+        } else if (what == STAGE_TILE && r->tile_plain[index] != 0u) {
             ret = unpack_to_slot(r, index);
         } else if (what == STAGE_TILE) {
             ret = copy_to_slot(
@@ -1246,6 +1281,7 @@ static void reader_close(expert_slot_reader_t *r) {
     }
     if (r->copy_stream != NULL) {
         /* The copies read staging and write slots: finish them before either goes. */
+        (void)launch_unpack(r);
         (void)r->cuda.stream_sync(r->copy_stream);
         for (unsigned i = 0; i < COPY_MARKS; i++) {
             if (r->marks[i].event != NULL) (void)r->cuda.ev_destroy(r->marks[i].event);
@@ -1642,7 +1678,7 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
         return NULL;
     }
     return Py_BuildValue(
-        "{s:O,s:O,s:O,s:I,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
+        "{s:O,s:O,s:O,s:I,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
         "o_direct", r->o_direct ? Py_True : Py_False,
         "buffers_registered", r->buffers_registered ? Py_True : Py_False,
         "files_registered", r->files_registered ? Py_True : Py_False,
@@ -1652,6 +1688,7 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
         "bg_queue_active", r->bg_queue_active,
         "piece_bytes", (unsigned long long)r->piece_bytes,
         "pieces_unpacked", (unsigned long long)r->pieces_unpacked,
+        "unpack_launches", (unsigned long long)r->unpack_launches,
         "inflight_bytes", (unsigned long long)r->inflight_bytes,
         "bg_inflight_bytes", (unsigned long long)r->bg_inflight_bytes,
         "total_bytes_read", (unsigned long long)r->total_bytes_read,
@@ -2050,14 +2087,15 @@ done:
     return result;
 }
 
-/* set_unpacker(reader, function, memory, pieces): the kernel for packed tiles, and pieces of
- * PIECE_BYTES of GPU memory for what it reads, or 0 to read the staging. */
+/* set_unpacker(reader, function, memory, pieces, most): the kernel for packed tiles, pieces of
+ * PIECE_BYTES of GPU memory for what it reads, or 0 to read the staging, and how many pieces
+ * it takes at most in one launch. */
 static PyObject *py_set_unpacker(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
     unsigned long long function = 0, memory = 0;
-    unsigned pieces = 0;
-    if (!PyArg_ParseTuple(args, "OKKI", &capsule, &function, &memory, &pieces)) {
+    unsigned pieces = 0, most = 0;
+    if (!PyArg_ParseTuple(args, "OKKII", &capsule, &function, &memory, &pieces, &most)) {
         return NULL;
     }
     expert_slot_reader_t *r = get_reader(capsule);
@@ -2068,13 +2106,14 @@ static PyObject *py_set_unpacker(PyObject *self, PyObject *args) {
     r->cuda.launch_kernel =
         dl != NULL ? (cu_launch_kernel_fn)(uintptr_t)dlsym(dl, "cuLaunchKernel") : NULL;
     if (r->copy_stream == NULL || r->cuda.launch_kernel == NULL || function == 0ull ||
-        (memory != 0ull && pieces == 0u)) {
+        most == 0u || most > UNPACK_BATCH || (memory != 0ull && pieces < most) || r->unpack_count != 0u) {
         PyErr_SetString(PyExc_ValueError, "unpacking needs the GPU, a kernel and its memory");
         return NULL;
     }
     r->unpack_function = (void *)(uintptr_t)function;
     r->unpack_memory = (char *)(uintptr_t)memory;
     r->unpack_pieces = pieces;
+    r->unpack_most = most;
     r->unpack_next = 0u;
     Py_RETURN_NONE;
 }

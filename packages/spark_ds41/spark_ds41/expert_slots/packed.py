@@ -33,13 +33,19 @@ TABLES, BITS, GROUP = 4, 12, 32  # as in _packed.h
 PACKED_MAGIC = b"DS41EXPZ"
 PACKED_VERSION = 1
 SUFFIX = ".packed"
-UNPACK_THREADS = 256  # as in _reader.c
-UNPACK_PIECES = 8  # of GPU memory for packed bytes
+UNPACK_BATCH, UNPACK_BLOCKS = 8, 16  # as in _reader.c
+UNPACK_PIECES = 16  # of GPU memory for packed bytes
+UNPACK_MOST = 4  # pieces in one launch
 
-# Reads a piece as unpack_piece in _packed.h does. Every block of threads has the tables in shared memory.
+# Reads pieces as unpack_piece in _packed.h does. Every block of threads has the tables in shared memory.
 KERNEL = r"""
-extern "C" __global__ void unpack_tiles(const unsigned *piece, const unsigned *tables, uint4 *out, unsigned chunks) {
+struct Batch { const unsigned *in[BATCH], *tables[BATCH]; uint4 *out[BATCH]; unsigned chunks[BATCH]; };
+extern "C" __global__ void unpack_tiles(Batch batch) {
     __shared__ unsigned table[(TABLES << BITS) / 2];
+    const unsigned which = blockIdx.x / BLOCKS, chunks = batch.chunks[which], first = blockIdx.x % BLOCKS * blockDim.x;
+    if (first >= chunks) return;
+    const unsigned *piece = batch.in[which], *tables = batch.tables[which];
+    uint4 *out = batch.out[which];
     for (unsigned i = threadIdx.x; i < (TABLES << BITS) / 2; i += blockDim.x) table[i] = tables[i];
     __syncthreads();
     const unsigned short *entries = (const unsigned short *)table;
@@ -47,7 +53,7 @@ extern "C" __global__ void unpack_tiles(const unsigned *piece, const unsigned *t
     const unsigned short *names = (const unsigned short *)(firsts + (chunks + GROUP - 1) / GROUP);
     const unsigned char *longer = (const unsigned char *)(names + chunks);
     const unsigned *codes = (const unsigned *)longer + (chunks + 3) / 4;
-    for (unsigned c = blockIdx.x * blockDim.x + threadIdx.x; c < chunks; c += gridDim.x * blockDim.x) {
+    for (unsigned c = first + threadIdx.x; c < chunks; c += BLOCKS * blockDim.x) {
         unsigned head = names[c], group = c / GROUP * GROUP, at = firsts[c / GROUP] + (c - group) * shortest;
         // The lengths before this one in the group, four at a time.
         for (unsigned i = group; i < c; i += 4) {
@@ -250,7 +256,8 @@ def unpack_function() -> int:
     major, minor = torch.cuda.get_device_capability()
     rtc, cuda = ctypes.CDLL("libnvrtc.so.13"), ctypes.CDLL("libcuda.so.1")
     program, size = ctypes.c_void_p(), ctypes.c_size_t()
-    options = [f"-DTABLES={TABLES}".encode(), f"-DBITS={BITS}".encode(), f"-DGROUP={GROUP}".encode(), f"--gpu-architecture=sm_{major}{minor}".encode()]
+    options = [f"-DTABLES={TABLES}".encode(), f"-DBITS={BITS}".encode(), f"-DGROUP={GROUP}".encode(),
+        f"-DBATCH={UNPACK_BATCH}".encode(), f"-DBLOCKS={UNPACK_BLOCKS}".encode(), f"--gpu-architecture=sm_{major}{minor}".encode()]
     rtc.nvrtcCreateProgram(ctypes.byref(program), KERNEL.encode(), b"unpack_tiles.cu", 0, None, None)
     if rtc.nvrtcCompileProgram(program, len(options), (ctypes.c_char_p * len(options))(*options)):
         rtc.nvrtcGetProgramLogSize(program, ctypes.byref(size))
