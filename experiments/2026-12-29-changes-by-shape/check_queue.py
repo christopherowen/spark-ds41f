@@ -51,7 +51,7 @@ BUILDS = ("bc9c20312fd", "f9426257f90")  # the recorded stack and the test build
 STAYS = "Stays parked:"
 PLANNED = (  # the next rounds for the candidate, in order; a row that conflicts with one gets one warning
     "origin/exp/2026-12-29-rounds-four-to-six",
-    "origin/exp/2026-12-29-round-seven",
+    "origin/exp/2026-12-29-cache-back-with-round-seven",
     "origin/exp/2026-12-29-pair-counts-on-round-six",
     "origin/exp/2026-12-29-kernels-for-the-ring",
 )
