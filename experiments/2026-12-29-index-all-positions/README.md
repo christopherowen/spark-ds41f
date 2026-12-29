@@ -3,7 +3,7 @@
 **Status: kernels timed on dgx1 on 29 December 2026; unit tests and an engine are missing.**
 
 **Base:** `exp/2026-12-29-proven-next` (`df10fa6e96d`). The branch has two commits of code. The first repairs both scorers where padding rows ended the shared reads; it is the part of
-`exp/2026-12-29-kernel-limits-for-candidate-91` that concerns the index, and nothing else of that branch is here. The second is the variable. `indexer.py` is the file that was timed, to the byte except for the rule.
+`exp/2026-12-29-kernel-limits-for-candidate-91` that concerns the index, and nothing else of that branch is here. The second is the variable. The scorer and the selection over all positions are, to the byte, the ones that were timed.
 **One variable:** steps of up to 96 rows no longer use block maxima. The rule that sent them there is removed; prompt chunks from 97 rows on keep block maxima.
 
 ## Why
