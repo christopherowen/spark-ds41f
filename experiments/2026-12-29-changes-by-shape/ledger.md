@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 246 in all. **As of 05:03 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 248 in all. **As of 05:05 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -17,7 +17,8 @@ Whoever pushes to a branch changes its line, or the script names it.
 | 5. Did not work, or not taken | 21 |
 | 6. Combined, for tests only | 41 |
 | 7. Records or data only | 12 |
-| All | 246 |
+| 8. New, not read yet | 2 |
+| All | 248 |
 
 ## Do not merge: unsafe memory code
 
@@ -51,7 +52,7 @@ Good parts that no later branch has, or that were built and never run. Nothing o
 | | Fault | Where | What is known | Next step | When |
 |---:|---|---|---|---|---|
 | F1 | A start token inside an answer was taken for a collapsed row and computed again without the sink experts | The candidate to r17, every shape. Only text after the end token, so requests that ignore the end | **Repaired in r18** by `37a959b6c05` of `2026-12-29-start-token-rows`. It was the last open case of the continued turns | An engine run | 29 December, about 06:00 UTC |
-| F2 | A `prompt_logprobs` request that is longer than all before it, up to 1,024 tokens, takes a new block of 505 KiB a token, and the block stays. **By calculation about six such prompts in a row end the engine of one Spark;** nobody has tried it. On one Spark a prompt step of 1,024 rows and more gives the blocks back, so it takes prompts with scores in a row with nothing longer between them | Every build so far, also r18 and the third hand-over. By the code on every shape. Measured on one Spark: 14 prompts of 100 to 787 tokens took 4.7 GiB, three took 0.77 | **Repair written**, `8a04d7281bc` of `2026-12-29-prompt-scores-in-pieces`: pieces of 256 rows, the same scores to the bit, 56 unit tests passed. The logits of up to 1,024 rows were made in one block of the prompt's own size, and PyTorch keeps it | The boot of `2026-12-29-round-four` on dgx4 at about 06:20 UTC, then its hand-over | 29 December, by 07:30 UTC |
+| F2 | A `prompt_logprobs` request that is longer than all before it, up to 1,024 tokens, takes a new block of 505 KiB a token, and the block stays. **By calculation about six such prompts in a row end the engine of one Spark;** nobody has tried it. On one Spark a prompt step of 1,024 rows and more gives the blocks back, so it takes prompts with scores in a row with nothing longer between them | Every build so far, also r18 and the third hand-over. By the code on every shape. Measured on one Spark: 14 prompts of 100 to 787 tokens took 4.7 GiB, three took 0.77. **On two Sparks three of 300, 560 and 800 tokens took 0.01 GiB** (end of `base-2`, one run); why is not known. Three and four are not measured | **Repair written**, `8a04d7281bc` of `2026-12-29-prompt-scores-in-pieces`: pieces of 256 rows, the same scores to the bit, 56 unit tests passed. The logits of up to 1,024 rows were made in one block of the prompt's own size, and PyTorch keeps it | The boot of `2026-12-29-round-four` on dgx4 at about 06:20 UTC, then its hand-over | 29 December, by 07:30 UTC |
 | F3 | A connected screen can push a whole table out of the memory reserved for the display into ordinary memory | dgx1, 0.5 GiB, to r17 | **Repaired in r18** by `2026-12-29-display-reserve-in-pieces`: all tables fit beside dgx1's real screen, and the screen did not write into them in 19 comparisons | None in the code. Two and three Sparks have not run it | - |
 | F4 | A late move could overwrite an expert that was just read into its slot; `test_a_planned_prompt_reads_less_and_computes_the_same` failed once because of it | The candidate from 26 December to r16, one Spark | **Repaired in r17** by `16c1ccecd16`. How often it happened in service is not known | None in the code. The boot on dgx1 had it | - |
 | F5 | Reads that are started from the idle thread end that thread, and nothing is read in idle times any more | Not in the candidate. 26 branches had `5aff3c52cf7` at 02:03 UTC | `338894b2e36` of `2026-12-29-idle-thread-off-the-ring` takes it back. `check_queue.py` refuses a planned branch that has the one without the other | A repair with a test on a real ring | After the order of a prompt's victims |
@@ -478,3 +479,12 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-memory-writeup` | `4c0cc7cfdff` | records | `docs/memory-management.md`, continued on `2026-12-29-memory-writeup-start` |
 | `2026-12-29-memory-writeup-start` | `1b637e7129a` | records | `docs/memory-management.md` with the results of the start. Not in the candidate, see above |
 | `2026-12-29-prompt-against-decode` | `61efd26fc71` | records | The record of the continued turns: the boots, the positions, the comparison that follows. The repair itself is on `2026-12-29-fix-continued-turns` |
+
+## 8. New, not read yet
+
+They appeared since the last look. The next one gives them their state; until then merge none of them.
+
+| Branch | Tip | State | Reason |
+|---|---|---|---|
+| `2026-12-29-pair-counts-after-launch` | `d15a2567887` | not read yet | New. Nobody has read it for this page yet. Its newest commit, 05:04 UTC: Expert reader: version 15, update_pair_gain has one argument more |
+| `2026-12-29-short-question-two-sparks` | `acedd639943` | not read yet | New. Nobody has read it for this page yet. Its newest commit, 05:04 UTC: Short question on two Sparks: the kept experts of rejected drafts are the cause; repairs in simulation |
