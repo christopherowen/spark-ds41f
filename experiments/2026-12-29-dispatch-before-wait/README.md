@@ -1,7 +1,7 @@
 # The first half of a layer's experts starts before the host has the routes
 
 - **Date:** 2026-12-29
-- **Status:** written, no test and no boot has run yet.
+- **Status:** unit tests passed; no boot has run yet.
 - **Branch:** `exp/2026-12-29-dispatch-before-wait`, on `exp/2026-12-29-shared-expert-before-routes` (8b226fd98b3) and `exp/2026-12-29-pair-counts-after-launch` (7e24ce8cc8f, which contains round four)
 - **One variable:** when a decode layer's dispatch and its gate/up kernel are launched: after the host has read the routes, or before it waits for them.
 
@@ -55,6 +55,12 @@ Boots: one engine with `ways.patch`, in which today's way, the shared expert alo
 On one Spark `boot.sh DIRECTORY HHMM` does the whole boot, with the recorded answers first.
 
 One run is four prompts one after another and the same four at once, 300 tokens each. Each way has six runs, twice in each place of the order.
+
+## Results
+
+**Unit tests** (`dgx1`, 29 December, 06:58 to 07:07 UTC, r12 image, `26336d968a7`; `results/unit-tests-dgx1.txt`): all passed, 833, and 2 skipped. The small steps bit by bit 22, the reader 32, the rest
+of the experts' list 351 and 79, the changed kernels 349. Among the small steps are the two cases that had to be shown: a guess that lands between the launch and the end of the dispatch
+kernel, and a slot that is given up for a missing expert in that time.
 
 ## Cluster shapes
 
