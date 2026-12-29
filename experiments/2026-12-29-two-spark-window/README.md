@@ -2,7 +2,7 @@
 
 **State: prepared, not run.** This branch (`exp/2026-12-29-two-spark-test-build`) is for tests only; each change has a branch and a record of its own.
 
-- **Nodes:** dgx1 and dgx2 on their direct link (`tp2-direct`), 64 KiB pages, on 29 December 2026 from about 03:15 to 07:30 UTC.
+- **Nodes:** dgx1 and dgx2 on their direct link (`tp2-direct`), 64 KiB pages, on 29 December 2026 from about 03:50 to 07:30 UTC.
 - **Base commit:** `5a3b86bea1e`, candidate-91 r15 with the locked host memory. Image `spark-ds41f:exp-candidate-91-r15-locked` for every arm; no two-Spark boot without it.
 - **Every arm mounts its own `spark_ds41`** over the image's, the base too. `arm.sh` checks on both nodes that the engine runs the arm's files and settings.
 
@@ -36,14 +36,14 @@ fused expert kernel stay without `__restrict__`, as in r15.
 
 ## Order
 
-`base-1 base-2 proven-1 proven-2 all-1 all-2`, then `base-3 no-pairs-1` or `no-pairs-1 base-3`, then `no-plan-1`: finished work first. What does not fit before 07:30 falls away from the end.
+`base-1 base-2 proven-1 proven-2 all-1 all-2`, then `base-3 no-pairs-1` or `no-pairs-1 base-3`: finished work first. `no-plan-1` was left out at 03:09 UTC, when the start moved from 03:15 to about 03:50. What does not fit before 07:30 falls away from the end.
 
 - `base` comes first, because the locked host memory waits only for its two boots to go into candidate-91.
 - `proven` is what goes into the candidate next. It acts on two Sparks and has run on one only. The third boot of `base` shows a drift of the nodes. It comes before `no-pairs-1` only if `base-1` and `base-2` differ by more than 2% in the decode rate of any kind of answer (`apart.py`, set before the first boot).
 - `all` was built before `537981faad1` and does not have what came to the proven branch after `f56dd19caed`, so it is compared with `base`, not with `proven`.
-- `all`, with the prompt plan and the eviction by pairs, follows. The last two arms have one boot each and no spread: a hint at what a part does, not a result.
+- `all`, with the prompt plan and the eviction by pairs, follows. `no-pairs` has one boot and no spread: a hint at what a part does, not a result. Without `no-plan`, rule 6 has nothing to read the first chunks' loss from; if the plan loses at 40,000 tokens, that boot follows in a later window.
 - If fewer than 122 minutes are left after the unit tests, only `base-1 base-2 proven-1 proven-2`.
-- `base-2` ends with the prompts of rising length (below), four minutes. If the window runs late, `no-plan-1` falls away before that test does.
+- `base-2` ends with the prompts of rising length (below), four minutes. If the window runs late, the last arms fall away before that test does.
 - The boots of 32K chunks (below) run only if everything before them is clear.
 
 ## What is measured
@@ -107,7 +107,7 @@ When `~/spark-hold.json` on both nodes names "one-spark work: two-spark-window" 
     ssh dgx1 "nohup bash ~/one-spark-work/two-spark-window.sh $(git rev-parse $B) > ~/two-spark-window.txt 2>&1 < /dev/null &"
 
 It copies the image from dgx2 to dgx1 if needed, makes `~/projects/two-spark-window` on both nodes, runs the unit tests on both (about 10 minutes) and then the arms, about 18 minutes each. It starts no boot
-with less than 23 minutes left, checks both holds before each, compares after each, and ends with no engine running. All nine boots need about two and three quarter hours. `touch ~/two-spark-out/stop` on dgx1 ends it after the running boot.
+with less than 23 minutes left, checks both holds before each, compares after each, and ends with no engine running. The eight boots need about two and a half hours. `touch ~/two-spark-out/stop` on dgx1 ends it after the running boot.
 
 **Dry run.** `dry/dry.sh` runs both scripts from the first to the last line on one machine without a GPU, with two directories as the two nodes. The checkouts, the client, the guards, the samplers and the
 comparisons are the real ones; `ssh`, `docker`, the start, the stop and the engine are stand-ins. Done on 29 December before the window:
@@ -115,6 +115,8 @@ comparisons are the real ones; `ssh`, `docker`, the start, the stop and the engi
 With the prompts of rising length (`db0dd8562e1`, 02:47 to 02:55 UTC): `base-1 base-2 proven-1` ran through, the extra test only in `base-2`, with both nodes' `state.py` files, and the boots' own lowest memory was the same with and
 without it. In the case `rising`, dgx2 fell below 2 GiB during these prompts: the guard ended its engine, `base-2` counted as failed although its timed part was complete, and the window stopped before `proven-1`.
 The stand-in server knows nothing of PyTorch's cache, so the dry run says nothing about the client's result.
+An engine that ends in that test then became a result instead of a failed boot. The case `rising` with that rule (`780f1deab05`): dgx2's engine ended in `base-2`, both were stopped, `proven-1` followed, `WINDOW DONE`. dgx1's hold with the
+lab's prefix is accepted. With the order chosen after `base-2` (`fad9160b09f`): the stand-in's two `base` boots differed by up to 4.4%, so `base-3` stayed before `no-pairs-1`.
 
 | Case | Result |
 | --- | --- |

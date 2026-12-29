@@ -44,8 +44,8 @@ rsync -a --include='*.txt' --exclude='*' "$peer:two-spark-tests/" "$out/tests-dg
 (( near == 0 && other == 0 )) || stop "a unit test failed, see $out/tests-*: no boots"
 
 boots=()
-# base-2 also sends the prompts of rising length at its end, four minutes. If time runs short the last arms fall away, no-plan-1 first, never that test.
-if (( $(left) >= 122 )); then usual="base-1 base-2 proven-1 proven-2 all-1 all-2 base-3 no-pairs-1 no-plan-1"; else usual="base-1 base-2 proven-1 proven-2"; fi
+# base-2 also sends the prompts of rising length at its end, four minutes. If time runs short the last arms fall away, never that test. ARMS can add no-plan-1.
+if (( $(left) >= 122 )); then usual="base-1 base-2 proven-1 proven-2 all-1 all-2 base-3 no-pairs-1"; else usual="base-1 base-2 proven-1 proven-2"; fi
 echo "$(date -u +%T) boots: ${ARMS:=$usual}"
 queue=($ARMS)
 while (( ${#queue[@]} )); do
