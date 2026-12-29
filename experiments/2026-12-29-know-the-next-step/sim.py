@@ -5,7 +5,7 @@ A step begins when the routes of layer 0 are known and ends when those of the ne
 are read only while no needed read waits, nearest layer first, with at most ``window`` pieces with the drive. A name whose layer has run without it loses what is not yet with the drive; if any of it is missing
 the slot is free again, else the expert stays on probation, the first to go. What stays in memory, what leaves it and when is therefore replayed, not priced.
 """
-import ast
+import ast, os
 from pathlib import Path
 import numpy as np, numba as nb
 L, E = 40, 384
@@ -33,6 +33,7 @@ RES = np.array([3.1458, 1.4889, 1.3569, 1.2999, 1.2362, 1.2190, 1.1882, 1.3028, 
                 1.1160, 1.1799, 1.1464, 1.1695, 1.1520, 1.1918, 1.1820, 1.1896, 1.2020, 1.2533, 1.2265, 1.2115, 1.1907, 11.2464])
 ROW, ASK, RATE, LAT, LAUNCH, GLAT = 0.23178, 0.2386, 11.812, 0.1116, 0.3301, 0.18
 A2, A13 = np.array([-0.52640, 0.011065, 0.024673, 1.05631]), np.array([-0.073525, 0.10362, -0.10973, 1.02564])
+RATE *= float(os.environ.get("DRIVE", 1)); LAT /= float(os.environ.get("DRIVE", 1)); RES = RES * float(os.environ.get("LAYER", 1))  # what if the drive, or a layer's own time, were so many times as large? (with a NUMBA_CACHE_DIR of its own)
 N13, N2, S13, S2 = 12, 6, 11.33 / 12, 5.67 / 6
 EFF = np.array([1, .35, .6, .735, .89, .94, .975] + [1] * 18)
 FREE, BUSY13, BUSY2, CLOCK, MIB, NFLY, IDLE = range(7)  # the drive's state; from 8 on the ends of the named pieces with the drive

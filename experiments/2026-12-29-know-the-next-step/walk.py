@@ -75,13 +75,52 @@ def walk(pol, off=0, each=None):
             p += 1 + good
         out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle]]))
     return np.array(out)
+def walk_many(pol, off=0, many=4):
+    """``many`` answers at once: a step runs the rows of all of them. The answers of one kind and fold take turns, the next one enters when one ends, and a group ends when fewer are left. Returns per group what ``walk`` returns per answer.
+    Stops at fixed layers are followed; weighing rows anew (worth) is for one request."""
+    pool = new_pool(pol.slots, HOT); d = new_drive(); rd = new_reads(pol.slots); queue = np.zeros((256, 3)); nq = 0; par = np.array([float(pol.par[k]) for k in PAR]); assert par[WORTH] == 0; out = []
+    seen = np.zeros(E, np.uint8); missv = np.empty(16 * 64, np.int64); prot = np.zeros(pol.slots, np.uint8); D_ = 1 if pol.near is None else len(pol.near[0]); ne, np_ = np.full((D_, L, pol.K), -1, np.int64), np.zeros((D_, L, pol.K)); fe, fp = np.full((L, pol.K), -1, np.int64), np.zeros((L, pol.K))
+    def enter(a):
+        i, first, m = a
+        for l, x in PRE.get(i, ()): prefill_layer(pool, l, x)
+        if i in PROMPT:
+            r = PROMPT[i]
+            for l in range(L): prot[:] = 0; layer_pool(pool, rd, l, np.ascontiguousarray(r[l]), np.full(r.shape[1], L), prot, seen, missv)
+        return [first + min(off, m - 40), first + m - 1]
+    for kind in (False, True):
+        for f in range(FOLDS):
+            todo = [a for a in ANSWERS if is_code[a[0]] == kind and fold_of[a[0]] == f]; d[FREE] = max(d[FREE], d[CLOCK]); stat = np.zeros(8); t = np.zeros(4); mib, idle = d[MIB], d[IDLE]
+            while nq: nq = drop(pool, rd, queue, nq, 0)
+            now = [enter(todo.pop(0)) for _ in range(many)]
+            while len(now) == many:
+                rows, until, ends, take = [], [], [], []
+                for p, end in now:
+                    most = min(pol.most, end - p, int(n_rows[p]) - 1); s = survival(pol.chance, p, most); k = int((s >= pol.cut).sum()); u = np.full(k + 1, L); keep = k
+                    for l, lo, c in pol.stops:
+                        if keep:
+                            k2 = int((survival(lo, p, keep) >= c).sum())
+                            if k2 < keep: u[k2 + 1:keep + 1] = l + 1; keep = k2
+                    rows.append((p, k)); until.append(u); take.append((k, min(keep, int(ACC[p]))))
+                u = np.concatenate(until); ones = np.ones(len(u)); cat = lambda x: np.concatenate([x[p, :k + 1] for p, k in rows])
+                if pol.near is not None:
+                    for q in range(D_): join(cat(pol.near[0][q]), cat(pol.near[1][q]), u, ones, pool[0], ne[q], np_[q])
+                if pol.g_soon: miss_ = np.ones((L, E)); [np.multiply(miss_, 1 - pol.soon[p] / 255.0, out=miss_) for p, _ in rows]; pool[13][:] = pol.g_soon * (1 - miss_)
+                nq = sim.step(pool, d, rd, queue, nq, np.ascontiguousarray(np.concatenate([R[p][:, :k + 1] for p, k in rows], 1)), u, ne, np_, fe, fp, fe, fp, par, stat, LOOK)
+                for a, (k, good) in zip(now, take): a[0] += 1 + good; t += (1 + good, 0, k, good)
+                t[1] += 1; now = [a for a in now if a[0] < a[1]]
+                while len(now) < many and todo: now.append(enter(todo.pop(0)))
+            out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle]]))
+    return np.array(out)
 KIND, FOLD = np.array([is_code[i] for i, *_ in ANSWERS]), np.array([fold_of[i] for i, *_ in ANSWERS])
 def tps(o, pick): s = o[pick].sum(0); return 1e3 * s[0] / s[4]
 def score(o):
     """tokens a second: all, prose, code, the three folds."""
-    every = np.ones(len(o), bool); return np.array([tps(o, every), tps(o, ~KIND), tps(o, KIND)] + [tps(o, FOLD == f) for f in range(FOLDS)])
+    if len(o) == 6 != len(KIND): kind, fold_ = np.arange(6) >= 3, np.arange(6) % 3  # several at once: one row for each kind and fold
+    else: kind, fold_ = KIND, FOLD
+    every = np.ones(len(o), bool); return np.array([tps(o, every), tps(o, ~kind), tps(o, kind)] + [tps(o, fold_ == f) for f in range(FOLDS)])
 POLICIES = {}
-def _one(a): return a, walk(POLICIES[a[0]], a[1])
+MANY = int(os.environ.get("MANY", 1))  # requests at once
+def _one(a): return a, walk(POLICIES[a[0]], a[1]) if MANY == 1 else walk_many(POLICIES[a[0]], a[1], MANY)
 OFF = (0, 3, 6, 9)
 def compare(policies, ref, off=OFF, workers=18, quiet=False):
     """Walks every policy from several first positions; prints gains on ``ref`` with their error over the starts."""
