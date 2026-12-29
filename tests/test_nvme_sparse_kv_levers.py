@@ -159,7 +159,7 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
         self.assertIn("paused_for_demand", kv_c)
         self.assertIn("set_engram_active_flag", kv_c)
 
-        self.assertIn("#define ABI_VERSION 9", engram_c)
+        self.assertIn("#define ABI_VERSION 10", engram_c)
         self.assertIn("g_engram_active_readers", engram_c)
         self.assertIn("active_readers_flag_ptr", engram_c)
         self.assertIn("in_tail_pad", engram_c)

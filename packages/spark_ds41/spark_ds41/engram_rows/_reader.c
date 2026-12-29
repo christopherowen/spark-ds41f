@@ -58,7 +58,7 @@ static void system_error(failure_t *failure, const char *operation) {
 #include "_row_plan.h"
 
 #define READER_CAPSULE "vllm.engram_rows.reader"
-#define ABI_VERSION 9
+#define ABI_VERSION 10
 
 /* Control block: 32-bit words in mapped host memory, one 64-byte line per writer. */
 #define CTRL_IDS_SEQ 0      /* the GPU stream: the step whose row IDs are on the host */
@@ -91,6 +91,8 @@ typedef struct {
     bool has_unknown; /* some lookup needs the GPU's ID */
     bool is_prefetch; /* warm the user-space row cache without publishing a GPU step */
     bool is_trim;     /* give the memory that only large steps use back */
+    bool has_is_prefill; /* caller explicitly specified decode vs prefill */
+    bool is_prefill;     /* explicit prefill flag when has_is_prefill is true */
 } step_t;
 
 typedef struct {
@@ -1178,6 +1180,8 @@ static void serve(reader_t *reader, step_t step) {
     failure_t failure = {{0}};
     if (step.is_prefetch) {
         reader->prefetched_count = 0;
+        reader->plan.has_explicit_is_prefill = false;
+        reader->plan.explicit_is_prefill = false;
         if (step.early && reader->plan.cache_sets && reader->prefetched_early &&
             take_early(reader, step.count)) {
             reader->plan.is_prefetch = true;
@@ -1228,6 +1232,8 @@ static void serve(reader_t *reader, step_t step) {
         return;
     }
     reader->plan.job_count = 0;
+    reader->plan.has_explicit_is_prefill = step.has_is_prefill;
+    reader->plan.explicit_is_prefill = step.is_prefill;
     control_store(reader, CTRL_PHASE_SEQ, step.sequence);
     uint64_t early_count = 0, fadvise_early = 0;
     double consumed_wait = 0.0, early_read = 0.0;
@@ -1881,8 +1887,9 @@ static PyObject *py_submit(PyObject *self, PyObject *args) {
     unsigned int sequence, count;
     double wait;
     int has_unknown_arg = -1;
-    if (!PyArg_ParseTuple(args, "OIId|Oi", &capsule, &sequence, &count, &wait, &early_object,
-                          &has_unknown_arg))
+    int is_prefill_arg = -1;
+    if (!PyArg_ParseTuple(args, "OIId|Oii", &capsule, &sequence, &count, &wait, &early_object,
+                          &has_unknown_arg, &is_prefill_arg))
         return NULL;
     reader_t *reader = get_reader(capsule);
     if (!reader) return NULL;
@@ -1944,7 +1951,10 @@ static PyObject *py_submit(PyObject *self, PyObject *args) {
         }
         if (!problem) {
             __atomic_store_n(&reader->started, true, __ATOMIC_RELAXED);
-            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {sequence, count, early, has_unknown, false, false}};
+            queue.jobs[queue.tail % QUEUE] = (job_t){
+                reader,
+                {sequence, count, early, has_unknown, false, false, is_prefill_arg >= 0, is_prefill_arg > 0}
+            };
             early = NULL;
             queue.tail++;
             reader->pending++;
@@ -1967,7 +1977,7 @@ static PyObject *py_trim(PyObject *self, PyObject *capsule) {
     if (!reader) return NULL;
     pthread_mutex_lock(&queue.mutex);
     if (queue.started && queue.tail - queue.head < QUEUE) {
-        queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, 0, NULL, false, false, true}};
+        queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, 0, NULL, false, false, true, false, false}};
         queue.tail++;
         reader->pending++;
         pthread_cond_signal(&queue.wake);
@@ -2041,7 +2051,10 @@ static PyObject *py_prefetch(PyObject *self, PyObject *args) {
         }
         if (!problem) {
             __atomic_store_n(&reader->started, true, __ATOMIC_RELAXED);
-            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, (uint32_t)total, early, false, true, false}};
+            queue.jobs[queue.tail % QUEUE] = (job_t){
+                reader,
+                {0, (uint32_t)total, early, false, true, false, false, false}
+            };
             early = NULL;
             queue.tail++;
             reader->pending++;

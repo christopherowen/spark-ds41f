@@ -904,11 +904,15 @@ class DeepseekV41ModelState(DefaultModelState):
                         model, input_batch, active_layers=seg_engram_layers
                     )
                 )
+                raw_has_prefill = getattr(input_batch, "has_prefill", None)
                 model.prepare_disk_engram(
                     input_batch.input_ids,
                     input_batch.query_start_loc,
                     window,
                     early,
+                    is_prefill=None
+                    if raw_has_prefill is None
+                    else bool(raw_has_prefill),
                 )
                 if seg_engram_layers is None or can_prefetch_next:
                     model._pending_engram_prefetch = self._make_engram_prefetch(

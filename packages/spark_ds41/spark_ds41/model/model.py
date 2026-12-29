@@ -1431,8 +1431,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             return None
         return int(src)
 
+    @staticmethod
+    def _stage_engram_rows(engram, tokens, stream, early, is_prefill):
+        if is_prefill is None or not getattr(engram, "_supports_is_prefill", False):
+            engram.stage_rows(tokens, stream, early)
+        else:
+            engram.stage_rows(tokens, stream, early, is_prefill=is_prefill)
+
     def prepare_disk_engram(
-        self, input_ids, query_start_loc, lookback_token_ids, early=None
+        self,
+        input_ids,
+        query_start_loc,
+        lookback_token_ids,
+        early=None,
+        *,
+        is_prefill: bool | None = None,
     ):
         """Hash this step's tokens and queue each disk Engram table's rows; each
         Engram layer's forward gathers them. ``early`` ([tokens, layers, 24] int64 on
@@ -1495,7 +1508,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     early_0 is None or bool((early_0 == host_hash.UNKNOWN).any())
                 )
                 if not early_has_unknown:
-                    in_seg[0][1].stage_rows(tokens, stream, early_0)
+                    self._stage_engram_rows(
+                        in_seg[0][1], tokens, stream, early_0, is_prefill
+                    )
                     staged_for_step.add(in_seg[0][0])
                     if callable(early_1_or_fn):
                         deferred_early[in_seg[1][0]] = early_1_or_fn
@@ -1506,14 +1521,18 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                 if input_ids.is_cuda
                                 else None
                             )
-                            in_seg[1][1].stage_rows(tokens, s, early_1_or_fn())
+                            self._stage_engram_rows(
+                                in_seg[1][1], tokens, s, early_1_or_fn(), is_prefill
+                            )
 
                         self._pending_engram_stage = _stage_remaining_seg
                         return
                     if early_1_or_fn is not None and not bool(
                         (early_1_or_fn == host_hash.UNKNOWN).any()
                     ):
-                        in_seg[1][1].stage_rows(tokens, stream, early_1_or_fn)
+                        self._stage_engram_rows(
+                            in_seg[1][1], tokens, stream, early_1_or_fn, is_prefill
+                        )
                         staged_for_step.add(in_seg[1][0])
                         return
             carry = getattr(self, "_paused_prefill_carry", None)
@@ -1528,7 +1547,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 ):
                     saved_val = carry.saved_engram_early[idx]
                     layer_early = saved_val() if callable(saved_val) else saved_val
-                engram.stage_rows(tokens, stream, layer_early)
+                self._stage_engram_rows(
+                    engram, tokens, stream, layer_early, is_prefill
+                )
                 staged_for_step.add(idx)
             return
 
@@ -1557,7 +1578,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             if not early_has_unknown and (
                 engrams[0].layer_hash_index == 0 and engrams[1].layer_hash_index == 1
             ):
-                engrams[0].stage_rows(tokens, stream, early_0)
+                self._stage_engram_rows(
+                    engrams[0], tokens, stream, early_0, is_prefill
+                )
                 staged_for_step.add(all_engrams[0][0])
                 if callable(early_1_or_fn):
                     deferred_early[all_engrams[1][0]] = early_1_or_fn
@@ -1568,23 +1591,29 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             if input_ids.is_cuda
                             else None
                         )
-                        engrams[1].stage_rows(tokens, s, early_1_or_fn())
+                        self._stage_engram_rows(
+                            engrams[1], tokens, s, early_1_or_fn(), is_prefill
+                        )
 
                     self._pending_engram_stage = _stage_remaining
                     return
                 if early_1_or_fn is not None and not bool(
                     (early_1_or_fn == host_hash.UNKNOWN).any()
                 ):
-                    engrams[1].stage_rows(tokens, stream, early_1_or_fn)
+                    self._stage_engram_rows(
+                        engrams[1], tokens, stream, early_1_or_fn, is_prefill
+                    )
                     staged_for_step.add(all_engrams[1][0])
                     return
             early_1 = early_1_or_fn() if callable(early_1_or_fn) else early_1_or_fn
             by_layer = (early_0, early_1)
             for idx, engram in all_engrams:
-                engram.stage_rows(
+                self._stage_engram_rows(
+                    engram,
                     tokens,
                     stream,
                     by_layer[engram.layer_hash_index],
+                    is_prefill,
                 )
                 staged_for_step.add(idx)
             return
@@ -1597,14 +1626,18 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     if h_idx == 0
                     else (early_1_or_fn() if callable(early_1_or_fn) else early_1_or_fn)
                 )
-                engram.stage_rows(tokens, stream, layer_early)
+                self._stage_engram_rows(
+                    engram, tokens, stream, layer_early, is_prefill
+                )
                 staged_for_step.add(idx)
             return
         for idx, engram in all_engrams:
-            engram.stage_rows(
+            self._stage_engram_rows(
+                engram,
                 tokens,
                 stream,
                 None if early is None else early[:, engram.layer_hash_index],
+                is_prefill,
             )
             staged_for_step.add(idx)
 

@@ -346,6 +346,8 @@ class EngramDiskRows:
         ids: torch.Tensor,
         count: int,
         early: np.ndarray | None = None,
+        *,
+        is_prefill: bool | None = None,
     ) -> None:
         """Queue a step: ``ids`` holds its ``count`` row IDs (contiguous int64 on the
         device, written by the GPU's hash); ``early`` (``count`` int64 on the host, or
@@ -385,7 +387,13 @@ class EngramDiskRows:
         _check(driver.cuStreamWriteValue32(stream.cuda_stream, self._ids_seq_device, self._sequence, 0),
                "cuStreamWriteValue32")
         self.native.submit(
-            self._reader, self._sequence, count, 60.0, early, int(has_unknown)
+            self._reader,
+            self._sequence,
+            count,
+            60.0,
+            early,
+            int(has_unknown),
+            -1 if is_prefill is None else int(bool(is_prefill)),
         )
 
     def prefetch(self, ids: np.ndarray) -> None:
