@@ -35,7 +35,15 @@ The first record says that all nodes must hold the same experts "because the wav
 
 `plan_prefill`, the choice of victims, the waves and the memory lent to prompts stay on their node and wait for nobody. So the nodes may hold different experts; a node then only reads for a different time.
 
-**Proof from an engine:** to come, from the pool's counters of both nodes in the boots of `2026-12-29-two-spark-window`. If they turn out always equal, the first boot on two Sparks makes the nodes unequal on purpose and compares the answers.
+**Proof from an engine.** Two Sparks have run with unequal experts, and no answer changed. The ten boots of `2026-12-29-two-spark-window` (branch `exp/2026-12-29-two-spark-test-build`) logged the pool's counters on both nodes, 121 lines of
+256 steps each. Both nodes run the same rows and each holds its half of the same experts, so equal tables would give equal counters:
+
+- The number of missing experts differs in 93 of the 121 lines, by 3 to 5.5 experts a line on average and up to 20 (of 8,600 to 11,900).
+- The reads cancelled and the guesses differ in all 121 lines.
+- All 109 answers of the eight boots that were compared are the same, and so are those of the other two.
+
+So the nodes did hold different experts in the same steps. The counters do not say in how many steps or layers. The likely cause, not checked: a guess that arrives in time on one node and is cancelled on the other. The reads in a pause make the
+nodes differ more than that, so the first boot on two Sparks still compares every answer.
 
 ## Expected, written before any boot
 
