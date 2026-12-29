@@ -1,6 +1,6 @@
 # Eviction by expert pairs is the only way
 
-**State: written, no test and no boot has run.** It waits for the two-Spark window (`2026-12-29-two-spark-window` on `exp/2026-12-29-two-spark-test-build`).
+**State: this branch only joins the two changes for the arm `all` of the two-Spark window; do not merge it.** The state of this change is in the same file on `exp/2026-12-29-pair-eviction-only-way`.
 
 `expert_offload.pair_eviction` was a setting: off in the code, on only in one Spark's profile, and there is no record of a run on two Sparks. A better way to evict has to be the only one. So this change
 removes the setting, and with it the order by use counts alone.

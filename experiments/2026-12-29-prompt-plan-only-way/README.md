@@ -1,6 +1,6 @@
 # The plan for long prompts is the only way
 
-**State: written, no test and no boot has run.** It waits for the two-Spark window (`2026-12-29-two-spark-window` on `exp/2026-12-29-two-spark-test-build`).
+**State: this branch only joins the two changes for the arm `all` of the two-Spark window; do not merge it.** The state of this change is in the same file on `exp/2026-12-29-prompt-plan-for-candidate-91`.
 
 `expert_offload.prefill_next_use` was a setting: off in the code, on only in one Spark's profile. With it, a long prompt's slots serve only the layers that its next chunks run, and the next layer's experts are
 read ahead. If that is better on both shapes that have slots, it has to be the only way. So this change removes the setting, and with it long prompts without a plan.
