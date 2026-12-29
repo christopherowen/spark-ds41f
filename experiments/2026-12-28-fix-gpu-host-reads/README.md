@@ -1,6 +1,6 @@
 # Host memory that kernels read must not be aged
 
-**Status: repair written, not built or run yet.** Base commit: `9f61dd05632` (candidate-91 r14).
+**Status: both patches applied, locked and tested on dgx1 on 29 December 2026 (local time); no image built and no engine booted yet.** Base commit: `9f61dd05632` (candidate-91 r14).
 
 **One variable:** how SparkNet takes the host memory that kernels read: private memory registered with CUDA (r14), or the same memory locked with `mlock` first.
 
@@ -48,8 +48,8 @@ So the lock removes a dependence on a container flag. It does not explain a wron
 - Locked memory is unlimited in the container for every shape (`--ulimit=memlock=-1:-1`, `--cap-add=IPC_LOCK`).
 
 r14 is built with the 14 patches of `experiments/2026-12-27-candidate-91/sparknet-r12/series`, not with the five of the root `upstreams.lock.json`. The two changes are
-two patches after them: 0015 (`close()`) and 0016 (the locked memory). `changes/` holds both as written against plain SparkNet 0.9.4; `tree.py` prepares the 14-patch tree
-they are applied to.
+two patches after them, in `experiments/2026-12-27-candidate-91/sparknet-r15/`: 0015 (`close()`) and 0016 (the locked memory). `changes/` holds the first drafts against
+plain SparkNet 0.9.4; `tree.py` prepares the 14-patch tree. That tree equals the locked one (`d069462c32be`).
 
 Since r11 the torch backend for CUDA groups (`sparknet/distributed/torch_backend.py`) also takes a DirectMesh region for each group. The engine's groups use Gloo; the
 trainer uses the backend, in a container with the same flags. All of them take their memory from the one place.
@@ -75,10 +75,85 @@ a node are not in it.
 - One real case: on 2026-10-15 a model test hung for 37 minutes in a copy from checkpoint pages (`experiments/2026-10-15-r6n`). vLLM patch 0147 has copied such pages
   to ordinary memory first since 2026-10-16.
 
+## For the integrator
+
+The branch is complete up to the image. It already changes, for the next round's build:
+
+| File in `experiments/2026-12-27-candidate-91/` | Now |
+|---|---|
+| `sparknet-r15/series` | includes `../sparknet-r12/series`, then 0015 and 0016 |
+| `upstreams.lock.json`, `sources.sparknet` | that series, 16 patches, tree `65b4945f4b11`, head `99ab8e9a703e` |
+| `source-manifest.json`, `sparknet` | the same values, and `tree` and the text by hand |
+| all 12 profiles (`tp1.json` to `tp8-switched.json`) | the labels `sparknet.tree` and `spark_ds41.tree` |
+
+Still to do:
+
+1. Build an image under a new tag and set `container.image` in the profiles. They still name r14, whose labels no longer match, so a start with them is refused.
+2. After merging with other package changes, lock again: `bin/spark --cluster-config experiments/2026-12-27-candidate-91/tp4.json build prepare --only sparknet --lock`.
+   The label of the package covers its tests too, so any other branch changes it.
+3. That command does not write three values: `patch_count` in the lock, `tree` in the manifest, and the number of patches in both texts. They are right on this branch.
+4. To take only 0015, stop at commit `e44b615f4cf`.
+
+## Cluster shapes
+
+| Shape | Acts | Measured | Left to test |
+|---|---|---|---|
+| One Spark | no: it has no exchange region. Only a trace file, with tracing on | - | nothing |
+| Two | the exchange region of long prompts | the memory's speed and the tests, on one node | the pair: a prompt above 2,048 tokens against r14, answers and first token |
+| Three | the same | the same | as two |
+| Four | the same | the same | **the ring first:** `test_direct_mesh.py` between nodes, then as two |
+| Six and more | the same code | nothing | as four |
+
+The expert-to-slot table of one and two Sparks is not part of this branch. It lies in `cudaHostAlloc` memory, which is safe. Locked memory for it was timed on
+`exp/2026-12-28-kernel-limits-next`: about 10 us of a decode step, not built.
+
 ## Tests
 
-- `tests/test_host_memory.py` (SparkNet): the range is locked when it is registered, a failed lock or registration stops, only one file registers memory.
-- `tests/gpu/test_host_memory_speed.py` (SparkNet): one pass, repeated and scattered reads, against registered memory without the lock.
-- `packages/spark_ds41/tests/test_host_memory_for_kernels.py`: every way our package takes host memory for kernels gives memory that Linux does not age; a new place that registers memory fails the test.
+On dgx1 in image `spark-ds41f:exp-candidate-91-r12`, with `tests.sh`:
 
-None of them has run yet.
+| Test | Result |
+|---|---|
+| SparkNet's CPU tests, r14's tree | 125 passed |
+| SparkNet's CPU tests, with both patches | 132 of 133 passed; the C simulation of the exchange has not passed in one piece, see below |
+| That simulation in two parts, on the fast cores | every check passed, the last ones three times |
+| `test_host_memory.py` and `test_direct_mesh.py` with an unlimited lock | 7 and 11 passed |
+| 0015 alone: `test_direct_mesh.py` | 11 passed; its new test fails on r14's code, where the memory stays registered |
+| `packages/spark_ds41/tests/test_host_memory_for_kernels.py` | 5 passed |
+
+Speed of 256 MiB taken by the new code against memory that is only registered, on dgx1, three runs of eight rounds each (`runs/speed-*.txt`). Medians in GB/s:
+
+| How a kernel reads | Registered (r14) | Locked and registered | Locked / registered, three runs | GPU memory |
+|---|---:|---:|---|---:|
+| One pass over 256 MiB | 161.6 | 161.6 | 1.003, 1.001, 1.000 | 238.7 |
+| 4 MiB again and again | 489.3 | 494.0 | 1.016, 0.995, 1.003 | 488.5 |
+| Scattered rows | 108.7 | 108.0 | 0.990, 0.996, 0.998 | 109.9 |
+
+The lock costs nothing in the first two; scattered rows read 0.2 to 1.0% slower.
+
+### The simulation that failed
+
+`test_simulated_collectives_pass_under_sanitizers` compiles and runs C files that both patches leave alone; they are the same bytes in both trees. It passed on r14's tree.
+
+- First run with the patches, beside nine other test runs: over its own limit of 600 s.
+- Second run, alone: `mesh_idle_relay_cpu_test` stopped it. Four idle relays used 0.11 s of CPU time in 2 s, and 0.10 s are allowed.
+
+Cause: the limit counts CPU seconds, and a Spark has ten fast and ten slow cores. The same check alone, 20 times on each (`idle-relays.sh`, `runs/idle-relays.txt`, r14's tree):
+
+| Cores | CPU time, s | Over 0.10 s |
+|---|---:|---:|
+| ten slow (0-4, 10-14) | 0.067 to 0.181 | 18 of 20 |
+| ten fast (5-9, 15-19) | 0.047 to 0.093 | 0 of 20 |
+| any | 0.050 to 0.120 | 3 of 20 |
+
+So the test fails now and then on every tree, depending on where Linux puts the relays. The relays do not misbehave. A lasting repair counts their wake-ups instead of seconds. It is not made here,
+as it belongs to neither patch.
+
+Third run, on the fast cores without CPU 0: it passed everything up to the check of the thread placement, which needs CPU 0. The checks from the idle relays to the end then passed
+three times on the fast cores and CPU 0 (`last-checks.sh`). So with the patches every check has passed, but never all in one run. Run this file with
+`--cpuset-cpus 0,5-9,15-19`.
+
+What the tests found in the patches themselves, both repaired:
+
+- Memory dropped without `close()` was unmapped while still registered. CUDA then refused the next buffer at that address (error 712). The memory now unregisters itself.
+- The package test took `cudaHostAlloc` memory for memory that Linux never ages. On the nodes it is shared memory without the lock flag, or a device file for small and
+  write-combined buffers. The test now accepts memory that is locked or that CUDA mapped. That CUDA's memory is safe rests on the 835 rounds above, not on a flag.
