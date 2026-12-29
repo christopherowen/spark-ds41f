@@ -1,7 +1,7 @@
 # One Spark: know the next step's experts and tokens beforehand
 
 - **Date:** 2026-12-29
-- **Status:** paused on 2026-12-29, 02:00 UTC, until the finished work of other branches is in the candidate. Nothing here is built or booted. To go on: "Picking this up again" below, in its order
+- **Status:** replays. Each request's own use counts are built in `2026-12-29-own-use-counts`, the recorder for names while a layer waits in `2026-12-29-names-while-a-layer-waits`; neither has been booted. Open points: "Picking this up again" below
 - **Base commit:** `46bd4894738` (`exp/2026-12-28-better-draft-choice`, for its replays); the recording runs candidate-91 r10 (`3110838d417`), shape `tp1`, 64 KiB pages, one request at a time
 - **Builds on:** `2026-12-28-better-draft-choice` (what a better choice of drafts would give, and what serving alone cannot learn), `2026-12-28-read-two-layers-ahead` (reads ahead within a step),
   `2026-12-28-send-guesses-well` (the read-ahead that is built), `2026-12-28-experts-of-unverified-drafts` (the question for the next step's reads)
@@ -237,6 +237,43 @@ A prompt step finds fewer of its experts after answers whose own counts chose th
 | at least 0.3 from 75%, halved every 8 steps | +1.9% | 446 | +1.3% |
 
 A hold that fades is on the same line as a constant one: the next prompt comes when an answer ends. Built is the form in which neither figure gets worse than today's 440: at least 0.3 from 90% of the prompts.
+
+### f) The victims' rule on a whole recorded boot
+
+Two boots of `2026-12-28-pair-counts-by-row` (`rec-base`, `rec-a2`): 33 groups of questions in their order, short and long prompts, copies, one, four and eight at once. No number of the rules below was chosen there, but for the fading form. Only experts are counted, no times (`other.py`).
+The log does not say whose rows are whose. `split.py` works it out: a request has at least as many rows as tokens it got, and what is open beyond that is settled by the routes of layers 0 to 2, which hang mostly on the row's token. The rows stand in the order of the record before the step,
+**not by seat**: in that order a row looks like its token (0.479, as with one request), by seat it does not (0.247). A first version took them by seat; its tables were made again and hardly changed.
+
+- **Pair weights** (`pairs`): without them the reads cost 15 to 20% more on one Spark, on two 5.4% with one request and 8 to 9% with several. What 75% of the prompts used is held at a weight of 1/6; no other share or weight is better for both the first token and the answers (`price`).
+- **Own use counts with a least count for what 90% of the prompts used** (`row`), the form built first: 12 to 13% more reads in the answers of four questions. After long prompts nearly every expert is one that most prompts use. Dropped.
+- **Own use counts alone:** 1 to 6% more reads for short questions together, 9% fewer for four copies, 3% fewer for four long prompts.
+- **The common count fades as a request gets rows** (`ramp`, its prompt's rows among them): level or better in nearly every group. Halved every 192 rows: four copies -8.5%, four long prompts -1.2%, four and eight questions -0.5 to -0.7%, before the first token level but for four code questions (+0.3%).
+  Checked on the 68 answers of the recording above (`gains.py fade`), where it was not chosen: decode +0.7% with four requests, taking turns or starting together, +0.2% with two; the whole question +0.4 and +0.1%; about 1% more experts before the first token. Built in `2026-12-29-own-use-counts`.
+
+### g) Reads in the pause before a question (`idle`, one request, one Spark)
+
+| list | decode | missing before the first token | whole question |
+| --- | --- | --- | --- |
+| none | | 608 | |
+| today's: what half of the recent prompts used | -0.3% | 552 | +1.2% |
+| **what 0.3 of them used, up to 64 a layer** | -0.8% | 487 | **+2.5%** |
+| by the chance that 20 rows use it, from 0.3 | -3.7% | 441 | +1.0% |
+| mean of share and chance, from 0.3 / from 0.4 | -2.2 / -1.2% | 457 / 493 | +1.95 / +1.97% |
+
+### h) Tried and closed
+
+- **More slots for the layers whose experts come back soon after they left** (`layers`): -0.1 to -0.6% in all twelve settings, one request.
+- **A token's own past** (`token_names.py`): the first six names from the rows that the same token had before hold 61% of a row's experts in layer 0, 45% in layers 1 to 3 and 27 to 35% above. They are mostly in memory already: with the look-ahead they add one point of the missing ones.
+- **The first layers, in waiting time** (`first`): of a step of 108.6 ms, layers 0 to 3 wait 1.07, 1.59, 1.45 and 1.32 ms for the drive, the other 36 layers 50 ms. True names at the start of the step +2.0%, 4 ms before it +2.9%, 20 ms before it +4.1%. A token's own past, 4 ms before:
+  +0.05% at best, +0.2% if the drafts are known 2 ms before.
+
+### i) Two that add up, one request (`stay`)
+
+| | decode | missing before the first token |
+| --- | --- | --- |
+| names two layers ahead as well, from a chance of 0.3 | +0.97% | 608, as today |
+| pair weights that rest on about ten steps | +0.74% | 648 |
+| both | +1.72% | 648 |
 
 ## Commands
 
