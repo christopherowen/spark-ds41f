@@ -1,0 +1,35 @@
+{
+  "notes": "candidate-91 with the locked host memory (5a3b86bea1e) on tp2-direct, dgx1 and dgx2, with the spark_ds41 that arm.sh unpacks on both nodes. Checkout, container and saved conversations are this experiment's own; kernels, expert and Engram files are the nodes' shared ones. 16 GB for saved conversations, because their file takes its space at once.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp2-direct.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-two-spark-window.local.json",
+    "deployment": {
+      "path": "{home}/projects/two-spark-window"
+    },
+    "container": {
+      "name": "spark-ds41f-two-spark-window",
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/two-spark-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/two-spark-engine",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    }
+  }
+}

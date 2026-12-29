@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# One boot of both nodes, on dgx1 in the checkout: arm.sh NAME-NUMBER COMMIT OUTDIR   (NAME: base, all, gains, no-pairs or no-plan, the profile of that name)
+# Puts that commit's spark_ds41 over the image's on both nodes, starts the engine, runs client.py, keeps both logs and stops the engine.
+set -uo pipefail
+name=$1 commit=$2 out=$(realpath -m "$3")/$1
+cd "$(git rev-parse --show-toplevel)"
+here=experiments/2026-12-29-two-spark-window own=spark-ds41f-two-spark-window peer=swank@dgx2-internal
+profile=$here/${name%-*}.json
+far() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$peer" "cd $PWD && $*"; }
+both() { bash -c "$1" && far "$1"; }
+stop() { echo "$name: $*: nothing started"; exit 1; }
+mkdir -p "$out"; [[ -e $profile ]] || stop "no profile $profile"
+both 'test -z "$(docker ps -q)"' || stop "a container runs"
+both "rm -rf cache/two-spark-engine && mkdir -p cache/two-spark-engine && git archive $commit:packages/spark_ds41/spark_ds41 | tar -x -C cache/two-spark-engine" || stop "the package of $commit"
+[[ -d cache/two-spark-source ]] || { mkdir -p cache/two-spark-source && git archive 5a3b86bea1e docs spark_ds41f scripts packages/spark_ds41 | tar -x -C cache/two-spark-source; } || stop "the text for the prompts"
+# An engine that was stopped gives its memory back over some seconds; a start on top of it has taken nodes down.
+both 'for i in $(seq 300); do [ $(awk "/MemAvailable/{print \$2}" /proc/meminfo) -gt $((110 * 1048576)) ] && exit 0; sleep 2; done; exit 1' || stop "less than 110 GiB available"
+drive='sudo -n nvme smart-log /dev/nvme0 2>/dev/null | grep -iE "^temperature|Thermal Management" | tr -s " \t" " " | tr "\n" ";"; echo'
+{ date -u +%FT%TZ; echo "scripts $(git rev-parse HEAD), engine $commit, profile $profile"; bash -c "$drive"; far "$drive"; } | tee "$out/summary.txt"
+python3 $here/sample.py "$out/head.samples" & sampler=$!
+far "exec python3 $here/sample.py /tmp/two-spark-window.samples" & remote=$!
+bin/spark --cluster-config $profile cluster start --apply --change-shape --unqualified-shape --empty-kv-cache > "$out/start.txt" 2>&1; code=$?
+echo "start exit $code $(date -u +%T)" | tee -a "$out/summary.txt"
+if [[ $code == 0 ]]; then
+    # The arm has to act on both nodes: the package's files and the two settings, as the engine got them.
+    files="spec_decode/adaptive_verification.py expert_slots/cache.py expert_slots/_reader.c tilelang/moe.py model/model_state.py"
+    want=$(for f in $files; do git show "$commit:packages/spark_ds41/spark_ds41/$f" | sha256sum | cut -c1-16; done | tr '\n' ' ')
+    sums="docker exec $own sh -c 'cd /usr/local/lib/python3.14/dist-packages/spark_ds41 && sha256sum $files' | cut -c1-16 | tr '\n' ' '"
+    settings="docker inspect $own --format '{{json .Args}} {{json .Config.Cmd}}' | grep -oE '(pair_eviction|prefill_next_use)[^a-z]{1,6}(true|false)' | tr -dc 'a-z_\n' | sort -u | tr '\n' ' '"
+    wanted=$(python3 -c 'import json, sys
+x = json.load(open(sys.argv[1]))["set"].get("expert_offload", {})
+print("".join(f"{k}{str(v).lower()} " for k, v in sorted(x.items())), end="")' $profile)
+    for node in head peer; do
+        if [[ $node == head ]]; then s=$(bash -c "$sums") t=$(bash -c "$settings"); else s=$(far "$sums") t=$(far "$settings"); fi
+        echo "$node: ${t:-no pair_eviction, no prefill_next_use}" >> "$out/summary.txt"
+        [[ $s == "$want" ]] || { echo "$node does not run the package of $commit"; code=1; }
+        [[ $t == "$wanted" ]] || { echo "$node has the settings '$t', not '$wanted'"; code=1; }
+    done
+fi
+[[ $code == 0 ]] && timeout 1200 python3 $here/client.py http://127.0.0.1:8000 cache/two-spark-source "$out/client.json" 2>&1 | tee "$out/client.txt"
+sleep 6; kill $sampler 2>/dev/null  # samples are written every 5 s
+far "pkill -f '[t]wo-spark-window.samples'"; wait $remote 2>/dev/null
+scp -q -o BatchMode=yes "$peer:/tmp/two-spark-window.samples" "$out/peer.samples"; far "rm -f /tmp/two-spark-window.samples"
+docker logs --timestamps $own > "$out/head.log" 2>&1; far "docker logs --timestamps $own" > "$out/peer.log" 2>&1
+grep -hE "startup complete|memory_breakdown|global_slots|Traceback|ERROR|ValueError" "$out/head.log" "$out/peer.log" | cut -c1-420 | tail -40 >> "$out/summary.txt"
+bin/spark --cluster-config $profile cluster stop --apply --remove --parallel > "$out/stop.txt" 2>&1
+{ bash -c "$drive"; far "$drive"; } >> "$out/summary.txt"
+echo "arm $name done $(date -u +%T), client $(tail -1 "$out/client.txt" 2>/dev/null)" | tee -a "$out/summary.txt"
+[[ $code == 0 && $(tail -1 "$out/client.txt" 2>/dev/null) == ok ]]

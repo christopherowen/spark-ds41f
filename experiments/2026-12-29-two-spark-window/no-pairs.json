@@ -1,0 +1,12 @@
+{
+  "notes": "As all, without eviction by expert pairs.",
+  "extends": {
+    "config": "experiments/2026-12-29-two-spark-window/base.json"
+  },
+  "set": {
+    "expert_offload": {
+      "pair_eviction": false,
+      "prefill_next_use": true
+    }
+  }
+}
