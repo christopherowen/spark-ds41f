@@ -14,7 +14,9 @@ Only a test, no engine code. Base: `exp/2026-12-29-proven-for-candidate-91`.
 
 ## Results
 
-To run.
+dgx4, 29 December 2026, 02:44 UTC, `a5f6c038630`, image `spark-ds41f:exp-candidate-91-r12`: both sizes pass. So the kernels wait as they should.
+
+A first run failed in the test itself: PyTorch cannot `roll` uint16, so the weights are moved as int16.
 
 ## Cluster shapes
 
