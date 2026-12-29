@@ -76,15 +76,15 @@ def test_process_compile_workers_ignore_max_jobs(monkeypatch, tmp_path: Path):
     def workers(avail_gib):
         return prepare._process_compile_workers(available_gib=avail_gib)
 
-    # TP4, TP3, TP2 and TP1 after their weights load: 8 GiB kept, 1.5 GiB a process.
-    assert [workers(gib) for gib in (39.0, 22.0, 15.0, 10.5)] == [8, 8, 4, 1]
+    # TP4, TP3, TP2 and TP1 after their weights load: 8 GiB kept, 1 GiB a process.
+    assert [workers(gib) for gib in (39.0, 22.0, 15.0, 10.5)] == [8, 8, 7, 2]
     assert workers(6.0) == 1
     monkeypatch.setattr(prepare, "_compile_cpu_count", lambda: 4)
     assert workers(80.0) == 4
 
     monkeypatch.setenv("TILELANG_COMPILE_WORKERS", "3")
     assert workers(80.0) == 3
-    assert workers(10.5) == 1
+    assert workers(10.5) == 2
     monkeypatch.setenv("TILELANG_COMPILE_WORKERS", "many")
     assert workers(80.0) == 4
     monkeypatch.delenv("TILELANG_COMPILE_WORKERS")
