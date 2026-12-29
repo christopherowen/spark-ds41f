@@ -65,7 +65,7 @@ cd /tmp/draft-price-replay && ./py look.py out-l    # prints the table of one Sp
 
 ## 3. The head in two halves on two to four Sparks
 
-**One Spark: done.** The head is read as 4 bits of all rows, then 4 more of those that can still win. In round six (`exp/2026-12-29-two-pass-head-on-round-five`), about 1.4 ms a step. It does not act on more Sparks: `reads_halves` asks for one rank that holds the whole head, because a rank does not know the best score of the others.
+**One Spark: done.** The head is read as 4 bits of all rows, then 4 more of those that can still win. In round six (`exp/2026-12-29-two-pass-head-on-round-five`), about 1.3 of 142 ms a step at 5 to 8 rows, from the marks of one boot. It does not act on more Sparks: `reads_halves` asks for one rank that holds the whole head, because a rank does not know the best score of the others.
 
 **The idea.** It need not know. Each rank sends its own best token, so its own best score is a valid limit for its own rows. A lower limit only leaves more rows for the second pass. By size it would be about 0.7 ms a step on two Sparks and 0.35 on four, about 1%, if few rows stay.
 
