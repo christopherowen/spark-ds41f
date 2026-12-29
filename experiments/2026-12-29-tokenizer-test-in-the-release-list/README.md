@@ -1,6 +1,6 @@
 # Name the changed tokenizer test in the release's list
 
-**Status:** the line is written; the test has to pass once in the image before it is merged.
+**Status:** done. The test passed in the image of r12 with patch 0061 on dgx2, 29 December, 06:56 UTC: 11 passed, 1 skipped (`results/dgx2.txt`).
 
 - **Base:** candidate-91 r18, `274d3c7a116`.
 - **What:** one line in `config/release-tests.json`: `tests/tokenizers_/test_hf.py` belongs to the tests a release runs.
