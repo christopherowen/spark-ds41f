@@ -91,9 +91,9 @@ So it wins from three chunks of 16,384 on, where a loss of up to 2 s was expecte
 **Pair eviction gains in answers and where the kind of text stays, and loses where it changes.** It misses 25 to 33% fewer experts in answers with four requests, and four short code questions at once, one group after the other, get their first token 32% sooner (rule 5 is met). But four prose questions right after
 an answer in code read 660 experts before the first token instead of 543, and after four code answers 1,060 instead of 928: while code is written, prose's experts are evicted more thoroughly. By rule 8 it waits for a repair.
 
-### The plan alone on round four (`plan-1`, 05:12 to 05:22 UTC)
+### Round four with the plan (`plan-1`, 05:12 to 05:22 UTC)
 
-`263b46c2805`, one boot. No error, 109 of 109 answers the same. First token 7.98 s at 40,000 tokens and 16.16 s at 100,000 tokens, 8.4 and 7.1% sooner than `proven`, with 3,858 and 3,837 experts read. All other groups are level with `proven`: decode 43.8 and 61.3 tokens a second
+`263b46c2805`, one boot. No error, 109 of 109 answers the same. First token 7.98 s at 40,000 tokens and 16.16 s at 100,000 tokens, with 3,858 and 3,837 experts read. That is 8.4 and 7.1% sooner than `proven`, which lacks round four as well as the plan; the plan's own share is the 3.6 and 4.0% above. All other groups are level with `proven`: decode 43.8 and 61.3 tokens a second
 with one request, 78.5 and 102.3 with four, 105.9 with eight. It is also the first boot of round four's package on two Sparks. Record: `2026-12-29-prompt-plan-only-way`.
 
 ### What a missing expert costs on two Sparks
@@ -221,8 +221,8 @@ It says nothing about the real image, the engine's start, the direct link's spee
 
 ## After the window: prompt chunks of 32,768 tokens
 
-**State: prepared, not run.** The boots stand on round four's package with the plan (`263b46c2805`, the arm `plan`), not on `all` as first planned: that is the code that goes into the candidate. If at least 22 minutes are left before 07:55 UTC, `chunks.sh` boots
-`chunk32k-1 chunk16k-1 chunk16k-2 chunk32k-2`, as many as fit; else they go into the next window. The calculation below was made for `all`; `plan` leaves 0.1 to 0.4 GiB more.
+**State: prepared, not run.** The boots stand on round four's package with the plan (`263b46c2805`, the arm `plan`), not on `all` as first planned: that is the code that goes into the candidate. They are planned for about 11:45 UTC, after the shared boot on the same nodes. `chunks.sh END` boots
+`chunk32k-1 chunk16k-1 chunk16k-2 chunk32k-2`, as many as fit before END, and needs at least 22 minutes. The calculation below was made for `all`; `plan` leaves 0.1 to 0.4 GiB more.
 
     ssh dgx1 'nohup bash ~/projects/two-spark-window/experiments/2026-12-29-two-spark-window/chunks.sh > ~/two-spark-chunks.txt 2>&1 < /dev/null &'
 
