@@ -173,6 +173,22 @@ Replayed with the step time of candidate-91 r18 (`STEP=0.557`, `DRIVE=1`, stack'
 
 **Doubtful names** (`guard`), two layers ahead at every layer: with 95 and 90% of the names right 0.0 and -3.2% if the wrong ones are read, +15.6 and +15.2% if they are left out.
 
+**The coming routers on this layer's input, read only where they are sure** (`sure`; the chance comes from the margin to the sixth place and the layer, fitted on other prompts, which only turns a margin into a chance). A row's experts among the first six: 0.781 one layer
+ahead, 0.730 two ahead. Real names, real errors, read in the order in which they become known; the time of the further router (0.010 ms a layer) is not taken off:
+
+| read from a chance of | missing ones named / right, one ahead | gain | missing ones named / right, two ahead | gain |
+| --- | --- | --- | --- | --- |
+| 0.1 | 0.62 / 0.37 | +0.2% | 0.51 / 0.33 | +0.7% |
+| 0.2 (one ahead: the engine) | 0.52 / 0.53 | 0 | 0.41 / 0.49 | +0.96% |
+| 0.3 | 0.46 / 0.64 | -0.35% | 0.36 / 0.59 | **+0.97%** |
+| 0.5 | 0.38 / 0.77 | -1.1% | 0.29 / 0.74 | +0.5% |
+| 0.7 | 0.29 / 0.87 | -2.2% | 0.21 / 0.86 | -0.5% |
+| 0.9 | | -4.1% | | -3.1% |
+| only right ones, from 0.02 (oracle) | | +5.4% | | +9.4% |
+
+At most two names wait up to 0.3, any number from 0.5 on. A sure name is rare: what the guess lacks is the attention of the layers in between (0.781 of a row's experts without it, 0.992 with it, estimated). That attention can run early only while the GPU has nothing else to do.
+With the estimated names after it, only while a layer waits (`after`): +1.95%; +1.4% if each run holds the layer up by 0.3 ms.
+
 **What past answers used** (`past`; the judged answer is never among them; weight x 10 rows, one request): one count for all past answers loses, -1.7 to -8.8%. By likeness to the prompt: 10, 30 and 67 past answers +0.1, +0.3 and +0.5%; only past answers of the other
 kind of text -0.9%. This answer's own shares, known beforehand, would give +5.1%. The questions alternate between prose and code; another order was not run. Closed.
 
