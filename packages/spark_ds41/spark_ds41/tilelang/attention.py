@@ -280,7 +280,7 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
         # target's indexing scratch.
         mla_reservations = ()
         if mla is not None:
-            split_rows = min(mla.decode_max_rows, self.capacity)
+            split_rows = min(max(mla.decode_max_rows, mla.pair_max_rows), self.capacity)
             mla_reservations = tuple(
                 (*metadata_specs, *mla.scratch_specs(split_rows))
                 for metadata_specs in self._attention_workspace_specs.values()
