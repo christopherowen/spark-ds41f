@@ -4,7 +4,7 @@
 #   names    this branch: which missing experts of copied text are read ahead
 #   rows     78aa1eeda33, exp/2026-12-29-prompt-victims-last-step: a prompt keeps for its answer what the next 8 rows use, not the next 60
 # NAMES=... is needed, the commit of this branch. BASE=... ROWS=... take a later tip. BOOTS="..." takes others. LAST=0955: no boot starts after 09:55 UTC.
-# Only while the hold names prompt-victims and no container runs. Stops when an answer differs. Refreshes the heartbeat, leaves the hold as it is.
+# Only while the hold names prompt-victims, no container runs and nobody asks for the node on dgx1. Stops when an answer differs. Refreshes the heartbeat, leaves the hold as it is.
 # Results in ~/prompt-victims/names. In a clean checkout of this branch at ~/projects/prompt-victims, from a copy of this file outside it:
 #   NAMES=... setsid -f bash ~/prompt-victims/names.sh > ~/prompt-victims/names.txt 2>&1 < /dev/null
 set -uo pipefail
@@ -14,6 +14,10 @@ here=experiments/2026-12-29-copied-text-by-time tools=experiments/2026-12-28-pai
 say() { echo "$(date -u +%T) $*"; }
 stop() { say "STOP: $*"; exit 1; }
 mine() { [[ $(jq -r .holder ~/spark-hold.json 2> /dev/null) == *prompt-victims* ]]; }
+asked() {  # whether somebody asks for this node, for all, or names none
+    local request; request=$(timeout 15 ssh -o BatchMode=yes dgx1 'cat ~/spark-request.json 2> /dev/null; true') || stop "dgx1 does not answer"
+    [[ -n $request && ( $request == *$(hostname)* || $request == *'"all'* || $request != *dgx[1-4]* ) ]]
+}
 available() { awk '/MemAvailable/{print int($2 / 1048576)}' /proc/meminfo; }
 drive() { sudo -n nvme smart-log /dev/nvme0 2> /dev/null | grep -iE "^temperature|Thermal Management" | tr -s ' \t' ' ' | tr '\n' ';'; echo; }  # it slows down when hot
 mine || stop "the hold does not name prompt-victims"
@@ -75,6 +79,7 @@ say "at $(git log --oneline -1)"; done=()
 for one in ${BOOTS:-base-1 names-1 rows-1 rows-2 names-2 base-2}; do
     if [[ $(tail -1 "$out/$one/client.txt" 2> /dev/null) != ok ]]; then
         mine || stop "the hold names somebody else, before $one"
+        asked && stop "a request in ~/spark-request.json on dgx1, before $one"
         [[ -z $(docker ps -q) ]] || stop "a container runs on this node, before $one"
         [[ -z ${LAST:-} ]] || (( 10#$(date -u +%H%M) < 10#$LAST )) || stop "after $LAST UTC, before $one"
         say "$one ${version[${one%-*}]}"; boot "$one" "${version[${one%-*}]}" < /dev/null || stop "$one"
