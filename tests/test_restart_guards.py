@@ -579,8 +579,7 @@ class FakeNodes:
     CLUSTER = {
         "container": {"name": "c", "image": "img"},
         "host": {"startup_memguard_gib": 5, "startup_memguard_interval_seconds": 1,
-                 "startup_memguard_wait_seconds": 60, "memguard_gib": 2, "memguard_interval_seconds": 1,
-                 "defragment_before_start": False},
+                 "startup_memguard_wait_seconds": 60, "memguard_gib": 2, "memguard_interval_seconds": 1},
         "deployment": {"launch_enabled": True, "path": "/r", "ready_url": "u", "ready_timeout_seconds": 600},
     }
 
@@ -658,6 +657,7 @@ class FakeNodes:
                 mock.patch.object(spark, "start_findings", return_value=[]), \
                 mock.patch.object(spark, "record_operation_failure"), \
                 mock.patch.object(spark, "preserve_failed_start_logs", return_value=None), \
+                mock.patch.object(spark, "defragment_buddy_memory"), \
                 mock.patch.object(spark, "run_ssh", side_effect=self.run_ssh), \
                 mock.patch.object(spark.time, "sleep"), \
                 mock.patch.object(spark, "MEMORY_SETTLE_INTERVAL_SECONDS", 0), \
@@ -1005,19 +1005,11 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
         return events, out.getvalue()
 
     def test_cluster_start_defragments_after_stop_and_before_launch(self) -> None:
-        for cluster in (CLUSTER, {**CLUSTER, "host": {"defragment_before_start": True}}):
-            with self.subTest(host=cluster.get("host")):
-                events, out = self.start(cluster)
-                self.assertEqual(events[0][0], "defrag")
-                self.assertEqual(sorted(events[0][1]), ["dgx1", "dgx2", "dgx3"])
-                self.assertEqual([kind for kind, _ in events].count("defrag"), 1)
-                self.assertIn("every node: drop clean caches, compact memory and put it in order by DRAM half", out)
-
-    def test_a_profile_can_turn_the_defragmentation_off(self) -> None:
-        events, out = self.start({**CLUSTER, "host": {"defragment_before_start": False}})
-        self.assertNotIn("defrag", [kind for kind, _ in events])
-        self.assertIn("launch", [kind for kind, _ in events])
-        self.assertIn("no defragmentation before launch (host.defragment_before_start is false)", out)
+        events, out = self.start(CLUSTER)
+        self.assertEqual(events[0][0], "defrag")
+        self.assertEqual(sorted(events[0][1]), ["dgx1", "dgx2", "dgx3"])
+        self.assertEqual([kind for kind, _ in events].count("defrag"), 1)
+        self.assertIn("every node: drop clean caches, compact memory and put it in order by DRAM half", out)
 
     def test_saved_conversations_are_forgotten_only_on_request_and_before_any_launch(self) -> None:
         events, _ = self.start(CLUSTER)

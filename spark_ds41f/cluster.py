@@ -996,12 +996,6 @@ def wait_for_memory_recovery(
         sleep(MEMORY_SETTLE_INTERVAL_SECONDS)
 
 
-def defragment_before_start(cluster: dict) -> bool:
-    """Whether cluster start defragments buddy memory before launch
-    (host.defragment_before_start, default true; a profile sets it false to skip)."""
-    return cluster.get("host", {}).get("defragment_before_start", True) is not False
-
-
 def defragment_buddy_memory(nodes: dict, target_nodes: list[dict]) -> None:
     """Drop reclaimable VFS page/slab caches and compact buddy memory on stopped nodes.
 
@@ -1573,10 +1567,7 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
         print(f"code:    {line}")
     print("shape:   " + (f"CHANGES {', '.join(changes)}" if changes else "new engine" if live is None else "unchanged"))
     print("start plan (fail-closed startup memory guards):")
-    if defragment_before_start(cluster):
-        print("  every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)")
-    else:
-        print("  no defragmentation before launch (host.defragment_before_start is false)")
+    print("  every node: drop clean caches, compact memory and put it in order by DRAM half")
     for node in order:
         print(f"  {node['name']}: pre-arm startup memguard, launch rank {node['rank']}")
         if getattr(args, "verbose", False):
@@ -1661,8 +1652,7 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
             stage = "launch"
             if getattr(args, "empty_kv_cache", False):
                 forget_saved_kv(cluster, nodes)
-            if defragment_before_start(cluster):
-                defragment_buddy_memory(nodes, order)
+            defragment_buddy_memory(nodes, order)
 
             def launch_node(node: dict) -> None:
                 start_memguard(cluster, nodes, node, "startup", prelaunch=True)
@@ -1797,7 +1787,7 @@ def stop_cluster(args: argparse.Namespace, cluster: dict, nodes: dict) -> int:
         for error in errors:
             print(f"ERROR: {error}", file=sys.stderr)
             failed = True
-    if not failed and defragment_before_start(cluster):
+    if not failed:
         defragment_buddy_memory(nodes, nodes["nodes"])
     return int(failed)
 
