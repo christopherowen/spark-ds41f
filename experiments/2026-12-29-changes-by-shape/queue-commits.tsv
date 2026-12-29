@@ -45,6 +45,7 @@ settings-buffers	2e53fde1ad9	older	Give all sampling settings the extra buffer t
 settings-buffers	72844e91805	-	Test that a late drafter reads the settings of its own step
 settings-buffers	91040fb8183	-	Give the sampling settings one buffer more than steps are in flight
 reader-takes-all	82992b43ad4	-	Reader: a layer takes over any number of queued reads
+kernel-limits	0d6b5252b0d	-	Kernel tests: name the case that needs a quiet GPU; timing tool copies checkpoint pages first
 kernel-limits	0dccee8ac67	-	mhc_finalize reads its row before the first store
 kernel-limits	1a474afcd07	-	Free the weights' registers in the prefill finalize kernel; leave the engram gate as it was
 kernel-limits	1fcba30b209	-	Experts with a slot map: 32-row tiles from 256 rows and 64-row ones from 1,024; driver to time the starts
@@ -106,6 +107,7 @@ prompt-plan-two	79fbd19cd5a	-	Plan the slots of every long prompt, without a set
 slots-before-scraps	43155a80aa5	-	Say at the start what the expert slots got
 slots-before-scraps	f19efef5793	-	Allocate the expert slots while the loader holds the small free pieces
 slots-before-scraps	f6c51fe52c4	-	Keep the slots' reserve beside its use, so that the branch merges with the other memory changes
+lent-slots-back	c1ec049de0b	-	Bring the memory on other CPUs' lists back when the lent slots need it
 remove-sparse-pool	6c74dac48eb	-	Remove the pool of KV values shared by all conversations
 last-chunk-two	1c05533e137	-	Merge the two-Spark prompt plan: one order of victims for its last chunk, and its reading ahead where the layers fit
 last-chunk-two	42804f6b4a7	-	Give a planned prompt's slots back layer by layer in its last chunk
