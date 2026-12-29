@@ -20,7 +20,8 @@ Three things keep it at 14:
 
 - After a layer's last wave has arrived, the next layer's missing experts are queued, up to 128 (`READ_AHEAD_EXPERTS`): the most used first, each one whole before the next. The slots come from the experts that the prompt
   needs last (`2026-12-28-even-misses`). The slots of the wave that still runs are left alone. Everything before that wave has finished on the GPU.
-- They go through the reader's queue for reads that nobody waits for, as a kind of their own: as many at once as the staging holds, and the CPU never waits for staging while it has kernels to launch.
+- They go through the reader's queue for reads that nobody waits for, as a kind of their own: 96 MiB at once like a layer's own reads (above about 128 MiB submitting them would block the CPU),
+  and the CPU never waits for staging while it has kernels to launch.
 - `read_until_mark` waits for the end of attention without the interpreter's lock. It collects what arrives, copies it, frees the staging of finished copies and starts the next reads. It does not make the main stream wait
   for the copies each time, as every poll did before. Once, when the layer knows its routes, is enough.
 - When attention ends, nobody waits. What has arrived counts as in memory and runs first. What is on its way or queued, and is used, becomes the layer's next wave, ahead of its other misses. What is not used and
