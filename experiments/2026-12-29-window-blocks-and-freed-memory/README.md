@@ -73,7 +73,7 @@ One start is no interval: the two starts of the build before differ by up to 2.3
 | the prompt of nearly the full context after those | 3.00 |
 | short and middle prompts after all of these | 2.47 |
 
-The lowest value is below the 2.71 GiB asked for, and 0.47 GiB above the memory guard's limit. It came after the prompt of nearly the full context. With all slots back, 2.96 GiB were available then, against 3.97 before it. 0.44 GiB of that are position tables that only a full context needs; **where the other 0.6 GiB go is open.**
+The lowest value is below the 2.71 GiB asked for, and 0.47 GiB above the memory guard's limit. It came after the prompt of nearly the full context. With all slots back, 2.96 GiB were available then, against 3.97 before it. 0.44 GiB of that are position tables that only a full context needs; **where the other 0.6 GiB go is open.** They went within seven seconds, 03:24:47 to 03:24:54, while the server answered the `/tokenize` calls for the long text; the tokenizer alone keeps 0.18 GiB of it (`2026-12-29-round-four`).
 (A first version of this record named the 0.77 GiB that PyTorch keeps for three prompts with scores. That does not hold: the engine empties PyTorch's cache when the lent slots take their memory back, and at 03:23:23, before the full prompt, the level was up to 3.97 again.)
 The 88 slots do not cause it by the calculation: they take what the smaller KV memory gives.
 

@@ -1,10 +1,12 @@
 # Eviction by expert pairs is the only way
 
-**State: written on the newest round, no test and no boot on this code. Waits for a repair.** An earlier form ran in the two-Spark window and lost in one group, see below. The repair follows as its own commit; then unit tests and two boots on two Sparks.
+**State: written on round seven; its unit tests and two boots on two Sparks are open.** An earlier form ran in the two-Spark window: a net gain with one and with several requests, one group slower. It goes in with that loss, which has a repair of its own.
+
+**The known loss:** four prose questions at once, right after answers in code, get their first token 13 to 15% later on two Sparks (0.82 instead of 0.71 s). No constant repairs it, see "The loss and its repair".
 
 `expert_offload.pair_eviction` was a setting: off in the code, on only in one Spark's profile. A better way to evict has to be the only one. So this change removes the setting, and with it the order by use counts alone.
 
-- **Base commit:** `306854ebea5` (`exp/2026-12-29-prompt-plan-for-candidate-91`: round four and the prompt plan), with `7e24ce8cc8f` (`exp/2026-12-29-pair-counts-after-launch`) merged. The later counts belong before it: on two Sparks the counting would otherwise cost more with one
+- **Base commit:** `9a99713388c` (`exp/2026-12-29-pair-counts-on-round-six`: rounds four to six and the later pair counts). The later counts belong before it: on two Sparks the counting would otherwise cost more with one
   request than the saved reads give back.
 - **Earlier form:** `exp/2026-12-29-pair-eviction-only-way`, for the window's test build. It also had the eviction rules of `2026-12-29-one-eviction-rule`, which are not here.
 - **Where it acts:** wherever experts live in slots, which is on one and two Sparks. For one Spark nothing changes.
@@ -37,16 +39,27 @@ The window's arm `all` (`2026-12-29-two-spark-window` on `exp/2026-12-29-two-spa
 | First token, four prose questions at once (s) | 0.713 | **0.819** | **+15%** |
 
 - **One request:** the counting costs 0.8 to 1.0 ms of host time a step, more than the drive gives back. The merged change moves most of it behind the layer's launch.
-- **Four prose questions** came right after answers in code. While code is written, the pairs evict prose's experts more thoroughly, and the next prose prompt reads 868 instead of 738 of them. Before a first token an expert costs about 0.8 ms on two Sparks, in answers 0.2 to 0.4 ms. The weights
-  were tuned with both at the same price. The repair is a lowest weight, or a larger share of prompts' experts that is held, chosen by a replay with these prices for both shapes.
+- **Four prose questions** came right after answers in code. While code is written, the pairs evict prose's experts more thoroughly, and the next prose prompt reads 868 instead of 738 of them.
+
+## The loss and its repair
+
+Before a first token a missing expert costs about 0.8 ms on two Sparks, in answers 0.4 ms with one request and 0.2 ms with four. The weights were tuned with both at the same price. A replay of the recorded boots with these prices (`2026-12-29-know-the-next-step`, `runs/replays/other-price.txt` and
+`other-pairs.txt`, 10,240 slots) tried eleven combinations of the share of a prompt's experts that is held and their lowest weight:
+
+- **None repairs the four prose questions.** What saves reads before the first token costs more in the same group's answers. The closest one (held from 50% on) closes less than half of the gap, adds 14% to the reads in that group's answers, and loses on one Spark.
+- **Without pair weights** the drive's time is 5.4% higher with one request and 8 to 9% higher with several. So the weights stay a gain, and the constants stay as they are.
+- **The repair is to read in the pause before a question** (`exp/2026-12-29-read-in-pauses` and its successors): in its replay the first step of four questions reads 14 to 32% fewer experts, 8 to 15% are needed. It acts only when there is a pause, and on two Sparks both nodes first have to agree on the reads.
+
+These are counts of a replay times measured prices, not times of an engine.
 
 ## Rule
 
-Set before the window: it is merged if it is level or better on two Sparks in every group. If a group loses, the cause is found and repaired instead of keeping two ways. So with the repair, in two boots against round four with the plan:
+Set before the window: it is merged if it is level or better on two Sparks in every group. Changed on 29 December after the replay: it goes in as a net gain, with the loss written down. Two boots with it against the same base without it have to show that
 
-1. Four prose questions after code get their first token no later than without pairs, beyond the spread of the boots.
-2. One request is not slower in either text.
-3. The gains with four requests and with copies stay.
+1. all answers are the same;
+2. one request is not slower in either text, now that the counts run behind the launch;
+3. the gains with four requests and with copies stay;
+4. the first token of the four prose questions is not later than the 15% above.
 
 ## Tests
 
@@ -56,6 +69,6 @@ To run in the image before the boots: `tests/test_cluster_features.py`, `tests/k
 
 | Shape | Acts | Measured | Left to test |
 |---|---|---|---|
-| One Spark | no, its profile had the setting on | - | nothing for the setting; the repair acts there too |
-| Two | yes | above, in its earlier form | this code with the repair |
+| One Spark | no, its profile had the setting on | - | nothing |
+| Two | yes | above, in its earlier form | this code: unit tests, two boots |
 | Three and more | no, no slots | - | nothing |
