@@ -157,7 +157,7 @@ class DeepseekV41ModelState(DefaultModelState):
             )
         from .model import DeepseekV4Model
 
-        # One Spark's position tables, in files: the rows of long requests are locked first.
+        # Position tables in host memory: the rows of long requests are locked first.
         tables = {
             id(table): table
             for module in model.modules()

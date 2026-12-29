@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One Spark's rotary position tables in host memory of which only the rows in use exist.
+"""Rotary position tables in host memory of which only the rows in use exist.
 
 The cosines and sines of a million positions take 256 MiB, and there are two such tables. A
 request uses the rows up to its own length. So a table's values wait in a file, and the GPU
@@ -101,18 +101,16 @@ class PositionTable:
 
 
 def keep_in_file(rotary_emb: torch.nn.Module) -> None:
-    """Move the table of ``rotary_emb``, which several layers share, out of GPU memory: on one
-    Spark, where the memory of its unused rows is worth more as expert slots."""
-    from vllm.distributed import get_tensor_model_parallel_world_size
-
+    """Move the table of ``rotary_emb``, which several layers share, out of GPU memory: where
+    experts are read from the drive, the memory of its unused rows is worth more as their
+    slots. Every rank has the whole table and locks the same rows, those of the step's batch.
+    A sequence-parallel step reads the positions of its real rows only, never of padding."""
     from spark_ds41.cluster_features import get_expert_offload_config
 
     config = get_expert_offload_config()
     values = getattr(rotary_emb, "cos_sin_cache", None)
     if (
-        not config.enabled
-        or not config.cache_dir
-        or get_tensor_model_parallel_world_size() != 1
+        not config.reads_into_slots
         or not isinstance(values, torch.Tensor)
         or not values.is_cuda
         or getattr(rotary_emb, "position_table", None) is not None
