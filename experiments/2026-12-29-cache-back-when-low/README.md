@@ -1,7 +1,8 @@
 # Give PyTorch's cache back before little memory reaches the guard's limit
 
 **Status: written, unit tests passed, no boot yet.** Base: `exp/2026-12-29-rounds-four-to-six` (`2e1a8bea9da`). Branch: `exp/2026-12-29-cache-back-when-low`. Joined with round
-seven on `exp/2026-12-29-cache-back-with-round-seven`, and with that and `exp/2026-12-29-slots-leave-room` on `exp/2026-12-29-room-and-cache-back`, which is the one to boot. The one
+seven on `exp/2026-12-29-cache-back-with-round-seven`, and with that and `exp/2026-12-29-slots-leave-room` on `exp/2026-12-29-room-and-cache-back`. `exp/2026-12-29-one-spark-memory` has the
+same code on the candidate's r19 and is the one to boot. The one
 variable: when the engine frees what PyTorch keeps unused.
 
 ## The problem
@@ -59,7 +60,8 @@ looking while idle, never during a step (`test_the_available_memory_is_watched_w
 | `1cbaaf21188`, this branch's code, and joined `a337742b636` | `test_expert_pool_prefill_plan.py`, `test_expert_idle_reads.py` (`dgx1`, 07:13 to 07:15) | no failure; 27 passed on `a337742b636` |
 | `5b92ace50e1`, joined | these two, `test_cluster_features.py` and `test_prompt_memory.py` (`dgx1`, 07:16) | 58 passed |
 | `8db12734f1b`, joined | the same four (`dgx2`, 07:56) | 58 passed, 1 skipped |
-| `b34338f05da`, joined with the newest form of `slots-leave-room` | | not run yet |
+| `b34338f05da`, joined with the newest form of `slots-leave-room` | all host tests | 1,390 passed, 2 skipped |
+| `exp/2026-12-29-one-spark-memory`, the same code on the candidate's r19 (`60eac444d41`) | | on a GPU not run yet |
 
 ## Cluster shapes
 
