@@ -4,7 +4,6 @@ sharded/greedy TileLang verification, and sink decoding helpers."""
 
 from __future__ import annotations
 
-import contextlib
 import gc
 import inspect
 import math
@@ -124,12 +123,23 @@ def request_rows(
     return offsets, (starts[req] + local).long(), slots < offsets[-1]
 
 
-def _expert_slots_in_use():
-    """Around whatever runs the model: no expert may be read in the background meanwhile."""
+def _begin_expert_step() -> None:
+    """Before whatever runs the model: no expert may be read in the background meanwhile."""
     from spark_ds41.expert_slots import GlobalExpertSlotPool
 
     pool = GlobalExpertSlotPool.get_active_pool()
-    return contextlib.nullcontext() if pool is None else pool.step()
+    if pool is not None:
+        pool.begin_step()
+
+
+def _read_experts_while_idle(model_state: Any) -> None:
+    """After a step that ran nothing. The step that takes the last request out is one: it
+    follows the last answer at once."""
+    from spark_ds41.expert_slots import GlobalExpertSlotPool
+
+    pool = GlobalExpertSlotPool.get_active_pool()
+    if pool is not None and not getattr(model_state, "_live_requests", ()):
+        pool.read_while_idle()
 
 
 class SparkModelRunnerMixin:
@@ -209,10 +219,10 @@ class SparkModelRunnerMixin:
         ):
 
             def _wrapped_sample_tokens(self, grammar_output: GrammarOutput | None):
-                with _expert_slots_in_use():
-                    return SparkModelRunnerMixin._run_spark_sample_tokens(
-                        self, orig_sample_tokens, grammar_output
-                    )
+                _begin_expert_step()
+                return SparkModelRunnerMixin._run_spark_sample_tokens(
+                    self, orig_sample_tokens, grammar_output
+                )
 
             _wrapped_sample_tokens._spark_wrapped = True  # type: ignore[attr-defined]
             _wrapped_sample_tokens.__wrapped__ = orig_sample_tokens  # type: ignore[attr-defined]
@@ -234,15 +244,19 @@ class SparkModelRunnerMixin:
                 model_state = getattr(self, "model_state", None)
                 if model_state is not None:
                     model_state._skip_engram_prefetch = restored is not None
+                runs = scheduler_output.total_num_scheduled_tokens > 0
+                if runs:
+                    _begin_expert_step()
                 try:
-                    with _expert_slots_in_use():
-                        out = orig_execute_model(self, scheduler_output, *args, **kwargs)
+                    out = orig_execute_model(self, scheduler_output, *args, **kwargs)
                 finally:
                     if model_state is not None:
                         model_state._skip_engram_prefetch = False
                 kept = getattr(scheduler_output, "kept_prompt_rows", None)
                 if kept:
                     SparkModelRunnerMixin._spark_keep_prompt_rows(self, kept)
+                if not runs:
+                    _read_experts_while_idle(model_state)
                 return out
 
             _wrapped_execute_model._spark_wrapped = True  # type: ignore[attr-defined]

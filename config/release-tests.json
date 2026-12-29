@@ -169,7 +169,7 @@
     "packages/spark_ds41/tests/kernels/moe/test_deepseek_v41_tilelang_moe.py": "TileLang MoE experts against an FP32 reference, batch invariance, shared-expert fold, NaN",
     "packages/spark_ds41/tests/kernels/moe/test_deepseek_v41_tilelang_router.py": "TileLang router and fused gate-router against DeepSeek's gate; padding and CED masks",
     "packages/spark_ds41/tests/kernels/moe/test_expert_first_fill.py": "Background initial hotlist expert slot fill beside startup work, pause/resume across graph capture, and permanent stop on first client step",
-    "packages/spark_ds41/tests/kernels/moe/test_expert_idle_reads.py": "one Spark: the experts that most prompts use are read back into the slots while nothing runs",
+    "packages/spark_ds41/tests/kernels/moe/test_expert_idle_reads.py": "one Spark: as soon as no request is left, the experts that a short question likely needs are read, and a step ends that",
     "packages/spark_ds41/tests/kernels/moe/test_expert_pool_fast_decode.py": "GlobalExpertSlotPool LRU-windowed decayed-LFU eviction, nowait_decode draft promotion, and overlapped router lookahead",
     "packages/spark_ds41/tests/kernels/moe/test_expert_pool_moves.py": "an expert read into a slot that has just moved waits for the move on the GPU",
     "packages/spark_ds41/tests/kernels/moe/test_expert_pool_optimizations.py": "GlobalExpertSlotPool double-buffered prefill waves, 128-row C-split routing, and offload slot optimizations",

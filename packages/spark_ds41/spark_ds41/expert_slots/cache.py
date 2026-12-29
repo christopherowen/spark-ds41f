@@ -68,13 +68,13 @@ PACK_VERSION = 2
 MIN_FREE_DISK_BYTES = 8 * (1 << 30)
 FIRST_FILL_BATCH = 64  # experts, about 1 GB: a request waits for one batch at most
 # Experts read while nothing runs (``GlobalExpertSlotPool.read_while_idle``).
-IDLE_SECONDS = 1.0  # without a step before the reads start
-IDLE_BATCH = 16  # experts, about 0.3 GB: a request waits for one batch at most
-IDLE_PER_LAYER = 16  # experts at most in one pause
+IDLE_BATCH = 4  # experts, about 6 ms of the drive: a request waits for one batch at most
+IDLE_PER_LAYER = 64  # experts at most in one pause
 IDLE_PROMPT_ROWS = 4096  # a longer prompt step uses nearly every expert, which tells nothing
-IDLE_PROMPT_STEPS = 8  # a prompt step's weight in the shares is one in this many
-IDLE_READ_SHARE = 0.5  # read an expert that at least this share of the prompt steps used
-IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used
+IDLE_PROMPT_STEPS = 8  # a prompt step's weight in the shares and rates is one in this many
+IDLE_NEXT_ROWS = 20  # the next prompt, a short question
+IDLE_READ_CHANCE = 0.3  # read an expert that it needs with at least this chance
+IDLE_KEEP_CHANCE = 0.2  # and never in place of one that it needs with this chance
 
 # Pair counts (``update_pair_gain``): the requests whose latest rows are kept, and the
 # limits that _reader.c has under the same names.
@@ -2600,15 +2600,16 @@ class GlobalExpertSlotPool:
         self._first_fill_stop = threading.Event()
         self._first_fill_error: BaseException | None = None
         self._first_fill_reads: list[tuple[int, int, int]] = []  # (layer, expert, slot)
-        self._first_fill_done = 0  # of them, from the front
+        self._first_fill_begun = 0  # of them, from the front: their slots are being written
+        self._first_fill_done = 0  # and of these, read
+        self._first_fill_seconds = 0.0
         self._first_fill_rest: list[tuple[int, int]] = []  # (layer, expert) of a paused fill
         # Reads while nothing runs. See ``read_while_idle``.
-        self._fill_lock = threading.RLock()  # who uses the slots: a step, or the idle thread
-        self._steps_running = 0
-        self._last_step = 0.0
-        self._idle_thread: threading.Thread | None = None
-        self._idle_stop = threading.Event()
+        self.reads_in_idle_times = False
         self._idle_filling = False
+        self._idle_planned = False  # this idle time has had its reads
+        self._idle_slots_before: dict[str, np.ndarray] = {}  # who had the slots
+        self._idle_plan_ms = 0.0
         self.idle_reads = 0
         self.counts_prompt = False  # this step's rows are all of prompts
         self.views: list[PooledLayerSlotView] = []
@@ -2648,6 +2649,7 @@ class GlobalExpertSlotPool:
         self._need_per_use = NEED_PER_USE
         self._prompt_need = np.zeros_like(self._prompt_use)
         self._prompt_rate = np.full_like(self._prompt_use, 8 / meta_template.num_experts)
+        self._prompt_rates = np.zeros(self.layer_slot_count.size, dtype=np.int64)
         self._plan_request: str | None = None
         self._plan_decode_steps: int = -1
         self._next_view: int = 0
@@ -2761,7 +2763,7 @@ class GlobalExpertSlotPool:
         if not reads:
             return
         self._first_fill_reads = reads
-        self._first_fill_done = 0
+        self._first_fill_begun = self._first_fill_done = 0
         self._first_fill_stop.clear()
         self._first_fill = threading.Thread(
             target=self._run_first_fill, args=(batch,), name="expert-first-fill", daemon=True
@@ -2789,6 +2791,7 @@ class GlobalExpertSlotPool:
                     if self._first_fill_stop.is_set():
                         break
                     batch = sorted(reads[first : first + size])
+                    self._first_fill_begun = first + len(batch)
                     self._read_experts(reader, [(files[vid], e, slot) for vid, e, slot in batch])
                     self._first_fill_done = first + len(batch)
                     for vid, _, _ in batch:
@@ -2798,11 +2801,12 @@ class GlobalExpertSlotPool:
         except BaseException as error:  # noqa: BLE001 - raised by pause_first_fill
             self._first_fill_error = error
             return
-        logger.info(
-            "Read %d of %d experts in %.1f s %s",
-            self._first_fill_done, len(reads), time.perf_counter() - start,
-            "while nothing ran" if self._idle_filling else "beside the start",
-        )
+        self._first_fill_seconds = time.perf_counter() - start
+        if not self._idle_filling:
+            logger.info(
+                "Read %d of %d experts in %.1f s beside the start",
+                self._first_fill_done, len(reads), self._first_fill_seconds,
+            )
 
     def pause_first_fill(self) -> None:
         """End the fill, and free the slots of the experts it had not read.
@@ -2815,28 +2819,25 @@ class GlobalExpertSlotPool:
             self._first_fill_stop.set()
             first_fill.join()
             self._first_fill = None
-            for vid, expert, slot in self._first_fill_reads[self._first_fill_done :]:
-                self._clear_owner(slot)
-                self.slot_score[slot] = 0.0
-                if slot < self.mapped_slots:
-                    self._free_slots.append(slot)
-                if not self._idle_filling:
-                    self._first_fill_rest.append((vid, expert))
-            self._first_fill_reads = []
             if self._idle_filling:
-                self._idle_filling = False
-                self.idle_reads += self._first_fill_done
-                if self._first_fill_error is not None:
-                    # Nobody asked for these experts, and the slots of the failed batch are
-                    # empty again: a step reads what it needs itself, and reports the drive.
-                    logger.warning(
-                        "No more experts are read while nothing runs: %r", self._first_fill_error
-                    )
-                    self._first_fill_error = None
-                    self._idle_stop.set()
+                self._end_idle_reads()
+            else:
+                self._free_unread(self._first_fill_reads[self._first_fill_done :])
+                self._first_fill_rest += [
+                    (vid, expert)
+                    for vid, expert, _ in self._first_fill_reads[self._first_fill_done :]
+                ]
+            self._first_fill_reads = []
         first_fill_error = getattr(self, "_first_fill_error", None)
         if first_fill_error is not None:
             raise RuntimeError("reading the first experts failed") from first_fill_error
+
+    def _free_unread(self, reads: list[tuple[int, int, int]]) -> None:
+        for _, _, slot in reads:
+            self._clear_owner(slot)
+            self.slot_score[slot] = 0.0
+            if slot < self.mapped_slots:
+                self._free_slots.append(slot)
 
     def resume_first_fill(self) -> None:
         """Go on with a fill that the start's own steps paused, now that the start is over.
@@ -2870,20 +2871,18 @@ class GlobalExpertSlotPool:
             FIRST_FILL_BATCH,
         )
 
-    @contextlib.contextmanager
-    def step(self):
-        """Around everything that runs the model: ends the reads of an idle time, and keeps
-        new ones from starting."""
-        with self._fill_lock:
-            self._steps_running += 1
-            if self._idle_filling:
-                self.pause_first_fill()
-        try:
-            yield
-        finally:
-            with self._fill_lock:
-                self._steps_running -= 1
-                self._last_step = time.monotonic()
+    def begin_step(self) -> None:
+        """Before everything that runs the model: ends the reads of an idle time."""
+        if self._idle_filling:
+            start, planned = time.perf_counter(), len(self._first_fill_reads)
+            self.pause_first_fill()
+            logger.info(
+                "Read %d of %d experts in %.3f s while nothing ran: choosing them took %.1f ms, "
+                "and the next step waited %.1f ms",
+                self._first_fill_done, planned, self._first_fill_seconds, self._idle_plan_ms,
+                1e3 * (time.perf_counter() - start),
+            )
+        self._idle_planned = False
 
     def count_prompt_experts(self, view_id: int, ids: np.ndarray) -> None:
         """Count the experts that a prompt step's routes (``ids``) name in the layer."""
@@ -2893,75 +2892,96 @@ class GlobalExpertSlotPool:
         row += (used - row) / IDLE_PROMPT_STEPS
         self._prompt_steps[view_id] += 1
         if self.pair_gain is not None:
-            shares = self.prompt_shares(view_id, least=2)
+            shares = self.prompt_shares(view_id)
             self._prompt_held[view_id] = np.flatnonzero(shares >= PROMPT_HELD_SHARE)
 
-    def prompt_shares(self, view_id: int, least: int = IDLE_PROMPT_STEPS // 2) -> np.ndarray:
+    def count_prompt_uses(self, view_id: int, uses: np.ndarray, rows: int) -> None:
+        """Note how many of a prompt's ``rows`` rows in the layer name each expert."""
+        rate = self._prompt_rate[view_id][: uses.size]
+        rate += (uses / rows - rate) / IDLE_PROMPT_STEPS
+        self._prompt_rates[view_id] += 1
+
+    def question_chances(self, view_id: int) -> np.ndarray:
+        """The chance that a short question needs each expert of the layer, by the recent
+        prompts. All zero until there were some."""
+        rate, seen = self._prompt_rate[view_id], int(self._prompt_rates[view_id])
+        if seen < IDLE_PROMPT_STEPS // 2:
+            return np.zeros_like(rate)
+        left = (1.0 - 1.0 / IDLE_PROMPT_STEPS) ** seen  # of what stood there before any
+        rate = (rate - left * 8 / rate.size) / (1.0 - left)
+        return 1.0 - np.exp(-IDLE_NEXT_ROWS * np.maximum(rate, 0.0))
+
+    def prompt_shares(self, view_id: int) -> np.ndarray:
         """The share of the recent prompt steps that used each expert of the layer. All zero
-        until there were ``least`` steps."""
+        until there were two."""
         row, steps = self._prompt_use[view_id], int(self._prompt_steps[view_id])
-        if steps < least:
+        if steps < 2:
             return np.zeros_like(row)
         return row / (1.0 - (1.0 - 1.0 / IDLE_PROMPT_STEPS) ** steps)
 
     def read_while_idle(self) -> None:
-        """From now on, read the experts that most prompts use whenever no step has run for
-        a while.
+        """No request is left: read the experts that a short question most likely needs, until
+        ``begin_step``.
 
-        A new chat's prompt needs them first, and the last answers have pushed them out.
+        A new chat's prompt needs them first, and the last answers have pushed them out. The
+        thread that runs the steps chooses the slots, here, and a thread of its own reads. So
+        only one thread uses the pool's reader, whose ring takes reads only from the thread
+        that made it, and the choice follows from the steps alone, not from the time.
         """
-        if self._idle_thread is None and self._reader is not None:
-            self._last_step = time.monotonic()
-            self._idle_thread = threading.Thread(
-                target=self._watch_idle, name="expert-idle-reads", daemon=True
-            )
-            self._idle_thread.start()
+        if (
+            not self.reads_in_idle_times
+            or self._idle_planned
+            or self._first_fill is not None
+            or self._reader is None
+        ):
+            return
+        self._idle_planned = True
+        start = time.perf_counter()
+        reads = self._plan_idle_reads()
+        self._idle_plan_ms = 1e3 * (time.perf_counter() - start)
+        if reads:
+            self._idle_filling = True
+            self._start_first_fill(reads, IDLE_BATCH)
 
-    def _watch_idle(self) -> None:
-        if self.device.type == "cuda":
-            torch.cuda.set_device(0 if self.device.index is None else self.device.index)
-        filled_after = 0.0  # the last step before the idle time that has had its reads
-        while not self._idle_stop.wait(IDLE_SECONDS / 4):
-            with self._fill_lock:
-                last = self._last_step
-                if (
-                    self._steps_running == 0
-                    and self._first_fill is None
-                    and last != filled_after
-                    and time.monotonic() - last >= IDLE_SECONDS
-                ):
-                    filled_after = last
-                    reads = self._plan_idle_reads()
-                    if reads:
-                        self._idle_filling = True
-                        self._start_first_fill(reads, IDLE_BATCH)
+    def _finish_reads(self) -> None:
+        """Wait for every read that the last step left under way."""
+        self.wait_role(self._mod.ROLE_ALL)
+        self._w2_pending = False
+        for slot in list(self.bg_inflight_map.values()):
+            self.wait_slot_ready(slot)
+        self.poll_completed_bg()
 
     def _plan_idle_reads(self) -> list[tuple[int, int, int]]:
-        """Give slots to the experts that most prompts use and that have none.
+        """Give slots to the experts that a short question likely needs and that have none.
 
-        Returns ``(layer, expert, slot)``, the most used first. The slots come from the
-        experts that decode misses least, but never from one that prompts use often.
+        Returns ``(layer, expert, slot)``, the likeliest first. The slots come from the
+        experts that decode misses least, but never from one that such a question likely
+        needs. An expert whose slot is not reached until the next step gets it back
+        (``_end_idle_reads``).
         """
-        reader = self._mod.stats(self._reader)
-        if self.bg_inflight_map or any(
-            int(reader[key]) for key in ("pending_w13", "pending_w2", "pending_bg", "bg_queue_active")
-        ):
-            return []  # both readers would use the same staging
+        self._finish_reads()  # both readers use the same staging
         wanted: list[tuple[float, int, int]] = []
         kept = np.zeros(self.total_slots, dtype=bool)
         for view in self.views:
+            vid = view.view_id
             if view.nowait_decode:
                 continue
-            vid = view.view_id
-            shares = self.prompt_shares(vid)[: view.num_experts]
+            chance = self.question_chances(vid)[: view.num_experts]
             slots = view.expert_to_slot_np[: view.num_experts]
-            kept[slots[(slots >= 0) & (shares >= IDLE_KEEP_SHARE)]] = True
-            cold = np.flatnonzero((slots < 0) & (shares >= IDLE_READ_SHARE))
-            cold = cold[np.argsort(-shares[cold], kind="stable")][:IDLE_PER_LAYER]
-            wanted += [(-float(shares[e]), vid, int(e)) for e in cold]
+            kept[slots[(slots >= 0) & (chance >= IDLE_KEEP_CHANCE)]] = True
+            cold = np.flatnonzero((slots < 0) & (chance >= IDLE_READ_CHANCE))
+            cold = cold[np.argsort(-chance[cold], kind="stable")][:IDLE_PER_LAYER]
+            wanted += [(-float(chance[e]), vid, int(e)) for e in cold]
         if not wanted:
             return []
         torch.cuda.synchronize(self.device)  # the last step's kernels may still read slots
+        self._idle_slots_before = {
+            name: getattr(self, name).copy()
+            for name in (
+                "slot_owner_layer", "slot_owner_expert", "slot_score", "slot_last_call",
+                "slot_alloc_tick", "slot_probationary",
+            )
+        }
         by_layer: dict[int, list[int]] = {}
         for _, vid, expert in wanted:
             by_layer.setdefault(vid, []).append(expert)
@@ -2984,6 +3004,37 @@ class GlobalExpertSlotPool:
             for _, vid, expert in sorted(wanted)
             if slot_of[vid][expert] >= 0
         ]
+
+    def _end_idle_reads(self) -> None:
+        """The thread has ended: free the slots of a batch that failed, and give the slots
+        that it had not reached back to the experts that are still in them."""
+        self._idle_filling = False
+        reads, begun, done = self._first_fill_reads, self._first_fill_begun, self._first_fill_done
+        self.idle_reads += done
+        self._free_unread(reads[done:begun])
+        if begun < len(reads):
+            layers, experts, slots = np.asarray(reads[begun:]).T
+            before = {name: held[slots] for name, held in self._idle_slots_before.items()}
+            was_layer, was_expert = before["slot_owner_layer"], before["slot_owner_expert"]
+            for layer in np.unique(layers):
+                self.views[layer].expert_to_slot_np[experts[layers == layer]] = -1
+            for layer in np.unique(was_layer[was_layer >= 0]):
+                its = was_layer == layer
+                self.views[layer].expert_to_slot_np[was_expert[its]] = slots[its]
+            np.subtract.at(self.layer_slot_count, layers, 1)
+            np.add.at(self.layer_slot_count, was_layer[was_layer >= 0], 1)
+            for name, held in before.items():
+                getattr(self, name)[slots] = held
+            self._free_slots += slots[was_layer < 0].tolist()
+        self._idle_slots_before = {}
+        if self._first_fill_error is not None:
+            # Nobody asked for these experts, and the slots of the failed batch are empty again:
+            # a step reads what it needs itself, and reports the drive.
+            logger.warning(
+                "No more experts are read while nothing runs: %r", self._first_fill_error
+            )
+            self._first_fill_error = None
+            self.reads_in_idle_times = False
 
     def _read_experts(self, reader: Any, reads: list[tuple[int, int, int]]) -> None:
         """Read ``(file, expert, slot)`` and wait until the slots have them."""
@@ -3227,7 +3278,9 @@ class GlobalExpertSlotPool:
         use = np.zeros((new_cap, self.prefill_use.shape[1]), dtype=np.float32)
         use[: self.prefill_use.shape[0]] = self.prefill_use
         self.prefill_use = use
-        for attr in ("_prompt_use", "_prompt_steps", "_prompt_need", "_prompt_rate"):
+        for attr in (
+            "_prompt_use", "_prompt_steps", "_prompt_need", "_prompt_rate", "_prompt_rates"
+        ):
             old = getattr(self, attr)
             arr = np.zeros((new_cap, *old.shape[1:]), dtype=old.dtype)
             arr[: old.shape[0]] = old
@@ -3810,7 +3863,7 @@ class GlobalExpertSlotPool:
                     # Each request alike: an answer's few rows count as much as a long prompt's.
                     share += count / ((end - start) * ends.size)
                 start = end
-        self._prompt_rate[view_id] += (uses / rows - self._prompt_rate[view_id]) / IDLE_PROMPT_STEPS
+        self.count_prompt_uses(view_id, uses, rows)
         self._prompt_need[view_id] = 1.0 - np.exp(-ANSWER_ROWS * share)
 
     def _prompt_order(self, cand: np.ndarray, layer: int) -> np.ndarray:
@@ -4781,10 +4834,6 @@ class GlobalExpertSlotPool:
         return exps_final, chosen
 
     def close(self) -> None:
-        if getattr(self, "_idle_thread", None) is not None:
-            self._idle_stop.set()
-            self._idle_thread.join()
-            self._idle_thread = None
         if getattr(self, "_first_fill", None) is not None:
             self._first_fill_stop.set()
             self._first_fill.join()  # it writes the slots and uses the staging
@@ -5743,6 +5792,8 @@ class PooledLayerSlotView:
         uniq = np.flatnonzero(routes).astype(topk_np.dtype)
         if p.counts_prompt and not self.nowait_decode:
             p.count_prompt_experts(self.view_id, uniq)
+            if not is_prefill:
+                p.count_prompt_uses(self.view_id, routes, max(1, rows))
         if is_prefill and not self.nowait_decode and p.lends_scratch(rows):
             workspace = p.borrow_scratch(prefill_scratch_bytes(plan, rows, topk))
         elif p.lent_slots > 0:
@@ -6758,6 +6809,13 @@ class PooledLayerSlotView:
             routes = stage_host.numpy()[:n_elem]
             if p.counts_prompt:
                 p.count_prompt_experts(self.view_id, routes)
+                named = routes[routes >= 0]
+                if named.size:
+                    p.count_prompt_uses(
+                        self.view_id,
+                        np.bincount(named, minlength=self.num_experts),
+                        named.size / topk,
+                    )
             self.hits += int(n_hits)
             self.lookahead_hits += int(la_promoted)
             if p._guess is not None:

@@ -443,7 +443,7 @@ def log_startup_memory_breakdown(
         if worker.vllm_config.parallel_config.tensor_parallel_size == 1:
             # On several nodes every rank must hold the same experts: the waves of a prompt
             # are the same on all of them.
-            pool.read_while_idle()
+            pool.reads_in_idle_times = True
     return breakdown
 
 
