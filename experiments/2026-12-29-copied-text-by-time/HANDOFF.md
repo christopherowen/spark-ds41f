@@ -61,9 +61,10 @@ If both pass, their joined form still needs its own check: both act on copies. `
   good. All numbers: the tables in that branch's README.
 - **The last replay** writes on the storage machine to `~/replay-prompt-victims/short10-r9-one-rec-base.txt` and `short10-r9-one-rec-a2.txt` (one Spark; about 08:55 UTC, then `short10-r9.done` exists). Take 0.4 if the later steps of no group lose more than 1% and the
   first step of a question gains. If not, 0.3 on one Spark is the other choice: `IDLE_READ_SHARE` in `cache.py`.
-- **Then:** write "Expected" in the README. Unit tests of the newest commit (`unit.sh OUT COMMIT` with the eleven files named in `start-names.sh` on dgx4, 4 minutes). Four boots, about 65 minutes: `BASE=8705c124767 IDLE=<commit>` with its `boots.sh`, results in
+- **Then:** write "Expected" in the README. Unit tests of the newest commit, 4 minutes, `unit.sh OUT COMMIT FILES` with, in `tests/kernels/moe/`, `test_expert_idle_reads.py test_expert_first_fill.py test_prompt_victims.py
+  test_copied_text.py test_expert_pool_fast_decode.py test_expert_pool_optimizations.py test_expert_pool_prefill_plan.py test_expert_pool_moves.py`, and `tests/test_prompt_memory.py tests/kernels/test_prepare_memory_awareness.py tests/test_cluster_features.py`. Four boots, about 65 minutes: `BASE=8705c124767 IDLE=<commit>` with its `boots.sh`, results in
   `~/prompt-victims/idle`. Then two Sparks.
-- **Merge neither `8aacca26a6b` nor `b38ffc5f96a`;** both are the older choice. The new joined form belongs on `exp/2026-12-29-one-spark-memory` (`4da892fabea`). A trial merge conflicts in `tests/test_prompt_memory.py` only. Keep the watch of the memory while idle and its test
+- **Merge neither `8aacca26a6b` nor `b38ffc5f96a`;** both are the older choice. The new joined form belongs on `exp/2026-12-29-one-spark-memory` (its newest commit; `0952d68b140` at 08:35 UTC). A trial merge conflicts in `tests/test_prompt_memory.py` only. Keep the watch of the memory while idle and its test
   `test_the_available_memory_is_watched_while_idle`. The queue's check knows the joined form by the title of its commit, so that title has to be entered there.
 
 ## Longer copies
