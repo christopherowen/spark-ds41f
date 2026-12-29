@@ -1,8 +1,8 @@
 # One Spark: the whole set of 2026-12-28 against candidate-91 r13
 
 - **Date:** 2026-12-28
-- **Status:** open. The set is faster and gives the same answers, but one of its boots hung for 19 s. Its cause can also give wrong words; both are explained below. The parts that caused it are
-  taken out or repaired, and the repaired set is not timed yet
+- **Status:** done on one Spark. The repaired set (`dc0597a3b74`, 5,816 slots) is faster in every group and gives the same answers. One boot of the first version hung for 19 s, and its cause can also
+  give wrong words; both are explained below, and the parts that caused it are taken out or repaired
 - **Base commit:** `c08cf507ade` (candidate-91 r13), shape `tp1` with 64 KiB pages, 5,640 expert slots
 - **One variable:** the set `2c5b6873489` (`exp/2026-12-28-one-spark-gains`): its `packages/spark_ds41`, the vLLM patch for the tokenizers and the slots that its freed memory gives
 
@@ -75,7 +75,7 @@ On 2026-12-28 and 29 on dgx3, after the host memory was made safe. Without: `bc9
 - Both boots with the memory beat both without in every group. The first token comes 1 to 6% sooner, and 3 to 6% less is read from the drive after it. The number of drafted tokens is the same.
 - The 46 answers of the usual name are identical in all five boots. Those of the low-latency name differ between two boots without the memory as well.
 - **Order:** without 1, with 1, without 2, with 2, without 3. A search over the node's file system ran during the first requests of "without 1" (23:55:20 to 23:56:52 UTC), so its speeds are left out and "without 3" was added. It is in the
-  files as `base-1` and reads 0.3 to 2.3% below the other two.
+  files as `base-1`; most of its speeds are 0.3 to 2.3% below the other two's.
 - **Yardstick from replays** (`2026-12-29-one-eviction-rule`): 176 more slots should give about 2.1% with one request and 4.4% with four. Measured: 1.6% and 4.2%.
 
 **How many slots.** Computed were 5,781: the 5,836 of the first series less the 55 that the token rows had paid for. A short boot of each kind then showed more room, and the start decided the new number:
@@ -90,9 +90,22 @@ On 2026-12-28 and 29 on dgx3, after the host memory was made safe. Without: `bc9
 
 35 more slots of 17.3 MiB leave 3.3 GiB while starting, the least that `size_slots.py` allows. Prompts just under 4,096 tokens leave the least while serving, because the slots keep their memory beside such a step's buffers.
 
-EDGE
+A last short boot with 5,816 slots and the same prompts confirmed it: 3.64, 3.46, 3.38 and 3.38 GiB after 1,999, 3,489, 4,045 and 4,049 tokens, 3.97 while starting (its kernels were compiled already; the starts in the table compiled some).
+On the lists of the processors lay another 0.12 GiB while serving and 0.5 to 1.2 while starting. No boot reported slots without memory. Its 11 answers are those of the first two short boots.
 
-**Tests:** 109 files against `bc9c20312fd`; TESTS
+**What the GPU reads of the host's memory** in the parts that touch the row readers, by the code, and by the trace of this last boot (`results/stack/set-edge-trace`: 204 faults, all copies, no kernel's):
+
+- `2693e80fe69`, `24d48b5f7b5`, `2e60a375081`, `33b759ab50a`: nothing. They change buffers that only the processor and the drive use. The GPU reads the rows from `HostRows`, which is locked and registered, or from `cudaHostAlloc`.
+- `569d197ceb2` lent registered memory that was not locked. `885e56d5ffc` locks it, and `5f0cf60cd6d` takes the registration back first. The first of them must not run alone. At all 13 looks while the lent memory was in use it was locked.
+- `91605afb339`: no fault on its file in three traced boots. `2056028d769`: display memory, which is the GPU's own.
+
+**Were pages of `HostRows` aged or paged out in the boots before the repair?** Not seen directly. The engine's container may not swap, and in such a container no page was aged and no word was wrong in 8,313 rounds (see below).
+
+**Raw files:** `results/stack`, one folder a boot with the client's requests, hashes and counters, and the lowest memory. `python3 ../2026-12-28-memory-for-experts/compare.py results/stack base-2,base-3,set-1,set-2` gives the table again.
+`node.log` says of `set-edge` that five answers differ from `base-1`: that boot had no such prompts. Against `base-0` and `set-0`, which had them, all 11 are the same.
+
+**Tests:** 109 files against `bc9c20312fd`: 108 ran, 6,870 tests passed, 7 skipped, and nothing fails only with this work. Two failures are in the base too: `test_prefill_memory_decoupling.py` cannot be imported, and one test of the pruned Engram tables hands over a wrong number of offsets.
+`test_display_carveout.py` failed once beside other containers and passed alone. `tests/kernels/quantization/test_deepseek_v41_tilelang_linear.py` was stopped after 128 tests without a failure, to let the boots start; this work changes none of the code it covers.
 
 ## Host memory that kernels read: a hang and wrong words
 
@@ -187,6 +200,11 @@ The 11 parts that are in the set, each in commits of its own on this branch. **A
 
 - **Where the memory goes on two to four Sparks:** into the KV cache by `kv_cache_memory_bytes`, a fixed number in every profile. Until that is raised, the parts only leave more memory free. On four Sparks the parts that act now
   give about 0.5 to 0.6 GiB* a Spark; with the program copies and the position tables it would be about 1.8 GiB*, a tenth of the 16.5 GiB there.
+- **Which shapes the 5,816 slots are for:** one Spark with 64 KiB pages (`tp1`) only. `tp1-4k` has its own number (5,472) and was not measured with this set. Three Sparks and more hold every expert and have no slots.
+- **Two Sparks** have slots too, 10,240 on each for the 15,360 half experts of the model's layers, but none of the freed memory reaches them today: their profiles name a fixed number. By arithmetic, not measured:
+  - the parts that act there now free about 0.3 to 0.6 GiB\* a Spark; with the conditions of the program copies, the position tables and the graphs changed it is about 1.8 to 2.1 GiB\*;
+  - a slot takes half as much there, about 8.7 MiB, so that is 210 to 240 more slots\* a Spark, 2%;
+  - each is worth less than on one Spark, because two thirds of the experts are in memory already: a step of one answer misses 14 to 15 there in replays, against 23 here. How much less, a replay with more slots has to tell first.
 - **How to test a shape:** one boot without and one with the parts; `breakdown.py` and the lowest `MemAvailable` while starting, after a long prompt and at prompts just under 4,096 tokens. Then two boots each with the larger cache.
 - **Taken out:** token rows from the checkpoint file (`493b8aaeda6`, out by `84e637e5e11`). Kernels read a mapped file there, which can hang with 64 KiB pages.
 
