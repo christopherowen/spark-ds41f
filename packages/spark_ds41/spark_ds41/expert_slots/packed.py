@@ -29,7 +29,7 @@ from . import _native
 
 PAGE = 4096
 PIECE = 1 << 20
-TABLES, BITS = 4, 12
+TABLES, BITS, GROUP = 4, 12, 32  # as in _packed.h
 PACKED_MAGIC = b"DS41EXPZ"
 PACKED_VERSION = 1
 SUFFIX = ".packed"
@@ -43,9 +43,19 @@ extern "C" __global__ void unpack_tiles(const unsigned *piece, const unsigned *t
     for (unsigned i = threadIdx.x; i < (TABLES << BITS) / 2; i += blockDim.x) table[i] = tables[i];
     __syncthreads();
     const unsigned short *entries = (const unsigned short *)table;
-    const unsigned *firsts = piece + chunks, *codes = firsts + (chunks + 63) / 64;
+    const unsigned *firsts = piece + 1, shortest = piece[0];
+    const unsigned short *names = (const unsigned short *)(firsts + (chunks + GROUP - 1) / GROUP);
+    const unsigned char *longer = (const unsigned char *)(names + chunks);
+    const unsigned *codes = (const unsigned *)longer + (chunks + 3) / 4;
     for (unsigned c = blockIdx.x * blockDim.x + threadIdx.x; c < chunks; c += gridDim.x * blockDim.x) {
-        unsigned head = piece[c], at = firsts[c >> 6] + (head >> 16), word = at >> 5, low = codes[word], high = codes[word + 1];
+        unsigned head = names[c], group = c / GROUP * GROUP, at = firsts[c / GROUP] + (c - group) * shortest;
+        // The lengths before this one in the group, four at a time.
+        for (unsigned i = group; i < c; i += 4) {
+            unsigned four = *(const unsigned *)(longer + i);
+            if (c - i < 4) four &= (1u << 8 * (c - i)) - 1;
+            at += (four & 255) + (four >> 8 & 255) + (four >> 16 & 255) + (four >> 24);
+        }
+        unsigned word = at >> 5, low = codes[word], high = codes[word + 1];
         at &= 31;
         for (unsigned b = 0; b < 8; b++) {
             const unsigned short *t = entries + (((head >> 2 * b) & 3) << BITS);
@@ -240,7 +250,7 @@ def unpack_function() -> int:
     major, minor = torch.cuda.get_device_capability()
     rtc, cuda = ctypes.CDLL("libnvrtc.so.13"), ctypes.CDLL("libcuda.so.1")
     program, size = ctypes.c_void_p(), ctypes.c_size_t()
-    options = [f"-DTABLES={TABLES}".encode(), f"-DBITS={BITS}".encode(), f"--gpu-architecture=sm_{major}{minor}".encode()]
+    options = [f"-DTABLES={TABLES}".encode(), f"-DBITS={BITS}".encode(), f"-DGROUP={GROUP}".encode(), f"--gpu-architecture=sm_{major}{minor}".encode()]
     rtc.nvrtcCreateProgram(ctypes.byref(program), KERNEL.encode(), b"unpack_tiles.cu", 0, None, None)
     if rtc.nvrtcCompileProgram(program, len(options), (ctypes.c_char_p * len(options))(*options)):
         rtc.nvrtcGetProgramLogSize(program, ctypes.byref(size))

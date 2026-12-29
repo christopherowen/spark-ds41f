@@ -4,11 +4,13 @@
  * of one row with one scale. Such a block names one of PACKED_TABLES prefix codes for its bytes,
  * the one that makes it shortest; a code is at most PACKED_BITS long.
  *
- * A packed piece: for every PACKED_CHUNK plain bytes a head (the names of its eight blocks in
- * the low 16 bits, where it begins in the high 16, counted in bits from the start of its
- * group), for every group of PACKED_GROUP chunks where that begins, then the codes, each with
- * its first bit lowest. The tables are the same for a whole file: the next PACKED_BITS bits
- * give the plain byte (low 8 bits of the entry) and the length of its code (high 8). */
+ * A packed piece, for its chunks of PACKED_CHUNK plain bytes: the bits of the shortest chunk
+ * (32 bits); for every group of PACKED_GROUP chunks the bit where it begins (32); for every
+ * chunk the names of its eight blocks (16) and how many bits it is longer than the shortest
+ * one (8); then the codes, each with its first bit lowest. Reading a chunk alone therefore
+ * takes the sum of at most PACKED_GROUP - 1 lengths. The tables are the same for a whole file:
+ * the next PACKED_BITS bits give the plain byte (low 8 bits of the entry) and the length of
+ * its code (high 8). */
 #ifndef SPARK_DS41_PACKED_H
 #define SPARK_DS41_PACKED_H
 
@@ -21,7 +23,7 @@
 #define PACKED_BITS 12u
 #define PACKED_ENTRIES (PACKED_TABLES << PACKED_BITS)
 #define PACKED_CHUNK 128u
-#define PACKED_GROUP 64u
+#define PACKED_GROUP 32u
 #define PACKED_PAGE 4096u
 
 typedef struct {
@@ -59,64 +61,93 @@ static bool packed_codes(packed_codes_t *c, const uint16_t *entries, bool only_o
     return true;
 }
 
-/* Pack nbytes, a multiple of PACKED_CHUNK, into dst. Returns the bytes used, or 0 when they
- * are more than room. */
+typedef struct {
+    size_t chunks, firsts, names, longer, codes; /* where each part begins */
+} packed_parts_t;
+
+static packed_parts_t packed_parts(size_t nbytes) {
+    size_t chunks = nbytes / PACKED_CHUNK, groups = (chunks + PACKED_GROUP - 1u) / PACKED_GROUP;
+    size_t names = 4u + 4u * groups, longer = names + 2u * chunks;
+    return (packed_parts_t){chunks, 4u, names, longer, longer + (chunks + 3u) / 4u * 4u};
+}
+
+/* Pack nbytes, a multiple of 4 * PACKED_CHUNK, into dst. Returns the bytes used, or 0 when they
+ * are more than room or the lengths of the chunks are too different. */
 static size_t pack_piece(
     const packed_codes_t *c, const uint8_t *src, size_t nbytes, uint8_t *dst, size_t room
 ) {
-    size_t chunks = nbytes / PACKED_CHUNK;
-    size_t groups = (chunks + PACKED_GROUP - 1u) / PACKED_GROUP;
-    size_t start = (chunks + groups) * 4u;
-    uint32_t *heads = (uint32_t *)(void *)dst, *firsts = heads + chunks;
-    uint64_t held = 0, pos = 0;
-    unsigned bits = 0;
-    size_t out = start;
-    for (size_t i = 0; i < chunks; i++) {
-        if (out + PACKED_CHUNK * PACKED_BITS / 8u + 16u > room) return 0;
-        if (i % PACKED_GROUP == 0u) firsts[i / PACKED_GROUP] = (uint32_t)pos;
-        uint64_t at = pos - firsts[i / PACKED_GROUP];
-        if (at > 0xFFFFu) return 0;
-        uint32_t head = (uint32_t)at << 16;
-        for (unsigned b = 0; b < PACKED_CHUNK / 16u; b++) {
-            const uint8_t *block = src + i * PACKED_CHUNK + b * 16u;
-            uint64_t sums = 0;
-            for (unsigned k = 0; k < 16u; k++) sums += c->lens[block[k]];
-            unsigned best = 0;
-            for (unsigned t = 1; t < PACKED_TABLES; t++) {
-                if (((sums >> (16u * t)) & 0xFFFFu) < ((sums >> (16u * best)) & 0xFFFFu)) best = t;
-            }
-            head |= best << (2u * b);
-            pos += (sums >> (16u * best)) & 0xFFFFu;
-            for (unsigned k = 0; k < 16u; k++) {
-                held |= (uint64_t)c->code[best][block[k]] << bits;
-                bits += c->len[best][block[k]];
-                if (bits >= 32u) {
-                    uint32_t word = (uint32_t)held;
-                    memcpy(dst + out, &word, 4u);
-                    out += 4u;
-                    held >>= 32;
-                    bits -= 32u;
+    packed_parts_t part = packed_parts(nbytes);
+    uint32_t *firsts = (uint32_t *)(void *)(dst + part.firsts);
+    uint16_t *names = (uint16_t *)(void *)(dst + part.names);
+    uint32_t shortest = UINT32_MAX, longest = 0;
+    if (part.codes >= room) return 0;
+    for (int pass = 0; pass < 2; pass++) { /* the shortest chunk, then the rest */
+        uint64_t held = 0, pos = 0;
+        unsigned bits = 0;
+        size_t out = part.codes;
+        for (size_t i = 0; i < part.chunks; i++) {
+            const uint8_t *chunk = src + i * PACKED_CHUNK;
+            uint32_t name = names[i], size = 0;
+            if (pass == 1 && i % PACKED_GROUP == 0u) firsts[i / PACKED_GROUP] = (uint32_t)pos;
+            if (pass == 1 && out + PACKED_CHUNK * PACKED_BITS / 8u + 16u > room) return 0;
+            for (unsigned b = 0; b < PACKED_CHUNK / 16u; b++) {
+                const uint8_t *block = chunk + b * 16u;
+                if (pass == 0) {
+                    uint64_t sums = 0;
+                    unsigned best = 0;
+                    if (b == 0u) name = 0;
+                    for (unsigned k = 0; k < 16u; k++) sums += c->lens[block[k]];
+                    for (unsigned t = 1; t < PACKED_TABLES; t++) {
+                        if (((sums >> (16u * t)) & 0xFFFFu) < ((sums >> (16u * best)) & 0xFFFFu)) best = t;
+                    }
+                    name |= best << (2u * b);
+                    size += (uint32_t)((sums >> (16u * best)) & 0xFFFFu);
+                    continue;
+                }
+                const uint16_t *code = c->code[(name >> (2u * b)) & 3u];
+                const uint8_t *len = c->len[(name >> (2u * b)) & 3u];
+                for (unsigned k = 0; k < 16u; k++) {
+                    held |= (uint64_t)code[block[k]] << bits;
+                    bits += len[block[k]];
+                    size += len[block[k]];
+                    if (bits >= 32u) {
+                        uint32_t word = (uint32_t)held;
+                        memcpy(dst + out, &word, 4u);
+                        out += 4u;
+                        held >>= 32;
+                        bits -= 32u;
+                    }
                 }
             }
+            if (pass == 0) {
+                names[i] = (uint16_t)name;
+                if (size < shortest) shortest = size;
+                if (size > longest) longest = size;
+            } else {
+                dst[part.longer + i] = (uint8_t)(size - shortest);
+                pos += size;
+            }
         }
-        heads[i] = head;
+        if (pass == 0 && longest - shortest > 0xFFu) return 0;
+        if (pass == 1) {
+            memcpy(dst, &shortest, 4u);
+            memcpy(dst + out, &held, 8u); /* the rest, and the word that unpacking reads ahead */
+            return out + 8u;
+        }
     }
-    memcpy(dst + out, &held, 8u); /* the rest, and the word that unpacking reads ahead */
-    return out + 8u;
+    return 0;
 }
 
 /* The plain bytes of a packed piece. src has 8 readable bytes behind it. */
 static void unpack_piece(const uint16_t *entries, const uint8_t *src, uint8_t *dst, size_t nbytes) {
-    size_t chunks = nbytes / PACKED_CHUNK;
-    size_t groups = (chunks + PACKED_GROUP - 1u) / PACKED_GROUP;
-    const uint32_t *heads = (const uint32_t *)(const void *)src, *firsts = heads + chunks;
-    const uint8_t *codes = src + (chunks + groups) * 4u;
+    packed_parts_t part = packed_parts(nbytes);
+    const uint16_t *names = (const uint16_t *)(const void *)(src + part.names);
+    const uint8_t *codes = src + part.codes;
     const uint64_t mask = (1u << PACKED_BITS) - 1u;
-    for (size_t i = 0; i < chunks; i++) {
-        uint32_t head = heads[i];
-        uint64_t at = (uint64_t)firsts[i / PACKED_GROUP] + (head >> 16);
+    uint64_t at = 0;
+    for (size_t i = 0; i < part.chunks; i++) {
         for (unsigned b = 0; b < PACKED_CHUNK / 16u; b++) {
-            const uint16_t *table = entries + (((head >> (2u * b)) & 3u) << PACKED_BITS);
+            const uint16_t *table = entries + (((names[i] >> (2u * b)) & 3u) << PACKED_BITS);
             for (unsigned k = 0; k < 4u; k++) {
                 uint64_t w;
                 memcpy(&w, codes + (at >> 3), 8u);

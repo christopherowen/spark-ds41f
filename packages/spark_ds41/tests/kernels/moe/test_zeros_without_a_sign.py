@@ -106,7 +106,7 @@ def test_an_expert_needs_no_sign_on_its_zeros(layer: str, plan, tmp_path: Path):
             x = linear.cast_mxfp8(_rows(rows, seed=rows))
             ids = torch.from_numpy(np.argsort(rng.random((rows, EXPERTS)), axis=1)[:, :TOPK].astype(np.int32)).cuda()
             weights = torch.softmax(torch.randn(rows, TOPK, device="cuda"), dim=-1)
-            shared = torch.zeros(rows, HIDDEN, dtype=torch.float32, device="cuda")
+            shared = torch.zeros(rows, HIDDEN, dtype=torch.bfloat16, device="cuda")
             out = []
             for view in views:
                 got = torch.full((rows, HIDDEN), torch.nan, dtype=torch.float32, device="cuda")
