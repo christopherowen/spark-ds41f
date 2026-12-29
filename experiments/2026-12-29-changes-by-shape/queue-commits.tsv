@@ -40,6 +40,7 @@ many-prompt-lengths	77d677a29b8	-	Take the block after the start has measured it
 many-prompt-lengths	a3704f41146	-	Say when no prompt step was measured
 many-prompt-lengths	d63ddff56a0	-	Take the memory of prompt steps from one block, whatever their length
 prompt-scores-in-pieces	8a04d7281bc	-	Make prompt scores in pieces of 256 rows, so that longer prompts find the same memory
+display-reserve	783a9566fd2	older	Wait for the GPU before a buffer in the display's reserve is unmapped
 settings-buffers	2e53fde1ad9	older	Give all sampling settings the extra buffer through one class
 settings-buffers	72844e91805	-	Test that a late drafter reads the settings of its own step
 settings-buffers	91040fb8183	-	Give the sampling settings one buffer more than steps are in flight
@@ -92,7 +93,7 @@ attention-limits	a386d625901	-	Attention: the splitting kernel up to 8, 16 and 3
 attention-limits	e7657ca7cef	-	Take the split attention kernel up to 24 rows, with the profiles and script for the ring
 index-scorer	77e4e1ee75d	older	Record the survey, the timings and why restrict is not allowed on chained kernels; no source change
 index-scorer	b40975f301b	-	Index scorer: four blocks an SM for groups of four rows too
-draft-price	3478da81d6a	-	Merge the fixed price of a drafted row on one Spark (a63c35b9f47)
+draft-price	3478da81d6a	older	Merge the fixed price of a drafted row on one Spark (a63c35b9f47)
 draft-price	590d3bfbd3e	-	Tests of the draft price: the slot setting's name on this branch
 draft-price	5c38cdf9a92	-	Give a drafted row a fixed price where the experts come from the drive
 draft-price	7b8794e3f0b	-	Time a step of the draft budget only when nothing came before the next
@@ -188,10 +189,11 @@ copied-text-ahead	917f98738c9	-	Copied text: leave the pair weights alone in ste
 copied-text-ahead	933baa606a0	older	Move the reading ahead of copied text to a branch of its own
 copied-text-ahead	e3510ed5b65	-	Copied text ahead: the test of a prompt's rows has a pool without copied text
 copied-text-ahead	fb42429453e	-	Name the experts of copied text from where it was first, and read them ahead
-read-ahead	62e0600e4c9	-	Test of a planned prompt: waits and reads each have their limit
-read-ahead	71a67cec136	-	Read ahead with 96 MiB in flight, like a layer's own reads
-read-ahead	c21e170eaec	-	Read a prompt's next layer's experts during its attention, and go on without the late ones
-read-ahead	cc6e192e166	-	While the drive is still reading ahead, a layer's kernels start before its other reads are asked for
+read-ahead	17160276f6e	-	Read-ahead: tests that it goes on until the mark, and that kernels start before more reads
+read-ahead	3c193ffed90	-	Read a prompt's next layer's experts during its attention, and go on without the late ones
+read-ahead	4f291c1bef9	-	Test of a planned prompt: waits and reads each have their limit
+read-ahead	cc6e192e166	older	While the drive is still reading ahead, a layer's kernels start before its other reads are asked for
+read-ahead	dfcbe53620f	-	Read ahead with 96 MiB in flight, like a layer's own reads
 l2-reset	5911d4ddadf	-	Take the L2 cache's marks off inside the stream
 two-chunks	01d6fcc567e	-	Give a long last chunk's memory back to the experts after layer 20
 two-chunks	13fae9fdf88	-	Shrink the prompt buffers before the chunk that follows a long one
