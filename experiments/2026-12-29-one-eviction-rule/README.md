@@ -99,6 +99,23 @@ how common an expert is, on one half of the recorded texts, and judged on the ot
 
 No gain. What the past says, the use counts with the pair weights already say. More has to come from knowing what comes next.
 
+## What a slot is worth
+
+If the order cannot be better, more slots can. Decode on one Spark with all eviction rules of 29 December, against 5,380 slots for the model's layers (replays):
+
+| | one answer | two | four | eight | two copies and two answers | four copies |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 200 slots fewer | -2.5% | -3.8 | -4.8 | -5.4 | -4.8 | -6.7 |
+| 100 more | +1.2 | +1.9 | +2.5 | +2.8 | +2.5 | +3.5 |
+| 200 more | +2.5 | +3.9 | +5.0 | +5.6 | +5.0 | +7.0 |
+
+It is a straight line in this range. A slot takes 17.8 MB, so **1 GiB freed anywhere and given to slots is worth 0.7% with one answer, 1.5% with four and 2.1% with four copies.**
+
+**The drafter's slots.** It keeps about 260 of the 5,640, of which 192 are its guaranteed 64 a layer, and misses almost nothing: 0.03 of 23 experts a step with one request, 0.6 of 60 with several.
+With 192 slots it missed 0.2 and 1.4 (`2026-12-26-drafter-experts`). For the model's layers the last 100 slots avoid 1.2 misses a step with one answer and about 9 with four, so the drafter's last slots are
+worth less than the model's. But it skips an expert that is missing, and its drafts get worse: when it waited for those 0.2, a step gave 0.5% more tokens, if that was not chance. By this rough count giving 50 of its
+slots to the model brings 0.3% with one answer and 1% at most with four. Two boots cannot show that. It needs the drafter's routes first, which no recording has; not built.
+
 ## Steps of more than 32 rows
 
 - **Choosing by the answers' rule instead of the prompts'**: four copies +0.9%, eight copies +0.4%, but copies among eight requests -1.5%, because one mean of the pair weights

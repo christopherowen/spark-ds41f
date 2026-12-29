@@ -289,3 +289,12 @@ wide: with the band                   22.93 tok/s  +0.00 ±0.00%  prose +0.00 co
 wide: hold and use counts (both)      22.93 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  4.39 right 0
 both, no pair weights at all          20.21 tok/s -11.82 ±0.11%  prose -11.98 code -11.53 copy  +nan drafts  4.39 right
 both, weights up to 16 rows           22.93 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  4.39 right 0
+
+# Other numbers of slots, all eviction rules: decode rate in % against 5,380
+
+slots for the model: text 1, text 2, text 4, text 8, mix 4, pure 4
+5380  +0.00±0.00  +0.00±0.00  +0.00±0.00  +0.00±0.00  +0.00±0.00  +0.00±0.00
+5180  -2.50±0.02  -3.83±0.02  -4.83±0.04  -5.41±0.04  -4.76±0.04  -6.72±0.02
+5480  +1.24±0.01  +1.93±0.01  +2.50±0.02  +2.77±0.02  +2.46±0.02  +3.49±0.02
+5580  +2.47±0.03  +3.89±0.02  +5.02±0.03  +5.61±0.04  +4.97±0.04  +7.03±0.02
+5640  +3.20±0.03  +5.07±0.02  +6.56±0.05  +7.36±0.06  +6.49±0.04  +9.21±0.03
