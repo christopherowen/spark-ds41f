@@ -1,0 +1,122 @@
+"""timing.py [STAGE...]: the index scorer's variants in the order that matters if time runs out; without names, all stages.
+
+    eight    the scorer at eight requests of six rows
+    twenty   layer 20's whole selection at its real width, 1,048,576 positions, which also publishes candidates
+    losses   the scorer where four blocks lost in the first timing, and at two requests
+    layers   the whole selection of layers 2, 8 and 14, and the route over all positions
+    rest     one request, sixteen, copied text, and steps that mix them
+
+Arms: `old` candidate-91; `five` and `four` blocks an SM with the three faults fixed; `six` groups of six rows, `six96` with 96 blocks a group; `requests` groups that
+begin with each request, 192 blocks in all; `all` positions; `scored` the scorer of `requests`, then the selection over all positions.
+A step is a list of requests (launched rows, live rows); `inputs` and the method are the index scorer record's.
+"""
+import functools
+import sys
+import time
+
+import torch
+
+from ab import compare, copies
+from base import fit, load, sources
+from scorer import DEVICE, PAGE, inputs, live_only, name, selected_only
+from spark_ds41.tilelang import indexer as new
+from vllm.config import VllmConfig, set_current_vllm_config
+
+K = 1024
+VARIANTS = {"five": dict(row_group=4, min_blocks=5), "four": dict(row_group=4), "six": dict(row_group=6), "six96": dict(row_group=6, max_ctas=96),
+            "requests": dict(row_group=6, request_blocks=192)}
+gen, start = torch.Generator(device=DEVICE).manual_seed(29), time.time()
+
+
+@functools.cache
+def scorers(width):
+    publishes, old = width > 524288, load("indexer")
+    kernels = {"old": old.indexer_score_blockmax_v41(width, PAGE, publishes, row_group=4)}
+    kernels.update({k: new.indexer_score_blockmax_v41(width, PAGE, publishes, **v) for k, v in VARIANTS.items()})
+    print(width, sources(kernels), fit(kernels), flush=True)
+    return kernels
+
+
+@functools.cache
+def plans(width):
+    publishes, kernels = width > 524288, scorers(width)
+    made = {"old": load("indexer").IndexerV41Plan(width, PAGE, candidate_blocks=publishes)}  # with its own route
+    for arm in ("four", "six96", "requests", "all", "scored"):
+        plan = made[arm] = new.IndexerV41Plan(width, PAGE, candidate_blocks=publishes)
+        plan._should_use_blockmax = lambda rows, blocks=arm not in ("all", "scored"): blocks
+        if arm in kernels:
+            plan._bm_score_small = kernels[arm]
+    maxima = torch.empty((128, width // 32), dtype=torch.bfloat16, device=DEVICE)
+    made["scored"].score_decode_rg4 = None
+    made["scored"].score_decode = lambda *args: kernels["requests"](*args, maxima[: args[0].shape[0]])
+    return made
+
+
+def score(step, contexts, states=("cold", "warm"), width=524288):
+    kernels, size, total = scorers(width), new.page_bytes(PAGE), sum(rows for rows, _ in step)
+    for context in contexts:
+        args = inputs(step, context, width, gen)
+        out = [torch.empty((total, n), dtype=torch.bfloat16, device=DEVICE) for n in (width, width // 32)]
+        sets = copies((args[0].view(torch.int8), args[1].view(torch.uint32).reshape(total, -1), args[2], args[3].view(torch.int8)[:, :size],
+                       args[3].view(torch.uint32)[:, : size // 4], *args[4:], *out), most=16, room=4 << 30)
+        run = lambda kernel: lambda i: kernel(*sets[i])
+        compare({k: run(v) for k, v in kernels.items()}, "old", lambda i: sets[i][-2:], count=len(sets), states=states,
+                note=dict(what="score", width=width, step=name(step), rows=total, context=context), same=live_only(args[5], width // 32))
+
+
+def select(step, contexts, width):
+    publishes, made, total = width > 524288, plans(width), sum(rows for rows, _ in step)
+    scratch = {k: [torch.empty(s, dtype=t, device=DEVICE) for s, t in p.scratch_specs(total)] for k, p in made.items()}
+    for context in contexts:
+        args = inputs(step, context * (2 if publishes else 1), width, gen)
+        out = [torch.empty((total, new.CANDIDATE_BLOCKS), dtype=torch.int32, device=DEVICE), torch.empty((total,), dtype=torch.int32, device=DEVICE)] \
+            if publishes else [None, None]
+        sets = copies([*args, *out, torch.empty((total, new.INDEX_TOPK), dtype=torch.int32, device=DEVICE)], most=16, room=4 << 30)
+        run = lambda k: lambda i: made[k].run(*sets[i][:7], candidate_out=sets[i][-3], candidate_out_lengths=sets[i][-2], out=sets[i][-1], scratch=scratch[k])
+        compare({k: run(k) for k in made}, "old", lambda i: [t for t in sets[i][-3:] if t is not None], count=len(sets), states=("cold",),
+                note=dict(what="select", width=width, step=name(step), rows=total, context=context), same=selected_only(args[5]))
+
+
+def whole(requests, live=6):
+    return [(6, live)] * requests
+
+
+def eight():
+    score(whole(8), (4 * K, 32 * K, 128 * K, 256 * K, 16 * K, 64 * K, 1 * K))
+    score(whole(8, 2), (4 * K, 32 * K, 128 * K, 256 * K))
+
+
+def layer(width):
+    for contexts in ((4 * K, 32 * K, 128 * K), (16 * K, 64 * K, 256 * K)):
+        for requests in (8, 4, 2):
+            for live in (6, 2):
+                select(whole(requests, live), contexts, width)
+
+
+def losses():
+    score(whole(2, 2), (256 * K, 4 * K, 32 * K, 128 * K))
+    score(whole(2), (4 * K, 32 * K, 128 * K, 256 * K))
+
+
+def rest():
+    copied, contexts = [[(16, 16)] * 3, [(24, 24)] * 2, [(16, 16)], [(31, 31)]], (4 * K, 32 * K, 128 * K)
+    for step in [whole(1), whole(1, 2), [(6, 6)] * 7 + [(16, 16)], [(6, 3)] * 3 + [(31, 31)], *copied, whole(16), whole(16, 2)]:
+        select(step, contexts, 524288)
+        select(step, contexts, 1048576)
+        score(step, contexts, ("cold",))
+
+
+STAGES = {"eight": eight, "twenty": lambda: layer(1048576), "losses": losses, "layers": lambda: layer(524288), "rest": rest}
+
+
+def main():
+    with set_current_vllm_config(VllmConfig()):
+        scorers(524288), plans(524288), plans(1048576)
+        print(f"kernels ready after {time.time() - start:.0f} s", flush=True)
+        for stage in sys.argv[1:] or STAGES:
+            STAGES[stage]()
+            print(f"{stage} done after {time.time() - start:.0f} s", flush=True)
+
+
+if __name__ == "__main__":
+    main()
