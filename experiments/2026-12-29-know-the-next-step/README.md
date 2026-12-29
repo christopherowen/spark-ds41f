@@ -208,7 +208,7 @@ chance[l,e] = (0.05 * gain[l,e] + mine[l,e]) / 32.05, at most 1       with two o
 ### 2. Names from the next layer's attention while a layer waits (what-if replay: +2.6 to +3.7%; the names are estimated)
 
 First the recording that measures how many names are right, then the build if rows with a missing expert are at 95% or more. The recorder is written: `route_log.patch` lets one draft row that is never kept go without the experts that are not in memory, from one
-layer on. **It has not run in an engine yet.** Its functions passed `test_route_log.py` on the GPU at `af25278e6fc`; the switch that lets the row run whole (a file `cache/route-log/whole`, set by `judged.py` for the first three answers) came after that and is untested,
+layer on. **It has not run in an engine yet.** Its functions passed `test_route_log.py` on the GPU at `af25278e6a1`; the switch that lets the row run whole (a file `cache/route-log/whole`, set by `judged.py` for the first three answers) came after that and is untested,
 so run the test first. If the engine does not start with it, the plain recorder of the first recording is the patch at `4910bf93bbc`; it gives everything but this measurement.
 
 ```bash
