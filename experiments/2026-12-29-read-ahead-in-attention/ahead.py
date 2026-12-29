@@ -9,7 +9,8 @@ With PEER, the ssh name of the second of two Sparks: one chunk of 8,000 and one 
 128 of any missing expert in every chunk, in the order 1 2 3 4 4 3 2 1 1 2 3 4, after one round that is not counted.
 
 With SET=more in the environment, for one Spark: how many experts to read ahead (128, 256, 384) and "small", reading ahead from 1,024 rows on without a plan. Prompts of
-1,400, 2,900 and 7,000 tokens from other parts of the documents, one chunk and five, in the order 1 2 3 4 5 5 4 3 2 1, after one round that is not counted."""
+1,400, 2,900 and 7,000 tokens from other parts of the documents, one chunk and five, forwards and backwards, after one round that is not counted. COPY=1 adds "128 in place": the rows of a wave written without a copy, in a checkout that has
+2026-12-29-copy-and-read-ahead; every other variant copies them."""
 import glob, hashlib, json, os, subprocess, sys, time, urllib.request, uuid
 
 URL, CONTAINER, OUT, SECONDS, PEER = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5] if len(sys.argv) > 5 else None
@@ -21,7 +22,7 @@ LONG = dict(half=23_200, one=40_600, three=131_000, seven=345_000) if PEER else 
 VARIANTS = ("128", "0", "0 reset", "128 any") if PEER else ("128", "0", "128 reset", "0 reset", "128 keep")
 MORE = os.environ.get("SET") == "more"
 if MORE:
-    LONG, VARIANTS = {"one chunk": 80_000, "five": 480_000}, ("128", "256", "384", "128 small", "384 small")
+    LONG, VARIANTS = {"one chunk": 80_000, "five": 480_000}, ("128", "256", "384", "128 small", "384 small", *(["128 in place"] if os.environ.get("COPY") else []))
 VARIANTS += VARIANTS[::-1] + (VARIANTS if PEER else ())
 PROMPTS = [*((f"{size // 1000}K characters", ASK + source[at:at + size], 48) for at, size in ((600_000, 4_100), (700_000, 8_400), (800_000, 20_300)) if MORE),
            *((name, ASK + source[:size], 48) for name, size in LONG.items()),
@@ -47,7 +48,8 @@ def ask(text, n):
 
 
 def switch(variant):
-    subprocess.run(["docker", "exec", "-u", "0", CONTAINER, "sh", "-c", f"echo '{variant}' > /tmp/ahead"], check=True)
+    copy = "in place" if "in place" in variant else "copied"
+    subprocess.run(["docker", "exec", "-u", "0", CONTAINER, "sh", "-c", f"echo '{variant}' > /tmp/ahead; echo '{copy}' > /tmp/copy"], check=True)
     if PEER:
         subprocess.run(["ssh", "-n", "-o", "BatchMode=yes", PEER, f"docker exec -u 0 {CONTAINER} sh -c \"echo '{variant}' > /tmp/ahead\""], check=True)
 
@@ -65,7 +67,7 @@ for variant in VARIANTS:
     longest = max(longest, time.time() - start)
     rounds.append(dict(variant=variant, at=time.strftime("%T", time.gmtime(start)), **got))
     json.dump(rounds, open(OUT, "w"), indent=1)
-    print(f"{variant:10}", " | ".join(f"{name} {g['prompt']}: {g['first']:.2f} s, {g['rate']:.1f}/s {g['answer'][:6]}" for name, g in got.items()), flush=True)
+    print(f"{variant:12}", " | ".join(f"{name} {g['prompt']}: {g['first']:.2f} s, {g['rate']:.1f}/s {g['answer'][:6]}" for name, g in got.items()), flush=True)
 if not PEER and not MORE and time.time() - began + 90 < SECONDS:
     switch("128 any")
     got = {name: ask(text, n) for name, text, n in PROMPTS if name in ("two", "five")}
