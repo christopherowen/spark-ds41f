@@ -12,7 +12,8 @@ Faults it names:
 - a row "in the candidate" whose commit is not in it;
 - a row "next" whose branch does not merge with the candidate's tip, has unsafe memory code, a commit of FAULTS without its cure, or the idle reads and the return of the cache without their joint form, or
   that lacks a step, a person or a time, or whose time has passed. A row `handed over` more than 12 hours
-  ago gets a warning. A branch for one Spark without 16c1ccecd16 gets a warning, and one that conflicts in code with PLANNED. A row whose
+  ago gets a warning. A branch for one Spark without 16c1ccecd16 gets a warning, and one that conflicts in code with PLANNED or has 5,927 slots without
+  the repair of their start. A row whose
   time begins with `reading only until` needs no time and no branch yet, but gets a warning each time;
 - a row "parked" without what it lacks, or "dropped" without a reason;
 - a row "parked" whose code is in one of BUILDS, our best builds of one Spark, but not in the candidate, unless it says "Stays parked:" and why;
@@ -53,6 +54,10 @@ WATCH = "Cache back when low: also look while the engine is idle"
 NO_THREAD = "Reads in idle times: start when the last request has gone"  # 37c778fd186
 JOINT = ("Reads in a pause together with the return of PyTorch's cache",)  # b38ffc5f96a
 WATCH_CALL, WATCH_TEST = r"self\._watch_(cache|memory)\(\)", "def test_the_available_memory_is_watched_while_idle"
+# 5,927 slots without 6eddce88119: beside a connected screen the memory guard stops the start (dgx1, 29 December, 07:47:52 UTC). Refused on the
+# candidate and on the planned branches; a next row gets a warning, because it may be measured on a node without a screen.
+MORE_SLOTS = "One Spark with 64 KiB pages: 5,927 expert slots instead of 5,869"  # ee1b3ea98e3
+START_ROOM = "Slots leave room: the start's own steps leave the last slots without memory"
 # Late moves overwrite experts just read (one Spark). r15 and r16 have the fault, 16c1ccecd16 cures it.
 MOVES = "Read new experts into a slot only after a move has filled it"
 BUILDS = ("bc9c20312fd", "f9426257f90")  # the recorded stack and the test build of one Spark, 29 December
@@ -158,6 +163,13 @@ def lost_watch(tip: str) -> str | None:
     return "nothing looks at the available memory while the engine is idle, or its test is gone (1cbaaf21188)"
 
 
+def no_start(tip: str) -> str | None:
+    held = git("log", "--since-as-filter=2026-12-27T00:00:00Z", "--format=%s", tip).splitlines()
+    if any(title.startswith(MORE_SLOTS) for title in held) and START_ROOM not in held:
+        return "5,927 slots without 6eddce88119, which does not start on a Spark with a screen"
+    return None
+
+
 def check_next(row: dict, warnings: list[str], unmoved: list[str]) -> list[str]:
     faults = [f"no {what}" for column, what in (("lacks", "missing step"), ("who", "person")) if row[column] in ("", "-")]
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -184,6 +196,8 @@ def check_next(row: dict, warnings: list[str], unmoved: list[str]) -> list[str]:
             faults.append(f"{branch} has unsafe memory code: {fault}")
         if fault := lost_watch(tip):
             faults.append(f"{branch}: {fault}")
+        if fault := no_start(tip):
+            warnings.append(f"warning, {row['key']}: {fault}; join it before the hand-over")
         held = git("log", *SINCE, "--format=%s", tip).splitlines()
         for name, bad, cures in FAULTS:
             if any(title.startswith(bad) for title in held) and not any(title.startswith(cures) for title in held):
@@ -238,8 +252,8 @@ def main() -> int:
                     faults.append(f"next, {row['key']}: {commit} is not on {row['branches'][0]}: {title}")
 
     for tip in (CANDIDATE, *PLANNED):
-        if run("rev-parse", "-q", "--verify", tip).returncode == 0 and (fault := lost_watch(tip)):
-            faults.append(f"{tip[11:]}: {fault}")
+        if run("rev-parse", "-q", "--verify", tip).returncode == 0:
+            faults += [f"{tip[11:]}: {fault}" for fault in (lost_watch(tip), no_start(tip)) if fault]
 
     warnings: list[str] = []
     unmoved: list[str] = []

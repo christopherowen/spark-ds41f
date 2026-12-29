@@ -28,7 +28,9 @@ cache-back-when-low	5b92ace50e1	-	Merge exp/2026-12-29-slots-leave-room (36af218
 cache-back-when-low	68d497b517a	-	Merge round seven: its middle prompts get their memory from the slots, so the cache is watched for shorter ones
 cache-back-when-low	c50594fd7de	-	Give PyTorch's cache back before little memory reaches the guard's limit
 last-slots-when-low	b8f6d6d8c36	-	When little memory is available, the last expert slots give theirs up until it is there again
+api-memory-back	4c70c3a0ef2	-	Free memory of the server's CPUs goes on through any CPU, not only its own two
 api-memory-back	97c7ce02dc0	-	The API server gives its memory back after a long request
+api-memory-back	bacc4ed1c3d	-	API server's memory: measure with the container's CPUs known, and free the test's pieces where the C library keeps them
 shared-window-blocks	05bdbbdad5d	older	Tests of the admission limit of shared window blocks
 shared-window-blocks	1f8d8483a62	older	Test a save that is under way when its blocks go
 shared-window-blocks	7c5b8fb938d	-	Allow the rows a next turn computes again
@@ -132,7 +134,7 @@ draft-price-eight-requests	3842619191f	-	For one measurement: round six with the
 draft-price-eight-requests	4d82e9333e9	-	Take the price itself back too: the fit of step times from 0.38, in the package and the profile
 draft-price-eight-requests	db04b99189e	-	Name the experts' switch as round four does
 hold-last-step	14f628b43bd	-	Hold of the step before: a layer's first run holds what this step has used
-hold-last-step	c6dd16df650	-	Keep the newer half of the slots only while steps are narrow
+hold-last-step	c6dd16df650	older	Keep the newer half of the slots only while steps are narrow
 hold-last-step	db852127452	-	Hold the experts of the step before, however many they are
 idle-thread-error	9e62dfee5ad	-	Log an error once when the thread that reads in idle times ends
 pair-eviction-two	8fadd7c299a	older	Evict by expert pairs wherever experts live in slots, without a setting
@@ -231,6 +233,7 @@ packed-experts-on-the-drive	10e729556d0	-	Tests of packed tiles: weights as alik
 packed-experts-on-the-drive	4700ae2da0c	-	Packed experts: lengths instead of positions, 7.85% instead of 7.1% smaller
 packed-experts-on-the-drive	629828346e7	-	Test: the experts' kernels give the same bits without the sign of zeros
 packed-experts-on-the-drive	a4a85cc3de6	-	Packed experts: the reader reads and unpacks packed tiles into the slots
+packed-experts-on-the-drive	e90919e8665	-	Packed experts: unpack several pieces with one launch
 eviction-rules	6c9a6a5e883	-	Keep the newer half of the slots below 30% instead of 25%, the same for two Sparks; record
 eviction-rules	7977e573cb9	-	Hold what running answers used last while a prompt runs beside them
 eviction-rules	cc15e2b1063	-	Average the pair weights of a step's requests by their rows
