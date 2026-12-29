@@ -110,3 +110,10 @@ On a node that is free, or beside other tests:
 
 On dgx2 on 29 December, 07:16 to 07:21 UTC, `1f291b6143a`, 14 files: 223 passed, 1 failed. The failed one, `test_steps_that_run_as_prompts_leave_the_weights_alone`, builds a pool without slots, and the new code looks at them. `b97718b390e` gives
 that test's pool slots; the engine's code is the same. Its file, `test_copied_text.py`, passed on dgx4 at 07:48 UTC: 8 of 8.
+
+## Results of the six boots on dgx4 (29 December, r20 image)
+
+92 GPU unit tests passed before the first engine start, followed by six fresh boots (`base-1`, `names-1`, `rows-1`, `rows-2`, `names-2`, `base-2`, `runs/boots/compare.txt`). Every boot produced `37 of 37` identical greedy answers and kept `MemAvailable >= 4.60 GiB`.
+
+- **`copied-text-by-time` (`names` against `base`):** decode `+1.5%` on `copy-one`, `+2.3%` on `copy-docs`, `+5.1%` on `copy-3000`, `+0.6%` on `copying` (`C=4`), `+0.8%` on `after-copies`, `+0.4%` on `alone-12000`, and `+0.1%` on `prose` and `code` (both `names` starts beat both `base` starts on every single-copy group); first token `-3.2%` on `copy-one`, `-0.8%` on `copy-docs`, `-7.5%` on `copy-3000`, `-1.0%` on `prose`; NVMe decode reads `-2.0%` to `-5.3%` on single copies.
+- **`prompt-victims-last-step` (`rows` against `base`):** decode in the first 60 tokens `+1.5%` (`alone-3000`), `+2.1%` (`alone-12000`), `+1.3%` (`alone-30000`), with `-2.6%` to `-3.7%` fewer NVMe bytes to the 60th token; full-answer decode `+0.8%` (`alone-12000`) and `+0.5%` (`alone-30000`); copying level (`-0.1%` to `+0.4%`), `after-copies` `-0.6%`.
