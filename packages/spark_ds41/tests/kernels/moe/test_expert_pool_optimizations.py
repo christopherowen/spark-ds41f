@@ -198,13 +198,14 @@ def test_active_demand_io_signal_and_prefill_hotlist_zero_eviction():
         GlobalExpertSlotPool.set_active_pool(prev_pool)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_short_single_pass_prefill_init_score_and_pump_dspark_window():
     """Short single-pass prefills use initial slot score 0.50 (< 1.0 decode-hot),
     while long/multi-wave prefills keep 0.20; pump_dspark_window drains only when idle."""
     pool = object.__new__(GlobalExpertSlotPool)
     S = 8
     pool.total_slots = S
-    pool.device = torch.device("cpu")
+    pool.device = torch.device("cuda")
     pool.fast_host_route = False
     pool._reader = None
     pool._mod = None
