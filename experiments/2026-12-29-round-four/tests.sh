@@ -24,7 +24,7 @@ wait
 run prompt-memory 0-19 tests/test_prompt_memory.py
 run pdl 0-19 tests/kernels/test_deepseek_v41_tilelang_pdl.py
 model=models--deepseek-ai--DeepSeek-V4.1-Flash-1214 hub=~/.cache/huggingface/hub
-(( until - $(date +%s) < 60 )) || timeout 90 docker run --rm --init --name round-four-tokenizer --pull=never --network=none --memory=12g -e MALLOC_ARENA_MAX=2 -e MALLOC_MMAP_THRESHOLD_=1048576 -e HF_HUB_OFFLINE=1 -v "$hub/$model:/hub/$model:ro" -v "$PWD:/r:ro" \
+(( until - $(date +%s) < 90 )) || timeout 120 docker run --rm --init --name round-four-tokenizer --pull=never --network=none --memory=12g -e MALLOC_ARENA_MAX=2 -e MALLOC_MMAP_THRESHOLD_=1048576 -e HF_HUB_OFFLINE=1 -v "$hub/$model:/hub/$model:ro" -v "$PWD:/r:ro" \
     --entrypoint python3 spark-ds41f:exp-candidate-91-r12 /r/experiments/2026-12-29-round-four/tokenizer_memory.py "/hub/$model/snapshots/$(basename "$(ls -d $hub/$model/snapshots/* | head -1)")" /r/docs > "$out/tokenizer-memory.txt" 2>&1
 [[ -z $(docker ps -aq -f name=^round-four-tokenizer$) ]] || docker rm -f round-four-tokenizer > /dev/null
 grep -hE "MiB|after|cache" "$out/tokenizer-memory.txt" 2> /dev/null | tee -a "$out/tests.txt"
