@@ -18,9 +18,14 @@ from spark_ds41.sampling.logprob import (
 )
 
 
+from vllm.v1.worker.gpu.sample import prompt_logprob as _base
 from vllm.v1.worker.gpu.sample.prompt_logprob import (
     PromptLogprobsWorker as _BasePromptLogprobsWorker,
 )
+
+# Prompt rows whose logits are in memory at a time: 126 MiB as FP32. The head gives a row the
+# same bits in every batch. vLLM's scores of given token IDs take the same pieces.
+CHUNK_SIZE = _base.CHUNK_SIZE = 256
 
 
 class PromptLogprobsWorker(_BasePromptLogprobsWorker):
@@ -197,7 +202,6 @@ def compute_prompt_logprobs_with_chunking(
     logprobs_mode: LogprobsMode = "raw_logprobs",
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     # Bound the logits workspace while writing every chunk into its final rows.
-    CHUNK_SIZE = 1024
     if not 0 <= num_prompt_logprobs <= tilelang_topk_ids.TOPK_IDS_MAX:
         raise ValueError("prompt logprobs exceed the configured top-k range")
     rows = prompt_token_ids.shape[0]
@@ -227,11 +231,5 @@ def compute_prompt_logprobs_with_chunking(
             logits_mode=logits_mode,
         )
         del logits
-
-    if rows >= CHUNK_SIZE and prompt_token_ids.is_cuda:
-        import psutil
-
-        if psutil.virtual_memory().available < 8 * (1024**3):
-            torch.cuda.empty_cache()
 
     return token_ids, scores, ranks

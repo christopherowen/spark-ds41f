@@ -77,6 +77,14 @@ def enabled() -> bool:
     return eo.enabled and eo.prefill_memory_slots > 0
 
 
+def rows_beside_the_slots(rows: int) -> int:
+    """The largest prompt step of up to ``rows`` rows that runs beside all the expert slots.
+
+    Larger ones take their memory from the last slots (``GlobalExpertSlotPool.prepare_memory``).
+    """
+    return min(rows, BODY_ROWS - 1) if enabled() else rows
+
+
 def chunk_buffer(
     rows: int,
     *row_shape: int,

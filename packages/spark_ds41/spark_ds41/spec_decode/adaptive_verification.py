@@ -31,6 +31,7 @@ from spark_ds41.cluster_features import (
 from spark_ds41.sampling.tilelang_inputs import STOP_COLUMNS, DeadRows
 from spark_ds41.scheduler.draft_depth import short_block
 from spark_ds41.spec_decode.request_calibration import RequestCalibration
+from spark_ds41.worker import step_memory
 
 logger = init_logger(__name__)
 
@@ -482,7 +483,8 @@ class AdaptiveVerificationManager:
         kernels compile before the first long prefill does."""
         max_num_tokens = self.req_states.max_num_batched_tokens
         for num_tokens in preparation_tail_sizes(capture_sizes, max_num_tokens):
-            run_dummy(num_tokens=num_tokens)
+            with step_memory.measured(num_tokens):
+                run_dummy(num_tokens=num_tokens)
             if torch.cuda.is_available():
                 torch.accelerator.synchronize()
                 torch.accelerator.empty_cache()

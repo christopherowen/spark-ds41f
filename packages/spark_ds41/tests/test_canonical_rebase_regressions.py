@@ -346,7 +346,6 @@ def test_prompt_logprob_chunking_releases_logits_and_renderer_lazy_pool(
 ) -> None:
     import inspect
 
-    import psutil
     import torch
 
     from spark_ds41.sampling import prompt_logprob as plp_mod
@@ -383,13 +382,6 @@ def test_prompt_logprob_chunking_releases_logits_and_renderer_lazy_pool(
             scores.zero_(),
             ranks.zero_(),
         ),
-    )
-    emptied: list[bool] = []
-    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(True))
-    monkeypatch.setattr(
-        psutil,
-        "virtual_memory",
-        lambda: SimpleNamespace(available=5 * (1024**3)),
     )
 
     rows = 2500
