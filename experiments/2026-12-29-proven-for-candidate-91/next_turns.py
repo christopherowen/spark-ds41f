@@ -4,8 +4,10 @@
 known    three next turns that an earlier build with the repaired window answered (known-turns.json): 48 words, the same to the bit?
 start    a conversation whose first answer holds a start token that the model wrote itself. Its next turn goes on from the row of that token as it
          was decoded, or computes it as part of the prompt, depending on where the first answer ended: the first word's probabilities must be the same
-saved    two conversations, of about 8,000 and 30,000 tokens (from the documents in TEXTS). Before the restart their next turn is only asked under
-         another cache_salt, so computed whole. After it, it is asked under theirs: the engine's memory is new, so cached tokens are the drive's"""
+saved    two conversations, of about 8,000 and 30,000 tokens (from the documents in TEXTS). Before the restart their next turn is asked twice, never under
+         their own cache_salt: computed whole, and after the same first turn under another salt, from memory. After it, it is asked under theirs: the engine's
+         memory is new, so cached tokens are the drive's. With whole blocks on the drive it has to equal the one computed whole, with the ends of
+         conversations there the one from memory"""
 import glob, json, sys, time, urllib.request, uuid
 from pathlib import Path
 
@@ -65,15 +67,19 @@ if sys.argv[1] == "first":
     question = ids("\n\nIn two sentences, what follows from this for the next step?\n\n")
     for size, at in ((8_000, 40_000), (30_000, 200_000)):
         text, salt = ids(source[at:][:size * 6], start=True)[:size], new()
-        tokens = text + ask(text, salt, 64)["ids"] + question
-        found["saved"].append(dict(salt=salt, tokens=tokens, whole=ask(tokens, new(), 48)))
-        print(f"saved: {size:,} tokens, the next turn computed whole in {found['saved'][-1]['whole']['seconds']} s", flush=True)
+        tokens, other = text + ask(text, salt, 64)["ids"] + question, new()
+        row = dict(salt=salt, tokens=tokens, whole=ask(tokens, new(), 48))
+        again = ask(text, other, 64)["ids"] == tokens[size:size + 64]
+        row["memory"] = ask(tokens, other, 48)
+        found["saved"].append(row)
+        print(f"saved: {size:,} tokens, first answer again {'the same' if again else 'OTHER WORDS'}; next turn whole {row['whole']['seconds']} s, from memory {row['memory']['seconds']} s "
+              f"(cached {row['memory']['cached']:,}); one against the other: {same(row['memory'], row['whole'])}", flush=True)
     json.dump(found, open(out, "w"))
 else:
     for row in json.load(open(sys.argv[3]))["saved"]:
         back = ask(row["tokens"], row["salt"], 48)
         print(f"back from the drive: {back['cached']:,} of {len(row['tokens']):,} tokens cached, {back['seconds']} s against {row['whole']['seconds']} s whole; "
-              f"against the turn computed whole before the restart: {same(back, row['whole'])}", flush=True)
+              f"against the turn before the restart, computed whole: {same(back, row['whole'])}; from memory: {same(back, row['memory'])}", flush=True)
         whole = ask(row["tokens"], new(), 48)
         print(f"  computed whole again after the restart: {same(whole, row['whole'])}, cached {whole['cached']}", flush=True)
 print("ok")
