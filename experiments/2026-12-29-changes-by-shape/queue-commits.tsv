@@ -131,9 +131,9 @@ draft-price	a63c35b9f47	-	Refuse the former fit's starting price on one Spark, a
 draft-price-eight-requests	3842619191f	-	For one measurement: round six with the former draft price
 draft-price-eight-requests	4d82e9333e9	-	Take the price itself back too: the fit of step times from 0.38, in the package and the profile
 draft-price-eight-requests	db04b99189e	-	Name the experts' switch as round four does
-hold-last-step	c0c41aece75	-	Hold the experts of the step before, however many they are
+hold-last-step	14f628b43bd	-	Hold of the step before: a layer's first run holds what this step has used
 hold-last-step	c6dd16df650	-	Keep the newer half of the slots only while steps are narrow
-hold-last-step	d62773ca095	-	Hold of the step before: a layer's first run holds what this step has used
+hold-last-step	db852127452	-	Hold the experts of the step before, however many they are
 idle-thread-error	9e62dfee5ad	-	Log an error once when the thread that reads in idle times ends
 pair-eviction-two	8fadd7c299a	older	Evict by expert pairs wherever experts live in slots, without a setting
 pair-counts-after-launch	0ff5431ae5a	-	Count the pairs of a step behind the layer's launch
@@ -193,6 +193,7 @@ middle-prompts	8bc728a4808	-	The joined test takes the fixture under its new nam
 middle-prompts	b1944063d79	-	Use the new name of the list reading in the pool's test
 middle-prompts	d2704b101b8	-	Merge exp/2026-12-29-slots-back-with-all-lists: other CPUs' lists come back when that gives more slots their memory
 middle-prompts	f23d2c129ac	-	Give back as many expert slots as fit, and look again soon
+slots-leave-room	6eddce88119	-	Slots leave room: the start's own steps leave the last slots without memory
 slots-leave-room	d5cdd5943d1	-	The slots leave what others may take without asking: the guard's limit, short prompts, a long count and a margin
 tiles-in-bands	84322d1cd59	-	Three and four Sparks: split steps up to 768 rows go in bands
 tiles-in-bands	bacaee0f126	-	Bands of split steps: the test's own tile heights again
@@ -226,6 +227,7 @@ own-use-counts	9a2e8cb8c25	older	Several requests: each one's own use counts cho
 own-use-counts	c5fbd4bce08	older	Own use counts: its test says how often two requests choose otherwise than one
 own-use-counts	e562123c84a	older	Own use counts: what nearly every prompt uses counts as used
 own-use-counts	fad26c006c3	-	Expert slots: the tests name a step's shares and keep to the rows a decode step has
+packed-experts-on-the-drive	10e729556d0	-	Tests of packed tiles: weights as alike as an expert's
 packed-experts-on-the-drive	4700ae2da0c	-	Packed experts: lengths instead of positions, 7.85% instead of 7.1% smaller
 packed-experts-on-the-drive	629828346e7	-	Test: the experts' kernels give the same bits without the sign of zeros
 packed-experts-on-the-drive	a4a85cc3de6	-	Packed experts: the reader reads and unpacks packed tiles into the slots
