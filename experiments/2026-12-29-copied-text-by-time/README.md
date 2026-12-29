@@ -79,8 +79,8 @@ may gain. So each has its own arm, and only the two boots of the base are shared
 
 `client.py` is that change's client with two requests more that copy documentation.
 
-**So far:** `base-1` ran on dgx4 from 07:49 to 08:04 UTC without errors and counts. `names-1` was stopped while it loaded, because a candidate needed the node, and does not count. The series goes on with `names-1`; if the node was restarted in between, it begins
-with the base again.
+**So far:** `base-1` ran on dgx4 from 07:49 to 08:04 UTC without errors and counts. `names-1` was stopped while it loaded, because a candidate needed the node, and does not count. The candidate restarts the nodes, so
+the series begins with the base again: six boots, and `base-1` of before the restart stays in the record as `before-restart-1`. Each boot notes when its node started, and the script compares none across a restart.
 
 **After the last boot's requests**, in the same engine, `client.py ... steps` asks for eight answers twice while a logger notes the kernel's free blocks four times a second (`free_blocks_logger.py` of `exp/2026-12-29-contiguous-memory`, evaluated by its
 `slow_steps.py`). The question there is whether the kernel's compaction, every 32 s, makes steps longer. It does not run during the requests that are compared: it would slow one boot of the base and none of the others.

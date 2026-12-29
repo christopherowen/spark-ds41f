@@ -15,10 +15,16 @@ here=experiments/2026-12-29-copied-text-by-time tools=experiments/2026-12-28-pai
 say() { echo "$(date -u +%T) $*"; }
 stop() { say "STOP: $*"; exit 1; }
 mine() { [[ $(jq -r .holder ~/spark-hold.json 2> /dev/null) == *prompt-victims* ]]; }
-asked() {  # whether somebody asks for this node, for all, or names none
-    local request; request=$(timeout 15 ssh -o BatchMode=yes dgx1 'cat ~/spark-request.json 2> /dev/null; true') || stop "dgx1 does not answer"
-    [[ -n $request && ( $request == *$(hostname)* || $request == *'"all'* || $request != *dgx[1-4]* ) ]]
+asked() {  # whether a request on this node, or a request or somebody else's hold on dgx1 that names this node, all or none, says to wait
+    local file text; text=$(cat ~/spark-request.json 2> /dev/null)
+    [[ -z $text || ( $text == *rework-921-923-32* && $text == *2026-11-06T20:29:12Z* ) ]] || return 0  # that one was left behind
+    for file in spark-request spark-hold; do
+        text=$(timeout 15 ssh -o BatchMode=yes dgx1 "cat ~/$file.json 2> /dev/null; true") || stop "dgx1 does not answer"
+        [[ -n $text && $text != *prompt-victims* && ( $text == *$(hostname)* || $text == *'"all'* || $text != *dgx[1-4]* ) ]] && return 0
+    done
+    return 1
 }
+start_id() { echo "node started $(uptime -s), $(cat /proc/sys/kernel/random/boot_id)"; }  # boots before and after a restart are not compared
 available() { awk '/MemAvailable/{print int($2 / 1048576)}' /proc/meminfo; }
 drive() { sudo -n nvme smart-log /dev/nvme0 2> /dev/null | grep -iE "^temperature|Thermal Management" | tr -s ' \t' ' ' | tr '\n' ';'; echo; }  # it slows down when hot
 mine || stop "the hold does not name prompt-victims"
@@ -63,7 +69,7 @@ boot() {  # boot NAME COMMIT
     git archive "$2:packages/spark_ds41" spark_ds41 | tar -x -C $arm || return 1
     docker run --rm --network none --entrypoint tar $image -C /opt/spark-ds41f/candidate/vllm -c vllm/tokenizers tests/tokenizers_ | tar -x -C $arm/vllm \
         && patch -s -p1 -d $arm/vllm < "$(ls experiments/2026-12-27-candidate-91/vllm-shared-vocabulary/0061-*.patch)" || return 1
-    { date -u +%FT%TZ; hostname; uname -r; echo "scripts $(git rev-parse HEAD), engine $(git rev-parse "$2")"; drive; python3 $tools/drive.py "$engram"; } | tee "$to/summary.txt"
+    { date -u +%FT%TZ; hostname; uname -r; start_id; echo "scripts $(git rev-parse HEAD), engine $(git rev-parse "$2")"; drive; python3 $tools/drive.py "$engram"; } | tee "$to/summary.txt"
     for start in 1 2; do  # the first start of new kernels compiles them beside the loaded model, and the memory guard may stop it
         for i in {1..300}; do (( $(available) > 110 )) && break; sleep 2; done
         (( $(available) > 110 )) || { say "less than 110 GiB available"; return 1; }
@@ -87,11 +93,12 @@ say "at $(git log --oneline -1)"; done=()
 for one in ${BOOTS:-base-1 names-1 rows-1 rows-2 names-2 base-2}; do
     if [[ $(tail -1 "$out/$one/client.txt" 2> /dev/null) != ok ]]; then
         mine || stop "the hold names somebody else, before $one"
-        asked && stop "a request in ~/spark-request.json on dgx1, before $one"
+        asked && stop "a request or a hold, before $one"
         [[ -z $(docker ps -q) ]] || stop "a container runs on this node, before $one"
         [[ -z ${LAST:-} ]] || (( 10#$(date -u +%H%M) < 10#$LAST )) || stop "after $LAST UTC, before $one"
         say "$one ${version[${one%-*}]}"; boot "$one" "${version[${one%-*}]}" < /dev/null || stop "$one"
     fi
+    grep -qF "$(start_id | cut -d, -f2)" "$out/$one/summary.txt" || stop "$one ran before this node's last restart: move it aside and begin again"
     done+=("$one"); (( ${#done[@]} > 1 )) || continue
     python3 $here/compare.py --answers "$out" "${done[@]}" || stop "$one answers otherwise than ${done[0]}"
     python3 $here/compare.py "$out" "${done[@]}" > "$out/compare.txt"
