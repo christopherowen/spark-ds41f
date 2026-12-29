@@ -5,15 +5,16 @@ from __future__ import annotations
 import functools
 import types
 
-from . import config, doctor, cluster, build, bench, cli
+from . import config, doctor, cluster, build, image_code, bench, cli
 from .config import *  # noqa: F401, F403
 from .doctor import *  # noqa: F401, F403
 from .cluster import *  # noqa: F401, F403
 from .build import *  # noqa: F401, F403
+from .image_code import *  # noqa: F401, F403
 from .bench import *  # noqa: F401, F403
 from .cli import *  # noqa: F401, F403
 
-_SUBMODULES = (config, doctor, cluster, build, bench, cli)
+_SUBMODULES = (config, doctor, cluster, build, image_code, bench, cli)
 _MODULE_NAMES = {m.__name__ for m in _SUBMODULES}
 
 
