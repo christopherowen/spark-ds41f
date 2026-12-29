@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-91's tp4.json as it is, on image r12, with everything that this commit changes mounted over it: spark_ds41 from the checkout, the two tokenizer files of vLLM patch 0061, and SparkNet with 17 patches (its Python files and its built library) out of the image r15-locked, which was built from the same tree 1a74aef1ff11. run.sh unpacks the last two on every node. Container and saved conversations are this experiment's own; 16 GB for the conversations, because their file takes its space at once.",
+  "notes": "candidate-91's tp4.json as it is, on image r12, with everything that this commit changes mounted over it: spark_ds41 from the checkout, the two tokenizer files of vLLM patch 0061, and SparkNet with 17 patches (its Python files and its built library) out of the image r15-locked, which was built from the same patches. run.sh unpacks the last two on every node. Container and saved conversations are this experiment's own; 16 GB for the conversations, because their file takes its space at once.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp4.json"
   },
