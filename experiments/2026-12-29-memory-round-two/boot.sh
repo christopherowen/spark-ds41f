@@ -9,7 +9,9 @@ name=$1 version=$2; out=$(realpath -m "$3")/$1
 cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-29-memory-of-middle-prompts round=experiments/2026-12-29-memory-round-two engine=memory-round-two
 profile=$round/tp1.json; [[ $name == new-* ]] && profile=$round/tp1-more.json  # 5,869 and 5,927 slots
+profile=${PROFILE:-$profile}
 clients=46cc49111f1bb572550451fb4a0324743195c0e5 texts=917ff6c7bd00e2726c737f31aed6adbd2b793660  # the client whose answers are recorded, and the documents it reads
+seats=1a838a27a60ba41589c5a6b47c54c2f238e2a8f4  # its client, for the part seats
 round4=51638348d4734e9532aa19d4a18b355d32f6f196  # its client's functions, for the part worst
 for c in $clients $texts $round4; do git cat-file -e $c 2> /dev/null || git fetch -q origin $c || exit 1; done
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node"; exit 1; }
@@ -56,6 +58,9 @@ elif [[ $code == 0 ]]; then
         speed) recorded speed straight,four ;;
         rest) recorded rest mid,edge,long,longer ;;  # 400 to 3,500 tokens, 2,000 to 4,050 after 30,000, 41,400, 138,000
         beside) timeout $(room) python3 $round/while_answering.py http://127.0.0.1:8000 cache/client "$out/beside.json" 2>&1 | tee "$out/beside.txt" >> "$out/summary.txt" || code=1 ;;
+        seats)  # ../2026-12-29-sixteen-requests: 1 to 16 requests at once, and a short question behind eight long answers
+            git cat-file -e $seats 2> /dev/null || git fetch -q origin $seats; git show $seats:experiments/2026-12-28-one-spark-16-seats/client.py > cache/client/seats.py
+            timeout $(room) python3 cache/client/seats.py http://127.0.0.1:8000 "$out/seats.json" ${GROUPS_OF:-c1,c4,c8,c16,behind} > "$out/seats.txt" 2>&1 || code=1; tail -1 "$out/seats.txt" | tee -a "$out/summary.txt" ;;
         worst)  # ../2026-12-29-slots-leave-room: the order that leaves the least memory, or only its parts WORST
             git show $round4:experiments/2026-12-29-round-four-boot/client.py | sed '/^def main():/,$d' > cache/client/round4.py; cp experiments/2026-12-29-slots-leave-room/worst.py cache/client/
             ( cd cache/client && LIMIT_S=$(room) FULL_CHARS=3328552 timeout $(room) python3 worst.py http://127.0.0.1:8000 "$out/worst.json" ${WORST:-} ) > "$out/worst.txt" 2>&1 || code=1

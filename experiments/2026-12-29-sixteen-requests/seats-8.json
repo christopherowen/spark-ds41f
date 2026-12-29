@@ -1,0 +1,12 @@
+{
+  "notes": "Round seven's one-Spark profile for boots: 8 requests at a time, 5,927 expert slots.",
+  "extends": {
+    "config": "experiments/2026-12-29-memory-round-two/tp1-more.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_seqs": 8,
+      "max_num_batched_tokens": 32816
+    }
+  }
+}

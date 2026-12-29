@@ -1,0 +1,12 @@
+{
+  "notes": "16 requests at a time with the same 5,927 expert slots. The token budget grows by 48 rows, so the prompt chunk stays. The memory for the graphs of the larger steps comes from what lies free.",
+  "extends": {
+    "config": "experiments/2026-12-29-memory-round-two/tp1-more.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_seqs": 16,
+      "max_num_batched_tokens": 32864
+    }
+  }
+}
