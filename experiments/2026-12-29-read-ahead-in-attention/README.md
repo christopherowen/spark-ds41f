@@ -31,7 +31,7 @@ Three things keep it at 14:
 - A layer of 16,384 rows or more starts with the experts it has if it misses more than 8. These lines are the same as in `2026-12-28-prompt-gaps`: without them, a layer that now misses 40 would wait for all 40.
 
 **A fault in the reader that this would have met:** taking over more than 64 queued reads at once dropped the others without a word and still reported their slots as ready. The kernels would have read
-the experts that were there before. Decode takes over the few guesses a step uses, so it has hardly come near 64; nobody has seen it happen. Now there is room for the whole queue.
+the experts that were there before. It could not happen until now: `prefetch_async` queues at most 8 guesses a call, 12 for the drafter, and a layer is guessed once. Now there is room for the whole queue.
 
 ## Rule, written before any run
 
