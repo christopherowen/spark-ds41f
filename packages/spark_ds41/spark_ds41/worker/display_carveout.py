@@ -44,10 +44,13 @@ the RM client, device, memory handles, and export file descriptor all close
 immediately after CUDA VMM imports the handle, leaving no open RM control fd
 and keeping the imported allocation private to the worker process (reclaimed by
 the kernel on close() or process exit). The scanout heap never hands out a
-range already in use. _MAX_TOTAL_BYTES leaves 64 MiB for a screen, including
-the picture it already shows, and _reserve_pieces keeps the rest of them in one
-block, so that a screen can still change its picture's size or be connected
-later. A driver fault or GPU reset could still
+range already in use: with a screen connected, no word of the tables changed
+while the console wrote, the screen went dark, was switched off and on, and
+showed new pictures, and one that found no room was refused
+(experiments/2026-12-29-display-reserve-in-pieces). _MAX_TOTAL_BYTES leaves
+64 MiB for a screen, including the picture it already shows, and _reserve_pieces
+keeps the rest of them in one block, so that a screen can still change its
+picture's size or be connected later. A driver fault or GPU reset could still
 leave a stale mapping, so _CHECK_SECONDS above 0 turns on periodic side-stream
 checksum verification; production leaves it at 0 for zero runtime overhead.
 """
