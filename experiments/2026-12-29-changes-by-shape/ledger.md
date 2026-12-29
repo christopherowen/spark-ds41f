@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 225 in all. **As of 03:22 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 225 in all. **As of 03:23 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -10,10 +10,10 @@ Whoever pushes to a branch changes its line, or the script names it.
 
 | State | Branches |
 |---|---:|
-| 1. In the candidate | 54 |
+| 1. In the candidate | 53 |
 | 2. Proven, on its way | 2 |
 | 3. Open | 71 |
-| 4. Replaced | 32 |
+| 4. Replaced | 33 |
 | 5. Did not work, or not taken | 20 |
 | 6. Combined, for tests only | 34 |
 | 7. Records or data only | 12 |
@@ -206,7 +206,6 @@ All their code is in `exp/2026-12-27-candidate-91`. The commits named are the on
 | `2026-12-28-tall-prompt-kernels` | `039893c7bb0` | in the candidate | Under other commits: `85ff3fa85fd` and `c9fdc342ef1` are the same patches. Prompts from 29,000 tokens 0.9 to 2.0% sooner |
 | `2026-12-28-wait-for-shared-rows` | `308771bcfcd` | in the candidate | `308771bcfcd`. Waits for the second half of the shared expert. See "Proof" |
 | `2026-12-29-display-reserve-in-pieces` | `3645d57d730` | in the candidate | `a73fc663093`, `75989dd1482`, `5e13a3d8015`. The vocabulary tables may lie in several pieces of the memory reserved for the display (F3). On dgx1 with its real screen all tables fit, before 442 MiB did not. No word of the tables changed in 19 comparisons while the screen was used. An engine started with it on dgx1: 0.51 GiB less ordinary memory |
-| `2026-12-29-display-reserve-waits` | `783a9566fd2` | in the candidate | `783a9566fd2`. The wait before a buffer in the display's reserve goes, alone. The branch above has it too |
 | `2026-12-29-drop-buffers-when-idle` | `3651ab80de7` | in the candidate | `b1d67e59724`, record `3651ab80de7`. A dropped prompt buffer waits for the GPU. Unit tests show the fault without it |
 | `2026-12-29-fix-continued-turns` | `d9f20f03f4d` | in the candidate | `b6ea48ddfba`. A next turn's rows see their whole window. All 15 new rows attend to the positions of the model's own code, without it 1 of 15; 18 of 50 tests fail without it, none with it; two boots at the same speed. Its first rule, answers clearly nearer to the reference, was **not met** (13 of 19 nearer) and was replaced by this check, because the distance measures mostly something else. A stricter comparison is ready on `2026-12-29-continued-turns-one-boot`. In r16. One later commit, `d9f20f03f4d`, repairs a test and is **not in the candidate**; the second tip of the proven branch has it |
 | `2026-12-29-freed-memory-for-candidate-91` | `b749cfca4b8` | in the candidate | `48d4f7a4829`: 5,781 slots, memory that kernels read is locked and registered. In its first form (`dc0597a3b74`), two boots each: one request +1.2 to +2.1%, four +4.0 to +4.3%, same answers. As one build with the proven branch: one boot on dgx4, 41 of 41 answers as recorded. **Not shown: its speed on this base, and a first start with an empty kernel cache;** a prompt of 41,227 tokens took 22.3 s instead of 19.9. Two ideas for more slots are counted in `b749cfca4b8` |
@@ -361,6 +360,7 @@ A later branch has the change or its better form. Checked by ancestry or by comp
 | `2026-12-28-shared-window-blocks` | `ebb9d320e37` | replaced | By `2026-12-28-shared-kv-blocks-no-memory` |
 | `2026-12-28-start-kernels-before-reads` | `1a47e98d9fe` | replaced | Steps 1 and 2 are in `2026-12-28-one-spark-decode`. Step 3 was slower: -1.9% with one request, -4.6% with four. Its second version never ran, see above |
 | `2026-12-28-weights-in-the-l2` | `6d90d0d0c1d` | replaced | By `2026-12-28-prefetch-fill-rate` and `2026-12-28-shared-expert-before-routes`. `be5109df3e4` is left behind, see above |
+| `2026-12-29-display-reserve-waits` | `783a9566fd2` | replaced | By `2026-12-29-display-reserve-in-pieces`, which has the same wait and is in the candidate |
 | `2026-12-29-draft-price-on-proven` | `eec1ae8fff9` | replaced | By `2026-12-29-draft-price-alone-on-proven` for the draft price. The hold of the step before gets its own form with its repair `d62773ca095`, which this branch lacks. **Do not merge** |
 | `2026-12-29-expert-tiles-one-spark-for-candidate-91` | `10c6fe3c333` | replaced | By `2026-12-29-expert-tiles-one-spark-alone-for-candidate-91`, the same without the other kernel limits. Do not merge both |
 | `2026-12-29-index-all-positions-for-candidate-91` | `00a0b7c7c88` | replaced | By `2026-12-29-index-all-positions-alone-for-candidate-91`, the same without the other kernel limits. Do not merge both |
