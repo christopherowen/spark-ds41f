@@ -1,0 +1,80 @@
+# One Spark: read the experts of copied text ahead
+
+- **Date:** 2026-12-28, on the proven branch since 2026-12-29
+- **Status:** open; no measured boot has run with it. It was in the combined test builds of 28 and 29 December, where nothing says what it does alone
+- **Branch:** `exp/2026-12-29-copied-text-ahead-for-candidate-91`, from `47ea3ae06b1` (`exp/2026-12-29-proven-next`). Compare it with that commit
+- **Change:** `078a99576d2`, merged as `5a8836eb3c0`: `expert_slots/copied_text.py`, its calls in `expert_slots/cache.py`, and one note each in `model/model_state.py`
+  and `sampling/copy_drafts.py`. The merge brings nothing else, the commit's parent was already in the branch. `078a99576d2` is the last form of `fb42429453e`.
+- **Fix:** `917f98738c9`, see "A fault found while merging".
+- **Not in it:** `5aff3c52cf7`, which ended the thread for idle times some minutes after the start. It is in the history, and `2fe5b7949ad` has taken it back.
+- **Older branch:** `exp/2026-12-28-copied-text-on-decode`, on another base and with that fault. Not to be merged any more.
+
+## Question
+
+A copy draft continues at a known place of the request's own text. The rows there have run before, so their routes name the experts that the
+copied rows will probably use, for every layer that ran them: all prompt rows for layers 0 to 19, the last 128 for the decoder's 20 layers, and
+the answer's own rows for all of them. Does it pay to read the missing ones while the GPU works on the layers before, and to keep those that are there?
+
+What is known from recordings (`experiments/2026-12-28-long-copies`): the source's routes name 64% of a copying step's missing experts in layers 0 to 9
+and 48% in layers 10 to 19, and 83 and 59% of the names are used. A model of the time, not a measurement, gives about 8% while copying with all
+names and about 10% with only the names that are right at least half of the time.
+
+## How it works
+
+- A step of more than 8 rows that copies is followed. Up to 16 named experts wait for the drive, the nearest layers first, then the next step's.
+- They go out after the guesses for the next layer, which are needed sooner, and do not take the guesses' places.
+- Names that prove right less than half of the time, by layer and by how many rows name them, are not read.
+- Four requests that copy at once take the path for prompts, where nothing is read ahead. Only their routes are kept.
+
+## Cluster shapes
+
+- **Acts on:** one Spark. It needs expert slots, `pair_eviction` and copy drafts. Without `pair_eviction` it does nothing: the experts named by the copied text are kept
+  through the pair weights.
+- **Measured on:** no shape yet. The figures above are from recordings of one Spark.
+- **To test on two Sparks:** they have expert slots, but their profiles have `pair_eviction` off. They would need
+  1. `pair_eviction: true` in `expert_offload` of the profile, tested alone first (`experiments/2026-12-28-pair-counts-by-row`, its section on shapes);
+  2. a check that the drafter hands the sources of its copies to the slots on both ranks. The routes are the same on both. If only one knew the sources, only that one
+     would read ahead: the answers stay the same, but the step waits for the slower rank;
+  3. boots without, with, with, without, with one request that copies a file.
+
+  There is less to gain there. In a simulation with 10,240 slots, without pair weights, a step of one copying request misses 30 experts instead of 207.
+- **On three and four Sparks:** nothing to test, all experts are in memory.
+
+## A fault found while merging
+
+A step of more than 32 rows, so nearly every step of four copying requests, runs as a prompt. Such a step does not go by the pair weights and does not set them anew. But the code raised the weights of the named
+experts in it all the same, by 64 times and twice a step. After about ten such steps in a row they are infinite. No answer changes by that, weights only decide which expert leaves its slot, and the
+next ordinary step sets each layer's weights anew. Until it has, the named experts of the layers still to run could not leave their slots. `917f98738c9` leaves the weights alone in these steps, and a test with 40 of them checks it.
+
+## What to expect, written before the first boot
+
+**One copying request: 0 to 5% faster, less than the 8% above.** That 8% comes from a model in which the drive stands still while the GPU works on a layer. On the present base it hardly does any more, because guesses and the
+first read start earlier. In the four boots of `2026-12-28-pair-counts-by-row` the drive read 11.8 to 12.0 GB/s in the mean while one request copied, and the test before those boots found 12.3 to 12.6 GB/s:
+
+| while copying | GB/s | rows a step | ms a step | GB a token |
+| --- | ---: | ---: | ---: | ---: |
+| one request, with the pair counts, two texts in two boots | 11.8 to 12.0 | 15.0, 15.3 | 428, 413 | 0.344, 0.321 |
+| four requests, with the pair counts | 11.1 | 37 to 38 | 1,279 to 1,306 | 0.38 |
+
+So there is time for 3 to 6% more reads at most, and names that prove wrong take some of it: in the recordings 17% of the names in layers 0 to 9 and 41% in layers 10 to 19 were not used, before the rule that drops names that are seldom right.
+What can add to it is that named experts are kept in their slots, which saves reads; how much is not known. It may also turn out slower.
+
+**Four copying requests: level, within 1%.** Their steps run as prompts, where nothing is read ahead or kept. It only acts at the start and the end of such a group, while the steps have 32 rows or fewer.
+
+**The loss of four copying requests with the pair counts (5.2% on 28 December): not changed by this.** That loss is in the wide steps, and probably in the number of drafts. The fit of a draft's price sees the times of the steps, so a
+group may still go the other way by chance.
+
+**Everything else: level.** Requests that do not copy only have their routes noted.
+
+## What counts as a gain
+
+Boots with it against boots of `47ea3ae06b1` on the same node: two texts copied by one request, 1,400 tokens each, then the groups of `client.py ... copies` in `2026-12-28-prompt-victims`. About 13 minutes a boot. It stays if in every pair of
+boots one copying request is faster and reads no more a token, no other group is slower beyond the spread between equal boots, and the answers at temperature 0 are the same. Two boots of each are needed; with one of each the result is a first sign.
+
+## Unit tests
+
+`tests.txt` has the files. On a node that is free, with `unit.sh` of the proven branch:
+
+    experiments/2026-12-29-proven-for-candidate-91/unit.sh OUTDIR COMMIT $(cat experiments/2026-12-28-copied-text-ahead/tests.txt)
+
+Not run yet on this branch.
