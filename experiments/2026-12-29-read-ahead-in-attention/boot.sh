@@ -2,7 +2,8 @@
 # boot.sh DIRECTORY END   One boot of one Spark, about 22 minutes: the read-ahead with the L2 marks taken off inside the stream. END (HHMM, UTC): nothing runs after it.
 #   first the recorded prompts of 400 to 138,000 tokens, as in the common boot (2026-12-29-window-blocks-and-freed-memory), then ahead.py: the same prompts with the
 #   variants of variants.patch in one engine. layers.py reads the log.
-#   SET=more: the other variants and prompts of ahead.py, without the recorded prompts, about 19 minutes.
+#   SET=more: the other variants and prompts of ahead.py, without the recorded prompts, about 19 minutes. COPY=1 as well, in a checkout with
+#   2026-12-29-copy-and-read-ahead: its copied.patch on top, and one variant more.
 #   PACKAGE=COMMIT: the package of that commit as it is, without variants.patch, and only the recorded prompts, about 8 minutes. For pairs with and without a change.
 # Runs in a checkout of its own at ~/read-ahead/repo, and only while the holder in ~/spark-hold.json names $HOLDER and no container runs. It touches no
 # container but its own and does not write the hold. Needs the r12 image, one Spark's packed Engram files and 30 GiB of free disk.
@@ -21,7 +22,7 @@ ip=$(jq -r --arg n "$(hostname)" '.nodes[] | select(.name == $n) | .management_i
 printf '{"schema_version": 1, "ssh_user": "%s", "nodes": [{"name": "%s", "rank": 0, "management_ip": "%s", "head": true}]}\n' \
     "$USER" "$(hostname)" "${ip:?this node is not in config/nodes.json}" > config/nodes-tp1.local.json
 sudo -n rm -rf $work/arm $work/kv $work/client; mkdir -p $work/arm $work/kv $work/client
-git archive ${PACKAGE:-HEAD}:packages/spark_ds41 | tar -x -C $work/arm && { [[ -n ${PACKAGE:-} ]] || patch -s -p3 -d $work/arm < $here/variants.patch; } && mkdir $work/arm/vllm \
+git archive ${PACKAGE:-HEAD}:packages/spark_ds41 | tar -x -C $work/arm && { [[ -n ${PACKAGE:-} ]] || cat $here/variants.patch ${COPY:+experiments/2026-12-29-copy-and-read-ahead/copied.patch} | patch -s --no-backup-if-mismatch -p3 -d $work/arm; } && mkdir $work/arm/vllm \
     && docker run --rm --network none --entrypoint tar spark-ds41f:exp-candidate-91-r12 -C /opt/spark-ds41f/candidate/vllm -c vllm/tokenizers tests/tokenizers_ | tar -x -C $work/arm/vllm \
     && patch -s -p1 -d $work/arm/vllm < experiments/2026-12-27-candidate-91/vllm-shared-vocabulary/0061-*.patch && git archive $texts docs | tar -x -C $work/client || exit 1
 for f in 2026-12-28-memory-for-experts/client.py 2026-12-28-one-spark-gains/same.py; do git show "$clients:experiments/$f" > $work/client/${f##*/} || exit 1; done
