@@ -173,6 +173,8 @@ def map_tails() -> None:
 
 
 def unmap_tails() -> None:
-    """Leave every buffer its first ``BODY_ROWS`` rows. The GPU must be idle."""
+    """Leave every buffer its first ``BODY_ROWS`` rows, once no kernel uses the others."""
+    if _buffers:
+        torch.cuda.synchronize()
     for buffer in _buffers:
         buffer.unmap_tail()
