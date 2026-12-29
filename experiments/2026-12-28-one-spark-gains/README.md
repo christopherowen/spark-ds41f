@@ -142,7 +142,21 @@ beside the loaded model. Its 11 answers equal those of the combined branch. No s
 | prompts of about 138,000 | 4.39 | 2.71 |
 | while starting | 3.60, with 1.6 on the processors' lists | 3.3 |
 
-The speed is not measured on this base. The boot runs without the decode gains of the combined branch and on another node, so its tokens a second do not compare with the tables above.
+**Joined with the proven branch** (`5476c4f6747`: candidate-91 r17, the proven changes, the display's reserve and this work; dgx4, 2026-12-29, 02:50 to 03:00 UTC; one boot; `results/candidate-91/joined-1`). It started at the first try in 112 s.
+All 41 answers equal recorded ones: 36 those of `base-2`, five long prompts those of `set-edge`. Lowest MemAvailable: 4.69 GiB while starting, because the changes to the processors' lists and the reserve (1,960 MiB of weights) are in it, and
+3.76 GiB while serving, at 4,049 tokens. The kernels were not in the start's index and went through the compile processes, but their binaries were in the cache; a start with an empty cache is not tried.
+
+| | tokens a second | first token, s | against `cf5b716ca9b`, the proven branch without this work: tokens a second, first token |
+|---|---:|---:|---:|
+| prose, one request | 19.70 | 1.48 | +0.6%, -2.9% |
+| code, one request | 23.88 | 1.34 | +0.8%, -3.8% |
+| prose, four requests | 31.26 | 2.82 | +1.6%, -2.0% |
+| code, four requests | 33.63 | 2.88 | +3.2%, -2.8% |
+
+That comparison is one boot against one on another node (dgx1, 5,640 slots, boot 1 of `first-boot.sh`), so its size is not proven. The prompt of 41,227 tokens took 22.3 s to its first token, 19.9 in `set-edge`. There two prompts of 138,000 tokens
+had gone before, here it was the first long one after the start. Not explained; the boot of `exp/2026-12-29-prompt-scores-in-pieces` sends it in both places.
+
+The speed of this work alone on candidate-91 is not measured.
 
 **Were the idle reads alive in the timed boots?** Both arms of the comparison above contain `5aff3c52cf7`, whose fault can end the thread that reads experts in idle times ("io_uring_submit failed: File exists"). It did not happen here: in
 all five timed boots the pauses before the later groups read 8.5 to 11.8 GB each (`gb_idle`), up to the last prompt 11.5 minutes after the first request, and none of the engine logs has the line. Candidate-91 does not contain that commit.
