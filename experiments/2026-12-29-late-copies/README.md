@@ -1,7 +1,7 @@
 # One Spark: why the copies of experts read ahead finish late
 
 - **Date:** 2026-12-29
-- **Status:** first record made, cause not found yet
+- **Status:** parked on 2026-12-29 at 02:00 UTC, cause not found. Next step: `probe.sh`, one minute on a node without an engine (see "Where to go on")
 - **Base commit:** `exp/2026-12-28-prompt-gaps-r13` (9898f30a6fa), candidate-91 r13 with that day's decode changes, the 96-row prompt kernels, even misses and prompt gaps
 - **One variable:** what a poll during attention does besides collecting reads.
 
@@ -38,12 +38,42 @@ right: the 14 a layer were right in 280 of 280, for 100 a layer that is unknown.
 issue to done is as long as attention, 110 to 310 ms, for the first piece as for the last, and all end together. Calls are short, except that a poll waits on the CPU once all 64 marks are taken. Without the small copies (4, 7),
 in another memory domain (2, 7) and without the main stream's wait (1, 7) it is the same.
 
-So the copy stream itself stands behind the compute stream. Nothing in the reader tells it to. Three causes are left that no probe has had:
+So the copy stream itself stands behind the compute stream. Nothing in the reader tells it to. Three causes were left that no probe has had:
 
 - **It is not a stream of its own.** `torch.cuda.Stream()` hands out 32 streams a priority in turn. The engine makes one for each layer's sparse attention and one for each indexer, so it goes round more than once, and the copies'
   stream is also some layer's side stream, which waits for the compute stream. Variants 8 and 16: a stream that only the reader has. The log counts the engine's streams.
 - **It shares a hardware queue** with such a stream (32 queues, `CUDA_DEVICE_MAX_CONNECTIONS`). Then 8 changes nothing and 16, whose priority has queues of its own, may.
 - **Kernels chained by programmatic launch** keep other streams out. `chain_queue.cu` has such kernels, many short ones, and many streams that wait.
+
+## Second record: not the stream either
+
+`runs/pieces-2`, dgx4, 01:51 UTC, variants 0, 8, 16, 8, 0. A stream of the reader's own (8) and one with the highest priority (16) change nothing: every piece is still done when attention ends, 160 to 280 ms after its issue.
+The same prompt of 104,059 tokens started after 36.55 s with 8 and 36.56 s with 1. The count of the engine's streams failed: the engine freezes its objects at the start, and the collector does not list those.
+
+| Asked | Answer |
+|---|---|
+| Does the main stream's wait hold them up? | no (1) |
+| The small copies? | no (4) |
+| The memory domain? | no (2) |
+| A stream shared with others, or its priority? | no (8, 16) |
+
+## Where to go on
+
+`probe.sh` has not given a result yet: twice it did not compile, the third time it was not started. It has, without an engine, what the engine has and `copy_queue.cu` had not:
+
+1. **Many copies or memsets among the kernels**, 1, 8, 40 and 200 of them. The first guess now: streams share the queues of the copy engine, and one queue that waits for the compute stream is not in the way, but all of them are.
+2. Slots in mapped memory (`cuMemMap`) instead of `cudaMalloc`.
+3. Kernels chained by programmatic launch, and 1,600 short kernels.
+4. Other streams that wait for the compute stream, with 32 and with 8 queues.
+
+`when.py FILE.bin` says from the records whether copies issued outside attention are late as well. The records (2 x 90 MB) were not kept.
+
+What it is worth: the read-ahead (`exp/2026-12-29-read-ahead-in-attention`) reads more than 11 experts in an attention only if copies are done during it.
+
+## Staging in huge pages: closed for 64 KiB pages
+
+`runs/huge-pages.txt`, dgx4 (`reads.py` of 2026-12-28, the change is bf2cd6c9bce). Transparent huge pages are off on these nodes, so the staging gets none (0 kB), and nothing changes: one missing expert is in its slot after
+1,574 us without the change and 1,572 and 1,581 us with it, five after 7,419, 7,430 and 7,425. With 4 KiB pages it stays open.
 
 ## Counted before the run: is a guess needed, and where would the experts go
 
@@ -97,5 +127,5 @@ experiments/2026-12-29-late-copies/boot.sh pieces-1     # on a dgx node whose ho
 ## Cluster shapes
 
 - **Acts on:** shapes whose experts go through slots and staging: one Spark, and two Sparks in the first chunk of a planned prompt and in prompts without a plan. Three and four Sparks hold all experts.
-- **Measured on:** nothing yet.
+- **Measured on:** one Spark (dgx4, 64 KiB pages).
 - **To test on two Sparks:** after the prompt plan, how much of the first chunk is waiting. A slot holds half an expert there, so 192 MiB of staging are 22.
