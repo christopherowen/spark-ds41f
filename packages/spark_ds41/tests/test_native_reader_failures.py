@@ -425,6 +425,39 @@ def test_a_marked_wait_leaves_out_what_the_stream_got_later(monkeypatch, disk):
     reader.close_reader(pool.capsule)
 
 
+def test_a_guess_lands_during_the_wait_once_its_copies_are_done(monkeypatch, disk):
+    """Kernels that wait in the stream read the slot next, with no wait for its copies before
+    them: when the caller hears of a guess, its bytes are in the slot."""
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+    pool = _Pool(reader, disk, 60, 12, 64, 64, stream=KERNEL_STREAM)
+    busy = ctypes.c_uint.in_dll(ctypes.CDLL(reader.__file__), "late_busy")
+    reader.set_queue_limits(pool.capsule, 4096, 8192, 8192)
+    guessed = np.arange(12)
+    pool.guess(guessed, guessed, 0.9)
+    busy.value = 1_000_000
+    reader.mark_stream(pool.capsule, KERNEL_STREAM)
+    landed, calls = np.zeros(12, dtype=bool), 0
+    while reader.wait_stream(pool.capsule, KERNEL_STREAM, True, True):
+        new = np.flatnonzero((pool.ready != 0) & ~landed)
+        assert new.size > 0
+        pool.check(new, new)
+        landed[new] = True
+        calls += 1
+    assert landed.all() and calls > 1  # the first ones did not wait for the last
+    # Without ``land`` the wait goes on to its end.
+    pool.guess(guessed[:3] + 20, guessed[:3], 0.9)
+    reader.mark_stream(pool.capsule, KERNEL_STREAM)
+    assert reader.wait_stream(pool.capsule, KERNEL_STREAM, True) is False
+    reader.drain_ready_cqes(pool.capsule, pool.stream, False)
+    pool.check(guessed[:3] + 20, guessed[:3])
+    # What the caller landed after a drain does not end the next wait.
+    reader.mark_stream(pool.capsule, KERNEL_STREAM)
+    assert reader.wait_stream(pool.capsule, KERNEL_STREAM, True, True) is False
+    reader.close_reader(pool.capsule)
+
+
 def test_unlikely_guesses_do_not_start_shortly_before_the_routes(monkeypatch, disk):
     from spark_ds41.expert_slots import _native
 

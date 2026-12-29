@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from spark_ds41.expert_slots.cache import (
+    ExpertDiskCache,
     ExpertPackMeta,
     GlobalExpertSlotPool,
     pack_layer_experts,
@@ -240,6 +241,289 @@ def test_the_first_read_leaves_before_the_slots_are_chosen(tmp_path: Path, monke
         assert order.count("count") == 1 and not {"weigh", "hold"} & set(order)
     finally:
         pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("missing", ["none", "some", "all"])
+def test_the_routes_are_read_while_the_shared_expert_runs(
+    tmp_path: Path, monkeypatch, missing: str
+):
+    """The shared expert starts before the host has the routes, and the host does not wait
+    for it. A result that another stream computes is still fetched just before its use."""
+    hidden, intermediate, topk, total_slots = 256, 192, 2, 6
+    w = _make_random_weights(12, hidden, intermediate, seed=9101)
+    plan_args = dict(swiglu_limit=7.0, out_dtype=torch.bfloat16)
+    ref_plan = MoeExpertsV41Plan(12, topk, hidden, intermediate, **plan_args)
+    pool_plan = MoeExpertsV41Plan(
+        12,
+        topk,
+        hidden,
+        intermediate,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+        **plan_args,
+    )
+    ref_plan.declare_kernels()
+    pool_plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(pool_plan)
+    pack = pack_layer_experts(tmp_path / "l0.pack", meta, *pool_plan.prepare_weights(*w))
+    pool = GlobalExpertSlotPool(meta, total_slots=total_slots)
+    try:
+        view = pool.register_layer(meta=meta, pack_path=pack)
+        view.preload_experts_from_disk([0, 1, 2])
+        routes = {"none": [[0, 1], [2, 0]], "some": [[0, 6], [7, 1]], "all": [[8, 9], [9, 10]]}
+        ids = torch.tensor(routes[missing], dtype=torch.int32, device="cuda")
+        tw = torch.softmax(torch.randn(2, topk, device="cuda"), dim=-1)
+        x_q = linear.cast_mxfp8(torch.randn(2, hidden, dtype=torch.bfloat16, device="cuda"))
+        rows = torch.randn(2, hidden, dtype=torch.bfloat16, device="cuda") * 0.25
+        big = torch.randn(4096, 4096, device="cuda")
+        done = torch.cuda.Event()
+        order = []
+
+        def shared() -> torch.Tensor:
+            order.append("shared")
+            for _ in range(40):  # far longer than the host needs
+                torch.mm(big, big)
+            done.record()
+            return rows
+
+        split = pool._mod.decode_split_routes
+
+        def split_routes(*args):
+            order.append("routes, shared under way" if order and not done.query() else "routes")
+            return split(*args)
+
+        monkeypatch.setattr(pool._mod, "decode_split_routes", split_routes)
+        out_ref = torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan.run(x_q, ids, tw, ref_plan.prepare_weights(*w), out_ref, shared=rows)
+        torch.mm(big, big)  # compiled and loaded before it is timed
+        torch.cuda.synchronize()
+        for own_stream in (True, False):  # the second run has its experts in memory
+            shared._is_deferred_shared_fn = own_stream
+            order.clear()
+            out = torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda")
+            view.run(pool_plan, x_q, ids, tw, out, shared=shared)
+            torch.cuda.synchronize()
+            assert order == (
+                ["shared", "routes, shared under way"] if own_stream else ["routes", "shared"]
+            )
+            assert torch.equal(out_ref, out)
+        assert pool.timing_summary()["host_to_launch_ns"] > 0
+    finally:
+        pool.close()
+
+
+class _SmallSteps:
+    """One layer of 24 experts with 12 slots, in the shape that two Sparks serve, and the same
+    layer with every expert in GPU memory. ``step`` runs both and compares every bit."""
+
+    experts, topk, hidden = 24, 6, 5120
+
+    def __init__(self, path: Path, resident):
+        shape = (self.experts, self.topk, self.hidden, 1152)
+        same = dict(
+            swiglu_limit=10.0, out_dtype=torch.bfloat16, narrow_codes=True, world_size=2
+        )
+        weights = _make_random_weights(self.experts, self.hidden, 1152, seed=4242)
+        self.whole = MoeExpertsV41Plan(*shape, **same)
+        self.plan = MoeExpertsV41Plan(*shape, slot_map=True, **same)
+        self.whole.declare_kernels()
+        self.plan.declare_kernels()
+        self.weights = self.whole.prepare_weights(*weights)
+        meta = ExpertPackMeta.from_plan(self.plan)
+        self.pool = GlobalExpertSlotPool(meta, total_slots=12, prefill_protect_rows=8)
+        disk = ExpertDiskCache(path, chunk_experts=8, min_free_bytes=0)
+        self.view = disk.build_or_load_pooled_layer(
+            self.pool, "layer0", meta, self.plan, *(w.cpu() for w in weights)
+        )
+        self.gen = torch.Generator(device="cuda").manual_seed(77)
+        self.hold(resident)
+
+    def hold(self, experts) -> None:
+        """Have exactly these experts in memory."""
+        pool, view = self.pool, self.view
+        pool.wait_all_pending()
+        torch.cuda.synchronize()
+        for expert in sorted(view.resident_experts() - set(experts)):
+            slot = int(view.expert_to_slot_np[expert])
+            pool._clear_owner(slot)
+            pool._free_slots.append(slot)
+        view.preload_experts_from_disk(sorted(experts))
+        assert view.resident_experts() == set(experts)
+
+    def step(self, routes, before=lambda: None) -> None:
+        """``before`` is called just before the pool's layer: nothing here waits for the GPU
+        after it."""
+        rows = len(routes)
+        ids = torch.tensor(routes, dtype=torch.int32, device="cuda")
+
+        def random(columns, scale):
+            values = torch.randn((rows, columns), generator=self.gen, device="cuda")
+            return values * scale
+
+        x = linear.cast_mxfp8(random(self.hidden, 0.5).bfloat16())
+        share = torch.softmax(random(self.topk, 1.0), dim=-1)
+        added = random(self.hidden, 0.1).bfloat16()
+        want, got = (
+            torch.full((rows, self.hidden), 7.0, dtype=torch.bfloat16, device="cuda")
+            for _ in range(2)
+        )
+        self.whole.run(x, ids, share, self.weights, want, shared=added)
+
+        def shared() -> torch.Tensor:
+            return added
+
+        shared._is_deferred_shared_fn = True
+        before()
+        self.view.run(self.plan, x, ids, share, got, shared=shared)
+        torch.cuda.synchronize()
+        assert torch.equal(want.view(torch.int16), got.view(torch.int16))
+
+
+_BUSY_ROUNDS = 40  # of a product of two matrices of 4,096 rows: far longer than the host needs
+
+
+@pytest.fixture
+def small_steps(tmp_path: Path):
+    steps = _SmallSteps(tmp_path, range(12))
+    busy = torch.randn(4096, 4096, device="cuda")
+    torch.mm(busy, busy)
+    torch.cuda.synchronize()
+
+    def keep_busy() -> torch.cuda.Event:
+        """Give the GPU work, and return an event behind it."""
+        for _ in range(_BUSY_ROUNDS):
+            torch.mm(busy, busy)
+        done = torch.cuda.Event()
+        done.record()
+        return done
+
+    steps.keep_busy = keep_busy
+    steps.step(_routes(3, [0, 13, 5, 17, 2, 20, 7]))  # every kernel compiled and loaded
+    steps.pool.early_layers = steps.pool.late_guesses = 0
+    yield steps
+    steps.pool.close()
+
+
+def _routes(rows: int, experts) -> list[list[int]]:
+    """Rows of six different experts each, all of ``experts`` in turn."""
+    experts = list(experts)
+    return [[experts[(5 * r + k) % len(experts)] for k in range(6)] for r in range(rows)]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("rows", [1, 2, 3, 6, 8])
+def test_a_small_step_starts_before_the_routes_are_known(small_steps, monkeypatch, rows: int):
+    """The experts in memory start before the host has the routes, whatever is missing then,
+    and every bit is that of a layer that has all its experts. The two-row step is one kernel."""
+    pool, view, plan = small_steps.pool, small_steps.view, small_steps.plan
+    order = []
+    for owner, name in ((plan, "start"), (pool._mod, "decode_split_routes")):
+        call = getattr(owner, name)
+
+        def noted(*args, _call=call, _name=name, **kwargs):
+            order.append(_name)
+            return _call(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, noted)
+    nobody = [-1] * 6
+    cases = {
+        "all in memory": _routes(rows, range(12)),
+        "some missing": _routes(rows, [0, 13, 5, 17, 2, 20, 7, 9]),
+        "one missing": _routes(rows, [3, 1, 22, 0, 4, 8]),
+        "all missing": _routes(rows, range(12, 21)),
+        "a padded row": [*_routes(rows, [1, 14, 3, 4, 5, 6, 0])[1:], nobody],
+        "only padded rows": [nobody] * rows,
+    }
+    for name, routes in cases.items():
+        small_steps.hold(range(12))
+        before = view.misses
+        order.clear()
+        small_steps.step(routes)
+        assert order == ([] if rows == 2 else ["start"]) + ["decode_split_routes"], name
+        missing = {e for row in routes for e in row if e >= 12}
+        assert view.misses - before == len(missing), name
+    assert pool.timing_summary()["early_layers"] == (0 if rows == 2 else len(cases))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("arrives", ["before the table is read", "after it", "not landed"])
+def test_a_guess_lands_while_the_first_kernels_wait(small_steps, monkeypatch, arrives: str):
+    """A guess lands between the launch of a layer's first kernels and the end of the routes.
+    The host counts it as in memory exactly if the kernels do."""
+    pool, view = small_steps.pool, small_steps.view
+    small_steps.hold(range(11))
+    guessed = 15
+    routes = _routes(3, [0, 1, guessed, 3, 4, 5, 6])
+    assert view.prefetch_async([guessed], allow_behind_demand=True, stream_synced=True) == 1
+    ready = pool.slot_ready_np
+    slot = pool.bg_inflight_map[(view.view_id, guessed)]
+    poll, wait = pool.poll_completed_bg, pool.wait_stream
+    polls = []
+
+    def wait_and_land(*, marked=False, land=False):
+        assert marked and land and not ready[slot]
+        if arrives == "before the table is read":
+            wait(marked=marked, land=land)
+            assert int(view.expert_to_slot_np[guessed]) == slot  # landed while the GPU was busy
+            return
+        torch.cuda.synchronize()  # the first kernels have read the table, and run
+        while not ready[slot]:
+            pool._mod.drain_ready_cqes(pool._reader, pool._consumer_stream(), True)
+        if arrives == "after it":
+            assert poll(send=False) == 1
+        wait(marked=marked)
+
+    # The poll ahead of the launch finds nothing yet.
+    monkeypatch.setattr(pool, "poll_completed_bg", lambda *, send=True: polls.append(send) or 0)
+    monkeypatch.setattr(pool, "wait_stream", wait_and_land)
+    before = view.misses, view.lookahead_hits
+    small_steps.step(routes, small_steps.keep_busy)
+    assert polls and pool.early_layers == 1
+    assert (view.misses, view.lookahead_hits) == (before[0], before[1] + 1)
+    assert pool.late_guesses == (0 if arrives == "before the table is read" else 1)
+    monkeypatch.undo()
+    pool.wait_all_pending()
+    assert view.resident_experts() == {*range(11), guessed}
+    small_steps.step(routes)  # and the slot holds the expert
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_a_slot_is_given_up_before_the_first_kernels_have_read_the_table(
+    small_steps, monkeypatch
+):
+    """The host knows the routes and gives slots to missing experts while the dispatch has not
+    run yet. The dispatch still sees the table as the host split the routes by it."""
+    pool, view, plan = small_steps.pool, small_steps.view, small_steps.plan
+    small_steps.hold(range(12))
+    routes = _routes(3, [0, 1, 18, 3, 4, 19, 6])
+    start, read, finish = plan.start, view._read_missing, plan.finish_routed
+    held, seen = [], []
+
+    def start_late(*args, **kwargs):
+        held.append(small_steps.keep_busy())  # behind the mark, ahead of the dispatch
+        return start(*args, **kwargs)
+
+    def read_missing(*args):
+        table = view.expert_to_slot_np.copy()
+        result = read(*args)
+        changed = {int(e) for e in (table != view.expert_to_slot_np).nonzero()[0]}
+        assert {18, 19} < changed and len(changed) == 4  # two came, two went
+        assert not held[0].query()  # and the dispatch has not run
+        return result
+
+    def finish_routed(half, weights):
+        seen.append(half.layout["route_pos"].clone())
+        return finish(half, weights)
+
+    monkeypatch.setattr(plan, "start", start_late)
+    monkeypatch.setattr(view, "_read_missing", read_missing)
+    monkeypatch.setattr(plan, "finish_routed", finish_routed)
+    small_steps.step(routes)
+    assert len(held) == len(seen) == 1
+    here = [sum(e not in (18, 19) for e in row) for row in routes]
+    assert (seen[0].view(3, 6) >= 0).sum(dim=1).tolist() == here
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
