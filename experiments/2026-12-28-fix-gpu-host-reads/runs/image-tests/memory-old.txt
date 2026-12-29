@@ -1,0 +1,64 @@
+test_host_memory (unittest.loader._FailedTest.test_host_memory) ... ERROR
+
+======================================================================
+ERROR: test_host_memory (unittest.loader._FailedTest.test_host_memory)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_host_memory
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/unittest/loader.py", line 433, in _find_test_path
+    module = self._get_module_from_name(name)
+  File "/usr/lib/python3.14/unittest/loader.py", line 374, in _get_module_from_name
+    __import__(name)
+    ~~~~~~~~~~^^^^^^
+  File "/tmp/s/tests/test_host_memory.py", line 15, in <module>
+    from sparknet.oneshot import host_memory
+ImportError: cannot import name 'host_memory' from 'sparknet.oneshot' (/tmp/s/sparknet/oneshot/__init__.py)
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)
+test_direct_mesh_exported_from_oneshot (test_direct_mesh.DirectMeshExportTest.test_direct_mesh_exported_from_oneshot) ... ok
+test_direct_mesh_timeout_honors_sparknet_roce_timeout_ms (test_direct_mesh.DirectMeshExportTest.test_direct_mesh_timeout_honors_sparknet_roce_timeout_ms) ... ok
+test_oneshot_init_declares_direct_mesh (test_direct_mesh.DirectMeshExportTest.test_oneshot_init_declares_direct_mesh) ... ok
+test_ranks_must_agree_on_every_setting_that_routes_a_collective (test_direct_mesh.DirectMeshExportTest.test_ranks_must_agree_on_every_setting_that_routes_a_collective) ... ok
+test_roce_all_reduce_all_to_all_rows_returns_3d (test_direct_mesh.DirectMeshExportTest.test_roce_all_reduce_all_to_all_rows_returns_3d) ... ok
+test_roce_mesh_header_declares_alltoallv_collectives (test_direct_mesh.DirectMeshExportTest.test_roce_mesh_header_declares_alltoallv_collectives) ... ok
+test_roce_mesh_header_declares_v2_collectives_and_worker (test_direct_mesh.DirectMeshExportTest.test_roce_mesh_header_declares_v2_collectives_and_worker) ... ok
+test_sparknet_distributed_exports_torch_backend (test_direct_mesh.DirectMeshExportTest.test_sparknet_distributed_exports_torch_backend) ... ok
+test_split_gather_and_broadcast_share_the_chunk_limit (test_direct_mesh.DirectMeshExportTest.test_split_gather_and_broadcast_share_the_chunk_limit) ... ok
+test_split_gather_never_reuses_the_block_before (test_direct_mesh.DirectMeshExportTest.test_split_gather_never_reuses_the_block_before) ... ok
+test_a_failed_setup_releases_the_slab (test_direct_mesh.DirectMeshFailedSetupTest.test_a_failed_setup_releases_the_slab) ... ERROR
+
+======================================================================
+ERROR: test_a_failed_setup_releases_the_slab (test_direct_mesh.DirectMeshFailedSetupTest.test_a_failed_setup_releases_the_slab)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/s/tests/test_direct_mesh.py", line 191, in test_a_failed_setup_releases_the_slab
+    mock.patch.multiple(
+    ~~~~~~~~~~~~~~~~~~~^
+        mesh,
+        ^^^^^
+    ...<5 lines>...
+        _subnets_from_env=lambda: None,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ),
+    ^
+  File "/usr/lib/python3.14/unittest/mock.py", line 1630, in __enter__
+    arg = self._exit_stack.enter_context(patching)
+  File "/usr/lib/python3.14/contextlib.py", line 530, in enter_context
+    result = _enter(cm)
+  File "/usr/lib/python3.14/unittest/mock.py", line 1510, in __enter__
+    original, local = self.get_original()
+                      ~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/unittest/mock.py", line 1480, in get_original
+    raise AttributeError(
+        "%s does not have the attribute %r" % (target, name)
+    )
+AttributeError: <module 'sparknet.oneshot.mesh' from '/tmp/s/sparknet/oneshot/mesh.py'> does not have the attribute '_load_libcuda'
+
+----------------------------------------------------------------------
+Ran 11 tests in 1.825s
+
+FAILED (errors=1)
