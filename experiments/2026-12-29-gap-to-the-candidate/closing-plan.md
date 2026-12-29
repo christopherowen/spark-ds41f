@@ -1,6 +1,6 @@
 # The first closing comparison: what each side holds, and the limits, written before it runs
 
-2026-12-29, 08:40 UTC. Question: is candidate-91 r19 anywhere slower than our best build? One Spark (dgx3), `closing.sh`, two counted starts each in the order best, candidate, candidate, best; about 105 minutes.
+2026-12-29, 08:23 UTC. Question: is candidate-91 r19 anywhere slower than our best build? One Spark (dgx3), `closing.sh`, two counted starts each in the order best, candidate, candidate, best; about 105 minutes.
 
 ## The two sides
 
