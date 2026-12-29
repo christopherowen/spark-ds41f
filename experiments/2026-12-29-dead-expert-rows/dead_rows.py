@@ -15,6 +15,7 @@ The others are this branch's kernels, whose blocks take the used tiles in turn:
 
 Each launch of a train has experts of its own, as each layer has, so their weights come from memory. Same bytes from every arm; where `dispatch` runs, only the live rows are compared, because it writes no others.
 """
+import faulthandler
 import os
 import sys
 
@@ -110,4 +111,5 @@ def main():
                     note=dict(sparks=sparks, rows=rows, live=live, tiles=tiles, used=round(sum(s["used"] for s in sets) / SETS, 1)))
 
 
+faulthandler.dump_traceback_later(60, repeat=True)  # a step that hangs names its line
 main()
