@@ -1,4 +1,4 @@
-"""usage: prompt_probe.py URL PROMPTS.json OUT.json   What the drive and the GPU do during a long prompt: one of 32,000 and one of 120,000 tokens, 8 tokens of answer, not counted in any table.
+"""usage: prompt_probe.py URL PROMPTS.json OUT.json [INDEX...]   What the drive and the GPU do during a long prompt: one of 32,000 and one of 120,000 tokens, 8 tokens of answer, not counted in any table; or the long texts of these places in the list.
 Every 10 ms the bytes the drive has read and the time it was busy; every 100 ms nvidia-smi's share of time with a kernel running, its power and clock. Run it after the timed requests."""
 import json, subprocess, sys, threading, time, urllib.request, uuid
 URL, P, OUT = sys.argv[1], json.load(open(sys.argv[2])), sys.argv[3]
@@ -20,7 +20,7 @@ def busy():
 
 [threading.Thread(target=f, daemon=True).start() for f in (drive, busy)]
 out = []
-for i in (-3, -2):  # the last text of 32,000 and the first of 120,000 tokens
+for i in map(int, sys.argv[4:] or (-3, -2)):  # the last text of 32,000 and the first of 120,000 tokens
     time.sleep(3); text = P["long"][i]["prompt"]
     body = dict(model=MODEL, messages=[dict(role="user", content=text)], max_tokens=8, temperature=0, stream=True, cache_salt=uuid.uuid4().hex, chat_template_kwargs=dict(thinking=False, enable_thinking=False))
     t0 = time.perf_counter(); wall = time.time(); first = None
