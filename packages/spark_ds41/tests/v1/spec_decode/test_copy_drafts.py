@@ -1848,3 +1848,109 @@ def test_short_requests_skip_hash_index_and_clear():
     drafter.add_request(s0_reuse)
     drafter.apply_staged_writes()
     assert drafter._slot_indexed[s0_reuse] is False
+
+
+def test_drafter_at_a_change_overrides_high_odds_and_skips_copy_trial_decay():
+    """Within 32 tokens after a changed spot along the cursor, DSpark overrides a
+    copy draft when ``(q / (1 - q)) * ((1 - e) / e) > 3`` and the copy continues
+    behind it; agreeing drafts boost confidence, mild disagreements temper it,
+    unchanged copies (> 32 tokens or before any change) leave confidences alone,
+    and verifying an overridden position does not charge ``float_state``."""
+    doc = np.arange(1000, 1120, dtype=np.int32)
+    states = _request_state(2048)
+    drafter = _drafter(states)
+
+    # Step 0: full 16-token copy begins at doc[20], with no changed spot yet.
+    ctx = np.concatenate([doc, doc[:20]])
+    slot = _set_history(states, "edit_req", ctx)
+    drafter.add_request(slot)
+    drafter.apply_staged_writes()
+    idx = torch.tensor([slot], dtype=torch.int64, device=DEVICE)
+    one = torch.ones(1, dtype=torch.int32, device=DEVICE)
+    zero = torch.zeros(1, dtype=torch.int32, device=DEVICE)
+
+    drafter.prepare_alloc(idx, one, zero, None)
+    # Even a 0.999 DSpark draft does NOT override when no change has occurred yet.
+    high_dspark = (
+        torch.tensor([[9999, 9998, 9997, 9996, 9995]], dtype=torch.int64, device=DEVICE),
+        torch.tensor([[0.999, 0.5, 0.5, 0.5, 0.5]], dtype=torch.float32, device=DEVICE),
+    )
+    drafts0, conf0, _ = drafter.propose(idx, *high_dspark)
+    assert drafts0[0, :INITIAL].tolist() == doc[20 : 20 + INITIAL].tolist()
+    np.testing.assert_allclose(
+        conf0[0, :INITIAL].cpu().numpy(),
+        tlc.PRIOR_HITS / tlc.PRIOR_TRIALS,
+        rtol=1e-6,
+    )
+
+    # Target accepts 2 copy tokens (doc[20], doc[21]) and changes doc[22] -> 7777,
+    # then over subsequent steps emits 16 unchanged tokens doc[23:39] so a full
+    # 16-token copy resumes at doc[39] with change == 16 <= 32.
+    ctx = np.concatenate([ctx, doc[20:22], [7777]])
+    _set_history(states, "edit_req", ctx)
+    drafter.prepare_alloc(
+        idx,
+        torch.tensor([3], dtype=torch.int32, device=DEVICE),
+        torch.tensor([INITIAL], dtype=torch.int32, device=DEVICE),
+        None,
+    )
+    drafter.propose(
+        idx,
+        torch.zeros((1, BLOCK), dtype=torch.int64, device=DEVICE),
+        torch.full((1, BLOCK), 0.5, device=DEVICE),
+    )
+    # Walk the 16 unchanged tokens in two 8-token decode steps.
+    for chunk in (doc[23:31], doc[31:39]):
+        ctx = np.concatenate([ctx, chunk])
+        _set_history(states, "edit_req", ctx)
+        drafter.prepare_alloc(
+            idx,
+            torch.tensor([len(chunk)], dtype=torch.int32, device=DEVICE),
+            torch.tensor([BLOCK], dtype=torch.int32, device=DEVICE),
+            None,
+        )
+        if len(ctx) < len(doc) + 20 + 19:
+            drafter.propose(
+                idx,
+                torch.zeros((1, BLOCK), dtype=torch.int64, device=DEVICE),
+                torch.full((1, BLOCK), 0.5, device=DEVICE),
+            )
+
+    # Now at doc[39] (change == 16 <= 32):
+    # - j=0 agrees with doc[39] (q=0.90 -> boosted above estimate)
+    # - j=1 disagrees with high odds (q=0.99 -> odds > 3 -> overrides to 8888, tag=2)
+    # - j=2 disagrees with low odds (q=0.55 -> odds <= 3 -> keeps doc[41], tempered)
+    # - j=3..7 continue copying doc[42:47].
+    est = float(drafter.estimates[0].item())
+    d_toks = torch.tensor(
+        [[int(doc[39]), 8888, 8889, int(doc[42]), int(doc[43])]],
+        dtype=torch.int64,
+        device=DEVICE,
+    )
+    d_confs = torch.tensor(
+        [[0.90, 0.99, 0.55, 0.80, 0.80]], dtype=torch.float32, device=DEVICE
+    )
+    drafts1, conf1, _ = drafter.propose(idx, d_toks, d_confs)
+    got_toks = drafts1[0, :INITIAL].tolist()
+    assert got_toks[0] == int(doc[39])
+    assert got_toks[1] == 8888
+    assert got_toks[2:] == doc[41 : 39 + INITIAL].tolist()
+    assert float(conf1[0, 0]) > est
+    assert float(conf1[0, 2]) < est
+    assert int(drafter.draft_tags[slot, 1]) == 2
+    assert int(drafter.draft_tags[slot, 0]) == 0
+
+    # Verify where j=0 holds and j=1 (the DSpark override, tag=2) is rejected:
+    # tag=0 at j=0 records 1 hit / 1 trial, while tag=2 at j=1 is skipped.
+    h_before, tr_before = drafter.float_state[slot].tolist()
+    ctx = np.concatenate([ctx, [int(doc[39]), int(doc[40])]])
+    _set_history(states, "edit_req", ctx)
+    drafter.prepare_alloc(
+        idx,
+        torch.tensor([2], dtype=torch.int32, device=DEVICE),
+        torch.tensor([INITIAL], dtype=torch.int32, device=DEVICE),
+        None,
+    )
+    h_after, tr_after = drafter.float_state[slot].tolist()
+    assert abs(h_after - (h_before * tlc.COPY_TOKEN_DECAY + 1.0)) < 1e-4
+    assert abs(tr_after - (tr_before * tlc.COPY_TOKEN_DECAY + 1.0)) < 1e-4
