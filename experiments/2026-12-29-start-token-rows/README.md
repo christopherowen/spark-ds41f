@@ -1,6 +1,6 @@
 # The row of a start token is not computed again
 
-Status: unit tests pending; no engine has run it yet.
+Status: unit tests pass; no engine has run it yet.
 
 Base: `ae5f6e51511` (`exp/2026-12-27-candidate-91`, r15). One change: `74562f30d7f`.
 
@@ -38,7 +38,7 @@ The kernel that compares a row with the BOS also reads the row's own token and d
 - `test_the_row_of_a_bos_is_not_sunk`: two BOS rows and three rows with other tokens, all equally like the BOS, in one step of two requests: only the three are flagged.
 - The existing tests of the detector, of the redo and of the kernels that are made ready at the start.
 
-ROW_RESULT
+dgx4, 2026-12-29 01:23 UTC, `74562f30d7f` in image r12: `test_gpu_sink.py`, `test_gpu_shard_grammar.py`, `test_prepare_kernels.py` and `test_gpu_sampler_extensions.py`, 165 passed, 3 skipped (cases that do not exist: a dead row without drafts) ([output](results/unit-tests-dgx4.txt)). The new test cannot run on the base, whose detector does not take the rows' tokens.
 
 **Still to run:** an engine with this change. `endings.py URL TURNS.json OUT.json` must give one letter for every end that leaves at most 128 rows, in the conversation with the BOS too, and the log must name no rejected row whose token is a BOS. The redo's own checks (`replies.py` and `right.py` in its record) must find as many good answers as before.
 
