@@ -2534,6 +2534,8 @@ class GlobalExpertSlotPool:
     on unified-memory SM121 (GB10)."""
 
     _active_pool: GlobalExpertSlotPool | None = None
+    # From ``finalize_allocation`` until the start's own steps are over (``resume_first_fill``).
+    starting = False
     # [layer, expert] weight on the use count when a decode step picks victims, or
     # ``None`` to go by the use count alone. See ``update_pair_gain``.
     pair_gain: np.ndarray | None = None
@@ -2769,6 +2771,7 @@ class GlobalExpertSlotPool:
         registered view's initial hotlist experts (``_start_first_fill``)."""
         self.defer_allocation = False
         if not self._allocated:
+            self.starting = True
             if self.device.type == "cuda" and torch.cuda.is_available():
                 import gc
 
@@ -2899,6 +2902,7 @@ class GlobalExpertSlotPool:
 
         The first request ends it for good: its experts are the better guess from then on.
         """
+        self.starting = False
         first_fill = getattr(self, "_first_fill", None)
         if first_fill is not None and first_fill.is_alive():
             return  # nothing paused it
@@ -4048,7 +4052,7 @@ class GlobalExpertSlotPool:
         self.slot_ready_np[first:end] = 1
         self._free_slots[:0] = range(end - 1, first - 1, -1)
 
-    def prepare_memory(self, rows: int, *, prompt_under_way: bool, served: bool = True) -> None:
+    def prepare_memory(self, rows: int, *, prompt_under_way: bool) -> None:
         """Before a step of ``rows`` tokens: move the memory of the last slots to where the
         step needs it.
 
@@ -4056,9 +4060,9 @@ class GlobalExpertSlotPool:
         states, which PyTorch allocates once the slots have freed it. A smaller one needs a part
         of it, for its hidden states only. The slots get it back after some small steps.
 
-        The start's own steps are not ``served``. They leave the last slots without memory: the
-        captures and the API server still take 0.9 GiB after them, and until the server is ready
-        the host's guard stops the engine at a higher limit.
+        The start's own steps (``starting``) leave the last slots without memory: the captures and
+        the API server still take 0.9 GiB after them, and until the server is ready the host's
+        guard stops the engine at a higher limit.
         """
         if self.memory_slots == 0 or not self._allocated:
             return
@@ -4080,7 +4084,7 @@ class GlobalExpertSlotPool:
             if not self._lent_to_step:
                 self._lend_to_step()
             return
-        if self.mapped_slots < self.total_slots and served and not prompt_under_way:
+        if self.mapped_slots < self.total_slots and not (prompt_under_way or self.starting):
             self._small_steps += 1
             if self._small_steps == 1:
                 prompt_memory.trim()
