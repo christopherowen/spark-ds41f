@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # boot.sh DIRECTORY END   The shared window blocks and the freed memory on the proven changes: two boots of one Spark, about 30 minutes. END (HHMM, UTC): nothing runs after it.
-#   boot 1, with no saved conversations: answers and speed with one and four requests; then the prompts that leave the least memory: just under 4,096 tokens
-#           right after 30,000, about 138,000, and eight rising lengths; next turns
-#   boot 2, the same engine started again: conversations from the drive; four chats, a prompt of nearly the full context, and the chats again after it
+#   boot 1, with no saved conversations: answers and speed with one and four requests; next turns
+#   boot 2, the same engine started again: conversations from the drive; then the prompts that leave the least memory: eight rising lengths, three with scores,
+#           nearly the full context and its next turn, just under 4,096 tokens right after 30,000; last the recorded prompts of 400 to 138,000 tokens
 # Runs in a checkout of its own at ~/window-and-memory/repo, and only while the holder in ~/spark-hold.json names "window-and-memory" and no container
 # runs. It touches no container but its own and does not write the hold. Needs the r12 image, one Spark's packed Engram files and 30 GiB of free disk.
 set -uo pipefail
@@ -44,7 +44,7 @@ stop() {  # stop NAME
     say "$1: slots without memory $(grep -c 'stay without memory' "$out/$1/engine.log"), errors $(grep -cE ' ERROR |Traceback' "$out/$1/engine.log"), io_uring_submit failed $(grep -c 'io_uring_submit failed' "$out/$1/engine.log")"
 }
 client() {  # client NAME GROUPS
-    ( cd $work/client && timeout $(( $(left) > 10 ? $(left) : 10 )) python3 client.py $url "$out/$1/client.json" "$2" ) > "$out/$1/client.txt" 2>&1
+    ( cd $work/client && timeout $(( $(left) > 40 ? $(left) - 30 : 10 )) python3 client.py $url "$out/$1/client.json" "$2" ) > "$out/$1/client.txt" 2>&1
     say "$1, $2: $(tail -2 "$out/$1/client.txt" | xargs)"
     say "$1, answers against the recorded ones: $(python3 $work/client/same.py "$out/recorded.json" "$out/$1/client.json")"
 }
@@ -58,12 +58,13 @@ finish() {
     docker rm $name > /dev/null 2>&1; sudo -n rm -rf $work/kv; say DONE
 }
 start boot-1 || { finish; exit 1; }
-client boot-1 straight,four,edge,longer
-timeout 200 python3 $here/lengths.py $url $work/client > "$out/boot-1/lengths.txt" 2>&1; say "rising lengths: exit $?, $(tail -1 "$out/boot-1/lengths.txt")"
+client boot-1 straight,four
 timeout 400 python3 $proven/next_turns.py first $url $work/client "$out/saved.json" > "$out/boot-1/next-turns.txt" 2>&1; say "next turns: exit $?"; cat "$out/boot-1/next-turns.txt"
 sleep 3; stop boot-1
-(( $(left) > 300 )) || { say "no time for the second boot"; finish; exit; }
+(( $(left) > 240 )) || { say "no time for the second boot"; finish; exit; }
 start boot-2 || { finish; exit 1; }
 timeout 300 python3 $proven/next_turns.py restarted $url "$out/saved.json" > "$out/boot-2/next-turns.txt" 2>&1; say "after the restart: exit $?"; cat "$out/boot-2/next-turns.txt"
-timeout $(( $(left) > 10 ? $(left) : 10 )) python3 experiments/2026-12-28-shared-kv-blocks/client.py $url "$out/boot-2/chats.json" chats,full,back $(( $(date +%s) + $(left) - 60 )) > "$out/boot-2/chats.txt" 2>&1; say "chats, full prompt, chats again: exit $?"
+timeout 200 python3 $here/lengths.py $url $work/client > "$out/boot-2/lengths.txt" 2>&1; say "rising lengths: exit $?"; cat "$out/boot-2/lengths.txt"
+if (( $(left) > 480 )); then timeout $(( $(left) - 60 )) python3 experiments/2026-12-28-shared-kv-blocks/client.py $url "$out/boot-2/full.json" full > "$out/boot-2/full.txt" 2>&1; say "full context: exit $?, $(tail -2 "$out/boot-2/full.txt" | xargs)"; else say "no time for the full context"; fi
+client boot-2 edge,mid,long,longer
 stop boot-2; finish
