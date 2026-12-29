@@ -1,0 +1,18 @@
+{
+  "notes": "Single-node check from the published candidate checkout. Use the existing packed model and kernel cache, with a separate full-size NVMe KV ring and container.",
+  "extends": {
+    "config": "experiments/2026-12-29-candidate-92/tp1.json"
+  },
+  "set": {
+    "deployment": {
+      "path": "{home}/spark-lab/agents/candidate-92-r1/spark-ds41f"
+    },
+    "container": {
+      "name": "spark-ds41f-c92-r1",
+      "mounts": [
+        ["{home}/projects/spark-ds41f/cache", "/cache", "rw"],
+        ["{checkout}/cache/smoke-kv", "/cache/ds41_kv_nvme", "rw"]
+      ]
+    }
+  }
+}
