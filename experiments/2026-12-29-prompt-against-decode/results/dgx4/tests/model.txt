@@ -1,0 +1,20 @@
+........................................................................ [ 34%]
+........................................................................ [ 68%]
+.............................s....................................       [100%]
+=============================== warnings summary ===============================
+../../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+tests/v1/attention/test_deepseek_v41_ced_metadata.py::test_ced_policy_staging_does_not_synchronize_gpu
+  /usr/local/lib/python3.14/dist-packages/torch/cuda/__init__.py:1513: UserWarning: Synchronization debug mode is a prototype feature and does not yet detect all synchronizing operations (Triggered internally at /__w/pytorch/pytorch/torch/csrc/cuda/Module.cpp:1103.)
+    torch._C._cuda_set_sync_debug_mode(debug_mode)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 5 durations ==============================
+10.32s call     tests/v1/attention/test_deepseek_v41_ced_metadata.py::test_draft_metadata_graph_matches_eager_after_slot_reuse[1-False]
+10.29s call     tests/v1/attention/test_deepseek_v41_ced_metadata.py::test_draft_metadata_graph_matches_eager_after_slot_reuse[4-False]
+7.10s call     tests/v1/attention/test_deepseek_v41_ced_metadata.py::test_dspark_compact_context_preserves_query_anchor_and_rejections
+6.08s call     tests/v1/attention/test_deepseek_v41_ced_metadata.py::test_startup_warmup_serves_the_sink_columns_scatter
+4.42s call     tests/models/test_deepseek_v4_1_lora.py::test_lora_bf16_mxfp8_math_0ulp_isolation_and_nan_firewall
+209 passed, 1 skipped, 15 warnings in 65.21s (0:01:05)

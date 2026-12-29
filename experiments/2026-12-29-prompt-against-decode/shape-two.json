@@ -1,0 +1,35 @@
+{
+  "notes": "candidate-91's tp2-direct profile in the r12 image, with the spark_ds41 that shape.sh unpacks on every node, and 16 GB of each drive for saved conversations.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp2-direct.json"
+  },
+  "set": {
+    "kv_offload": {
+      "capacity_gb": 16
+    },
+    "container": {
+      "name": "spark-ds41f-turns",
+      "image": "spark-ds41f:exp-candidate-91-r12",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "b5f4d98f11700a98ce3287dffe555a24a4287c893696b30d379add7b9f6ea7c4"
+      },
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/prompt-against-decode/kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/prompt-against-decode/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

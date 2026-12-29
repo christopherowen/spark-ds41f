@@ -1,0 +1,17 @@
+........................................................................ [ 39%]
+........................................................................ [ 78%]
+........................................                                 [100%]
+=============================== warnings summary ===============================
+../../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/attention/test_deepseek_v41_ced_replay.py: 18 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 5 durations ==============================
+15.95s call     tests/kernels/attention/test_deepseek_v41_ced_replay.py::test_chunkings_give_the_same_decoder_rows[1]
+9.27s call     tests/v1/core/test_shared_window.py::test_a_preempted_answer_is_computed_again
+2.55s call     tests/v1/core/test_ends_on_drive.py::test_random_conversations_read_only_their_own_history[SharedDriveEngine]
+2.35s call     tests/v1/core/test_saved_ends.py::test_random_conversations_read_only_their_own_history
+2.32s call     tests/v1/core/test_ends_on_drive.py::test_random_conversations_read_only_their_own_history[DriveEngine]
+184 passed, 32 warnings in 61.58s (0:01:01)
