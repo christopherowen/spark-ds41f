@@ -81,7 +81,8 @@ New in `test_deepseek_v41_tilelang.py`: steps of one to sixteen requests, with d
 scratch reserved for the largest launch holds every smaller one. The repairs have a test of their own: decode steps of several requests against the reference arithmetic, for the scorer with block maxima.
 
 On dgx2 on 29 December in image `spark-ds41f:exp-candidate-91-r15-locked`, commit `3611e51ad76`, all index tests of `test_deepseek_v41_tilelang.py` and `test_deepseek_v41_candidate_blocks.py`: 101 passed, 1 skipped (the check with Compute
-Sanitizer, which the image does not have), none failed.
+Sanitizer, which the image does not have), none failed. Launch order, constant reads and prepared kernels (`test_deepseek_v41_tilelang_pdl.py` without its
+one test that needs a quiet GPU, `test_deepseek_v41_tilelang_constant_reads.py`, `test_prepare_kernels.py`): 27 passed.
 
 ## Cluster shapes
 
