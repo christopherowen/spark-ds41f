@@ -96,6 +96,7 @@ Raw files in `runs/`; tables from `compare.py` (`runs/compare.txt`). One boot of
 - **Why decode does not show the 0.8 to 0.9 ms a step is not known.** A guess: part of a step waits for the drive, and a shorter kernel only makes that wait longer. A GPU trace of the same step from both builds would
   show it, with busy and idle time apart. If busy time falls by about 0.8 ms and idle time grows by as much, the guess is right. If busy time does not fall, the engine does not have the savings that the single kernels
   showed. On three and four Sparks nothing waits for a drive, so this boot says nothing about them.
+  The call that waits for all queued GPU work (`cudaCtxResetPersistingL2Cache`) is not the reason: decode steps never make it, only launches of 512 rows and more do.
 
 **Starts and memory:**
 
