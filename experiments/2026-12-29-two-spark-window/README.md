@@ -55,6 +55,10 @@ only the expert slots have changed since.
 that every arm mounts itself. It answers whether the lock costs speed (the two `base` boots differ by 0.1 to 0.7% in decode, so one boot shows 1%) and whether the answers are those without it. The containers may not swap, so memory that is
 not locked is safe there. It runs after the series, before the 32K chunks, by `arm.sh no-lock-1 5a3b86bea1e ~/two-spark-out`; a second one follows if the first shows a cost.
 
+**Added at 05:06 UTC: the plan alone on the code that goes into the candidate, `plan-1`.** `no-pairs-1` showed that the plan for long prompts has no loss without pair eviction. So it goes in alone, as the only way:
+`exp/2026-12-29-prompt-plan-for-candidate-91` (`263b46c2805`), on round four of the proven changes. Its unit tests run on both nodes first, then this one boot. Round four needs two tokenizer files of vLLM patch 0061, which `arm.sh`
+unpacks for this arm. It is compared with `proven` and `no-pairs`, and its answers with those of all other arms. The 32K chunks wait for it.
+
 ## What is measured
 
 `client.py`, about ten minutes a boot, everything at temperature 0 and without saved prompts:
