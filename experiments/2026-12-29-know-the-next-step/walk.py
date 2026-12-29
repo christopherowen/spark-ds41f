@@ -22,7 +22,7 @@ for i in sorted(set(ask)):
 if os.environ.get("ORDER"): np.random.default_rng(int(os.environ["ORDER"])).shuffle(ANSWERS)  # another order of the questions
 ACC = right.cumsum(1).max(1)  # drafts that are right in a row
 SLOTS = int(os.environ.get("SLOTS", 5640))
-WORTH, LOOK = PAR.index("worth"), np.ones((1, L)); ROWS_NEED, NONE = 6, np.zeros((1, L, E), np.uint8)
+PRE_LOW, WORTH, LOOK = PAR.index("pre_low"), PAR.index("worth"), np.ones((1, L)); ROWS_NEED, NONE = 6, np.zeros((1, L, E), np.uint8)
 sig = lambda x: 1 / (1 + np.exp(-x))
 
 class Prompts:
@@ -75,7 +75,7 @@ class Policy:
     ahead: [distance, position, row, 40, K] names from running the next layer on a partial result while this one waits (sim.step, ahead_low)."""
     def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, own=(0., 32., 1.), known=False, perfect=False, honest=False, rate=0., stay=0., once=0, floor=0., horizon=0, past=None, common=(2., 0.), coming=0., hold=.75, weight=1 / 6, least=0., asks=0, fade=0, size=1., unpack=0., hold_own=None, idle=None, layers=(0., 0), **par):
         s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead, s.own, s.known, s.perfect, s.honest, s.rate, s.stay, s.once, s.floor, s.horizon, s.past, s.common, s.coming, s.hold, s.weight, s.least, s.asks, s.fade, s.size, s.unpack, s.hold_own, s.idle, s.layers = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead, own, known, perfect, honest, rate, stay, once, floor, horizon, past, common, coming, hold, weight, least, asks, fade, size, unpack, hold_own, idle, layers
-        s.par = dict(window=8, near_low=.2, near_most=2, far_low=9., far_most=0, next_low=9., next_most=0, next_from=0, gpu=0., extra=0., worth=0., per_miss=1., per_layer=.3, stop_from=0, rows_run=0, ahead_low=9., ahead_most=8, ahead_gpu=.6, ahead_early=0., ahead_hold=0., ahead_keep=0) | par
+        s.par = dict(window=8, near_low=.2, near_most=2, far_low=9., far_most=0, next_low=9., next_most=0, next_from=0, gpu=0., extra=0., worth=0., per_miss=1., per_layer=.3, stop_from=0, rows_run=0, ahead_low=9., ahead_most=8, ahead_gpu=.6, ahead_early=0., ahead_hold=0., ahead_keep=0, pre_low=9., pre_most=0, pre_layers=0, pre_first=0., pre_rest=0.) | par
 def profiles():
     """By request: the share of its answer's rows that use each expert [68, 40, 384], and the counts of its prompt's rows with their number (none for a prompt that is not kept)."""
     use, asked = {}, {}; a = np.arange(L)[None, :, None]
@@ -138,7 +138,7 @@ def walk(pol, off=0, each=None):
         while nq: nq = drop(pool, rd, queue, nq, 0)
         rd[:, 1:3] = -1e9; rd[:, 3] = 0
         prompts.enter(i, 0, True)
-        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); part = np.zeros((3, 2)); mib = d[MIB]; idle = d[IDLE]; d[FREE] = max(d[FREE], d[CLOCK]); sums[1:] = 0; pool[21][:] = sim.NEVER; pool[25][:] = 0; pool[24][:] = times.get(i, 0); good = 0
+        p = first + min(off, m - 40); end = first + m - 1; stat = np.zeros(8); t = np.zeros(4); part = np.zeros((3, 2)); mib = d[MIB]; idle = d[IDLE]; lost = d[sim.LOST:].copy(); d[FREE] = max(d[FREE], d[CLOCK]); sums[1:] = 0; pool[21][:] = sim.NEVER; pool[25][:] = 0; pool[24][:] = times.get(i, 0); good = 0
         if past is not None: past.start(i, done)
         while p < end:
             sums[0] += 1; pool[18][9] = number; prompts.step()
@@ -159,6 +159,7 @@ def walk(pol, off=0, each=None):
                 a = min(k + 1, pol.far[0].shape[1]); join(pol.far[0][p, :a], pol.far[1][p, :a], until[:a], np.ones(a), held, fe, fp)
                 if pol.nexts and a < pol.far[0].shape[1]:
                     b = min(pol.far[0].shape[1], int(n_rows[p])); w = np.ones(b - a); w[:] = survival(pol.chance, p, 7)[a - 1:b - 1]; join(pol.far[0][p, a:b], pol.far[1][p, a:b], np.full(b - a, L), w, held, xe, xp)
+            if par[PRE_LOW] < 1: join(pol.far[0][p, :1], pol.far[1][p, :1], until[:1], np.ones(1), held, xe, xp)
             if pol.known:
                 p2 = p + 1 + min(keep, int(ACC[p])); xe[:] = -1; xp[:] = 0
                 if p2 < end: k2 = int((survival(pol.chance, p2, min(pol.most, end - p2, int(n_rows[p2]) - 1)) >= pol.cut).sum()); true = np.ascontiguousarray(R[p2][:, :k2 + 1, :6].transpose(1, 0, 2)).astype(np.int64); join(true, np.ones(true.shape), np.full(k2 + 1, L), np.ones(k2 + 1), held, xe, xp)
@@ -177,7 +178,7 @@ def walk(pol, off=0, each=None):
             if each is not None: each.append((p, k, keep, good, *stat, d[IDLE]))
             p += 1 + good
         if after is not None: pool[20][0, 0, 0] = -1  # a prompt chooses its victims as today
-        done.append(i); out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle], part.ravel(), sums, [prompts.missing, prompts.asked]])); prompts.missing = prompts.asked = 0
+        done.append(i); out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle], part.ravel(), sums, d[sim.LOST:] - lost, [prompts.missing, prompts.asked]])); prompts.missing = prompts.asked = 0
     return np.array(out)
 JOIN = int(os.environ.get("JOIN", 1))  # several at once: 1: the next answer enters when one ends; 0: they start together, and the group ends with the first of them (the table by step number says something only then)
 def walk_many(pol, off=0, many=4):
@@ -242,5 +243,6 @@ def compare(policies, ref, off=OFF, workers=18, quiet=False):
         if len(s) == 22: print(f"      experts that the prompts used and did not find in memory: {100 * s[20] / s[21]:.1f}%, {s[20] / len(off) / len(KIND):.0f} for each prompt", flush=True)
         elif os.environ.get("READS") and len(s) > 20:
             u = s[20:] / st; mb = (S13 * N13 + S2 * N2) * policies[n].size; total = s[12] / st; print(f"      MiB a step {total:.0f}: missing {u[1] * mb:.0f}, used guesses {(u[2] + u[3]) * mb:.0f}, unused {total - u[1:4].sum() * mb:.0f} | experts a step: " + ", ".join(f"{n} {v:.1f}" for n, v in zip(sim.SUMS[1:], u[1:])), flush=True)
+        if os.environ.get("LOST") and len(s) > 22 + 2 * L: g = ((0, 1), (1, 2), (2, 3), (3, 4), (4, 10), (10, 20), (20, 30), (30, 40)); v = s[-2 - 2 * L:-2] / st; print("      ms a step that layers wait (experts waited for): " + ", ".join(f"{a if b == a + 1 else f'{a}-{b - 1}'}: {v[a:b].sum():.2f} ({v[L + a:L + b].sum():.2f})" for a, b in g), flush=True)
         if len(s) > 22: print(f"      experts that the prompts used and did not find in memory: {100 * s[-2] / s[-1]:.1f}%, {s[-2] / len(off) / len(KIND):.0f} for each prompt", flush=True)
     return table

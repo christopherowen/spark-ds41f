@@ -174,7 +174,8 @@ N13, N2, S13, S2 = 12, 6, 11.33 / 12, 5.67 / 6
 EFF = np.array([1, .35, .6, .735, .89, .94, .975] + [1] * 18)
 FREE, BUSY13, BUSY2, CLOCK, MIB, NFLY, IDLE, UNPACK = range(8)  # the drive's state; from 8 on the ends of the named pieces with the drive; the last: SIZE
 SIZE = 72  # what an expert takes on the drive, as a share of today's bytes; UNPACK: ms from the arrival of its last piece to its use, beside the other reads
-def new_drive(size=1.0, unpack=0.0): d = np.zeros(8 + 64 + 1); d[:3] = -1e9; d[SIZE] = size; d[UNPACK] = unpack; return d
+LOST = 73  # from here on, by layer: ms that a layer ended later than with all its experts in memory; then how many of them it waited for
+def new_drive(size=1.0, unpack=0.0): d = np.zeros(8 + 64 + 1 + 2 * L); d[:3] = -1e9; d[SIZE] = size; d[UNPACK] = unpack; return d
 # a slot's read: pieces sent, when matrices 1 and 3 are there, when all is there, 1 while it waits in the queue, 2 once sent and not used yet, else 0
 def new_reads(slots): r = np.zeros((slots, 4)); r[:, 0] = N13 + N2; r[:, 1:3] = -1e9; return r
 NEAR, FAR, NEXT = 0.0, 1.0, 2.0  # who named it: the running look-ahead, the names for this step, those for the step that comes
@@ -285,7 +286,7 @@ def busy_slots(rd, queue, nq, t, prot):
 #      ahead_early > 0: no attention, only the next router on the sum that is known, so the names come so many ms before the layer would end, in every layer; ahead_gpu is then added to the layer's own time
 # par: worth, per_miss, per_layer, stop_from: from that layer on ``weigh_rows`` decides at every layer, after the routes are known, which rows still pay; rows_run: a stopped row only reads nothing more, its computing goes on
 # par: window, then the least chance and the most that wait of near, far and next names; the layer from which on names for the next step are offered; ms a layer for the guesses' kernels; ms a step for all else
-PAR = ("window", "near_low", "near_most", "far_low", "far_most", "next_low", "next_most", "next_from", "gpu", "extra", "worth", "per_miss", "per_layer", "stop_from", "rows_run", "ahead_low", "ahead_most", "ahead_gpu", "ahead_early", "ahead_hold", "ahead_keep")
+PAR = ("window", "near_low", "near_most", "far_low", "far_most", "next_low", "next_most", "next_from", "gpu", "extra", "worth", "per_miss", "per_layer", "stop_from", "rows_run", "ahead_low", "ahead_most", "ahead_gpu", "ahead_early", "ahead_hold", "ahead_keep", "pre_low", "pre_most", "pre_layers", "pre_first", "pre_rest")
 # par: ahead_hold: the run ahead may end so many ms after the reads and holds the layer up for that time; ahead_keep: at the next layer that waits it goes on from where it stopped, not from that layer (its names are then as good as at that depth)
 EXPERTS_PART = 0.35  # of a layer's time from routes to routes: its experts, before the next layer's attention
 @J
@@ -311,8 +312,13 @@ def weigh_rows(e2s, l, routes, until, sight, worth, per_miss, per_layer):
 def step(pool, d, rd, queue, nq, routes, until, near_e, near_p, far_e, far_p, next_e, next_p, par, stat, sight, ahead_e, ahead_p, ends, seats):
     """routes [40, rows, 6]; row r runs in the layers below until[r]. near_e/p [D, 40, K]: experts of layer T named one (D = 0), two, ... layers before it. far_e/p [40, K]: named before the step.
     next_e/p [40, K]: for the next step, offered once their layer has run in this one. Returns the number of names still queued."""
-    window, near_low, near_most, far_low, far_most, next_low, next_most, next_from, gpu, extra, worth, per_miss, per_layer, stop_from, rows_run, ahead_low, ahead_most, ahead_gpu, ahead_early, ahead_hold, ahead_keep = par; window = int(window); front = base = -1; ev_t, ev_T, ev_d = np.zeros(64), np.zeros(64, np.int64), np.zeros(64, np.int64)
+    window, near_low, near_most, far_low, far_most, next_low, next_most, next_from, gpu, extra, worth, per_miss, per_layer, stop_from, rows_run, ahead_low, ahead_most, ahead_gpu, ahead_early, ahead_hold, ahead_keep, pre_low, pre_most, pre_layers, pre_first, pre_rest = par; window = int(window); front = base = -1; ev_t, ev_T, ev_d = np.zeros(64), np.zeros(64, np.int64), np.zeros(64, np.int64)
     e2s, esc, ol, oe = pool[:4]; t = d[CLOCK]; t0 = t; seen = np.zeros(E, np.uint8); miss = np.empty(routes.shape[1] * 6, np.int64); prot = np.zeros(len(ol), np.uint8)
+    if pre_low < 1:  # names of the first layers before the step starts: next_e/p those of the last token (known pre_first ms before), far_e/p those of all rows (pre_rest ms before)
+        for T in range(int(pre_layers)): nq = offer(pool, rd, queue, nq, L - 1, T, next_e[T], next_p[T], pre_low, pre_most, FAR, prot, stat)
+        nq = pump(d, rd, queue, nq, t0 - pre_first, t0 - pre_rest, window)
+        for T in range(int(pre_layers)): nq = offer(pool, rd, queue, nq, L - 1, T, far_e[T], far_p[T], pre_low, pre_most, FAR, prot, stat)
+        nq = pump(d, rd, queue, nq, t0 - pre_rest, t0, window)
     for l in range(L):
         if worth > 0 and l >= stop_from: weigh_rows(e2s, l, routes[l], until, sight, worth, per_miss, per_layer)
         n = 0
@@ -373,7 +379,7 @@ def step(pool, d, rd, queue, nq, routes, until, near_e, near_p, far_e, far_p, ne
                 ev_t[m] = s_; ev_T[m] = front + 1; ev_d[m] = front - base; m += 1; front += 1
             if m: a13 = max(a13, ev_t[m - 1])  # the missing experts' kernels wait for it
         if waiting: end = max(end, max(a13 + A13[0] + A13[1] * n + A13[2] * waiting + A13[3] * RES[l], a2 + A2[0] + A2[1] * n + A2[2] * waiting + A2[3] * RES[l]))
-        k = 0; stat[2] += 1000 * m  # counted in thousands
+        k = 0; stat[2] += 1000 * m; d[LOST + l] += end - plain; d[LOST + L + l] += waiting  # m counted in thousands
         for w in range(3):
             if w == 0: x, y = cpu, cpu
             elif w == 1: x, y = max(a13, cpu), max(a2, a13, cpu)

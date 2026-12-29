@@ -108,6 +108,10 @@ if __name__ == "__main__":
             pol |= {f"share, from {lo}, {m} a layer, keep {k}": Policy(c, .3, idle=(0, lo, m, k), **now) for lo, m, k in ((.5, 64, .25), (.3, 64, .2), (.3, 64, .3))}
         if part == "idlemean":  # the same with the mean of the chance and the share
             now = dict(near=NEAR1); pol |= {"today's list in the pause": Policy(c, .3, idle=(0, .5, 16, .25), **now)} | {f"mean of both, {r} rows, from {lo}, {m} a layer, keep {k}": Policy(c, .3, idle=(r, lo, m, k, 1), **now) for r, lo, m, k in ((20, .3, 64, .2), (20, .2, 64, .15), (20, .4, 64, .25), (20, .3, 32, .2))}
+        if part == "first":  # the first layers, named before the step: by the token's own past (token_names.py), and by true names as the limit
+            now = dict(near=NEAR1); T = files(names_dir, "table"); x = R[:, :, :6, :6].transpose(0, 2, 1, 3).astype(np.int64); true = (x, np.ones(x.shape, np.float32)); PRE = dict(pre_most=200, **now)
+            pol |= {f"true names, layers 0 to {n - 1}, {a} and {b} ms before": Policy(c, .3, far=true, pre_low=.5, pre_layers=n, pre_first=a, pre_rest=b, **PRE) for n, a, b in ((1, 0., 0.), (1, 4., 0.), (1, 20., 20.), (4, 0., 0.), (4, 4., 0.), (4, 20., 20.))}
+            pol |= {f"token's past, layers 0 to {n - 1}, from {lo}, {a} and {b} ms before": Policy(c, .3, far=T, pre_low=lo, pre_layers=n, pre_first=a, pre_rest=b, **PRE) for n, lo, a, b in ((1, .2, 4., 0.), (1, .35, 4., 0.), (2, .2, 4., 0.), (4, .1, 4., 0.), (4, .2, 4., 0.), (4, .2, 0., 0.), (4, .2, 4., 2.), (4, .35, 4., 0.), (4, .5, 4., 0.), (10, .35, 4., 0.), (40, .35, 4., 0.), (40, .5, 4., 0.))}
         if part == "layers":  # more slots for the layers whose experts come back soon after they left
             pol |= {f"{a} for each back within {n} steps": Policy(c, .3, near=NEAR1, layers=(a, n)) for n in (2, 4, 8, 16) for a in (.02, .05, .15)}
         if part == "past":  # what past answers used, for the victims: all alike, by likeness, and this answer's own shares as an oracle
