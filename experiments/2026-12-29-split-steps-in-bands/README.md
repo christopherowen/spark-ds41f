@@ -55,7 +55,7 @@ The timing tool is on `exp/2026-12-28-kernel-limits-next` at `ebe4dc34684`, on a
 
 ## Tests
 
-TESTS
+On dgx1 in image `spark-ds41f:exp-candidate-91-r12`, commit `b5e41e34926`: expert kernels, split steps, padding and prepared kernels, 543 passed, none failed.
 
 New: `test_split_steps_give_the_same_bits_in_bands` (bytes on both shapes), and the row counts 205, 409 and 768 in
 `test_banded_exchange_is_off_on_every_rank_when_one_has_no_experts`.
