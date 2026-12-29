@@ -1203,7 +1203,7 @@ class SparkWorkerMixin:
         if get_expert_offload_config(getattr(self, "vllm_config", None)).enabled:
             logger.info(
                 "Skipping contiguous CUDA pool pre-allocation under expert offload "
-                "(routed MoE weights live in host-pinned slot cache; direct_loader "
+                "(routed MoE weights live in the expert slots; direct_loader "
                 "buddy hugepage sponge places target and draft weights without "
                 "pinning unused pool slack)"
             )

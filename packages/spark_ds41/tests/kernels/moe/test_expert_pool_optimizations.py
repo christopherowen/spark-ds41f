@@ -18,8 +18,6 @@ from spark_ds41.expert_slots.cache import (
     pack_layer_experts,
 )
 
-pytestmark = pytest.mark.usefixtures("slot_memory")
-
 
 def _make_random_weights(
     num_experts: int, hidden: int, intermediate: int, *, seed: int
@@ -200,13 +198,14 @@ def test_active_demand_io_signal_and_prefill_hotlist_zero_eviction():
         GlobalExpertSlotPool.set_active_pool(prev_pool)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_short_single_pass_prefill_init_score_and_pump_dspark_window():
     """Short single-pass prefills use initial slot score 0.50 (< 1.0 decode-hot),
     while long/multi-wave prefills keep 0.20; pump_dspark_window drains only when idle."""
     pool = object.__new__(GlobalExpertSlotPool)
     S = 8
     pool.total_slots = S
-    pool.device = torch.device("cpu")
+    pool.device = torch.device("cuda")
     pool.fast_host_route = False
     pool._reader = None
     pool._mod = None
@@ -377,9 +376,8 @@ def test_double_buffered_prefill_waves_and_128_row_c_split_routes(tmp_path: Path
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-@pytest.mark.parametrize("slot_memory", ["device"])
 @pytest.mark.parametrize("pieces", [1, 192])
-def test_slots_are_read_after_their_copies(tmp_path: Path, monkeypatch, pieces, slot_memory):
+def test_slots_are_read_after_their_copies(tmp_path: Path, monkeypatch, pieces):
     """Slots in GPU memory are filled from staging on a stream of its own. A kernel
     launched as soon as a read is reported done must see the new expert, however far
     behind the copies are, and one piece of staging must be enough for every read."""
@@ -400,12 +398,8 @@ def test_slots_are_read_after_their_copies(tmp_path: Path, monkeypatch, pieces, 
     pack = pack.view(num_experts, meta.expert_stride)
 
     monkeypatch.setattr(slot_cache, "MAX_STAGING_PIECES", pieces)
-    pinned = GlobalExpertSlotPool(
-        meta, total_slots=total_slots, slot_memory="pinned", allocate_on_init=False
-    )
-    pool = GlobalExpertSlotPool(meta, total_slots=total_slots, slot_memory=slot_memory)
-    staging = pool.estimated_allocation_bytes() - pinned.estimated_allocation_bytes()
-    assert staging == min(pieces, 2 * total_slots) << 20
+    pool = GlobalExpertSlotPool(meta, total_slots=total_slots)
+    assert pool._staging_pieces() == min(pieces, 2 * total_slots)
     try:
         view = pool.register_layer(meta=meta, pack_path=path, nowait_decode=False)
         layer = np.full(total_slots, view._ensure_file_registered(), dtype=np.int32)
@@ -545,11 +539,12 @@ def test_eviction_when_a_layer_is_wider_than_the_weights(in_c: bool):
     pool.pair_gain[1] = 100.0
     if in_c:
         role = np.zeros((3, 16 * 4096), dtype=np.uint8)
+        piece = np.zeros(1 << 20, dtype=np.uint8)
         tiles, codes, base = (int(row.ctypes.data) for row in role)
         fields = (tiles, 4096, codes, 0, 0, 0, base, 4096, 4096)
         pool._reader = pool._mod.open_pool_reader(
             16, *fields, *fields, int(role.ctypes.data), int(pool.slot_ready_np.ctypes.data),
-            16, 0, 0, 0,  # meta staging slots; pinned slots have no tile staging
+            16, int(piece.ctypes.data), 1, 0,  # meta staging slots; tile staging, no copy stream
         )
 
     pool.update_pair_gain(0, np.array([30, 39]))

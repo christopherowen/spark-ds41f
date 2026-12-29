@@ -679,8 +679,8 @@ def test_hot_tier_reservation_places_drafter_ahead_of_target_moe():
 
 
 def test_preallocate_skips_under_expert_offload_without_expandable_segments(monkeypatch):
-    """Expert-offloaded shapes (TP1/TP2) keep routed MoE weights in host-pinned
-    slot cache rather than PyTorch's caching allocator. Skipping the monolithic
+    """Expert-offloaded shapes (TP1/TP2) keep routed MoE weights in the expert
+    slots rather than PyTorch's caching allocator. Skipping the monolithic
     contiguous CUDA pool avoids pinning multi-GiB unreturnable slack in Segment #1
     (and rank-0/rank-1 asymmetry) while keeping native cudaMalloc (no
     expandable_segments fallback) so direct_loader's buddy hugepage sponge places
@@ -691,7 +691,7 @@ def test_preallocate_skips_under_expert_offload_without_expandable_segments(monk
 
     def offloading(**settings):
         return SimpleNamespace(
-            additional_config={"expert_offload": {"slots": "auto", **settings}}
+            additional_config={"expert_offload": {"global_slots": 5480, **settings}}
         )
 
     worker_tp1 = _make_worker(requested_gib=20.0, kv_gib=3.0, tp_size=1, has_speculator=True)
@@ -759,7 +759,7 @@ def test_release_held_buddy_sponges_and_offload_front_guard_cleanup(monkeypatch)
     monkeypatch.setattr(
         cluster_features,
         "_CONFIGURED_EXPERT_OFFLOAD",
-        cluster_features.ExpertOffloadConfig(slots=-1),
+        cluster_features.ExpertOffloadConfig(global_slots=100),
     )
     try:
         est = direct_loader._pending_offload_pool_bytes()

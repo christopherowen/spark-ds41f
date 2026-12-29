@@ -176,7 +176,7 @@ def test_direct_roce_passthrough_through_slot_cache_and_tp2_sp_gate(monkeypatch)
     monkeypatch.setattr(
         cluster_features,
         "get_expert_offload_config",
-        lambda *_a, **_kw: cluster_features.ExpertOffloadConfig(slots=240),
+        lambda *_a, **_kw: cluster_features.ExpertOffloadConfig(global_slots=10240),
     )
     assert DeepseekV4Attention._sp_wo_rank_groups(fake_attn) == ()
 
@@ -184,6 +184,6 @@ def test_direct_roce_passthrough_through_slot_cache_and_tp2_sp_gate(monkeypatch)
     monkeypatch.setattr(
         cluster_features,
         "get_expert_offload_config",
-        lambda *_a, **_kw: cluster_features.ExpertOffloadConfig(slots=0),
+        lambda *_a, **_kw: cluster_features.ExpertOffloadConfig(),
     )
     assert DeepseekV4Attention._sp_wo_rank_groups(fake_attn) == (8, 8)

@@ -757,7 +757,6 @@ def _load_checkpoint_router_biases(
 
 
 CED_BOUNDARY_SYNC_MIN_TOKENS = 8192
-EXPERT_DYNAMIC_SLOTS = 48
 # Decode steps until an expert's count of uses halves, and how many of each token's
 # likeliest next-layer experts are read ahead.
 EXPERT_HALF_LIFE_STEPS = 128.0
@@ -3042,8 +3041,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         from spark_ds41.cluster_features import configure_expert_offload
 
         eo = configure_expert_offload(vllm_config)
-        slot_target = eo.slots
-        if slot_target == 0:
+        if not eo.enabled:
             return None
         moe_entries = list(self._iter_slot_cached_moe_layers())
         if not moe_entries:
@@ -3051,15 +3049,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
 
         _, _, routed0, qm0 = moe_entries[0]
         num_experts = int(getattr(routed0, "num_experts", self.config.n_routed_experts))
-        if slot_target > 0 and slot_target >= num_experts:
-            return None
 
         from spark_ds41.expert_slots.hotlist import load_expert_hotlist
         from spark_ds41.expert_slots import (
             ExpertDiskCache,
             ExpertPackMeta,
             GlobalExpertSlotPool,
-            compute_uma_slot_budget,
             plan_layer_slot_budgets,
             rank_experts_by_router_bias,
         )
@@ -3072,35 +3067,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 block_N=128,
             )
         )
-        expert_bytes = meta_template.expert_stride
 
         layer_indices = [idx for idx, _, _, _ in moe_entries]
         model_path_str = str(getattr(vllm_config.model_config, "model", "") or "")
         layer_biases = _load_checkpoint_router_biases(
             model_path_str, layer_indices, num_experts
         )
-
-        if slot_target > 0:
-            avg_slots = min(slot_target, num_experts)
-            total_slot_budget = avg_slots * len(moe_entries)
-        else:
-            non_routed_bytes = sum(
-                p.numel() * p.element_size()
-                for p in self.parameters()
-                if not p.is_meta
-            )
-            avg_slots = compute_uma_slot_budget(
-                num_layers=len(moe_entries),
-                expert_bytes=expert_bytes,
-                non_routed_bytes=non_routed_bytes,
-                kv_reserve_bytes=16 * (1 << 30),
-                system_reserve_bytes=12 * (1 << 30),
-                min_slots=min(64, num_experts),
-                max_slots=num_experts,
-            )
-            total_slot_budget = avg_slots * len(moe_entries)
-
-        dynamic_req = EXPERT_DYNAMIC_SLOTS
 
         tp_rank = get_tensor_model_parallel_rank()
         tp_size = get_tensor_model_parallel_world_size()
@@ -3127,7 +3099,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             len(moe_entries),
         )
 
-        pool_total_slots = eo.global_slots if eo.global_slots > 0 else total_slot_budget
+        pool_total_slots = eo.global_slots
         dspark_reserve = (
             min(pool_total_slots // 6, 3 * eo.dspark_slots) if eo.offload_dspark else 0
         )
@@ -3139,7 +3111,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             ),
             min_slots_per_layer=min(32, num_experts),
             max_slots_per_layer=num_experts,
-            dynamic_slots_per_layer=dynamic_req,
         )
         pool = GlobalExpertSlotPool(
             meta_template,
@@ -3154,7 +3125,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             tp_rank=tp_rank,
             allocate_on_init=False,
             defer_allocation=True,
-            slot_memory=eo.slot_memory,
             pair_eviction=eo.pair_eviction,
             prefill_next_use=eo.prefill_next_use,
             prefill_scratch_in_slots=eo.prefill_scratch_in_slots,
@@ -3206,7 +3176,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             se.forward = _lazy_forward
             se.peek_output = _lazy_peek_output
 
-        for (layer_idx, layer, routed, _), bias, (num_slots, _) in zip(
+        for (layer_idx, layer, routed, _), bias, num_slots in zip(
             moe_entries, layer_biases, budgets
         ):
             if breakable_cg:
@@ -3237,18 +3207,16 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 "background_write": True,
             }
 
-        slot_counts = [n for n, _ in budgets]
         logger.info(
             "Configured DS4.1 expert slot cache across %d MoE layers (E=%d, tp=%d/%d, "
-            "total_slots=%d, init_min=%d, init_max=%d, dynamic_req=%d, dir=%s)",
+            "total_slots=%d, init_min=%d, init_max=%d, dir=%s)",
             len(moe_entries),
             num_experts,
             tp_rank,
             tp_size,
             pool.total_slots,
-            min(slot_counts),
-            max(slot_counts),
-            dynamic_req,
+            min(budgets),
+            max(budgets),
             cache_dir,
         )
         return disk_cache
@@ -3294,7 +3262,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             prev_fused = getattr(prev_kernel, "fused_experts", None)
             next_fused = getattr(next_kernel, "fused_experts", None)
             next_cache = getattr(next_fused, "_slot_cache", None)
-            if prev_fused is None or next_cache is None or next_cache.dynamic_slots <= 0:
+            if prev_fused is None or next_cache is None:
                 continue
 
             next_gate = getattr(next_layer.ffn, "gate", None)

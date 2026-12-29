@@ -81,14 +81,10 @@ def test_full_additional_config_schema_resolution() -> None:
     cluster_features.configure_cluster_features(cfg)
 
     assert cluster_features.get_display_carveout_weights(cfg) is False
-    assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "240"
 
     eo = cluster_features.get_expert_offload_config(cfg)
     assert eo.enabled is True
-    assert eo.slots == 240
     assert eo.global_slots == 10120
-    assert eo.slot_memory == "device"
-    assert cluster_features.ExpertOffloadConfig().slot_memory == "pinned"
     assert eo.cache_dir == "/cache/ds41_expert_slots"
     assert eo.prefill_protect_rows == 24
     assert eo.offload_dspark is False
@@ -129,6 +125,8 @@ def test_a_former_setting_may_only_name_the_path_that_is_left() -> None:
     other = NS(additional_config={"ced": {"prefix_extend": False}})
     with pytest.raises(ValueError, match="ced.prefix_extend is False"):
         refuse(other)
+    with pytest.raises(ValueError, match="expert_offload.slot_memory is 'pinned'"):
+        refuse(NS(additional_config={"expert_offload": {"slot_memory": "pinned"}}))
     with pytest.raises(ValueError, match="ced.prefix_extend is False"):
         cluster_features.configure_cluster_features(other)
 
@@ -137,7 +135,7 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
     tp1_cfg = NS(
         additional_config={
             "expert_offload": {
-                "slots": "auto",
+                "slots": 108,
                 "global_pool": True,
                 "global_slots": 5120,
                 "static_slots": 0,
@@ -152,7 +150,7 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
         }
     )
     eo_tp1 = cluster_features.configure_expert_offload(tp1_cfg)
-    assert eo_tp1.slots == -1
+    assert eo_tp1.global_slots == 5120
     assert eo_tp1.enabled is True
     assert eo_tp1.offload_dspark is True
     assert eo_tp1.dspark_slots == 96
@@ -160,18 +158,17 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
     assert eo_tp1.pair_eviction is True
     assert eo_tp1.prefill_next_use is True
     assert eo_tp1.prefill_scratch_in_slots is True
-    assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "-1"
 
     # A process that has no config at hand sees what it was configured with.
     monkeypatch.setattr(cluster_features, "_ACTIVE_ADDITIONAL_CONFIG", None)
     monkeypatch.setattr(cluster_features, "_current_vllm_config_or_none", lambda: None)
     assert cluster_features.get_expert_offload_config() == eo_tp1
 
-    # Without the block every expert stays in memory, whatever the environment says.
-    monkeypatch.setenv("VLLM_DS41_EXPERT_SLOTS", "108")
+    # Without the block every expert stays in memory. With it, their number has to be there.
+    with pytest.raises(ValueError, match="needs global_slots"):
+        cluster_features.configure_expert_offload(NS(additional_config={"expert_offload": {"slots": 108}}))
     resident = cluster_features.configure_expert_offload(NS(additional_config={}))
     assert not resident.enabled
-    assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "0"
     assert cluster_features.get_expert_offload_config() == resident
 
 

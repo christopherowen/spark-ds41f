@@ -164,8 +164,7 @@ def _aligned(nbytes: int) -> np.ndarray:
 
 
 class _Pool:
-    """A pool of small experts in host memory, and the pack file it reads. With no pieces
-    of staging the reader reads tiles straight into the slots."""
+    """A pool of small experts in host memory, and the pack file it reads."""
 
     tiles, codes, base, meta = 8192, 512, 256, 4096
 
@@ -186,7 +185,7 @@ class _Pool:
         self.staging = _aligned(metas * 2 * self.meta), _aligned(pieces << 20)
         self.capsule = reader.open_pool_reader(
             slots, *self._role("w13"), *self._role("w2"), self.staging[0].ctypes.data,
-            self.ready.ctypes.data, metas, self.staging[1].ctypes.data if pieces else 0, pieces,
+            self.ready.ctypes.data, metas, self.staging[1].ctypes.data, pieces,
             COPY_STREAM if stream else 0,
         )
         self.layer = reader.register_pool_file(self.capsule, str(path), experts)
@@ -220,10 +219,9 @@ class _Pool:
 
 @pytest.mark.parametrize(
     ("copies", "staging"),
-    [("", (0, 300)), ("", (0, 2)), ("", (600, 300)), ("", (3, 2)),
-     (LATE_COPIES, (600, 300)), (LATE_COPIES, (3, 2))],
-    ids=["into-slots", "into-slots-short-metadata", "host-slots-ample-staging",
-         "host-slots-short-staging", "late-copies-ample-staging", "late-copies-short-staging"],
+    [("", (600, 300)), ("", (3, 2)), (LATE_COPIES, (600, 300)), (LATE_COPIES, (3, 2))],
+    ids=["host-slots-ample-staging", "host-slots-short-staging",
+         "late-copies-ample-staging", "late-copies-short-staging"],
 )
 @pytest.mark.parametrize("shim", ["", SHORT_SUBMIT], ids=["full", "short-submit"])
 def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(
@@ -247,16 +245,14 @@ def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(
     reader.close_reader(pool.capsule)
 
 
-@pytest.mark.parametrize(
-    "staging", [(64, 64), (2, 1), (0, 1)], ids=["ample-staging", "short-staging", "into-slots"]
-)
+@pytest.mark.parametrize("staging", [(64, 64), (2, 1)], ids=["ample-staging", "short-staging"])
 def test_expert_slots_hold_their_last_expert_however_late_the_copies(monkeypatch, disk, staging):
     """Slots change experts while copies into them are still to run: background reads,
     cancelled reads and demand reads each leave a slot with the last expert asked of it."""
     from spark_ds41.expert_slots import _native
 
     reader = _load(_native, monkeypatch, disk, LATE_COPIES)
-    pool = _Pool(reader, disk, 200, 16, *staging, stream=KERNEL_STREAM if staging[0] else 0)
+    pool = _Pool(reader, disk, 200, 16, *staging, stream=KERNEL_STREAM)
     reader.set_queue_limits(pool.capsule, 4096, 16384, 8192)
     capsule, stream = pool.capsule, pool.stream
     for turn in range(200):
@@ -336,13 +332,12 @@ def test_collecting_what_has_arrived_starts_no_guess_unless_told_to(monkeypatch,
     reader.close_reader(pool.capsule)
 
 
-@pytest.mark.parametrize("staging", [(64, 64), (2, 1), (0, 64)], ids=["ample-staging", "short-staging", "into-slots"])
+@pytest.mark.parametrize("staging", [(64, 64), (2, 1)], ids=["ample-staging", "short-staging"])
 def test_guesses_are_sent_while_the_cpu_waits_for_the_gpu(monkeypatch, disk, staging):
     from spark_ds41.expert_slots import _native
 
     reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT + LATE_COPIES)
-    stream = KERNEL_STREAM if staging[0] else 0
-    pool, submits = _Pool(reader, disk, 60, 12, *staging, stream=stream), _Submits.of(reader)
+    pool, submits = _Pool(reader, disk, 60, 12, *staging, stream=KERNEL_STREAM), _Submits.of(reader)
     busy = ctypes.c_uint.in_dll(ctypes.CDLL(reader.__file__), "late_busy")
     reader.set_queue_limits(pool.capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
     guessed = np.arange(12)

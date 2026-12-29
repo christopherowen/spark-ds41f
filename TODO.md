@@ -2096,9 +2096,9 @@ Remaining kernel-level investigations:
 - **Expert slots in pinned memory** (`TP1`, `TP2`). Measured 2026-12-26 in
   [`experiments/2026-12-26-resident-experts-gpu-memory`](experiments/2026-12-26-resident-experts-gpu-memory/README.md):
   with the slots in `cudaMalloc` memory, `tp2-switched` prefills source text 13 to 25% faster
-  with the same outputs, and `tp1` decodes about 2% slower with no gain. `expert_offload.slot_memory`
-  now chooses the memory per shape, confirmed in two boots each of `tp1` and `tp2-switched`.
-  **Open:** `tp2-direct`. TMA loads from `cudaHostAlloc` slots run at 211 GB/s
+  with the same outputs, and `tp1` decodes about 2% slower with no gain. The slots are
+  now in that memory on every shape (candidate-91): on `tp1` it also lends slots to long prompts.
+  TMA loads from `cudaHostAlloc` slots run at 211 GB/s
   against 238 from `cudaMalloc`, and the L2 does not cache them (232 GB/s re-read against 1,727).
   `io_uring` cannot write into `cudaMalloc` memory on GB10, by DMA-BUF or otherwise, so the
   change reads into a pinned ring and copies each expert to its slot.
