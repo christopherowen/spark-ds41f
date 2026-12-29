@@ -1,9 +1,11 @@
-"""One Spark's prompt experts alone, 384 experts of real or drawn weights and uneven routes, 96 rows a tile.   expert_kernels.py panels|copy|whole [ROWS...]
+"""One Spark's prompt experts alone, 384 experts of real or drawn weights and uneven routes, 96 rows a tile.   expert_kernels.py panels|copy|whole|agree [ROWS...]
 
 `panels`  the gate and up kernel in other launch orders: `swizzle_panel` column blocks of 12 are launched for one row of tiles before the next row follows. Served: 8. 12 is all of a row.
           Once with all experts in the layout and once with every second one, as in a wave.
 `copy`    a layer in two waves with its join: the down kernel's rows in place (`base`, served by this checkout) against the copy of before. The bytes of both strips and of the output count.
 `whole`   a layer that has all its experts in memory: today's ticket path (`base`) against one wave in strips, in place, with its join.
+`agree`   no timing: which rows do the ways of that layer write differently? Tickets, one wave, two waves, one strip after the other through `run`, each three times, the second time
+          with other bytes in the scratch before it. For every way that differs from the tickets: how many rows, and the experts that these rows have in common.
 """
 import sys
 
@@ -18,7 +20,7 @@ from spark_ds41.tilelang.linear import cast_mxfp8
 from vllm.config import VllmConfig, set_current_vllm_config
 
 D, INTER = "cuda", 2304
-ROWS = {"panels": (8192, 32816), "copy": (2048, 8192, 32816), "whole": (2048, 8192, 32816)}
+ROWS = {"panels": (8192, 32816), "copy": (2048, 8192, 32816), "whole": (2048, 8192, 32816), "agree": (2048, 2048, 2048, 3072, 4096, 6144, 8192)}
 PANELS = (2, 3, 4, 6, 12)
 
 
@@ -45,6 +47,35 @@ class Copied:
         if strip:
             self.copy(strip - 1)
         return self.y
+
+
+def agree(plan, tokens, ids, routed, weights, space, shared, slot_of, out, layer, note):
+    rest = dict(workspace=space, shared=shared, expert_to_slot=slot_of)
+    ways = {
+        "tickets": lambda: plan.run_l2_ticket_direct(tokens, ids, routed, weights, out, **rest),
+        "one wave": lambda: layer(1, False),
+        "two waves": lambda: layer(2, False),
+        "run": lambda: plan.run(tokens, ids, routed, weights, out, **rest),
+    }
+    bits = {}
+    for name, way in ways.items():
+        for n in range(3):
+            space.fill_(0xA5 if n == 1 else 0)  # nothing may come from what was in the scratch before
+            out.fill_(float("nan"))
+            way()
+            torch.cuda.synchronize()
+            bits[name, n] = out.view(torch.int16).clone()
+    first = bits["tickets", 0]
+    for (name, n), got in bits.items():
+        rows = (got != first).any(1).nonzero().flatten()
+        text = "the same bytes"
+        if rows.numel():
+            seen = torch.bincount(ids[rows].flatten(), minlength=EXPERTS)
+            most = seen.topk(3)
+            away = (got[rows].view(torch.bfloat16).float() - first[rows].view(torch.bfloat16).float()).abs()
+            text = (f"{rows.numel()} rows differ, first {rows[:6].tolist()}, {(got != first).sum().item()} values, columns {(got != first).any(0).nonzero().flatten()[[0, -1]].tolist()}, "
+                    f"at most {away.max().item():.3g}; experts in most of them {most.indices.tolist()} in {most.values.tolist()}")
+        print(note["rows"], name, n, text, flush=True)
 
 
 def main():
@@ -100,6 +131,9 @@ def main():
                 for s in range(plan.num_strips):
                     last.combine(strips[s], {"route_pos": joined, "layout_weights": layout["layout_weights"]}, out, shared=shared, col_offset=s * plan.strip_cols)
 
+            if mode == "agree":
+                agree(plan, tokens, ids, routed, weights, space, shared, slot_of, out, layer, note)
+                continue
             if mode == "copy":
                 arms, written = {"base": lambda i: layer(2, False), "copied": lambda i: layer(2, True)}, [strips, out]
             else:
