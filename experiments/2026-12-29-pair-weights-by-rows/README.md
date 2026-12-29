@@ -42,10 +42,27 @@ the best of the four, so nothing was fitted. The rates come from a formula for a
 | Shape | Acts there | Measured |
 | --- | --- | --- |
 | one Spark | yes, with two or more requests at once | replays |
-| two Sparks | only with `pair_eviction` on, which is off in their profiles | nothing |
+| two Sparks | only with `pair_eviction` on, which is off in their profiles | replays, below: worth turning on |
 | three, four | no: all experts are in memory | - |
 
-To test on two Sparks: together with the pair counts, once `pair_eviction` is tried there; four requests at once, two of them copying.
+**Two Sparks, 9,980 slots a node for the model, replays with the routes and draft lengths of one Spark.** Missing experts a step, with the other eviction rules of 29 December in all columns:
+
+| | without the weights | mean of the requests | mean of the rows |
+| --- | ---: | ---: | ---: |
+| one answer | 15.1 | 13.7 (-9.4%) | 13.7 (-9.4%) |
+| two | 24.6 | 21.8 (-11.1) | 21.8 (-11.3) |
+| four | 45.8 | 40.6 (-11.5) | 40.3 (-12.0) |
+| eight | 81.7 | 72.0 (-11.8) | 71.6 (-12.3) |
+| two copies and two answers | 84.6 | 76.9 (-9.1) | 74.3 (-12.1) |
+| eight, half of them copies | 152.0 | 146.7 (-3.5) | 142.7 (-6.1) |
+| two copies | 104.5 | 99.5 (-4.9) | 99.5 (-4.9) |
+| four copies | 131.2 | 124.2 (-5.4) | 124.2 (-5.4) |
+| eight copies | 152.7 | 144.5 (-5.4) | 144.5 (-5.4) |
+
+Every group misses fewer. `pair_eviction` was never tried on two Sparks; it is off there because it was new, not because it lost. The standard error is 0.2 to 0.5%, 0.9 for two copies.
+
+To test there: `expert_offload.pair_eviction` true against today, with one, four and eight requests and two copies beside two answers, two boots each. The replay does not cover the first token of short prompts;
+a simulation in `2026-12-28-pair-counts-by-row` has four short code prompts at once missing more there, so watch that.
 
 ## To do
 
