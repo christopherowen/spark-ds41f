@@ -193,6 +193,25 @@ On the ring the grid's shapes are read by rows, because `wo_bands` was tuned wit
 change needs an event there, in C. Bound: 0.117 ms in each of 17.6 layers, 2.0 ms of a step on one Spark at r10. `exp/2026-12-28-weights-in-the-l2` holds a second change, the next layer's weights
 loaded while a layer waits for the drive (`be5109df3e4`). Not timed either; it is worth a look only once a fill delivers its lines.
 
+### The ring boots, written before the first one (29 December)
+
+**What is known.** On one Spark both boots with the new rate beat both without it at four requests, 28.79 and 28.69 against 28.52 and 28.45 tok/s. That comes from the code prompts (28.94, 29.03 against 28.66, 28.42); the prose
+prompts overlap (28.65, 28.36 against 28.38, 28.47). One request is level. For a rank of four Sparks the window bench shows 11 us a window lost at 220 GB/s, +4 at 180 and +3 at 240, and two passes of the same prefetch differ by up to
+40 us in a cell: it says nothing either way. So the ring may gain, stay level or lose.
+
+**Base.** Branch `exp/2026-12-29-prefetch-rate-on-the-ring`: `exp/2026-12-29-rounds-four-to-six` (`eeeeadcc026`) with this change. The first form of these scripts was for r12 and must not be used on the ring: r12 to r18 have a
+SparkNet that lets kernels read registered memory that is not locked. The fix is in rounds four to six and needs a new image. Until the candidate has that image, the start refuses both arms, and rightly so.
+When it has: merge the candidate's tip into this branch, nothing else. The two files of the prefetch are the same from r12 to `eeeeadcc026`.
+
+**Arms.** `dgx-ring-before.json` and `dgx-ring-fill.json` are the candidate's `tp4-dev.json` with the two prefetch files mounted, the image's own (`before/`) or this branch's. Nothing else differs. `tools/node.sh ring` on `dgx1`
+runs the tests on the head first, then before, fill, fill, before. `ring-suite.json`: answers, the engine grid, 240 s each with one and with four requests, prefill at 32K. About 20 minutes a boot, 85 in all.
+
+**Rule.** Decode after the first token with one request, with four, and the grid's steps by rows are judged each for itself. A gain or a loss is a kind in which both boots of an arm are on one side of both boots of the other.
+- The answers at temperature 0 must be the same, else the change does not go in.
+- A gain in one kind and a loss in none: it goes in for the ring.
+- Level everywhere: it goes in for what it gives one Spark, and the record says that the ring gains nothing.
+- A loss in any kind: it stays out for the ring until another rate has been tried there. 180 and 200 GB/s are next.
+
 ### For whoever merges the fill (`f673afb8e80`)
 
 - It is the only commit to take: two files of the package and one test. No setting, no switch, no new kernel shape.
