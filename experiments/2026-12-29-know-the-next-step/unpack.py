@@ -16,7 +16,7 @@ def drops(d):
     x = np.full((40, 6), -1, np.int16); x[:d[0]] = -2
     for l, k, e in d[1]: x[l, k] = e
     return x
-S = {k: [] for k in ("ask", "t", "at", "n", "ids", "conf", "routes", "missing", "input", "state", "target", "cutoff", "price", "drop")}; P, prompt, odd, four = [], {}, [], []
+S = {k: [] for k in ("ask", "t", "at", "n", "ids", "conf", "routes", "missing", "input", "state", "target", "cutoff", "price", "drop")}; P, prompt, odd, four, whole = [], {}, [], [], []
 shape = None
 with open(rec, "rb") as f:
     while True:
@@ -25,6 +25,9 @@ with open(rec, "rb") as f:
         i = int(np.searchsorted(starts, t)) - 1
         if i < 0 or t > ends[i]: continue  # not of a finished answer
         if asked[i]["name"].startswith("four"): four.append((kind, t, *rest)); continue  # several at once: routes only
+        if asked[i]["name"].startswith("whole "):  # asked twice: only to compare
+            if kind == "step" and rest[0]["staged"]: whole.append((asked[i]["name"][6:], int(rest[0]["misc"][0]) - int(rest[0]["misc"][1]), int(rest[0]["ids"][0]), rest[0]["target"][0]))
+            continue
         if kind == "prefill": P.append((i, rest[0], rest[2])); continue
         s = rest[0]; shape = s["inputs_shape"]
         if not s["staged"]:  # a short prompt runs like a decode step, without drafts
@@ -36,6 +39,9 @@ with open(rec, "rb") as f:
                          state=s["state"], target=s["target"][0], cutoff=s["plan"].get("cutoff", np.nan), price=s["plan"].get("price", np.nan), drop=drops(s.get("drop", (40, [])))).items(): S[k].append(v)
 S = {k: np.array(v) for k, v in S.items()}
 print(len(S["ask"]), "positions of", len(set(S["ask"])), "answers;", {k: v.shape for k, v in S.items()}, "inputs", shape, flush=True); print("steps without drafts, (answer, rows):", odd[:20], len(odd))
+for name in dict.fromkeys(w[0] for w in whole):  # the model's last state of every position, bit for bit
+    a = {w[1]: w for w in whole if w[0] == name}; b = {int(at): k for k, at in enumerate(S["at"]) if asked[S["ask"][k]]["name"] == name}; both = sorted(set(a) & set(b))
+    print("asked twice:", name, len(both), "positions, the same token in", sum(a[t][2] == S["ids"][b[t]][0] for t in both), "the same state bit for bit in", sum(bool((a[t][3] == S["target"][b[t]]).all()) for t in both))
 np.save(f"{out}/state.npy", S["state"]); np.save(f"{out}/target.npy", S["target"])
 pre = {f"pre_{j}": np.concatenate([[i, layer], ids]).astype(np.int32) for j, (i, layer, ids) in enumerate(P)} | {f"prompt_{i}": r for i, r in prompt.items()}
 np.savez(f"{out}/steps.npz", names=np.array([a["name"] for a in asked]), questions=np.array([a["question"] for a in asked]), tps=np.array([a["tps"] for a in asked]), sha=np.array([a["sha"] for a in asked]),

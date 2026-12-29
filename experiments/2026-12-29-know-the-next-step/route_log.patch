@@ -38,7 +38,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py w/
          if p.counts_prompt:
 diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/spark_ds41/spark_ds41/route_log.py
 --- a/packages/spark_ds41/spark_ds41/route_log.py	1970-01-01 01:00:00
-+++ w/packages/spark_ds41/spark_ds41/route_log.py	2026-12-29 02:39:31
++++ w/packages/spark_ds41/spark_ds41/route_log.py	2026-12-29 02:44:37
 @@ -0,0 +1,190 @@
 +"""Measurement only: one record per decode step with its drafts, confidences and expert routes.
 +
@@ -55,7 +55,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/
 +In "all" row DROPPED also runs as if nobody waited for the drive: from one main layer on, another one each step, it goes
 +without the experts that are not in memory (in that first layer without one of its six if all are there). The header's
 +`drop` holds that layer and [layer, place, expert] of each. The row is a draft that "all" never keeps, so no answer
-+changes; its routes in the layers after show how far ahead the model can be run on what is in memory.
++changes (while the file /cache/route-log/whole exists the row runs whole, to show that); its routes in the layers after show how far ahead the model can be run on what is in memory.
 +In "all" the drafter always runs its longest block, and a draft is alive down to a survival of FLOOR.
 +"""
 +import os
@@ -202,7 +202,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py w/packages/
 +        if _staged:
 +            _step.update(ids=_ids.numpy().copy(), conf=_conf.numpy().copy(), misc=_misc.numpy().copy(), state=_state.numpy().copy(),
 +                         target=None if _target_host is None else _target_host.numpy().copy())
-+        _step["drop"] = (_steps % (len(main) - 1), []) if ALL and _staged else (len(main), [])
++        _step["drop"] = (_steps % (len(main) - 1), []) if ALL and _staged and not os.path.exists(f"{DIR}/whole") else (len(main), [])
 +        _steps += _staged
 +        _staged = False
 +        plan.clear()

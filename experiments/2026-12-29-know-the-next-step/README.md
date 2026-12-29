@@ -1,7 +1,7 @@
 # One Spark: know the next step's experts and tokens beforehand
 
 - **Date:** 2026-12-29
-- **Status:** open; recorded, the fits run
+- **Status:** open; first recording replayed, the second one and the builds are to come
 - **Base commit:** `46bd4894738` (`exp/2026-12-28-better-draft-choice`, for its replays); the recording runs candidate-91 r10 (`3110838d417`), shape `tp1`, 64 KiB pages, one request at a time
 - **Builds on:** `2026-12-28-better-draft-choice` (what a better choice of drafts would give, and what serving alone cannot learn), `2026-12-28-read-two-layers-ahead` (reads ahead within a step),
   `2026-12-28-send-guesses-well` (the read-ahead that is built), `2026-12-28-experts-of-unverified-drafts` (the question for the next step's reads)
@@ -42,11 +42,92 @@ Runs:
 - `all-1`, 00:04 UTC: the recording. All 64 planned prompts and 4 of the 84 extra ones, 8,459 positions. It ended early, at 00:32 instead of 00:57 UTC: a trial of the fit scripts on the same node took 1.4 GB while the
   engine left 4.4 GB free, 2.8 GB were free when the engine stopped, and its memory guard acts at 3 GiB. The guard kept no evidence, so this cause is inferred from the times. The unfinished 69th answer is left out.
 
+The second recording is only judged on, never fitted on: `record.sh judged-1 ~/know-the-next-step-out 14 judged.py`. In it one draft row that is never kept goes without the experts that are not in memory, from one layer on, to measure how far ahead the model
+can be run on what is there. Three answers are asked twice, with that row whole and without, to show that nothing changes.
+
 ## The replay
 
 `sim.py` joins the two replays of 2026-12-28: the slot pool with its real scores and victims, and the drive and layer times of the look-ahead's replay with the constants fitted there on r10. New in it: a named expert takes a slot when its
 read is queued, names can come from before the step and be meant for the next one, a row can stop after any layer, and expected uses can count in the choice of victims. The experts of rejected drafts stay in memory, as in the present stack.
 `walk.py` takes an answer through it. A step whose drafts are cut at a survival of 0.3 and that has no reads ahead is the plainest case.
+
+Two eviction rules can be replayed: that of r10 (`STACK=0`) and that of the stack (`STACK=1`, `exp/2026-12-29-one-eviction-rule`: pairs counted by row and request, what the latest step used goes last, the newer half of the slots is
+spared only while a step uses less than 0.3 of them, and what 75% of the recent prompts used weighs at least 1/6 in an answer). Each table names its rule. `MANY=4` runs four answers at once.
+
+## Results
+
+All of it is **replayed** unless it says otherwise: 68 short answers to cold prompts (36 prose, 32 code), one request, 144.0 ms and 2.86 tokens a step, 19.8 tokens a second on r10's rule. Gains are against the engine as it is: its own confidence with a cut at
+0.3 and its own look-ahead. Conversations are apart: a prompt that is judged was never fitted on, but every conversation here is a single turn, so later turns, other languages and long contexts are judged on the second recording only. Most steps here are among
+the first 32 of an answer, so tables by step number say more about long answers than the totals do.
+
+Checks: a layer's own router gives 99.96% of its recorded routes; the model's token is its first choice in 100% of the positions; the same fits on random numbers gain nothing. Not explained: a draft is the drafter's own first choice in only 83, 79, 70, 63, 58, 53
+and 50% of the cases, by its place.
+
+### a) The chance of a draft
+
+**The drafter's confidence already holds what the hidden states know.** AUC over drafts 1 to 5, on prompts not fitted on: the confidence alone 0.8957; fitted by place 0.8995; with the drafter's and the model's certainty 0.9000; six nets on the drafter's
+and the model's last states 0.8994 to 0.9002. In tokens a second none of them gains. What would reopen it: a source from outside these states, or a much larger recording, since 8,444 positions are few for 5,120 numbers.
+
+A row that turns out wrong could stop on the way. With perfect knowledge, all wrong rows ended: +13.3% before the step, +9.1 after layer 5, +7.3 after 10, +5.5 after 15, +3.9 after 20, +2.3 after 25, +1.6 after 30, +0.7 after 35. What the model shows while it
+runs is in the draft's **own** row (a linear score of its router input, 10 KiB a layer): AUC 0.9026 at layer 2, 0.9065 at 8, 0.9165 at 16, 0.9228 at 20, 0.9496 at 32. The row before it shows nothing new until layer 30.
+
+| rows stopped partway (r10's rule) | gain on folds 1 and 2 |
+| --- | --- |
+| after one layer, by layer | +0.21% (8) to +0.49% (16) |
+| after layers 8 and 16 | +0.55% |
+| after 14 and 20; 8, 14, 20; 8, 12, 16, 20 | +0.47%, +0.48%, +0.52% |
+| rows weighed anew at every layer against the experts that only they miss | +0.34% |
+| only another cut before the step (0.25) | +0.2 to +0.4% |
+
+### b) Names of experts
+
+Named **before the step** from the hidden states: of the missing experts 5% are named and 43% of the names are right, from a chance of 0.3; the replay loses 0.1%. For the step after: +0.2%.
+
+Named **within the step**, by the look-ahead. The engine scores the next layer with that layer's router on this layer's input. Fitted offline on top: a linear map from the same input, of rank 64 (`nearer.py`), 26 MiB for each distance, two products a layer and row.
+A row's experts among the first six names: one layer ahead 0.781 -> 0.805, two ahead 0.730 -> 0.759.
+
+| look-ahead (r10's rule) | one request | four requests |
+| --- | --- | --- |
+| none | -9.5% | -6.7% |
+| one ahead, fitted, from a chance of 0.1 | +1.0% | +0.5% |
+| two ahead, not fitted | +0.6% | |
+| two ahead, fitted, one name waiting | **+1.3%** | **+0.55%** |
+| three ahead, not fitted | -0.4% | |
+
+What limits it (`limits.py`), two layers ahead:
+
+| | one request | drive twice as fast | four requests |
+| --- | --- | --- | --- |
+| the fitted names without the wrong ones | +5.5% | +1.7% | +3.6% |
+| none forgotten, the wrong ones still read | +13.8% | +6.0% | +5.7% |
+| exact names | +15.5% | +6.0% | +5.8% |
+| every expert in memory | +50.9% | +14.3% | |
+
+The names are the limit, above all the forgotten ones. With exact names the drive is next. With four requests the drive is busy nearly all the time (8 of 473 ms idle), so there fewer missing experts help and earlier names do not.
+
+**Other inputs do not find the forgotten ones** (`nearer_try.py`, layers 2, 6, 10 and 14; stopped there): the experts that the layer has just chosen, the input of the layer before, and nets with a hidden layer add nothing to the linear map, but for the input of the
+layer before at layer 14 (0.663 -> 0.683). GPU faults of another container fell into the time of this run; its figures agree with `partial.py`, which ran after them, to within 0.012.
+
+**What the guess lacks is the next layer's attention, not the missing experts.** Every expert's output was calculated from the checkpoint for every recorded row (`partial.py`, layers 2, 10 and 14). A row's experts among the first six: today 0.698, fitted 0.752,
+with the known part of the layer's sum and a fit of its own 0.749, and with the whole sum, none missing, 0.749 as well. So the next router on the partial sum is closed. After the next layer's attention on the partial result it is 0.991, and 0.968 for rows with a
+missing expert. This last pair is **estimated**: the missing expert's direct share is taken from the true input, and how attention reacts to its absence is left out.
+
+**Running ahead while a layer waits** (stack's rule): the GPU runs the next layer on what is in memory, only for its names. A what-if with made-up errors: with 100, 98, 95 and 90% of the names right +3.7, +3.1, +2.6 and +1.9% for one layer and +4.2, +3.5, +2.7 and +1.7%
+for two; more than two add at most 0.1. The fitted look-ahead alone is at +1.3% there.
+
+### c) What leaves memory
+
+Expected uses in the next 32 tokens, added to an expert's score when victims are chosen (`soon.py`). "Counts" are what serving can count itself: uses with half-lives of 8 and 64 tokens, the last row, how common the expert is in other prompts; a small net fitted offline makes a chance of them.
+
+| | r10's rule | stack's rule | steps 1-12, 13-32, later (stack's rule) | stack's rule, four requests |
+| --- | --- | --- | --- | --- |
+| the rule itself | 0 | +2.1% | | |
+| counts | +3.8% | **+2.0%** | +4.2, +1.3, +0.4 | **+11.7%** |
+| with the hidden states too | +2.0% | +0.7% | -1.7, +1.1, +3.2 | **+17.4%** |
+| the rows named before the step | +0.3% | | | |
+| counts and the fitted look-ahead, two ahead | | **+3.25%** | +5.6, +2.6, +1.5 | +12.4% |
+
+The figures for four requests are from answers that take turns, each about 125 tokens long. A first run of `soon.py` used the routes of the row that was still to come; it was repeated without them, and the figures hardly changed.
 
 ## Commands
 
@@ -55,9 +136,12 @@ On the node, in the image, without network (`DATA` is the folder of the unpacked
 ```bash
 python3 unpack.py all.pkl all.inputs client.json $MODEL $DATA && python3 layers.py all.inputs $DATA && python3 held.py
 python3 ceiling.py; python3 belady.py                       # what perfect knowledge would give
-python3 right.py right.npz                                  # a) before the step and seen from each layer
-python3 names.py names; python3 soon.py names               # b) and c)
-python3 gains.py base|chance|stop|names|all right.npz names # the replays
+python3 right.py nets.npz; python3 seen.py; python3 probe.py probe.npz nets.npz LAYERS   # a) before the step, and seen from each layer
+python3 names.py names; python3 nearer.py names; python3 soon.py names                   # b) and c)
+python3 nearer_try.py names; python3 partial.py names 2,10,14; python3 partial.py names all after
+python3 limits.py names                                                                  # with DRIVE=2 or MANY=4 for the other columns
+python3 gains.py base|chance|stop|weigh|names|nearer|evict probe.npz names               # STACK=0: r10's rule
+python3 gains.py stack|ahead|after probe.npz names                                       # STACK=1: the stack's rule
 ```
 
 ## Cluster shapes

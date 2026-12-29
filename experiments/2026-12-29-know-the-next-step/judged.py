@@ -1,4 +1,4 @@
-"""usage: judged.py URL OUT.json UNTIL    Answers that are only judged on, never fitted on: five languages with prose and commented code, two conversations of three turns, two answers after about 30,000 tokens, one after about 100,000,
+"""usage: judged.py URL OUT.json UNTIL    Answers that are only judged on, never fitted on: three answers twice, to show that the recorder's draft row without experts changes nothing; five languages with prose and commented code, two conversations of three turns, two answers after about 30,000 tokens, one after about 100,000,
 then four requests at once (the recorder keeps only the routes of those). In this order, so that a short end leaves the most useful part. No request starts after UNTIL (seconds since 1970). Runs on the serving node; the long texts are files of this checkout."""
 import hashlib, json, os, sys, threading, time, urllib.request, uuid
 URL, OUT, UNTIL = sys.argv[1].rstrip("/"), sys.argv[2], float(sys.argv[3])
@@ -32,7 +32,10 @@ LANGUAGES = [("german prose", "Erkläre in einem längeren Absatz, warum der Rhe
              ("chinese code", "用 Python 写一个线程安全的 LRU 缓存类，并用中文注释说明每个方法的作用。"),
              ("japanese prose", "日本の鉄道が時間に正確な理由を、歴史と運行の仕組みの両面から説明してください。"),
              ("japanese code", "TypeScript で、指定した回数だけ再試行する非同期関数を書いてください。コメントは日本語でお願いします。")]
-for name, q in LANGUAGES: ask(name, user(q), 96)
+WHOLE = os.path.join(ROOT, "cache/route-log/whole"); open(WHOLE, "w").close(); before = {name: ask("whole " + name, user(q), 64) for name, q in LANGUAGES[:3]}; os.remove(WHOLE)  # the draft row that is never kept runs whole here, and without experts from now on
+for name, q in LANGUAGES:
+    a = ask(name, user(q), 96)
+    if before.get(name): same = a is not None and a.startswith(before[name].rstrip("\ufffd")); print("same answer:", name, same, flush=True); result.setdefault("same", {})[name] = same
 TALKS = [("talk prose", ["I am planning a week in Scotland in October without a car. What should I keep in mind?", "Make it a day by day plan with train connections, but only three places to sleep.", "It might rain all week. Change the plan so that every day has something indoors."]),
          ("talk code", ["Write a small Flask app with one endpoint that stores a note and one that lists all notes.", "Add a SQLite database instead of the list in memory, and keep the endpoints the same.", "Now add tests with pytest for both endpoints, including an empty note."])]
 for name, turns in TALKS:
