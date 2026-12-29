@@ -6181,9 +6181,9 @@ class PooledLayerSlotView:
                         p._w2_pending = True
                         prefetched_next = (cold_exps[:wave0_len], [*coming_slots, *wave0_slots])
 
-                # The GPU waits for this launch, and the drive for these reads. The drive is
-                # done before the kernels if it has few to read.
-                kernels_first = total_cold <= KERNELS_BEFORE_READS
+                # The GPU waits for this launch, and the drive for these reads, unless it is
+                # still at what was read ahead. It is done before the kernels if it has few.
+                kernels_first = bool(coming) or total_cold <= KERNELS_BEFORE_READS
                 if not kernels_first:
                     _read_first_wave()
                 mask_np = self._prefill_masks_host[ping].numpy()
