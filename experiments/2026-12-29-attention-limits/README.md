@@ -1,6 +1,6 @@
 # Attention: the splitting kernel up to 8, 18 and 32 rows
 
-**Status: timed and tested on dgx1 on 29 December 2026; no engine yet.**
+**Status: timed on dgx1 and tested on this base on 29 December 2026; in an engine on one Spark level, on two and four not run.**
 
 **Base:** `exp/2026-12-29-kernel-limits-for-candidate-91`, that is candidate-91 r16 at `3d00bb63515` with the limits of `attention-route`. The code of `sparse_mla.py` and its test is the same, byte for byte, as in
 `2c7a7ae3682`, which was timed and tested. **One variable:** up to how many launched rows attention spreads a row's key
@@ -57,20 +57,22 @@ The tool is on `exp/2026-12-28-kernel-limits-next`, on a node held for it:
 
 ## Tests
 
+This branch, `eed2b33bd10`, on dgx2 on 29 December in image `spark-ds41f:exp-candidate-91-r15-locked`: the same two files, 88 passed, 1 skipped.
+
 On dgx1 in image `spark-ds41f:exp-candidate-91-r12`, commit `a6e0e4cedf3`: `test_deepseek_v41_tilelang.py` and `test_deepseek_v41_candidate_blocks.py`, 88 passed, 1 skipped.
 
 The older `exp/2026-12-29-attention-limits` stands on commits that let kernels read file pages. Merge `exp/2026-12-29-attention-limits-for-candidate-91` instead.
 
 Merging: into a branch that already has other limits, `sparse_mla.py` conflicts in the three numbers of the table above and their test. The larger number is right in each.
 
-In an engine so far: `exp/2026-12-29-one-spark-test-build` (`f9426257f90`) has these limits among many other changes. Its first boot runs on dgx3 since 01:50 UTC on 29 December; it started, repeats six answers at
-temperature 0, and passed a prompt of 4,018 tokens and eight requests at once. One Spark uses only the first line of the table below, so this says nothing about two and four.
+In an engine: `exp/2026-12-29-kernel-limits-boots`, one Spark (dgx2), 29 December, with and without three kernel branches, of which this is one: all 67 answers at temperature 0 the same, one and four requests and the first token at 130 to 4,000 tokens level.
+One Spark uses only the first line of the table below, so this says nothing about two and four.
 
 ## Cluster shapes
 
 | Shape | Acts | Measured | Left to test |
 |---|---|---|---|
-| One Spark | launches of 7 and 8 rows, such as one request with copied text | kernels | a boot; expect little |
+| One Spark | launches of 7 and 8 rows, such as one request with copied text | kernels, a pair of boots: level | nothing |
 | Two | launches of 13 to 18 rows: one request with copied text, three requests if they launch 18 | kernels | a boot with three requests |
 | Three | no, the limit of `attention-route` stays | kernels | that branch's own test |
 | Four | launches of 25 to 32 rows: one request with copied text, five requests if they launch 30 or 32 | kernels | the ring with five requests; `ring.sh` of `attention-route` needs that step added |
