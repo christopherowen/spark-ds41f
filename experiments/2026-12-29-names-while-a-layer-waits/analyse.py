@@ -58,7 +58,8 @@ for requests in sorted({len(s["seats"]) for s in steps}):
                 named, used = {int(e) for e in n_.ravel() if e >= 0}, {int(e) for e in t_.ravel()}; need = {e for e in used if not have(e)}; fresh = {e for e in named if not have(e)}
                 if d < 3:
                     most = collections.defaultdict(float)
-                    for e, w in zip(n_.ravel(), r["weights"][d][: len(names)][live].ravel()): most[int(e)] = max(most[int(e)], float(w))
+                    w_ = r["weights"][d][: len(names)][live].astype(np.float32); w_ /= np.maximum(w_.sum(-1, keepdims=True), 1e-9)  # a row's six weights add up to one
+                    for e, w in zip(n_.ravel(), w_.ravel()): most[int(e)] = max(most[int(e)], float(w))
                     for i, cut in enumerate(CUTS): sure = {e for e in fresh if most[e] >= cut}; C[d + 1, i] += len(need), len(need & sure), len(sure), len(sure - used)
                 best = {int(e) for e in two[t - 1][: len(names)][live].ravel() if e >= 0}
                 A[d + 1, stalled, t] += (1, t_.size, sum((a[:, None] == b).any(0).sum() for a, b in zip(n_, t_)), len(need), len(need & named), len(named), len(fresh), len(fresh - used), len(need & best), len(need & (best | named)), s["rows"])
