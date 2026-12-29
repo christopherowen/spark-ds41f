@@ -13,7 +13,11 @@ from collections import defaultdict, deque
 import pytest
 import torch
 
-from spark_ds41.model.ced_cache import CEDWindowManager, install_prefix_restore
+from spark_ds41.model.ced_cache import (
+    CEDWindowManager,
+    install_prefix_restore,
+    tell_decoder_rows,
+)
 from spark_ds41.model.shared_window import (
     END_SLACK,
     SharedWindowManager,
@@ -104,7 +108,7 @@ class SerialEngine(ends.Engine):
         self.manager = make_manager(num_blocks, size, interval)
         # Without contents only the blocks count: a full context has too many rows.
         self.contents = contents
-        scheduler = NS(
+        self.scheduler = scheduler = NS(
             kv_cache_manager=self.manager, connector=None,
             vllm_config=NS(
                 max_in_flight_tokens=2 * chunk,
@@ -126,6 +130,7 @@ class SerialEngine(ends.Engine):
         self.queue, self.deferred = deque(), []
         self.step = self.done = self.count = self.peak = 0
         self.running, self.starts, self.live = [], {}, {}
+        self.cached_from: dict[str, int | None] = {}
         self.usable = self.pool.get_num_free_blocks()
 
     def request(self, *args, **kwargs):
@@ -152,7 +157,7 @@ class SerialEngine(ends.Engine):
 
     def schedule(self, waiting):
         self.manager.new_step_starts()
-        work = []
+        work, new = [], []
         for request in list(self.running):
             left = request.num_prompt_tokens - request.num_computed_tokens
             rows, drafts = (self.next_chunk(left), 0) if left > 0 else (1 + DRAFTS, DRAFTS)
@@ -164,6 +169,7 @@ class SerialEngine(ends.Engine):
             planned = self.admit(waiting[0], None)
             if planned is None:
                 break
+            new.append(NS(req_id=waiting[0].request_id))
             work.append((waiting.popleft(), *planned))
         copies, retained = self.manager.take_kv_cache_block_copies()
         self.peak = max(self.peak, self.usable - self.pool.get_num_free_blocks())
@@ -181,7 +187,12 @@ class SerialEngine(ends.Engine):
             self.check_hashed(request, blocks)
             request.num_computed_tokens += count
             request.num_in_flight_tokens += count
-        output = NS(num_scheduled_tokens={r.request_id: count for r, count, _ in work})
+        output = NS(
+            num_scheduled_tokens={r.request_id: count for r, count, _ in work},
+            scheduled_new_reqs=new,
+        )
+        tell_decoder_rows(self.scheduler, output)
+        self.cached_from.update((n.req_id, n.decoder_rows_from) for n in new)
         self.ends.after_schedule(output, {w[0].request_id: w[0] for w in work})
         self.queue.append((copies, rows, output))
         return True
@@ -215,8 +226,7 @@ class SerialEngine(ends.Engine):
             prompt = request.num_prompt_tokens
             if state.computed is None:
                 state.computed = start = self.starts[request.request_id]
-                inside = start > prompt - REPLAY
-                state.floor = max(start - WINDOW if inside else start, prompt - REPLAY, 0)
+                self.begin(request, state, start)
             start, end = state.computed, state.computed + count
             if start < prompt:
                 right = count
@@ -235,8 +245,10 @@ class SerialEngine(ends.Engine):
                     good = position < start + right and position < len(state.history)
                     block = tables[gid][position // size]
                     assert block, (gid, position)
+                    # A decoder row also says from where on it saw its window.
+                    seen = (max(position - WINDOW + 1, floor),) if kind == "decoder" else ()
                     self.pages.setdefault(block, {})[position % size] = (
-                        (gid, state.history[position]) if good else object()
+                        (gid, state.history[position], *seen) if good else object()
                     )
             for request, _, _, tables, state, start, end, right in plans:
                 self.read_group(gid, kind, size, tables, state, start, start + right)
@@ -269,7 +281,8 @@ class SerialEngine(ends.Engine):
             block = tables[gid][position // size]
             assert block, (state.request.request_id, gid, position)
             row = self.pages.get(block, {}).get(position % size)
-            assert row == (gid, state.history[position]), (
+            seen = (max(position - WINDOW + 1, state.began),) if kind == "decoder" else ()
+            assert row == (gid, state.history[position], *seen), (
                 f"{state.request.request_id} group {gid} row {position} of {start}"
             )
 

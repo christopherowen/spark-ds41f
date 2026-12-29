@@ -1,0 +1,109 @@
+noise, percent: {'warm': 0.25, 'cold': 0.25} from 248 cases
+launches compared: 648 different: 0
+yes   6f33f2ed6c55 warm +9.78% (from +6.85)      _mxfp8_grouped_cast_decode(1024, 4096, 2, block_K=128, block_M=96, block_N=64, num_stages=2, shards=4, threads=128, tile_contiguous=True)
+       warm 65:+3.0 70:+2.9 75:+4.9 80:+9.2 86:+15.7 91:+16.4 96:+16.7 | slower at none | other state -0.24
+yes   a090203d7bc6 warm +7.71% (from +5.87)      _mxfp8_grouped_cast_decode(1024, 4096, 2, block_K=128, block_M=64, block_N=64, num_stages=2, shards=4, threads=128, tile_contiguous=True)
+       warm 49:+3.5 51:+1.9 54:+5.4 56:+8.9 59:+12.0 62:+11.1 64:+11.0 | slower at none | other state +0.14
+yes   a4d5ab917127 warm +5.30% (from +4.72)      _mxfp8_gemm_decode(448, 5120, block_K=256, block_M=64, block_N=32, num_stages=4, padded_rows=True, threads=128)
+       warm 49:+3.3 51:+4.7 54:+5.8 56:+5.8 59:+6.0 62:+6.1 64:+5.9 | slower at none | other state +0.18
+yes   b0a5fbb99c8e cold +3.08% (from +1.91)      mxfp8_gemm_prefill_wide(32768, 1280, block_K=128, block_M=128, block_N=128, m_tiles_per_cta=1, num_stages=2, threads=256)
+       cold 64:-0.0 128:-0.2 512:+3.6 1024:+4.5 2048:+5.6 4096:+3.9 | slower at none | other state +3.16
+yes   ad7e19418d08 warm +2.70% (from +2.53)      _mxfp8_gemm_decode(448, 5120, block_K=256, block_M=48, block_N=32, num_stages=4, padded_rows=True, threads=128)
+       warm 33:+2.5 35:+2.6 38:+2.5 40:+2.8 43:+2.7 46:+2.8 48:+2.9 | slower at none | other state +0.06
+yes   de388f54e4f5 warm +1.23% (from +0.94)      _mxfp8_gemm_decode(448, 5120, block_K=256, block_M=32, block_N=32, num_stages=4, padded_rows=True, threads=128)
+       warm 17:+0.7 19:+0.8 22:+1.4 24:+1.8 27:+1.5 30:+1.4 32:+1.0 | slower at none | other state +0.18
+yes   3a1efa357f33 warm +1.18% (from +0.53)      _mxfp8_gemm_decode(8192, 1280, block_K=128, block_M=64, block_N=128, groups=1, num_stages=2, padded_rows=True, threads=128, tile_contiguous=True)
+       warm 49:+3.0 51:+3.1 54:+0.2 56:+0.6 59:+0.3 62:+0.3 64:+0.4 | slower at none | other state +0.17
+yes   b30ff12ce6fa warm +0.81% (from +0.47)      _mxfp8_gemm_decode(1152, 5120, block_K=256, block_M=48, block_N=64, groups=1, num_stages=2, padded_rows=True, threads=128, tile_contiguous=True)
+       warm 33:+0.9 35:+1.4 38:+0.6 40:+0.9 43:+0.6 46:+0.6 48:+0.6 | slower at none | other state +0.23
+yes   c7e54253a92b warm +0.70% (from +0.59)      _mxfp8_grouped_cast_decode(1024, 4096, 8, block_K=128, block_M=96, block_N=64, num_stages=2, shards=4, threads=128, tile_contiguous=True)
+       warm 65:+0.8 70:+0.8 75:+0.7 80:+0.7 86:+0.6 91:+0.8 96:+0.5 | slower at none | other state +0.28
+yes   e6fbcc97f11e warm +0.69% (from +0.41)      _mxfp8_gemm_decode(5120, 2048, block_K=128, block_M=128, block_N=128, groups=1, num_stages=2, padded_rows=True, threads=256, tile_contiguous=True)
+       warm 97:+0.9 102:+0.7 107:+0.4 112:+1.2 118:+0.5 123:+0.4 128:+0.5 | slower at none | other state +0.01
+yes   592c3da88404 warm +0.57% (from +0.31)      _mxfp8_gemm_decode(448, 5120, block_K=512, block_M=16, block_N=32, num_stages=4, padded_rows=True, threads=128)
+       warm 1:+0.5 2:+0.4 4:+0.1 6:+0.1 8:+0.9 12:+0.9 16:+1.1 | slower at none | other state +0.07
+yes   0b567ada11b4 warm +0.46% (from +0.10)      _mxfp8_gemm_decode(1792, 5120, block_K=256, block_M=16, block_N=64, groups=1, num_stages=2, padded_rows=True, threads=128)
+       warm 1:+1.1 2:+1.6 4:+0.0 6:+0.6 8:+0.0 12:-0.1 16:-0.1 | slower at none | other state +0.01
+yes   6faeb0425ce3 warm +0.43% (from +0.27)      _mxfp8_gemm_decode(5120, 2048, block_K=128, block_M=96, block_N=64, groups=1, num_stages=2, padded_rows=True, threads=128, tile_contiguous=True)
+       warm 65:+0.5 70:+0.7 75:+0.1 80:+0.6 86:+0.4 91:+0.3 96:+0.3 | slower at none | other state +0.03
+yes   bb6322187ce8 warm +0.39% (from +0.15)      _mxfp8_gemm_partials(1536, 5120, 5, block_K=256, block_M=16, block_N=32, num_stages=3, threads=128)
+       warm 1:+0.2 2:+0.4 4:-0.2 6:+1.0 8:-0.1 12:+0.2 16:+0.9 | slower at none | other state -0.03
+yes   24968a332472 warm +0.38% (from +0.13)      _mxfp8_gemm_decode(1792, 5120, block_K=256, block_M=48, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128)
+       warm 33:+1.0 35:+0.7 38:+0.1 40:+0.5 43:+0.2 46:+0.0 48:+0.0 | slower at none | other state -0.04
+yes   2f4281b8664d warm +0.37% (from +0.08)      _mxfp8_gemm_decode(1792, 5120, block_K=256, block_M=64, block_N=64, groups=1, num_stages=2, padded_rows=True, threads=128)
+       warm 49:+1.0 51:+1.2 54:-0.0 56:+0.4 59:+0.0 62:-0.2 64:-0.0 | slower at none | other state -0.02
+yes   e60f0665f1c7 warm +0.27% (from +0.03)      _mxfp8_gemm_decode(1792, 5120, block_K=256, block_M=32, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128)
+       warm 17:+0.8 19:+1.1 22:-0.0 24:+0.2 27:-0.0 30:-0.2 32:-0.0 | slower at none | other state -0.03
+yes   9079177c71be warm +0.20% (from +0.00)      _mxfp8_gemm_decode(5120, 2304, block_K=256, block_M=48, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+       warm 33:+0.4 35:+0.3 38:+0.4 40:+0.4 43:+0.0 46:-0.2 48:-0.1 | slower at none | other state +0.06
+mixed 24f5a1964f27 warm +1.48% (from -0.39)      _mxfp8_grouped_cast_decode(1024, 4096, 2, block_K=128, block_M=128, block_N=64, num_stages=2, shards=4, threads=128, tile_contiguous=True)
+       warm 97:+1.8 102:+1.2 107:+0.6 112:-1.2 118:-3.8 123:+0.7 128:+8.6 | slower at [112, 118] | other state +0.07
+mixed dd7e7a3548f8 warm +1.46% (from +0.79)      _mxfp8_gemm_decode(1152, 5120, block_K=256, block_M=64, block_N=64, evict_first=False, groups=1, num_stages=2, padded_rows=True, threads=128, tile_contiguous=True)
+       warm 49:-0.7 51:+0.7 54:+0.7 56:+1.5 59:+2.2 62:+2.9 64:+3.1 | slower at [49] | other state +0.15
+mixed 08d96d2b75f3 cold +1.18% (from +0.31)      _mxfp8_grouped_cast(1024, 4096, 8, block_K=128, block_M=64, block_N=128, group_outer=True, num_stages=3, shards=4, swizzle_panel=0, threads=256, tile_contiguous=False)
+       cold 64:-0.1 128:-0.9 512:-0.5 1024:+1.6 2048:+2.8 4096:+3.1 | slower at [128, 512] | other state +1.25
+mixed ead258702b14 warm +0.91% (from -0.88)      _mxfp8_gemm_partials(384, 5120, 5, block_K=256, block_M=48, block_N=32, num_stages=2, threads=128)
+       warm 33:-2.0 35:-1.5 38:-0.8 40:-1.7 43:+7.9 46:+2.7 48:+3.3 | slower at [33, 40, 35, 38] | other state -0.53
+mixed 580bff48fe44 warm +0.74% (from -0.08)      _mxfp8_gemm_partials(1536, 5120, 5, block_K=128, block_M=64, block_N=64, num_stages=2, threads=128)
+       warm 49:-0.7 51:-1.4 54:+3.3 56:+1.5 59:+0.1 62:+1.4 64:+1.2 | slower at [49, 51] | other state +0.01
+no    2d0c9be093e4 warm +1.14% (from +0.49)      _mxfp8_gemm_partials(384, 5120, 5, block_K=128, block_M=64, block_N=32, num_stages=3, threads=128)
+no    4ac0b07d276a warm +0.47% (from +0.19)      _mxfp8_gemm_decode(5120, 2304, block_K=256, block_M=32, block_N=32, evict_first=False, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    a1222933fb0c cold +0.38% (from -0.34)      mxfp8_gemm_prefill_wide(32768, 1280)
+no    e58036efbcb0 warm +0.35% (from -0.07)      _mxfp8_gemm_decode(4608, 5120, block_K=256, block_M=64, block_N=64, evict_first=False, groups=1, num_stages=2, padded_rows=True, threads=128, tile_contiguous=True)
+no    4b304a832951 warm +0.33% (from -0.20)      _mxfp8_gemm_decode(4096, 1280, block_K=128, block_M=64, block_N=64, groups=1, num_stages=2, padded_rows=True, threads=64, tile_contiguous=True)
+no    9cea1805e78b warm +0.31% (from +0.09)      _mxfp8_gemm_decode(5120, 2048, block_K=256, block_M=48, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    ba2147389a87 warm +0.28% (from -0.13)      _mxfp8_gemm_decode(4608, 5120, block_K=256, block_M=32, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    81ade3173530 warm +0.27% (from +0.22)      _mxfp8_gemm_decode(6400, 6144, block_K=256, block_M=64, block_N=64, groups=1, num_stages=2, padded_rows=True, threads=128)
+no    3e3e3995246d warm +0.26% (from +0.10)      _mxfp8_gemm_decode(4608, 5120, block_K=256, block_M=48, block_N=64, groups=1, num_stages=2, padded_rows=True, threads=128, tile_contiguous=True)
+no    b958cefab736 warm +0.25% (from -0.24)      _mxfp8_gemm_decode(1280, 15360, block_K=256, block_M=32, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    e5d20fc1d0f8 warm +0.23% (from +0.07)      bf16_gemm_two(512, 5120, blocked=True, out_dtype='float32', shards=5)
+no    5f6ae5e2296e warm +0.21% (from +0.17)      _mxfp8_gemm_decode(5120, 8192, block_K=128, block_M=128, block_N=128, groups=1, num_stages=2, padded_rows=True, threads=256, tile_contiguous=True)
+no    813ad2d39383 warm +0.19% (from +0.17)      _mxfp8_grouped_cast_decode(1024, 4096, 8, block_K=128, block_M=64, block_N=64, num_stages=2, shards=4, threads=128, tile_contiguous=True)
+no    4dedb9ef80c9 warm +0.18% (from -0.08)      _mxfp8_gemm_decode(5120, 2304, block_K=256, block_M=32, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    1b23690e3a8a warm +0.18% (from +0.11)      _mxfp8_gemm_decode(6400, 6144, block_K=256, block_M=48, block_N=32, groups=1, num_stages=4, padded_rows=True, threads=128)
+no    0fd4be686cb2 warm +0.18% (from +0.07)      _mxfp8_gemm_decode(1280, 15360, block_K=256, block_M=48, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    7355bd288e18 warm +0.17% (from +0.08)      _mxfp8_gemm_decode(5120, 8192, block_K=256, block_M=48, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    e33801f3d9e4 warm +0.15% (from -0.10)      _mxfp8_gemm_decode(1152, 5120, block_K=256, block_M=64, block_N=64, groups=1, num_stages=2, padded_rows=True, threads=128, tile_contiguous=True)
+no    884a574879f3 warm +0.14% (from -0.20)      _mxfp8_gemm_decode(32768, 1280, block_K=256, block_M=48, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    170fd5f5de12 warm +0.14% (from +0.06)      _mxfp8_gemm_decode(6400, 6144, block_K=256, block_M=32, block_N=32, groups=1, num_stages=4, padded_rows=True, threads=64)
+no    8e7edc0dd314 warm +0.13% (from +0.09)      _mxfp8_gemm_decode(25600, 6144, block_K=128, block_M=64, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128)
+no    c96ef632ad0d warm +0.12% (from -0.02)      _mxfp8_gemm_decode(5120, 2304, block_K=128, block_M=64, block_N=64, groups=1, num_stages=2, padded_rows=True, threads=128, tile_contiguous=True)
+no    2f3f26aabcc0 warm +0.12% (from +0.04)      _mxfp8_grouped_cast_decode(1024, 4096, 8, block_K=256, block_M=16, block_N=32, fast_epilogue=True, num_stages=5, shards=4, threads=128, tile_contiguous=True)
+no    4f2b6f051d19 warm +0.09% (from -0.00)      _mxfp8_grouped_cast_decode(1024, 4096, 8, block_K=128, block_M=128, block_N=64, num_stages=2, shards=4, threads=128, tile_contiguous=True)
+no    b5de725d6a3d warm +0.08% (from -0.03)      _mxfp8_gemm_decode(5120, 15360, block_K=128, block_M=64, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128)
+no    ca1ad978ad23 warm +0.08% (from +0.00)      _mxfp8_gemm_decode(5120, 2048, block_K=256, block_M=32, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    8f8c1597bb9b warm +0.08% (from -0.04)      _mxfp8_gemm_partials(1536, 5120, 5, block_K=256, block_M=48, block_N=32, num_stages=2, threads=128)
+no    71585c696426 warm +0.03% (from -0.20)      _mxfp8_grouped_cast_decode(1024, 4096, 8, block_K=256, block_M=32, block_N=32, fast_epilogue=True, num_stages=4, shards=4, threads=128, tile_contiguous=True)
+no    23cddf698673 warm +0.03% (from -0.11)      _mxfp8_gemm_decode(5120, 8192, block_K=256, block_M=16, block_N=32, groups=1, num_stages=4, padded_rows=True, threads=128, tile_contiguous=True)
+no    1b8ef19ba504 warm +0.03% (from -0.36)      _mxfp8_gemm_decode(5120, 2304, block_K=128, block_M=64, block_N=64, evict_first=False, groups=1, num_stages=2, padded_rows=True, threads=128, tile_contiguous=True)
+no    ff7e4122d9af warm +0.02% (from -0.09)      _mxfp8_gemm_decode(1152, 5120, block_K=256, block_M=16, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    e5ae6c415f8f warm +0.02% (from -0.01)      _mxfp8_gemm_decode(32768, 1280, block_K=256, block_M=16, block_N=32, groups=1, num_stages=4, padded_rows=True, threads=128, tile_contiguous=True)
+no    ee78eb3196ee warm +0.02% (from -0.08)      _mxfp8_gemm_decode(6400, 6144, block_K=256, block_M=16, block_N=32, groups=1, num_stages=4, padded_rows=True, threads=64)
+no    3889495c908a warm +0.01% (from -0.03)      bf16_gemm_two(512, 5120, block_K=64, block_M=64, block_N=128, blocked=True, cons_regs=232, num_stages=3, out_dtype='float32', prod_regs=24, shards=5, threads=256)
+no    9a6daf664228 warm +0.00% (from -0.08)      _mxfp8_gemm_decode(25600, 6144, block_K=128, block_M=32, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128)
+no    59a109a14a4f warm +0.00% (from -0.02)      _mxfp8_gemm_decode(5120, 15360, block_K=128, block_M=16, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128)
+no    baa8790d1f18 warm +0.00% (from -0.02)      _mxfp8_gemm_decode(5120, 15360, block_K=128, block_M=32, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128)
+no    b0c2c18403fe warm +0.00% (from -0.07)      _mxfp8_gemm_decode(5120, 15360, block_K=128, block_M=48, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128)
+no    bd1b15a62475 warm -0.02% (from -0.26)      _mxfp8_gemm_decode(4096, 1280, block_K=256, block_M=48, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    4d4401f02e0b warm -0.02% (from -0.07)      _mxfp8_gemm_decode(25600, 6144, block_K=128, block_M=48, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128)
+no    55fe7e78868c warm -0.02% (from -0.19)      _mxfp8_gemm_decode(1152, 5120, block_K=256, block_M=32, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    a480bef26ac3 warm -0.03% (from -0.19)      _mxfp8_gemm_decode(5120, 8192, block_K=256, block_M=64, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    e189006f7099 warm -0.03% (from -0.23)      _mxfp8_gemm_decode(8192, 1280, block_K=256, block_M=16, block_N=32, groups=1, num_stages=4, padded_rows=True, threads=128, tile_contiguous=True)
+no    18c8bc7da85c warm -0.04% (from -0.12)      _mxfp8_gemm_decode(5120, 8192, block_K=256, block_M=32, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    016060eb1a42 warm -0.05% (from -0.16)      _mxfp8_gemm_decode(25600, 6144, block_K=128, block_M=16, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128)
+no    7a39b5867976 warm -0.06% (from -0.16)      _mxfp8_gemm_decode(32768, 1280, block_K=128, block_M=64, block_N=128, groups=1, num_stages=2, padded_rows=True, threads=128, tile_contiguous=True)
+no    876412755878 warm -0.06% (from -0.19)      _mxfp8_gemm_decode(5120, 8192, block_K=128, block_M=96, block_N=64, groups=1, num_stages=2, padded_rows=True, threads=128, tile_contiguous=True)
+no    e10c12c41239 warm -0.06% (from -0.13)      _mxfp8_grouped_cast_decode(1024, 4096, 2, block_K=256, block_M=16, block_N=32, fast_epilogue=True, num_stages=5, shards=4, threads=128, tile_contiguous=True)
+no    e0c6cae3cf75 warm -0.07% (from -0.41)      _mxfp8_gemm_decode(1280, 15360, block_K=256, block_M=16, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    2bfb8e835bcd cold -0.12% (from -0.32)      mxfp8_gemm_prefill_wide(5120, 576, block_K=64, block_M=256, block_N=128, m_tiles_per_cta=1, num_stages=3, swap_grid=False, threads=256)
+no    8c4bf65e6374 warm -0.14% (from -0.17)      _mxfp8_gemm_decode(4608, 5120, block_K=256, block_M=64, block_N=64, groups=1, num_stages=2, padded_rows=True, threads=128, tile_contiguous=True)
+no    7c2c6748ae9d warm -0.14% (from -0.20)      _mxfp8_gemm_decode(8192, 1280, block_K=256, block_M=48, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    7a6e1dc9d9b5 warm -0.15% (from -0.40)      _mxfp8_gemm_partials(384, 5120, 5, block_K=256, block_M=16, block_N=32, num_stages=3, threads=128)
+no    33df86bfeb53 warm -0.19% (from -0.42)      _mxfp8_gemm_decode(4608, 5120, block_K=256, block_M=16, block_N=64, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    9addf0c9d896 warm -0.25% (from -1.00)      _mxfp8_gemm_decode(5120, 2048, block_K=256, block_M=64, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    eb2d6d17b3b1 warm -0.28% (from -1.27)      _mxfp8_gemm_partials(1536, 5120, 5, block_K=256, block_M=32, block_N=32, num_stages=2, threads=128)
+no    a5461e1afaa0 warm -0.31% (from -0.62)      _mxfp8_gemm_decode(1280, 15360, block_K=256, block_M=64, block_N=32, groups=1, num_stages=3, padded_rows=True, threads=128, tile_contiguous=True)
+no    7e771719bc92 warm -0.36% (from -0.89)      _mxfp8_grouped_cast_decode(1024, 4096, 2, block_K=256, block_M=32, block_N=32, fast_epilogue=True, num_stages=4, shards=4, threads=128, tile_contiguous=True)
+no    0d26007d92f4 warm -0.43% (from -0.64)      _mxfp8_gemm_partials(1536, 5120, 5, block_K=128, block_M=64, block_N=32, num_stages=3, threads=128)
+no    72265bb8126f warm -1.07% (from -1.46)      _mxfp8_gemm_partials(384, 5120, 5, block_K=256, block_M=32, block_N=32, num_stages=2, threads=128)
+no    de253249e5a4 warm -19.47% (from -21.16)      _mxfp8_gemm_partials(384, 5120, 5, block_K=128, block_M=64, block_N=64, num_stages=2, threads=128)

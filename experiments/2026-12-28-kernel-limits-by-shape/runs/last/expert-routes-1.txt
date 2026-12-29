@@ -1,0 +1,132 @@
+2026-12-28 19:35:26  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-28 19:35:26  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-28 19:35:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_mega_decode_1bit` with `out_idx=None`
+2026-12-28 19:35:28  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_mega_decode_1bit`
+2026-12-28 19:35:29  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_mega_decode_1bit` with `out_idx=None`
+2026-12-28 19:35:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_mega_decode_1bit`
+2026-12-28 19:35:32  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_w13_fused_swiglu_1bit` with `out_idx=None`
+2026-12-28 19:35:33  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_w13_fused_swiglu_1bit`
+2026-12-28 19:35:33  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_w13_fused_swiglu_1bit` with `out_idx=None`
+2026-12-28 19:35:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_w13_fused_swiglu_1bit`
+2026-12-28 19:35:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_w13_fused_swiglu_1bit` with `out_idx=None`
+2026-12-28 19:35:37  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_w13_fused_swiglu_1bit`
+2026-12-28 19:35:37  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_w2_fused_combine_1bit` with `out_idx=None`
+2026-12-28 19:35:39  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_w2_fused_combine_1bit`
+2026-12-28 19:35:39  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_w2_fused_combine_1bit` with `out_idx=None`
+2026-12-28 19:35:41  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_w2_fused_combine_1bit`
+experts=2304 sparks=1 rows=6 live=2 needed=12.0            control          same  cold  2185.30 >  2182.51 us   +0.2% [-0.3, +0.3]
+experts=2304 sparks=1 rows=6 live=2 needed=12.0            fused            same  cold  2185.57 >  1571.30 us  +39.0% [+38.8, +39.4]
+experts=2304 sparks=1 rows=6 live=2 needed=12.0            fused48          same  cold  2183.16 >  2135.78 us   +2.3% [+2.1, +2.3]
+experts=2304 sparks=1 rows=6 live=2 needed=12.0            fused96          same  cold  2183.76 >  1322.35 us  +65.3% [+64.5, +65.8]
+experts=2304 sparks=1 rows=6 live=2 needed=12.0            first2           same  cold  2183.54 >  1662.05 us  +31.3% [+30.8, +31.9]
+experts=2304 sparks=1 rows=6 live=2 needed=12.0            first4           same  cold  2184.91 >  2179.33 us   +0.3% [+0.2, +0.4]
+experts=2304 sparks=1 rows=6 live=2 needed=12.0            packed3          same  cold  2184.30 >  1691.78 us  +29.3% [+25.9, +30.0]
+experts=2304 sparks=1 rows=6 live=2 needed=12.0            packed4          same  cold  2184.93 >  1684.28 us  +29.8% [+29.1, +30.0]
+experts=2304 sparks=1 rows=6 live=2 needed=12.0            second2          same  cold  2183.90 >  1916.11 us  +14.0% [+13.7, +14.4]
+experts=2304 sparks=1 rows=6 live=2 needed=12.0            second4          same  cold  2181.99 >  2181.68 us   +0.1% [-0.2, +0.2]
+experts=2304 sparks=1 rows=6 live=3 needed=17.6            control          same  cold  3276.74 >  3274.23 us   +0.1% [-0.2, +0.3]
+experts=2304 sparks=1 rows=6 live=3 needed=17.6            fused            same  cold  3272.42 >  2321.50 us  +41.0% [+36.4, +41.1]
+experts=2304 sparks=1 rows=6 live=3 needed=17.6            fused48          same  cold  3277.14 >  3166.86 us   +3.5% [+3.3, +3.7]
+experts=2304 sparks=1 rows=6 live=3 needed=17.6            fused96          same  cold  3274.72 >  1957.59 us  +67.1% [+67.0, +67.8]
+experts=2304 sparks=1 rows=6 live=3 needed=17.6            first2           same  cold  3277.51 >  2425.54 us  +35.2% [+34.6, +35.7]
+experts=2304 sparks=1 rows=6 live=3 needed=17.6            first4           same  cold  3274.69 >  3272.93 us   -0.1% [-0.2, +0.5]
+experts=2304 sparks=1 rows=6 live=3 needed=17.6            packed3          same  cold  3275.64 >  2444.38 us  +34.1% [+33.8, +34.3]
+experts=2304 sparks=1 rows=6 live=3 needed=17.6            packed4          same  cold  3277.12 >  2447.60 us  +33.8% [+33.6, +34.4]
+experts=2304 sparks=1 rows=6 live=3 needed=17.6            second2          same  cold  3275.67 >  2875.76 us  +13.9% [+13.8, +14.0]
+experts=2304 sparks=1 rows=6 live=3 needed=17.6            second4          same  cold  3276.91 >  3276.24 us   +0.0% [-0.1, +0.1]
+experts=2304 sparks=1 rows=6 live=1 needed=6.0             control          same  cold  1160.44 >  1159.25 us   +0.1% [-0.4, +0.4]
+experts=2304 sparks=1 rows=6 live=1 needed=6.0             fused            same  cold  1160.80 >   818.41 us  +41.8% [+41.2, +42.0]
+experts=2304 sparks=1 rows=6 live=1 needed=6.0             fused48          same  cold  1160.78 >  1084.90 us   +7.1% [+6.8, +7.3]
+experts=2304 sparks=1 rows=6 live=1 needed=6.0             fused96          same  cold  1160.78 >   684.93 us  +69.3% [+68.9, +70.0]
+experts=2304 sparks=1 rows=6 live=1 needed=6.0             first2           same  cold  1160.04 >   918.93 us  +26.1% [+25.9, +27.1]
+experts=2304 sparks=1 rows=6 live=1 needed=6.0             first4           same  cold  1160.94 >  1160.94 us   -0.0% [-0.3, +0.3]
+experts=2304 sparks=1 rows=6 live=1 needed=6.0             packed3          same  cold  1160.77 >   927.47 us  +24.6% [+24.6, +26.1]
+experts=2304 sparks=1 rows=6 live=1 needed=6.0             packed4          same  cold  1161.70 >   935.34 us  +24.2% [+24.0, +24.4]
+experts=2304 sparks=1 rows=6 live=1 needed=6.0             second2          same  cold  1161.31 >  1047.16 us  +10.6% [+10.4, +12.6]
+experts=2304 sparks=1 rows=6 live=1 needed=6.0             second4          same  cold  1161.20 >  1160.03 us   +0.2% [-0.1, +0.3]
+experts=2304 sparks=1 rows=6 live=6 needed=34.5            control          same  cold  6046.44 >  6038.62 us   +0.1% [-0.2, +0.3]
+experts=2304 sparks=1 rows=6 live=6 needed=34.5            fused            same  cold  6042.33 >  4277.09 us  +41.3% [+41.1, +41.5]
+experts=2304 sparks=1 rows=6 live=6 needed=34.5            fused48          same  cold  6043.74 >  5896.44 us   +2.5% [+2.2, +2.6]
+experts=2304 sparks=1 rows=6 live=6 needed=34.5            fused96          same  cold  6042.74 >  3576.22 us  +69.0% [+68.8, +69.1]
+experts=2304 sparks=1 rows=6 live=6 needed=34.5            first2           same  cold  6043.37 >  4431.61 us  +36.3% [+36.1, +36.6]
+experts=2304 sparks=1 rows=6 live=6 needed=34.5            first4           same  cold  6044.14 >  6033.00 us   +0.2% [+0.1, +0.9]
+experts=2304 sparks=1 rows=6 live=6 needed=34.5            packed3          same  cold  6042.35 >  4462.92 us  +35.4% [+35.3, +35.6]
+experts=2304 sparks=1 rows=6 live=6 needed=34.5            packed4          same  cold  6042.22 >  4474.85 us  +35.0% [+34.5, +35.3]
+experts=2304 sparks=1 rows=6 live=6 needed=34.5            second2          same  cold  6043.36 >  5286.14 us  +14.4% [+14.1, +14.5]
+experts=2304 sparks=1 rows=6 live=6 needed=34.5            second4          same  cold  6041.88 >  6046.16 us   -0.1% [-0.1, -0.0]
+experts=2304 sparks=1 rows=12 live=3 needed=34.6           control          same  cold  6219.23 >  6223.16 us   +0.0% [-0.2, +0.2]
+experts=2304 sparks=1 rows=12 live=3 needed=34.6           fused            same  cold  6221.27 >  4424.91 us  +40.6% [+39.7, +40.7]
+experts=2304 sparks=1 rows=12 live=3 needed=34.6           fused48          same  cold  6221.45 >  6075.36 us   +2.4% [+2.2, +2.5]
+experts=2304 sparks=1 rows=12 live=3 needed=34.6           fused96          same  cold  6222.71 >  3698.54 us  +68.3% [+68.0, +68.5]
+experts=2304 sparks=1 rows=12 live=3 needed=34.6           first2           same  cold  6218.86 >  4630.79 us  +34.2% [+26.8, +34.4]
+experts=2304 sparks=1 rows=12 live=3 needed=34.6           first4           same  cold  6220.89 >  6210.14 us   +0.2% [-0.0, +0.3]
+experts=2304 sparks=1 rows=12 live=3 needed=34.6           packed3          same  cold  6224.50 >  4659.16 us  +33.6% [+33.5, +33.7]
+experts=2304 sparks=1 rows=12 live=3 needed=34.6           packed4          same  cold  6786.18 >  5093.07 us  +33.1% [+20.7, +40.6]
+experts=2304 sparks=1 rows=12 live=3 needed=34.6           second2          same  cold  6224.24 >  5433.31 us  +14.7% [+14.3, +15.5]
+experts=2304 sparks=1 rows=12 live=3 needed=34.6           second4          same  cold  6226.66 >  6228.83 us   -0.1% [-0.1, +0.1]
+experts=2304 sparks=1 rows=2 live=2 needed=12.0            control          same  cold  1547.48 >  1544.85 us   +0.2% [-0.4, +0.4]
+experts=2304 sparks=1 rows=2 live=2 needed=12.0            fused            same  cold  1546.58 >  1544.17 us   +0.2% [-0.0, +0.5]
+experts=2304 sparks=1 rows=2 live=2 needed=12.0            fused48          same  cold  1548.04 >  2114.66 us  -26.7% [-27.1, -26.6]
+experts=2304 sparks=1 rows=2 live=2 needed=12.0            fused96          same  cold  1547.24 >  1301.48 us  +19.0% [+18.5, +19.3]
+experts=2304 sparks=1 rows=2 live=2 needed=12.0            first2           same  cold  1546.36 >  1546.72 us   -0.1% [-0.2, +0.2]
+experts=2304 sparks=1 rows=2 live=2 needed=12.0            first4           same  cold  1548.12 >  1561.04 us   +0.1% [-3.4, +4.5]
+experts=2304 sparks=1 rows=2 live=2 needed=12.0            packed3          same  cold  1547.98 >  1545.95 us   +0.2% [-0.1, +0.3]
+experts=2304 sparks=1 rows=2 live=2 needed=12.0            packed4          same  cold  1546.71 >  1546.71 us   -0.0% [-0.2, +0.1]
+experts=2304 sparks=1 rows=2 live=2 needed=12.0            second2          same  cold  1545.83 >  1546.60 us   -0.0% [-0.4, +0.2]
+experts=2304 sparks=1 rows=2 live=2 needed=12.0            second4          same  cold  1548.38 >  1546.46 us   +0.1% [-0.2, +0.4]
+experts=2304 sparks=1 rows=12 live=6 needed=65.1           control          same  cold 11098.99 > 11092.35 us   +0.0% [-0.0, +0.1]
+experts=2304 sparks=1 rows=12 live=6 needed=65.1           fused            same  cold 11096.03 >  7870.58 us  +40.9% [+40.9, +41.1]
+experts=2304 sparks=1 rows=12 live=6 needed=65.1           fused48          same  cold 11095.65 > 10880.62 us   +2.0% [+1.9, +2.0]
+experts=2304 sparks=1 rows=12 live=6 needed=65.1           fused96          same  cold 11096.41 >  6574.11 us  +68.8% [+68.6, +69.8]
+experts=2304 sparks=1 rows=12 live=6 needed=65.1           first2           same  cold 11096.66 >  8132.05 us  +36.5% [+36.3, +36.6]
+experts=2304 sparks=1 rows=12 live=6 needed=65.1           first4           same  cold 11095.78 > 11071.34 us   +0.2% [+0.2, +0.3]
+experts=2304 sparks=1 rows=12 live=6 needed=65.1           packed3          same  cold 11092.20 >  8183.50 us  +35.5% [+35.5, +35.6]
+experts=2304 sparks=1 rows=12 live=6 needed=65.1           packed4          same  cold 11096.24 >  8189.55 us  +35.5% [+35.5, +36.1]
+experts=2304 sparks=1 rows=12 live=6 needed=65.1           second2          same  cold 11095.04 >  9670.10 us  +14.7% [+14.7, +14.8]
+experts=2304 sparks=1 rows=12 live=6 needed=65.1           second4          same  cold 11094.98 > 11095.26 us   -0.0% [-0.1, +0.0]
+Traceback (most recent call last):
+  File "/b/expert_routes.py", line 74, in <module>
+    main()
+    ~~~~^^
+  File "/b/expert_routes.py", line 70, in main
+    compare({name: run(plan) for name, plan in plans.items()}, "base", lambda i: [sets[i][4]], count=SETS, states=("cold",),
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            note=dict(experts=inter, sparks=sparks, rows=rows, live=live, needed=round(needed, 1)))
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/b/ab.py", line 94, in compare
+    launch(0)
+    ~~~~~~^^^
+  File "/b/expert_routes.py", line 69, in <lambda>
+    run = lambda plan: lambda i: plan.run(sets[i][0], sets[i][1], sets[i][2], weights, sets[i][4], shared=sets[i][3], **slots)
+                                 ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/w/packages/spark_ds41/spark_ds41/tilelang/moe.py", line 9116, in run
+    done = self._run_decode_1bit(
+        x,
+    ...<8 lines>...
+        expert_to_slot=expert_to_slot,
+    )
+  File "/w/packages/spark_ds41/spark_ds41/tilelang/moe.py", line 9373, in _run_decode_1bit
+    mega_kernel(
+    ~~~~~~~~~~~^
+        x_vals,
+        ^^^^^^^
+    ...<27 lines>...
+        has_sh,
+        ^^^^^^^
+    )
+    ^
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/jit/kernel.py", line 233, in __call__
+    return self.torch_function(*args, **kwds)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/jit/adapter/tvm_ffi.py", line 386, in func
+    self._call_on_device(executable, None if has_host_mapped_params else out_device, *tensor_list)
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/tilelang/jit/adapter/tvm_ffi.py", line 97, in _call_on_device
+    return executable(*args)
+  File "/usr/local/lib/python3.14/dist-packages/tvm_ffi/module.py", line 299, in __call__
+    return self.main(*args)
+           ~~~~~~~~~^^^^^^^
+  File "python/tvm_ffi/cython/function.pxi", line 968, in tvm_ffi.core.Function.__call__
+  File "<unknown>", line 0, in __tvm_ffi_main
+  File "<unknown>", line 0, in __tvm_ffi_moe_mega_decode_1bit
+RuntimeError: kernel moe_mega_decode_1bit input ExpDone shape[0] violates packed ABI constraint; expected: 144, got: 96

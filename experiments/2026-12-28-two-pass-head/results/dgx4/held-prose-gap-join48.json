@@ -1,0 +1,108 @@
+{
+ "options": {
+  "out": "/t/here/held-prose-gap-join48.json",
+  "first": [],
+  "second": [],
+  "refine_grid": null,
+  "rows": "1-127",
+  "timed": 30,
+  "repeats": 5,
+  "parts": false,
+  "check": false,
+  "one_pass": "never",
+  "join": 48,
+  "gap": 0.75,
+  "directions": "prose"
+ },
+ "cases": [
+  {
+   "kind": "greedy",
+   "best": 1,
+   "rows": [
+    33,
+    64
+   ],
+   "steps": 60,
+   "timed": 30,
+   "old_us": 3132.7,
+   "new_us": 3184.9,
+   "saved_us": -52.2,
+   "saved_p10_p90": [
+    -491.6,
+    397.3
+   ],
+   "slower": 15,
+   "full_old": 61.9,
+   "after_first": 44057.0,
+   "after_first_p90": 74422,
+   "full_new": 258.4
+  },
+  {
+   "kind": "greedy",
+   "best": 4,
+   "rows": [
+    33,
+    64
+   ],
+   "steps": 60,
+   "timed": 30,
+   "old_us": 3378.9,
+   "new_us": 3992.6,
+   "saved_us": -613.7,
+   "saved_p10_p90": [
+    -2179.4,
+    312.3
+   ],
+   "slower": 20,
+   "full_old": 224.1,
+   "after_first": 52170.7,
+   "after_first_p90": 80982,
+   "full_new": 438.2
+  },
+  {
+   "kind": "sampled",
+   "best": 1,
+   "rows": [
+    33,
+    64
+   ],
+   "steps": 38,
+   "timed": 30,
+   "old_us": 3164.0,
+   "new_us": 3261.9,
+   "saved_us": -97.9,
+   "saved_p10_p90": [
+    -442.4,
+    342.0
+   ],
+   "slower": 17,
+   "full_old": 67.5,
+   "after_first": 41070.6,
+   "after_first_p90": 69701,
+   "full_new": 225.7
+  },
+  {
+   "kind": "sampled",
+   "best": 4,
+   "rows": [
+    33,
+    64
+   ],
+   "steps": 38,
+   "timed": 30,
+   "old_us": 3210.5,
+   "new_us": 4170.0,
+   "saved_us": -959.5,
+   "saved_p10_p90": [
+    -1241.1,
+    -618.5
+   ],
+   "slower": 30,
+   "full_old": 264.3,
+   "after_first": 93025.9,
+   "after_first_p90": 110681,
+   "full_new": 961.6
+  }
+ ],
+ "differ": 0
+}

@@ -576,6 +576,17 @@ def test_tile_height_follows_routes_per_expert():
     assert slot_plan.tile_height(2048) == 64
     assert not slot_plan.tall_dispatch
 
+    # One and two Sparks: 32-row tiles from 256 and 512 rows, 64-row ones from 1,024, 96-row
+    # ones from 2,048, and the one-bit kernels only below them all.
+    for inter, mid in ((2304, 256), (1152, 512)):
+        served = MoeExpertsV41Plan(384, 6, 5120, inter, swiglu_limit=LIMIT, num_slots=384, narrow_codes=True, slot_map=True)
+        assert served.tile_height(6) == served.tile_height(mid - 1) == 16
+        assert served.tile_height(mid) == served.tile_height(1023) == 32
+        assert served.tile_height(1024) == served.tile_height(2047) == 64
+        assert served.tile_height(2048) == served.tile_height(32768) == 96
+        assert served.decode_1bit_max_rows == mid - 1
+        assert served.tall_dispatch
+
     calls = plan.kernels()
     assert "swiglu" in calls
     assert calls["swiglu"][2].get("slab_interleaved") is True

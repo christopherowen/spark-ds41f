@@ -48,6 +48,7 @@ import torch
 
 from . import pdl, prepare
 from .gemm import SF_BLOCK, _E2M1_HEADER
+from .throughput import MMA_THROUGHPUT_HEADER, mma_throughput
 
 INDEX_HEADS = 32
 INDEX_DIM = 128
@@ -626,17 +627,18 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
     int exts[R];
     int max_ext = 0;
     int min_ext = width;
+    int row_ref = row0;
+    // A decode launch pads each request's rows; the padding has length 0. Those rows are skipped, and
+    // only the live ones decide whether the group can share its keys: row_ref is the first of them.
     #pragma unroll
-    for (int r = 0; r < R; ++r) {
+    for (int r = R - 1; r >= 0; --r) {
         int row = row0 + r;
-        if (row < rows) {
-            int e = min(min(max(Lengths[row], 0), act), width);
-            exts[r] = e;
-            max_ext = max(max_ext, e);
+        int e = (row < rows) ? min(min(max(Lengths[row], 0), act), width) : 0;
+        exts[r] = e;
+        max_ext = max(max_ext, e);
+        if (e > 0) {
             min_ext = min(min_ext, e);
-        } else {
-            exts[r] = 0;
-            min_ext = 0;
+            row_ref = row;
         }
     }
     if (cta * 64 >= max_ext) return;
@@ -655,31 +657,27 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
     #pragma unroll
     for (int r = 0; r < R; ++r) {
         int row = row0 + r;
-        if (row < rows) {
-            q_words[r] = *(const uint4*)(Q + (int64_t)row * 2048 + tx * 16);
-            const uint* qsc = QScale + (int64_t)row * 32;
-            sfq_reg[r][0] = qsc[sfq_idx0];
-            sfq_reg[r][1] = qsc[sfq_idx0 + 8];
-            const bfloat16_t* wptr = Weights + (int64_t)row * 32;
-            #pragma unroll
-            for (int w_i = 0; w_i < 2; ++w_i) {
-                int h0 = ((tx >> 6) * 16) + (w_i * 8) + ((tx & 3) * 2);
-                w2_reg[r][w_i] = *reinterpret_cast<const __nv_bfloat162*>(wptr + h0);
-            }
-        } else {
-            sfq_reg[r][0] = 0;
-            sfq_reg[r][1] = 0;
-            w2_reg[r][0] = __float2bfloat162_rn(0.0f);
-            w2_reg[r][1] = __float2bfloat162_rn(0.0f);
+        sfq_reg[r][0] = 0;
+        sfq_reg[r][1] = 0;
+        w2_reg[r][0] = __float2bfloat162_rn(0.0f);
+        w2_reg[r][1] = __float2bfloat162_rn(0.0f);
+        if (exts[r] == 0) continue;
+        q_words[r] = *(const uint4*)(Q + (int64_t)row * 2048 + tx * 16);
+        const uint* qsc = QScale + (int64_t)row * 32;
+        sfq_reg[r][0] = qsc[sfq_idx0];
+        sfq_reg[r][1] = qsc[sfq_idx0 + 8];
+        const bfloat16_t* wptr = Weights + (int64_t)row * 32;
+        #pragma unroll
+        for (int w_i = 0; w_i < 2; ++w_i) {
+            int h0 = ((tx >> 6) * 16) + (w_i * 8) + ((tx & 3) * 2);
+            w2_reg[r][w_i] = *reinterpret_cast<const __nv_bfloat162*>(wptr + h0);
         }
     }
 
     #pragma unroll
     for (int r = 0; r < R; ++r) {
-        int row = row0 + r;
-        if (row < rows) {
-            *(uint4*)(((fp4_e2_t*)Q_shared) + smem_q_off) = q_words[r];
-        }
+        if (exts[r] == 0) continue;
+        *(uint4*)(((fp4_e2_t*)Q_shared) + smem_q_off) = q_words[r];
         __syncthreads();
         #pragma unroll
         for (int ki = 0; ki < 2; ++ki) {
@@ -698,12 +696,12 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
     for (int i = 0; i < num_iters; ++i) {
         int p0 = (cta + i * ctas) * 64;
         int lpage = min(p0 / page_size, table_width - 1);
-        bool same_k = (R > 1) && ((p0 % page_size) + 64 <= page_size) && (p0 + 64 <= min_ext) && (row0 + R <= rows);
+        bool same_k = (R > 1) && ((p0 % page_size) + 64 <= page_size) && (p0 + 64 <= min_ext);
         if (same_k && table_width >= 1) {
-            int p_ref = PageTable[(int64_t)row0 * table_width + lpage];
+            int p_ref = PageTable[(int64_t)row_ref * table_width + lpage];
             #pragma unroll
             for (int r = 1; r < R; ++r) {
-                if (PageTable[(int64_t)(row0 + r) * table_width + lpage] != p_ref) {
+                if (exts[r] > 0 && PageTable[(int64_t)(row0 + r) * table_width + lpage] != p_ref) {
                     same_k = false;
                 }
             }
@@ -718,7 +716,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
             } else {
                 __tl_load_k_shared_dense(
                     KPool, KScale, PageTable, K_shared, SFK_shared,
-                    row0, p0, max_ext, page_size, table_width,
+                    row_ref, p0, max_ext, page_size, table_width,
                     pool_pages, pool_stride, scale_stride, scale_word0
                 );
             }
@@ -733,12 +731,12 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
             sfk_reg[0] = ((const uint*)SFK_shared)[sfk_base];
             sfk_reg[1] = ((const uint*)SFK_shared)[sfk_base + 16];
             // The next tile's reads go out now and land while this tile computes. A fast-path tile
-            // reads row0's pages, which every row of the group shares; any other path ignores them.
+            // reads row_ref's pages, which every live row of the group shares; any other path ignores them.
             pre_p0 = -1;
             if (i + 1 < num_iters) {
                 int p0n = (cta + (i + 1) * ctas) * 64;
                 __tl_fetch_k_dense(
-                    KPool, KScale, PageTable, row0, p0n, max_ext, page_size, table_width,
+                    KPool, KScale, PageTable, row_ref, p0n, max_ext, page_size, table_width,
                     pool_pages, pool_stride, scale_stride, scale_word0, pre_v, pre_s
                 );
                 pre_p0 = p0n;
@@ -746,10 +744,12 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
 
             #pragma unroll
             for (int rp = 0; rp < (R & ~1); rp += 2) {
+                if ((exts[rp] | exts[rp + 1]) == 0) continue;
                 if (rp > 0) __syncthreads();
                 #pragma unroll
                 for (int sub = 0; sub < 2; ++sub) {
                     int r = rp + sub;
+                    if (exts[r] == 0) continue;
                     float acc[16];
                     #pragma unroll
                     for (int z = 0; z < 16; ++z) acc[z] = 0.0f;
@@ -821,6 +821,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
             }
             if constexpr ((R & 1) != 0) {
                 constexpr int r = R - 1;
+                if (exts[r] == 0) continue;
                 __syncthreads();
                 float acc[16];
                 #pragma unroll
@@ -1833,6 +1834,10 @@ def indexer_score_v41(
                         -T.infinity(T.bfloat16),
                     )
 
+        # Decode's candidate scores gain nothing from the directive.
+        throughput = max_ctas == _PREFILL_CAND_MAX_CTAS
+        header = _BF16X2_EPILOGUE_HEADER + (MMA_THROUGHPUT_HEADER if throughput else "")
+
         @T.prim_func
         def indexer_score(
             Q: T.Tensor([rows, heads, D], fp4),
@@ -1852,9 +1857,11 @@ def indexer_score_v41(
             Scores: T.Tensor([rows, width], T.bfloat16),
         ):
             with T.Kernel(rows, cand_ctas, threads=32) as (row, cta):
-                T.import_source(_BF16X2_EPILOGUE_HEADER)
+                T.import_source(header)
                 T.annotate_min_blocks_per_sm(15)
                 pdl.chain()
+                if throughput:
+                    mma_throughput()
                 lane = T.get_thread_binding()
                 t_in_q = lane & 3
                 gid = lane >> 2
@@ -2242,6 +2249,8 @@ def indexer_score_blockmax_v41(
     max_ctas: int = _BLOCKMAX_MAX_CTAS,
     row_group: int = _BLOCKMAX_PREFILL_ROW_GROUP,
     chunk_shift: int = _BLOCKMAX_CHUNK_SHIFT,
+    min_chunk_t: int = 1,
+    min_blocks: int = 0,
 ):
     """Dense prefill score kernel emitting both ``Scores`` and 32-position ``BlockMax``.
 
@@ -2265,7 +2274,7 @@ def indexer_score_blockmax_v41(
     chunk_b = chunk_t * 2
     chunk_w = chunk_t * 4
     R = row_group
-    min_blocks = 5 if R <= 4 else 4
+    min_blocks = min_blocks or (5 if R <= 4 else 4)
     stream_scores = width > _LONG_SEGMENT_ENTRIES
 
     rows, table_width, pool_pages, pool_stride, scale_stride = T.dynamic(
@@ -2341,6 +2350,10 @@ def indexer_score_blockmax_v41(
             )
         T.ptx_commit_group()
 
+    def pair_live(live, rp, check_row):
+        """Whether a pair of rows holds a live one; a full group is not asked."""
+        return ((live >> (rp * 2)) & 3) != 0 if check_row else True
+
     @T.macro
     def run_tile_stage(
         KPool,
@@ -2355,6 +2368,8 @@ def indexer_score_blockmax_v41(
         Scores,
         bmax_smem,
         row0,
+        row_k,
+        live,
         p0,
         st,
         stage,
@@ -2375,96 +2390,98 @@ def indexer_score_blockmax_v41(
         s = T.alloc_var(T.float32, init=0.0)
 
         for rp in T.unroll(R // 2):
-            T.mma_gemm_blockscaled(
-                K_s[stage, :, :],
-                Q_s[rp, :, :],
-                acc,
-                SFK_s[stage, :, :],
-                SFQ_s[rp, :, :],
-                transpose_B=True,
-                policy=T.GemmWarpPolicy.FullRow,
-                clear_accum=True,
-                k_start=0,
-                sf_a_granularity_k=SF_BLOCK,
-                sf_b_granularity_k=SF_BLOCK,
-            )
+            if pair_live(live, rp, check_row):
+                T.mma_gemm_blockscaled(
+                    K_s[stage, :, :],
+                    Q_s[rp, :, :],
+                    acc,
+                    SFK_s[stage, :, :],
+                    SFQ_s[rp, :, :],
+                    transpose_B=True,
+                    policy=T.GemmWarpPolicy.FullRow,
+                    clear_accum=True,
+                    k_start=0,
+                    sf_a_granularity_k=SF_BLOCK,
+                    sf_b_granularity_k=SF_BLOCK,
+                )
             if rp == (R // 2) - 1:
                 if issue_next:
                     T.sync_threads()
                     issue_k_whole(
-                        KPool, KScale, PageTable, K_s, SFK_s, row0, p0_next, tx, stage
+                        KPool, KScale, PageTable, K_s, SFK_s, row_k, p0_next, tx, stage
                     )
 
-            s = 0.0
-            for ni in (0, 1, 2, 3):
-                h0 = ni * 8 + t_in_q * 2
-                w2_0 = w_reg[rp, 0, ni]
-                w2_1 = w_reg[rp, 1, ni]
-                m0 = T.call_extern(
-                    "uint32",
-                    "tl_relu_mul_bf16x2",
-                    acc[p_lo, h0],
-                    acc[p_lo, h0 + 1],
-                    w2_0,
-                )
-                m1 = T.call_extern(
-                    "uint32",
-                    "tl_relu_mul_bf16x2",
-                    acc[p_hi, h0],
-                    acc[p_hi, h0 + 1],
-                    w2_0,
-                )
-                m2 = T.call_extern(
-                    "uint32",
-                    "tl_relu_mul_bf16x2",
-                    acc[p_lo, 32 + h0],
-                    acc[p_lo, 32 + h0 + 1],
-                    w2_1,
-                )
-                m3 = T.call_extern(
-                    "uint32",
-                    "tl_relu_mul_bf16x2",
-                    acc[p_hi, 32 + h0],
-                    acc[p_hi, 32 + h0 + 1],
-                    w2_1,
-                )
-                s = T.call_extern(
-                    "float32", "tl_xpose_shfl_sum", s, m0, m1, m2, m3, t_in_q
-                )
-            ra = rp * 2
-            if check_row:
-                r_dst = row0 + ra + sub_r
-                store_ok = T.Select(r_dst < rows, T.int32(1), T.int32(0))
-                T.call_extern(
-                    "handle",
-                    "tl_store_cs_and_bmax_u16_masked"
-                    if stream_scores
-                    else "tl_store_and_bmax_u16_masked",
-                    s,
-                    src_lane_pair,
-                    sub_r,
-                    lane,
-                    store_ok,
-                    T.address_of(
-                        Scores[T.min(r_dst, rows - 1), p0 + warp * 16 + p_in_w]
-                    ),
-                    T.address_of(bmax_smem[ra, st * 4 + warp]),
-                    T.address_of(bmax_smem[ra + 1, st * 4 + warp]),
-                )
-            else:
-                T.call_extern(
-                    "handle",
-                    "tl_store_cs_and_bmax_u16"
-                    if stream_scores
-                    else "tl_store_and_bmax_u16",
-                    s,
-                    src_lane_pair,
-                    sub_r,
-                    lane,
-                    T.address_of(Scores[row0 + ra + sub_r, p0 + warp * 16 + p_in_w]),
-                    T.address_of(bmax_smem[ra, st * 4 + warp]),
-                    T.address_of(bmax_smem[ra + 1, st * 4 + warp]),
-                )
+            if pair_live(live, rp, check_row):
+                s = 0.0
+                for ni in (0, 1, 2, 3):
+                    h0 = ni * 8 + t_in_q * 2
+                    w2_0 = w_reg[rp, 0, ni]
+                    w2_1 = w_reg[rp, 1, ni]
+                    m0 = T.call_extern(
+                        "uint32",
+                        "tl_relu_mul_bf16x2",
+                        acc[p_lo, h0],
+                        acc[p_lo, h0 + 1],
+                        w2_0,
+                    )
+                    m1 = T.call_extern(
+                        "uint32",
+                        "tl_relu_mul_bf16x2",
+                        acc[p_hi, h0],
+                        acc[p_hi, h0 + 1],
+                        w2_0,
+                    )
+                    m2 = T.call_extern(
+                        "uint32",
+                        "tl_relu_mul_bf16x2",
+                        acc[p_lo, 32 + h0],
+                        acc[p_lo, 32 + h0 + 1],
+                        w2_1,
+                    )
+                    m3 = T.call_extern(
+                        "uint32",
+                        "tl_relu_mul_bf16x2",
+                        acc[p_hi, 32 + h0],
+                        acc[p_hi, 32 + h0 + 1],
+                        w2_1,
+                    )
+                    s = T.call_extern(
+                        "float32", "tl_xpose_shfl_sum", s, m0, m1, m2, m3, t_in_q
+                    )
+                ra = rp * 2
+                if check_row:
+                    r_dst = row0 + ra + sub_r
+                    store_ok = (live >> (ra + sub_r)) & 1
+                    T.call_extern(
+                        "handle",
+                        "tl_store_cs_and_bmax_u16_masked"
+                        if stream_scores
+                        else "tl_store_and_bmax_u16_masked",
+                        s,
+                        src_lane_pair,
+                        sub_r,
+                        lane,
+                        store_ok,
+                        T.address_of(
+                            Scores[T.min(r_dst, rows - 1), p0 + warp * 16 + p_in_w]
+                        ),
+                        T.address_of(bmax_smem[ra, st * 4 + warp]),
+                        T.address_of(bmax_smem[ra + 1, st * 4 + warp]),
+                    )
+                else:
+                    T.call_extern(
+                        "handle",
+                        "tl_store_cs_and_bmax_u16"
+                        if stream_scores
+                        else "tl_store_and_bmax_u16",
+                        s,
+                        src_lane_pair,
+                        sub_r,
+                        lane,
+                        T.address_of(Scores[row0 + ra + sub_r, p0 + warp * 16 + p_in_w]),
+                        T.address_of(bmax_smem[ra, st * 4 + warp]),
+                        T.address_of(bmax_smem[ra + 1, st * 4 + warp]),
+                    )
 
     @T.prim_func
     def indexer_score_blockmax(
@@ -2496,19 +2513,35 @@ def indexer_score_blockmax_v41(
             exts_s = T.alloc_shared([R], T.int32)
             max_ext = T.alloc_var(T.int32, init=0)
             min_ext = T.alloc_var(T.int32, init=width)
-            for r in range(R):
+            # A decode launch pads each request's rows, and the padding has length 0. Only live rows
+            # decide whether the group shares its keys; row_k is the first of them.
+            live = T.alloc_var(T.int32, init=0)
+            row_k = T.alloc_var(T.int32, init=row0)
+            for r in reversed(range(R)):
                 rr = row0 + r
                 e = T.alloc_var(T.int32, init=0)
                 if rr < rows:
                     e = T.min(T.min(T.max(Lengths[rr], 0), act), width)
+                if e > 0:
                     min_ext = T.min(min_ext, e)
+                    live = live | (1 << r)
+                    row_k = rr
                 max_ext = T.max(max_ext, e)
                 if tx == 0:
                     exts_s[r] = e
 
             total_tiles = T.alloc_var(T.int32, init=(max_ext + 63) >> 6)
+            # Tiles a chunk: as few as spread this group's text over all its blocks. A fixed chunk leaves
+            # most blocks without work until the text is ctas * chunk_t tiles long.
+            rounds = T.max(T.ceildiv(total_tiles, ctas * chunk_t), 1)
+            chunk_n = T.alloc_var(
+                T.int32,
+                init=T.min(
+                    T.max(T.ceildiv(total_tiles, ctas * rounds), min_chunk_t), chunk_t
+                ),
+            )
             total_chunks = T.alloc_var(
-                T.int32, init=(total_tiles + chunk_t - 1) >> eff_chunk_shift
+                T.int32, init=T.ceildiv(total_tiles, chunk_n)
             )
             num_chunks = T.alloc_var(
                 T.int32, init=T.ceildiv(T.max(total_chunks - cta, 0), ctas)
@@ -2594,64 +2627,65 @@ def indexer_score_blockmax_v41(
                 p_hi = warp * 16 + 8 + gid
 
                 for ch in T.serial(num_chunks):
-                    t_chunk0 = (cta + ch * ctas) << eff_chunk_shift
+                    t_chunk0 = (cta + ch * ctas) * chunk_n
                     n_st = T.alloc_var(
-                        T.int32, init=T.min(chunk_t, total_tiles - t_chunk0)
+                        T.int32, init=T.min(chunk_n, total_tiles - t_chunk0)
                     )
-                    chunk_p_end = (t_chunk0 + n_st) * 64
-                    chunk_same_k = T.alloc_var(T.int32, init=1)
-                    if (
-                        (chunk_p_end > min_ext)
-                        | (q_any_nan != T.uint32(0))
-                    ):
-                        chunk_same_k = 0
-                    if (chunk_same_k != 0) & (table_width >= 1):
+                    # The leading tiles that every live row holds whole and in the same pages share one
+                    # read of their keys; the rest, at least the tile with the text's end, go row by row.
+                    n_fast = T.alloc_var(
+                        T.int32,
+                        init=T.min(T.max((min_ext >> 6) - t_chunk0, 0), n_st),
+                    )
+                    if q_any_nan != T.uint32(0):
+                        n_fast = 0
+                    if (n_fast > 0) & (table_width >= 1):
                         if warp == 0:
-                            my_ok = T.alloc_var(T.int32, init=1)
-                            for st_c in T.serial(T.ceildiv(n_st, 32)):
+                            my_same = T.alloc_var(T.int32, init=n_fast)
+                            for st_c in T.serial(T.ceildiv(n_fast, 32)):
                                 st_idx = st_c * 32 + lane
-                                if st_idx < n_st:
+                                if st_idx < n_fast:
                                     lp_c = T.min(
                                         ((t_chunk0 + st_idx) * 64) // page_size,
                                         table_width - 1,
                                     )
-                                    p_ref = PageTable[row0, lp_c]
-                                    for r_c in range(1, R):
-                                        if row0 + r_c < rows:
+                                    p_ref = PageTable[row_k, lp_c]
+                                    for r_c in range(R):
+                                        if ((live >> r_c) & 1) != 0:
                                             if PageTable[row0 + r_c, lp_c] != p_ref:
-                                                my_ok = 0
-                            all_ok = T.warp_reduce_min(my_ok)
+                                                my_same = T.min(my_same, st_idx)
+                            n_same = T.warp_reduce_min(my_same)
                             if lane == 0:
-                                same_k_s[0] = all_ok
+                                same_k_s[0] = n_same
                         T.sync_threads()
-                        chunk_same_k = same_k_s[0]
+                        n_fast = same_k_s[0]
 
-                    if chunk_same_k != 0:
-                        if row0 + R <= rows:
+                    if n_fast > 0:
+                        if live == (1 << R) - 1:
                             issue_k_whole(
                                 KPool,
                                 KScale,
                                 PageTable,
                                 K_s,
                                 SFK_s,
-                                row0,
+                                row_k,
                                 t_chunk0 * 64,
                                 tx,
                                 0,
                             )
-                            if 1 < n_st:
+                            if 1 < n_fast:
                                 issue_k_whole(
                                     KPool,
                                     KScale,
                                     PageTable,
                                     K_s,
                                     SFK_s,
-                                    row0,
+                                    row_k,
                                     (t_chunk0 + 1) * 64,
                                     tx,
                                     1,
                                 )
-                            n_pairs = n_st >> 1
+                            n_pairs = n_fast >> 1
                             for st2 in T.serial(n_pairs):
                                 st0 = st2 * 2
                                 T.ptx_wait_group(1)
@@ -2669,10 +2703,12 @@ def indexer_score_blockmax_v41(
                                     Scores,
                                     bmax_smem,
                                     row0,
+                                    row_k,
+                                    live,
                                     (t_chunk0 + st0) * 64,
                                     st0,
                                     0,
-                                    st0 + 2 < n_st,
+                                    st0 + 2 < n_fast,
                                     (t_chunk0 + st0 + 2) * 64,
                                     tx,
                                     lane,
@@ -2685,7 +2721,7 @@ def indexer_score_blockmax_v41(
                                     False,
                                 )
                                 st1 = st0 + 1
-                                if st1 + 1 < n_st:
+                                if st1 + 1 < n_fast:
                                     T.ptx_wait_group(1)
                                 else:
                                     T.ptx_wait_group(0)
@@ -2703,10 +2739,12 @@ def indexer_score_blockmax_v41(
                                     Scores,
                                     bmax_smem,
                                     row0,
+                                    row_k,
+                                    live,
                                     (t_chunk0 + st1) * 64,
                                     st1,
                                     1,
-                                    st1 + 2 < n_st,
+                                    st1 + 2 < n_fast,
                                     (t_chunk0 + st1 + 2) * 64,
                                     tx,
                                     lane,
@@ -2718,8 +2756,8 @@ def indexer_score_blockmax_v41(
                                     p_in_w,
                                     False,
                                 )
-                            if (n_st & 1) != 0:
-                                st_l = n_st - 1
+                            if (n_fast & 1) != 0:
+                                st_l = n_fast - 1
                                 T.ptx_wait_group(0)
                                 T.sync_threads()
                                 run_tile_stage(
@@ -2735,6 +2773,8 @@ def indexer_score_blockmax_v41(
                                     Scores,
                                     bmax_smem,
                                     row0,
+                                    row_k,
+                                    live,
                                     (t_chunk0 + st_l) * 64,
                                     st_l,
                                     0,
@@ -2757,24 +2797,24 @@ def indexer_score_blockmax_v41(
                                 PageTable,
                                 K_s,
                                 SFK_s,
-                                row0,
+                                row_k,
                                 t_chunk0 * 64,
                                 tx,
                                 0,
                             )
-                            if 1 < n_st:
+                            if 1 < n_fast:
                                 issue_k_whole(
                                     KPool,
                                     KScale,
                                     PageTable,
                                     K_s,
                                     SFK_s,
-                                    row0,
+                                    row_k,
                                     (t_chunk0 + 1) * 64,
                                     tx,
                                     1,
                                 )
-                            n_pairs = n_st >> 1
+                            n_pairs = n_fast >> 1
                             for st2 in T.serial(n_pairs):
                                 st0 = st2 * 2
                                 T.ptx_wait_group(1)
@@ -2792,10 +2832,12 @@ def indexer_score_blockmax_v41(
                                     Scores,
                                     bmax_smem,
                                     row0,
+                                    row_k,
+                                    live,
                                     (t_chunk0 + st0) * 64,
                                     st0,
                                     0,
-                                    st0 + 2 < n_st,
+                                    st0 + 2 < n_fast,
                                     (t_chunk0 + st0 + 2) * 64,
                                     tx,
                                     lane,
@@ -2808,7 +2850,7 @@ def indexer_score_blockmax_v41(
                                     True,
                                 )
                                 st1 = st0 + 1
-                                if st1 + 1 < n_st:
+                                if st1 + 1 < n_fast:
                                     T.ptx_wait_group(1)
                                 else:
                                     T.ptx_wait_group(0)
@@ -2826,10 +2868,12 @@ def indexer_score_blockmax_v41(
                                     Scores,
                                     bmax_smem,
                                     row0,
+                                    row_k,
+                                    live,
                                     (t_chunk0 + st1) * 64,
                                     st1,
                                     1,
-                                    st1 + 2 < n_st,
+                                    st1 + 2 < n_fast,
                                     (t_chunk0 + st1 + 2) * 64,
                                     tx,
                                     lane,
@@ -2841,8 +2885,8 @@ def indexer_score_blockmax_v41(
                                     p_in_w,
                                     True,
                                 )
-                            if (n_st & 1) != 0:
-                                st_l = n_st - 1
+                            if (n_fast & 1) != 0:
+                                st_l = n_fast - 1
                                 T.ptx_wait_group(0)
                                 T.sync_threads()
                                 run_tile_stage(
@@ -2858,6 +2902,8 @@ def indexer_score_blockmax_v41(
                                     Scores,
                                     bmax_smem,
                                     row0,
+                                    row_k,
+                                    live,
                                     (t_chunk0 + st_l) * 64,
                                     st_l,
                                     0,
@@ -2873,8 +2919,10 @@ def indexer_score_blockmax_v41(
                                     p_in_w,
                                     True,
                                 )
-                    else:
-                        for st in T.serial(n_st):
+                    if n_fast < n_st:
+                        T.sync_threads()
+                        for st_r in T.serial(n_st - n_fast):
+                            st = n_fast + st_r
                             p0 = (t_chunk0 + st) * 64
                             for r in T.unroll(R):
                                 rr = row0 + r
@@ -3082,7 +3130,11 @@ def indexer_score_blockmax_v41(
                             frow = row0 + fr
                             blk_id = t_chunk0 * 2 + fb
                             ext_r = exts_s[fr]
-                            if (frow < rows) & (blk_id < ((ext_r + 31) >> 5)):
+                            if (
+                                (frow < rows)
+                                & (fb < n_st * 2)
+                                & (blk_id < ((ext_r + 31) >> 5))
+                            ):
                                 mx = T.alloc_var(
                                     T.uint32,
                                     init=T.max(

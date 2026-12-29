@@ -140,11 +140,13 @@ def vocab_parallel_topk_from_head(
     *,
     cut_cols: torch.Tensor | None = None,
     top_k: int = 4,
+    gap: float = float("inf"),
 ) -> torch.Tensor:
     """Single-collective top-``top_k`` shard candidates for greedy verification
     under sink rejection: all-gathers ``row_topk`` once
     (``[rows, 2 * top_k * tp_size]`` FP32) so both greedy verification and sink
-    alternates read from the same gathered tensor without a second collective."""
+    alternates read from the same gathered tensor without a second collective.
+    ``gap``: see ``project_head_greedy_pairs``; for callers that use nothing further below the best."""
     from spark_ds41.tilelang.vocab import project_head_greedy_pairs
 
     _, row_topk = project_head_greedy_pairs(
@@ -156,6 +158,7 @@ def vocab_parallel_topk_from_head(
         scratch_pairs=True,
         cut_cols=cut_cols,
         top_k=top_k,
+        gap=gap,
     )
     if tp_size > 1:
         row_topk = tensor_model_parallel_all_gather(row_topk, dim=-1)

@@ -30,6 +30,14 @@ from .scale_codes import (
     pack_scale_codes_2bit as pack_scale_codes_2bit,
 )
 from .scale_pack import pack_scale_words
+from .throughput import (
+    MMA_THROUGHPUT_HEADER,
+    THROUGHPUT_GEMM,
+    THROUGHPUT_GROUPED_CAST,
+    THROUGHPUT_PARTIALS,
+    THROUGHPUT_PREFILL_WIDE,
+    mma_throughput,
+)
 
 SF_BLOCK = 32  # K elements per UE8M0 scale
 SF_WORD_K = 4 * SF_BLOCK  # K elements per packed scale word
@@ -259,6 +267,20 @@ def _mxfp8_gemm(
     b_shape = (
         (total_N * k_tiles, TILE_WEIGHT_K) if tile_contiguous else (total_N, K)
     )
+    tile = (N, K, block_M, block_N, block_K, num_stages, threads, evict_first, tile_contiguous)
+    throughput = (
+        pdl_chain
+        and padded_rows
+        and not swizzle_panel
+        and groups == 1
+        and shards == 1
+        and tile in THROUGHPUT_GEMM
+    )
+    # One imported source a kernel.
+    header = (_EVICT_FIRST_16B_HEADER if evict_first else "") + (
+        MMA_THROUGHPUT_HEADER if throughput else ""
+    )
+    has_header = evict_first or throughput
 
     if direct_roce_spec is not None:
         from .roce_direct import (
@@ -446,8 +468,10 @@ def _mxfp8_gemm(
                 T.annotate_consumer_reg_alloc(cons_regs)
             if pdl_chain:
                 pdl.chain()
-            if evict_first:
-                T.import_source(_EVICT_FIRST_16B_HEADER)
+            if has_header:
+                T.import_source(header)
+            if throughput:
+                mma_throughput()
             # The group's activation columns and scale words.
             group = bx * block_N // N
             a_k = group * K if groups > 1 else 0
@@ -598,6 +622,10 @@ def _mxfp8_gemm_partials(
     sf_words = scale_words(K)
     block_words = block_scale_words(block_K)
 
+    throughput = (
+        N, K, shards, block_M, block_N, block_K, num_stages, threads
+    ) in THROUGHPUT_PARTIALS
+
     @T.prim_func
     def gemm_mxfp8_partials(
         A: T.Tensor((Mp, K), in_dtype),
@@ -610,6 +638,9 @@ def _mxfp8_gemm_partials(
             T.ceildiv(N, block_N), shards, T.ceildiv(M, block_M), threads=threads
         ) as (bx, s, by):
             pdl.chain()
+            if throughput:
+                T.import_source(MMA_THROUGHPUT_HEADER)
+                mma_throughput()
             A_shared = T.alloc_shared((block_M, block_K), in_dtype)
             B_shared = T.alloc_shared((block_N, block_K), in_dtype)
             SFA_shared = T.alloc_shared((block_M, block_words), T.uint32)
@@ -783,6 +814,9 @@ def mxfp8_gemm_prefill_wide(
     sf_words = scale_words(K)
     block_words = block_scale_words(block_K)
 
+    tile = (N, K, block_M, block_N, block_K, num_stages, threads, m_tiles_per_cta, swap_grid)
+    throughput = tile in THROUGHPUT_PREFILL_WIDE
+
     @T.prim_func
     def gemm_mxfp8_wide(
         A: T.Tensor((M, K), in_dtype),
@@ -802,6 +836,9 @@ def mxfp8_gemm_prefill_wide(
             else T.ceildiv(M, block_M * m_tiles_per_cta)
         )
         with T.Kernel(grid_x, grid_y, threads=threads) as (g0, g1):
+            if throughput:
+                T.import_source(MMA_THROUGHPUT_HEADER)
+                mma_throughput()
             tx_blk = g0 if swap_grid else g1
             bx = g1 if swap_grid else g0
             by0 = tx_blk * m_tiles_per_cta
@@ -903,6 +940,16 @@ def _mxfp8_grouped_cast(
     epi_steps = (total_chunks + threads - 1) // threads
     use_evict_first = pdl_chain and block_M <= 32
     use_clamped_a = pdl_chain
+    tile = (N, K, groups, block_M, block_N, block_K, num_stages, threads, shards, tile_contiguous)
+    # No listed tile imports another source: a kernel has one.
+    throughput = (
+        pdl_chain
+        and not swizzle_panel
+        and not group_outer
+        and not use_evict_first
+        and not fast_epilogue
+        and tile in THROUGHPUT_GROUPED_CAST
+    )
 
     @T.prim_func
     def gemm_mxfp8_grouped_cast(
@@ -933,6 +980,9 @@ def _mxfp8_grouped_cast(
                 )
             elif use_evict_first:
                 T.import_source(_EVICT_FIRST_16B_HEADER)
+            if throughput:
+                T.import_source(MMA_THROUGHPUT_HEADER)
+                mma_throughput()
             g = bz if group_outer else (bx // n_tiles)
             nt = bx if group_outer else (bx % n_tiles)
             n0 = g * N + nt * block_N
@@ -2734,29 +2784,12 @@ def packed_bf16_gemm_partials(
         with T.Kernel(
             T.ceildiv(N, block_N), shards, T.ceildiv(M, block_M), threads=threads
         ) as (bx, s, by):
-            pdl.chain()
             T.import_source(
                 _PACKED_BF16_HEADER
                 + ("\n" + _EVICT_FIRST_16B_HEADER if evict_first else "")
             )
-            if blocked:
-                A0_shared = T.alloc_shared((block_M, _PACKED_HALF), T.bfloat16)
-                A1_shared = T.alloc_shared((block_M, _PACKED_HALF), T.bfloat16)
-                B0_shared = T.alloc_shared((block_N, _PACKED_HALF), T.bfloat16)
-                if not single_b:
-                    B1_shared = T.alloc_shared((block_N, _PACKED_HALF), T.bfloat16)
-                C_block = T.alloc_fragment((block_M, block_N), T.float32)
-            else:
-                A_shared = T.alloc_shared((block_M, _PACKED_GROUP), T.bfloat16)
-                B_shared = T.alloc_shared((block_N, _PACKED_GROUP), T.bfloat16)
-            low_shared = T.alloc_shared((block_N, _PACKED_GROUP), T.uint8)
-            code_shared = T.alloc_shared((block_N, _PACKED_HALF), T.uint8)
-            C_local = T.alloc_fragment((block_M, block_N), T.float32)
-            low_a = T.alloc_local((_PACKED_VEC,), T.uint8)
-            low_b = T.alloc_local((_PACKED_VEC,), T.uint8)
-            codes = T.alloc_local((_PACKED_VEC,), T.uint8)
-            out_a = T.alloc_local((iters, _PACKED_VEC), T.bfloat16)
-            out_b = T.alloc_local((iters, _PACKED_VEC), T.bfloat16)
+            # Two binary searches a row, each step a wait for L2, before the first weight can
+            # be asked for. The tables never change, so this runs while the kernel before does.
             exc_s = T.alloc_local((iters,), T.int32)
             exc_e = T.alloc_local((iters,), T.int32)
             tx = T.get_thread_binding()
@@ -2781,6 +2814,25 @@ def packed_bf16_gemm_partials(
                 else:
                     exc_s[step] = 0
                     exc_e[step] = 0
+            pdl.chain()
+            if blocked:
+                A0_shared = T.alloc_shared((block_M, _PACKED_HALF), T.bfloat16)
+                A1_shared = T.alloc_shared((block_M, _PACKED_HALF), T.bfloat16)
+                B0_shared = T.alloc_shared((block_N, _PACKED_HALF), T.bfloat16)
+                if not single_b:
+                    B1_shared = T.alloc_shared((block_N, _PACKED_HALF), T.bfloat16)
+                C_block = T.alloc_fragment((block_M, block_N), T.float32)
+            else:
+                A_shared = T.alloc_shared((block_M, _PACKED_GROUP), T.bfloat16)
+                B_shared = T.alloc_shared((block_N, _PACKED_GROUP), T.bfloat16)
+            low_shared = T.alloc_shared((block_N, _PACKED_GROUP), T.uint8)
+            code_shared = T.alloc_shared((block_N, _PACKED_HALF), T.uint8)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            low_a = T.alloc_local((_PACKED_VEC,), T.uint8)
+            low_b = T.alloc_local((_PACKED_VEC,), T.uint8)
+            codes = T.alloc_local((_PACKED_VEC,), T.uint8)
+            out_a = T.alloc_local((iters, _PACKED_VEC), T.bfloat16)
+            out_b = T.alloc_local((iters, _PACKED_VEC), T.bfloat16)
             T.clear(C_local)
             last = pipe_stages - 1
             for gb in (

@@ -1,0 +1,108 @@
+{
+ "options": {
+  "out": "/t/here/held-other-gap-join24.json",
+  "first": [],
+  "second": [],
+  "refine_grid": null,
+  "rows": "1-127",
+  "timed": 30,
+  "repeats": 5,
+  "parts": false,
+  "check": false,
+  "one_pass": "never",
+  "join": 24,
+  "gap": 0.75,
+  "directions": "other"
+ },
+ "cases": [
+  {
+   "kind": "greedy",
+   "best": 1,
+   "rows": [
+    17,
+    32
+   ],
+   "steps": 123,
+   "timed": 30,
+   "old_us": 2833.8,
+   "new_us": 2444.2,
+   "saved_us": 389.6,
+   "saved_p10_p90": [
+    -362.5,
+    1046.3
+   ],
+   "slower": 6,
+   "full_old": 35.9,
+   "after_first": 37081.6,
+   "after_first_p90": 84642,
+   "full_new": 153.1
+  },
+  {
+   "kind": "greedy",
+   "best": 4,
+   "rows": [
+    17,
+    32
+   ],
+   "steps": 123,
+   "timed": 30,
+   "old_us": 2870.4,
+   "new_us": 2653.0,
+   "saved_us": 217.4,
+   "saved_p10_p90": [
+    -560.1,
+    991.2
+   ],
+   "slower": 9,
+   "full_old": 134.4,
+   "after_first": 46342.0,
+   "after_first_p90": 99760,
+   "full_new": 274.7
+  },
+  {
+   "kind": "sampled",
+   "best": 1,
+   "rows": [
+    17,
+    32
+   ],
+   "steps": 66,
+   "timed": 30,
+   "old_us": 2885.0,
+   "new_us": 2485.7,
+   "saved_us": 399.3,
+   "saved_p10_p90": [
+    -30.7,
+    821.2
+   ],
+   "slower": 4,
+   "full_old": 35.1,
+   "after_first": 34102.8,
+   "after_first_p90": 58526,
+   "full_new": 123.1
+  },
+  {
+   "kind": "sampled",
+   "best": 4,
+   "rows": [
+    17,
+    32
+   ],
+   "steps": 66,
+   "timed": 30,
+   "old_us": 2931.0,
+   "new_us": 3459.2,
+   "saved_us": -528.2,
+   "saved_p10_p90": [
+    -1051.5,
+    134.0
+   ],
+   "slower": 23,
+   "full_old": 146.2,
+   "after_first": 82162.9,
+   "after_first_p90": 113737,
+   "full_new": 532.9
+  }
+ ],
+ "differ": 0
+}

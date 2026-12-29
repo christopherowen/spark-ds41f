@@ -1,0 +1,192 @@
+[
+{
+"config": "a090203d7bc6",
+"name": "gemm_mxfp8_grouped_cast_kernel",
+"call": "_mxfp8_grouped_cast_decode((1024, 4096, 2), [('block_K', 128), ('block_M', 64), ('block_N', 64), ('num_stages', 2), ('shards', 4), ('threads', 128), ('tile_contiguous', True)])"
+},
+{
+"config": "6f33f2ed6c55",
+"name": "gemm_mxfp8_grouped_cast_kernel",
+"call": "_mxfp8_grouped_cast_decode((1024, 4096, 2), [('block_K', 128), ('block_M', 96), ('block_N', 64), ('num_stages', 2), ('shards', 4), ('threads', 128), ('tile_contiguous', True)])"
+},
+{
+"config": "c7e54253a92b",
+"name": "gemm_mxfp8_grouped_cast_kernel",
+"call": "_mxfp8_grouped_cast_decode((1024, 4096, 8), [('block_K', 128), ('block_M', 96), ('block_N', 64), ('num_stages', 2), ('shards', 4), ('threads', 128), ('tile_contiguous', True)])"
+},
+{
+"config": "b30ff12ce6fa",
+"name": "gemm_mxfp8_kernel",
+"call": "_mxfp8_gemm_decode((1152, 5120), [('block_K', 256), ('block_M', 48), ('block_N', 64), ('groups', 1), ('num_stages', 2), ('padded_rows', True), ('threads', 128), ('tile_contiguous', True)])"
+},
+{
+"config": "0b567ada11b4",
+"name": "gemm_mxfp8_kernel",
+"call": "_mxfp8_gemm_decode((1792, 5120), [('block_K', 256), ('block_M', 16), ('block_N', 64), ('groups', 1), ('num_stages', 2), ('padded_rows', True), ('threads', 128)])"
+},
+{
+"config": "e60f0665f1c7",
+"name": "gemm_mxfp8_kernel",
+"call": "_mxfp8_gemm_decode((1792, 5120), [('block_K', 256), ('block_M', 32), ('block_N', 64), ('groups', 1), ('num_stages', 3), ('padded_rows', True), ('threads', 128)])"
+},
+{
+"config": "24968a332472",
+"name": "gemm_mxfp8_kernel",
+"call": "_mxfp8_gemm_decode((1792, 5120), [('block_K', 256), ('block_M', 48), ('block_N', 64), ('groups', 1), ('num_stages', 3), ('padded_rows', True), ('threads', 128)])"
+},
+{
+"config": "2f4281b8664d",
+"name": "gemm_mxfp8_kernel",
+"call": "_mxfp8_gemm_decode((1792, 5120), [('block_K', 256), ('block_M', 64), ('block_N', 64), ('groups', 1), ('num_stages', 2), ('padded_rows', True), ('threads', 128)])"
+},
+{
+"config": "de388f54e4f5",
+"name": "gemm_mxfp8_kernel",
+"call": "_mxfp8_gemm_decode((448, 5120), [('block_K', 256), ('block_M', 32), ('block_N', 32), ('num_stages', 4), ('padded_rows', True), ('threads', 128)])"
+},
+{
+"config": "ad7e19418d08",
+"name": "gemm_mxfp8_kernel",
+"call": "_mxfp8_gemm_decode((448, 5120), [('block_K', 256), ('block_M', 48), ('block_N', 32), ('num_stages', 4), ('padded_rows', True), ('threads', 128)])"
+},
+{
+"config": "a4d5ab917127",
+"name": "gemm_mxfp8_kernel",
+"call": "_mxfp8_gemm_decode((448, 5120), [('block_K', 256), ('block_M', 64), ('block_N', 32), ('num_stages', 4), ('padded_rows', True), ('threads', 128)])"
+},
+{
+"config": "592c3da88404",
+"name": "gemm_mxfp8_kernel",
+"call": "_mxfp8_gemm_decode((448, 5120), [('block_K', 512), ('block_M', 16), ('block_N', 32), ('num_stages', 4), ('padded_rows', True), ('threads', 128)])"
+},
+{
+"config": "e6fbcc97f11e",
+"name": "gemm_mxfp8_kernel",
+"call": "_mxfp8_gemm_decode((5120, 2048), [('block_K', 128), ('block_M', 128), ('block_N', 128), ('groups', 1), ('num_stages', 2), ('padded_rows', True), ('threads', 256), ('tile_contiguous', True)])"
+},
+{
+"config": "6faeb0425ce3",
+"name": "gemm_mxfp8_kernel",
+"call": "_mxfp8_gemm_decode((5120, 2048), [('block_K', 128), ('block_M', 96), ('block_N', 64), ('groups', 1), ('num_stages', 2), ('padded_rows', True), ('threads', 128), ('tile_contiguous', True)])"
+},
+{
+"config": "3a1efa357f33",
+"name": "gemm_mxfp8_kernel",
+"call": "_mxfp8_gemm_decode((8192, 1280), [('block_K', 128), ('block_M', 64), ('block_N', 128), ('groups', 1), ('num_stages', 2), ('padded_rows', True), ('threads', 128), ('tile_contiguous', True)])"
+},
+{
+"config": "bb6322187ce8",
+"name": "gemm_mxfp8_partials_kernel",
+"call": "_mxfp8_gemm_partials((1536, 5120, 5), [('block_K', 256), ('block_M', 16), ('block_N', 32), ('num_stages', 3), ('threads', 128)])"
+},
+{
+"config": "b0a5fbb99c8e",
+"name": "gemm_mxfp8_wide_kernel",
+"call": "mxfp8_gemm_prefill_wide((32768, 1280), [('block_K', 128), ('block_M', 128), ('block_N', 128), ('m_tiles_per_cta', 1), ('num_stages', 2), ('threads', 256)])"
+},
+{
+"config": "e3b978b50260",
+"name": "indexer_score_kernel",
+"call": "indexer_score_v41((16384, 256, True), [('max_ctas', 12)])"
+},
+{
+"config": "82cf98f6f69e",
+"name": "moe_grouped_fp8_fp4_gemm_kernel",
+"call": "_grouped_fp8_fp4_gemm((5120, 576, 1, False, 96), [('block_N', 256), ('coded_scales', True), ('eviction_policy', 'evict_first'), ('narrow_codes', True), ('num_stages', 2), ('route_output', True), ('slot_map', False), ('strip_N', 1280), ('swizzle_panel', 4), ('threads', 256), ('trigger_after_loop', True)])"
+},
+{
+"config": "8f4a0e5e3b1a",
+"name": "moe_grouped_fp8_fp4_gemm_kernel",
+"call": "_grouped_fp8_fp4_gemm((5120, 768, 1, False, 96), [('block_N', 256), ('coded_scales', True), ('eviction_policy', 'evict_first'), ('narrow_codes', True), ('num_stages', 2), ('route_output', True), ('slot_map', False), ('strip_N', 1280), ('swizzle_panel', 4), ('threads', 256), ('trigger_after_loop', True)])"
+},
+{
+"config": "e4e5afefa941",
+"name": "sparse_mla_kernel",
+"call": "sparse_mla_fwd_v41((16, 128, 0, 256, 'decode'), [('apply_q_rope', False), ('block_H', 16), ('block_I', 32), ('compact_smem', True), ('emit_mxfp8', True), ('segment_chunks', 4), ('sm_scale', 0.04419417382415922), ('swa_page_size', 128), ('threads', 128)])"
+},
+{
+"config": "56b9580f2508",
+"name": "sparse_mla_kernel",
+"call": "sparse_mla_fwd_v41((16, 128, 0, 256, 'extend'), [('apply_q_rope', False), ('block_H', 16), ('block_I', 32), ('emit_mxfp8', True), ('segment_chunks', 4), ('sm_scale', 0.04419417382415922), ('swa_page_size', 128), ('threads', 128)])"
+},
+{
+"config": "e67c06729576",
+"name": "sparse_mla_kernel",
+"call": "sparse_mla_fwd_v41((16, 192, 0, 256, 'decode'), [('apply_q_rope', False), ('block_H', 16), ('block_I', 32), ('compact_smem', True), ('emit_mxfp8', True), ('segment_chunks', 4), ('sm_scale', 0.04419417382415922), ('swa_page_size', 128), ('threads', 128)])"
+},
+{
+"config": "868fa5110736",
+"name": "sparse_mla_kernel",
+"call": "sparse_mla_fwd_v41((64, 128, 0, 256, 'decode'), [('apply_q_rope', False), ('block_H', 16), ('block_I', 32), ('compact_smem', True), ('emit_mxfp8', True), ('segment_chunks', 4), ('sm_scale', 0.04419417382415922), ('swa_page_size', 128), ('threads', 128)])"
+},
+{
+"config": "d25d8e15c155",
+"name": "sparse_mla_kernel",
+"call": "sparse_mla_fwd_v41((64, 128, 0, 256, 'decode'), [('apply_q_rope', False), ('block_H', 32), ('block_I', 32), ('compact_smem', False), ('emit_mxfp8', True), ('segment_chunks', 4), ('sm_scale', 0.04419417382415922), ('swa_page_size', 128), ('threads', 256)])"
+},
+{
+"config": "0f9a18dfa580",
+"name": "sparse_mla_kernel",
+"call": "sparse_mla_fwd_v41((64, 128, 512, 128, 'extend'), [('apply_q_rope', False), ('block_H', 32), ('block_I', 32), ('emit_mxfp8', True), ('segment_chunks', 4), ('sm_scale', 0.04419417382415922), ('swa_page_size', 128), ('threads', 256)])"
+},
+{
+"config": "7e664b0b625f",
+"name": "sparse_mla_kernel",
+"call": "sparse_mla_fwd_v41((64, 128, 512, 128, 'extend'), [('apply_q_rope', True), ('block_H', 32), ('block_I', 32), ('emit_mxfp8', True), ('segment_chunks', 4), ('sm_scale', 0.04419417382415922), ('swa_page_size', 128), ('threads', 256)])"
+},
+{
+"config": "59dc04af150a",
+"name": "sparse_mla_kernel",
+"call": "sparse_mla_fwd_v41((64, 128, 512, 256, 'extend'), [('apply_q_rope', False), ('block_H', 32), ('block_I', 32), ('emit_mxfp8', True), ('segment_chunks', 4), ('sm_scale', 0.04419417382415922), ('swa_page_size', 128), ('threads', 256)])"
+},
+{
+"config": "55e436f01885",
+"name": "sparse_mla_kernel",
+"call": "sparse_mla_fwd_v41((64, 192, 0, 256, 'decode'), [('apply_q_rope', False), ('block_H', 16), ('block_I', 32), ('compact_smem', True), ('emit_mxfp8', True), ('segment_chunks', 4), ('sm_scale', 0.04419417382415922), ('swa_page_size', 128), ('threads', 128)])"
+},
+{
+"config": "658c2a4c6c62",
+"name": "sparse_mla_kernel",
+"call": "sparse_mla_fwd_v41((64, 192, 0, 256, 'decode'), [('apply_q_rope', False), ('block_H', 32), ('block_I', 32), ('compact_smem', False), ('emit_mxfp8', True), ('segment_chunks', 4), ('sm_scale', 0.04419417382415922), ('swa_page_size', 128), ('threads', 256)])"
+},
+{
+"config": "8b33279e12a6",
+"name": "sparse_mla_kernel",
+"call": "sparse_mla_fwd_v41((64, 192, 0, 256, 'extend'), [('apply_q_rope', False), ('block_H', 32), ('block_I', 32), ('emit_mxfp8', True), ('segment_chunks', 4), ('sm_scale', 0.04419417382415922), ('swa_page_size', 128), ('threads', 256)])"
+},
+{
+"config": "0d40ed7bf292",
+"name": "vocab_drafter_mxfp8_markov_partials_kernel",
+"call": "drafter_mxfp8_markov_partials_kernel((129280, 256), [('block_K', 128), ('block_M', 16), ('block_N', 64), ('threads', 128), ('tiles_per_cta', 4)])"
+},
+{
+"config": "24e072021384",
+"name": "vocab_drafter_mxfp8_markov_partials_kernel",
+"call": "drafter_mxfp8_markov_partials_kernel((129280, 256), [('block_K', 128), ('block_M', 32), ('block_N', 64), ('threads', 128), ('tiles_per_cta', 4)])"
+},
+{
+"config": "715d708774e5",
+"name": "vocab_drafter_mxfp8_markov_partials_kernel",
+"call": "drafter_mxfp8_markov_partials_kernel((32320, 256), [('block_K', 128), ('block_M', 16), ('block_N', 64), ('threads', 128), ('tiles_per_cta', 4)])"
+},
+{
+"config": "507be063b64f",
+"name": "vocab_drafter_mxfp8_markov_partials_kernel",
+"call": "drafter_mxfp8_markov_partials_kernel((32320, 256), [('block_K', 128), ('block_M', 32), ('block_N', 64), ('threads', 128), ('tiles_per_cta', 4)])"
+},
+{
+"config": "2914cbb4232c",
+"name": "vocab_drafter_mxfp8_markov_partials_kernel",
+"call": "drafter_mxfp8_markov_partials_kernel((43136, 256), [('block_K', 128), ('block_M', 16), ('block_N', 64), ('threads', 128), ('tiles_per_cta', 4)])"
+},
+{
+"config": "57b14817138a",
+"name": "vocab_drafter_mxfp8_markov_partials_kernel",
+"call": "drafter_mxfp8_markov_partials_kernel((43136, 256), [('block_K', 128), ('block_M', 32), ('block_N', 64), ('threads', 128), ('tiles_per_cta', 4)])"
+},
+{
+"config": "5109a5d053e0",
+"name": "vocab_drafter_mxfp8_markov_partials_kernel",
+"call": "drafter_mxfp8_markov_partials_kernel((64640, 256), [('block_K', 128), ('block_M', 16), ('block_N', 64), ('threads', 128), ('tiles_per_cta', 4)])"
+}
+]
