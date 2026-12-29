@@ -35,9 +35,11 @@ What decides whether a change can matter on a shape:
 | Change | Branch | Code | Builds on | Acts on | Measured on | Left to test |
 |---|---|---|---|---|---|---|
 | Experts in memory start first, first read before its slot is chosen, rejected drafts' experts are kept | `2026-12-28-one-spark-decode` | `9e6aa4fc667` | r13 | one, two | one: +7.6 to +9.9% with one request, +4.8 to +6.1% with four | two: only a replay of the kept experts |
-| Pair counts by row and request | `2026-12-28-pair-counts-by-row` | `aa5c4b3b326` | decode, an older draft price | one (needs `pair_eviction`) | one | two, with `pair_eviction` on |
-| Idle time's reads also after an answer that read ahead | `2026-12-28-pair-counts-on-decode` | `5aff3c52cf7` | decode, pair counts | one | unit tests; boot open | as pair counts |
-| Experts of copied text are named and read ahead | `2026-12-28-copied-text-on-decode` | `51e9076626d` | decode, pair counts | one (needs `pair_eviction`) | unit tests; boot open | as pair counts |
+| Pair counts by row and request | `2026-12-28-pair-counts-on-decode` | `51e9076626d` | decode | one (needs `pair_eviction`) | one, boots of an earlier form (`f929ebe81e6`) | two, with `pair_eviction` on: a simulation says 11% fewer misses in all, but four short code prompts miss more in their first step |
+| Idle time's reads also after an answer that read ahead | `2026-12-28-idle-reads-after-an-answer` | `5aff3c52cf7` | pair counts | one, two (needs slots only) | unit tests; boot open | two: first token after a pause |
+| Experts of copied text are named and read ahead | `2026-12-28-copied-text-on-decode` | `8192954d4fe` | pair counts | one (needs `pair_eviction`) | unit tests; boot open | as pair counts |
+| Pair counts are halved after 8,192 rows, not 4,096 | `2026-12-28-pair-counts-8192-rows` | `602feeb9b19` | idle reads | one (needs `pair_eviction`) | replays: 1% fewer misses in all, 11% fewer for four answers after copying; tests not run | as pair counts |
+| Weight of the experts that most prompts use, 1/6 | `2026-12-28-prompt-experts-weight` | `840ec68f5be` | 8,192 rows | one (needs `pair_eviction`) | replays; tests not run | as pair counts |
 | Fixed price of a drafted row | `2026-12-28-fix-draft-price` | `a63c35b9f47` | r14 | one; other shapes have a fixed price already | unit tests; six boots open | nothing, their price is untouched |
 | Experts of the step before are evicted last | `2026-12-28-hold-last-step` | `c0c41aece75` | r14 | one, two | replays on one: level with 1 to 4 answers, up to +12% with copies; after a long prompt beside running answers the next 24 steps miss 3% more; six boots open | two: a replay with 10,240 slots, then boots |
 | The newer half of the slots is kept only while steps are narrow | `2026-12-28-hold-last-step` | `c6dd16df650` | the row above | one, two | replays on one: +0.7% with four answers, +1.4% with eight; tests not run | two boots of its own on one, then as above |
@@ -53,6 +55,7 @@ What decides whether a change can matter on a shape:
 |---|---|---|---|---|---|---|
 | Missing experts spread evenly over the layers | `2026-12-28-even-misses-r13` | `45182f57d33` | decode | one (needs `prefill_next_use`) | one, two boots against three: first token 4.6 to 8.2% sooner above 100,000 tokens | two: nothing would change, its slots hold all experts of the 20 layers |
 | Less time between a layer's routes and its experts | `2026-12-28-prompt-gaps-r13` | `9898f30a6fa` | even misses | one, two | one, two boots: 5.3 to 9.0% together with even misses; four code requests decode 1 to 2% slower, not explained yet | two: the faster count of routes should save up to 35 ms of a 16K chunk of 2.6 s (calculated); the rest needs its prompt plan and 16,384 rows |
+| What a prompt evicts: the experts least likely to be read again | `2026-12-28-prompt-victims` | `148876b9107` | weight 1/6 | one, two | replays on one: prompts of 1,400 to 3,600 rows miss 23 to 24% fewer experts before the first token; tests not run | two: 23 to 47% fewer in a simulation with one Spark's routes, two boots |
 | Two Sparks keep the experts of the first 20 layers through a prompt | `2026-12-28-two-spark-prompt-plan` | `42804f6b4a7` | r12 | two (turns `prefill_next_use` on) | arithmetic only | **two Sparks**, its script is ready |
 
 ## Memory
