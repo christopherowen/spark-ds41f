@@ -9,7 +9,7 @@ group = subprocess.run(["docker", "top", sys.argv[1], "-eo", "pid"], capture_out
 for pid in group:
     try:
         name = open(f"/proc/{pid}/comm").read().strip()
-        if "EngineCore" not in name and "Worker" not in name:
+        if "EngineCor" not in name and "Worker" not in name:  # Linux keeps 15 characters
             continue
         rows = []
         for tid in sorted(os.listdir(f"/proc/{pid}/task"), key=int):

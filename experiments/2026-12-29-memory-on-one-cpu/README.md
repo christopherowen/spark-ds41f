@@ -1,6 +1,6 @@
 # Free memory on the CPUs' lists, solved in code
 
-**Status: code and tests written, not yet run on a node.** Base commit: `8090b70965a` (`exp/2026-12-28-candidate-91-fixes`).
+**Status: measured on one Spark, ready to merge. The lowest free memory of a start rises by 0.6 to 1.0 GiB, and a first start is 62 seconds shorter.** Base commit: `8090b70965a` (`exp/2026-12-28-candidate-91-fixes`).
 The one variable: `spark_ds41` of that commit against this branch's. No setting under `/proc` or `/sys` is changed. The kernel
 limit of `2026-12-28-freed-pages-on-cpu-lists` is not used: the owner decided on 2026-12-29 that a change in our code comes
 before extra Linux tuning.
@@ -93,4 +93,71 @@ every answer; the last ones are prompts of 4,040 and 2,000 tokens after one of 3
 
 ## Results
 
-None yet.
+dgx4, 2026-12-29, 00:03 to 00:37 UTC, 64 KiB pages, 5,640 slots, empty kernel cache at every start.
+
+**Free memory during the start**
+
+| Start | Kernel cache | Lowest `MemAvailable` | On the lists then | Above the guard's 3 GiB |
+|---|---|---:|---:|---:|
+| old, recorded on 2026-12-28 (r13), 1 | mostly filled | 3,605 MiB | 1,083 MiB | 533 MiB |
+| old, recorded on 2026-12-28 (r13), 2 | mostly filled | 3,668 MiB | 961 MiB | 596 MiB |
+| `old-1` | empty | 3,328 MiB | 1,297 MiB | 256 MiB |
+| `new-1` | empty | **4,359 MiB** | 190 MiB | 1,287 MiB |
+| `new-2` | empty | **4,236 MiB** | 323 MiB | 1,164 MiB |
+
+The lowest point is the same in all of them: the last seconds before the engine is ready. In `old-1` 1.2 GiB lay on CPUs 5 to 9, 15 and
+16, where the compile processes had run. In the new starts no list is longer than 42 MiB then.
+
+In slots of 15.4 MiB: the lower new start against the lowest old one gives 908 MiB or **58 slots**, against the best old one 568 MiB or 36.
+
+**Time of a first start**
+
+| | `old-1` | `new-1` | `new-2` |
+|---|---:|---:|---:|
+| from the first log line to ready, s | 408 | 345 | 346 |
+| the 378 kernels of the model, s (processes) | 221 (4) | 177 (6, then 5) | 177 (6, then 5) |
+| the 247 kernels of the engine, s (processes) | 111 (5, then 4) | 92 (6, then 5) | 93 (6, then 5) |
+
+With a filled cache there is nothing to compile and nothing to gain here. The lists were emptied 25 and 23 times in a start, 0.15 to 2.4 GiB
+at a time, in 9 to 124 ms, 2 seconds in all, which the times above contain.
+
+**While serving nothing changes**, as intended. All 13 answers have the same hash in all three boots. First tokens and speeds differ by less than
+1.5% in either direction, in no order. The lowest point there is a prompt of 4,040 tokens: 3,256 and 3,249 MiB in the new boots, and 3,256 after
+that step in `old-1` (from the engine's marks; its recording of the lists ended after 8 minutes, before that prompt). That is PyTorch's
+own memory, see `2026-12-29-memory-of-middle-prompts`.
+
+**The thread that serves** may run on CPU 19 only, and none of the engine's other 58 threads may run there (`results/new-2/threads-serving.txt`,
+read from `/proc` 5 seconds after the engine was ready). During the start it may use 5 to 9, 15 to 17 and 19.
+
+**Unit tests:** the eight tests of the lists passed three times out of three: 773 to 784 MiB on the list of CPU 19, then 1 to 11, for both
+kinds of memory. In the other files 46 passed and one failed, `test_worker_helper_threads_run_on_efficiency_cores`. It fails on the base as well: it
+expects a CPU for the network proxy, which `partition_cpu_affinity` plans only where `SPARKNET_ROCE_TOPOLOGY` or a world size is set, and the test
+sets neither.
+
+**What went wrong in the visit:** `new-2` first refused to start, because `boot.sh` had been replaced in its checkout and a start needs a clean one. It
+ran after a clean checkout of `9fb8e9b23e8`, which has the same engine code. The second old boot was left out: a first start took 7 minutes instead
+of the expected 4, and another run waited for the node. `threads.py` printed nothing in the boots, because Linux cuts the process name to 15
+characters; it is corrected.
+
+## Cluster shapes
+
+- **Acts on:** all shapes. The compile processes and `release_host_memory` are the same everywhere. What it can give elsewhere depends on how
+  much lies on the lists when a start is at its lowest point, and on what the profile does with it: slots on one and two Sparks, the KV cache on
+  three and four. Both have a fixed size in the profile and have to be raised by hand.
+- **Measured on:** one Spark.
+- **To test on two, three and four:** the lowest free memory of a start, before and after, with an empty kernel cache:
+
+  ```
+  experiments/2026-12-29-memory-on-one-cpu/start_memory.sh ~/start-memory/new "dgx1 dgx2 dgx3 dgx4" \
+      bin/spark --cluster-config PROFILE cluster start --apply --replace
+  ```
+
+  It reads every node through ssh while the given command starts the engine, then prints one line a node: the lowest `MemAvailable`, what lay on
+  the lists then, and on which CPUs. For two Sparks name their two nodes and their profile. If the lists hold less than 0.2 GiB at the lowest
+  point of the old start, there is nothing to gain on that shape. The script has not run on several nodes yet.
+
+## Worth trying next
+
+**More compile processes.** Even with the lists emptied, the rule `(available - 8 GiB) / 1.5 GiB` allows 6 of 9 processes. Two more processes took at most 2.2 GiB
+of the lowest free memory during the compile phases (12.7 GiB with 4, 10.5 to 10.8 with 6), so one needs about 1 GiB, not 1.5. Nine would
+leave about 7.5 GiB. If the time falls as it did from 4 to 6, a first start gets about another minute shorter (calculated).
