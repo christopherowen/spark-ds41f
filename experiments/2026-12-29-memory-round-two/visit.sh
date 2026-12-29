@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Less memory for prompts of 1,000 to 4,095 tokens, and 1 GiB for a compile process, on rounds four to six; one Spark with 64 KiB pages, about 50 minutes:
-#   visit.sh HOLDER END     HOLDER is a word in this node's hold, END (HHMM, UTC): no boot starts later than 14 minutes before it, a first start 21
+#   visit.sh HOLDER END     HOLDER is a word in this node's hold, END (HHMM, UTC): no boot starts later than 9 minutes before it (the speed alone), a first start 21
 # Changes no setting under /proc or /sys. Works in ~/memory-round-two with a checkout and a container of its own; leaves the hold in place. Start:
 #   mkdir -p ~/memory-round-two && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-29-round-seven \
 #     && git show FETCH_HEAD:experiments/2026-12-29-memory-round-two/visit.sh > ~/memory-round-two/visit.sh \
@@ -34,7 +34,7 @@ for boot in new-1 old-2 new-2 old-3; do  # the memory of the 58 slots first; a s
     mine || { echo "the hold names somebody else, stopped before $boot"; exit 3; }
     [[ -e $work/stop ]] && { echo "stopped before $boot"; exit 3; }
     kind=${boot%-*} cold=; [[ $boot == *-1 && -z ${SEED:-} ]] && cold=cold
-    need=720; [[ $cold ]] && need=1260; (( $(left) > need )) || { echo "no time for $boot"; break; }
+    need=520; [[ $cold ]] && need=1260; (( $(left) > need )) || { echo "no time for $boot"; break; }
     echo "$(date -u +%T) $boot"
     timeout --signal=TERM $(( $(left) - 60 )) env END=$end PARTS="${parts[$boot]}" bash $here/boot.sh $boot "${!kind}" $out $cold > $out/$boot.log 2>&1 ||
         { echo "$boot failed: $(tail -3 $out/$boot/start.txt | cut -c1-300)"; docker logs --timestamps memory-round-two > $out/$boot/engine-failed.log 2>&1; docker rm -f memory-round-two > /dev/null 2>&1; [[ $boot == new-1 ]] || break; }  # a first start that the guard stops is a result; go on
