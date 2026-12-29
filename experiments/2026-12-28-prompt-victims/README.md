@@ -65,7 +65,7 @@ No recording has a prompt that comes while an answer runs. These are put togethe
 ### The last chunk after a plan
 
 With a plan the last chunk finds 280 experts of each of the layers 0 to 19 in memory. Put together again (`runs/chunks.txt`): it misses 4,617 to 4,739 experts instead of 4,786 to 4,971, 4 to
-5% fewer, and each of the next ten steps 10 to 11% fewer. The replay has 2,310 to 2,670 misses in layers 0 to 19 of such a chunk; a boot with marks counted 2,538 for 4,000 rows
+5% fewer, and each of the next ten steps 10 to 11% fewer. By today's rule the replay has 2,480 to 2,670 misses in layers 0 to 19 of such a chunk; a boot with marks counted 2,538 for 4,000 rows
 (`experiments/2026-12-28-prompt-gaps/runs/marks-base`), though more of them in layers 12 to 19.
 
 ### Does it replace `prefill_next_use`?
