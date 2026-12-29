@@ -2,7 +2,7 @@
 
 **Not tested, not for a candidate yet.** Its unit tests have not run on this base, and no engine was started with it. What has to happen first is under "Before it goes into a candidate".
 
-- **Base:** `47ea3ae06b1` (`exp/2026-12-29-proven-next`).
+- **Base:** first `47ea3ae06b1` (`exp/2026-12-29-proven-next`), now that branch's `09ae09fccde`, merged without a conflict as `02867c9c9e5`. The boots without the head run `09ae09fccde`.
 - **Record of the measurements:** `exp/2026-12-28-two-pass-head` (`4fb835315f5`), `experiments/2026-12-28-two-pass-head`, with all runs, result files and scripts. They are not copied here: 36,100 lines.
 - **One variable:** how one Spark finds the best token of a row. Today it reads an 8-bit copy of the whole head. Here it reads the upper 4 bits of every vocabulary row, then the lower 4 bits of the rows that
   can still win. A second change belongs to it: a step asks for the best token of a row and no longer for the best four.
@@ -36,7 +36,8 @@ Size: 1,130 lines added and 350 removed in the package, 880 of them in the new f
 kernel waits for the one before; it can then see old values. The norms would come out wrong, a bound could be too small, and the row that wins could be left out. The rule against it (`20e575842d2`) is younger than this change.
 
 - **Seen:** never. 2,048 recorded steps and all answers of the boots were equal.
-- **Not looked at yet:** whether the compiled kernel really reads early.
+- **The compiled kernel does not read early**, neither before the repair nor after it: `early-read.sh` on dgx4, 29 December, in the image of r12. The wait stands at the kernel's start (0x10) and no read comes before it. Before the repair the kernel reads `products` as constant memory,
+  now only `x_norm`. So the fault was in the source only; another compiler could have placed the read before the wait.
 - **Builds that have it:** the recorded one-Spark stack `bc9c20312fd`, `exp/2026-12-28-one-spark-safe-stack`, the one-Spark test builds, and the three arms of `exp/2026-12-29-eviction-boots`. Candidate-91 and the proven
   branch do not have the head.
 - **Test:** `test_deepseek_v41_tilelang_constant_reads.py` now runs the greedy, the sampled and the drafter's chain with a head of two halves too, in one pass and in two, and names the kernels it has to see. The session
