@@ -2,7 +2,7 @@ diff --git a/expert_slots/_reader.c b/expert_slots/_reader.c
 index 709b78e4878..0403fa6e15d 100644
 --- a/expert_slots/_reader.c
 +++ b/expert_slots/_reader.c
-@@ -88,6 +88,37 @@ typedef int (*cuda_stream_sync_fn)(void *);
+@@ -88,6 +88,41 @@ typedef int (*cuda_stream_sync_fn)(void *);
  typedef int (*cuda_stream_wait_event_fn)(void *, void *, unsigned int);
  typedef int (*cuda_stream_is_capturing_fn)(void *, int *);
  
@@ -15,7 +15,9 @@ index 709b78e4878..0403fa6e15d 100644
 +static trace_entry_t *g_trace;
 +static unsigned g_trace_n;
 +/* 1: polls do not make the stream wait. 2: the copies' memory domain is remote. 4: polls hold the small copies
-+ * (codes, tails, base) back until something outside a poll orders a stream after the copies. */
++ * (codes, tails, base) back until something outside a poll orders a stream after the copies.
++ * 8: the copies go on a stream that nobody else can have, since PyTorch hands out the same 32 again and again.
++ * 16: the same with the highest priority. */
 +static unsigned g_variant;
 +static struct { unsigned what, index, d; } g_held[256];
 +static unsigned g_held_n;
@@ -24,6 +26,8 @@ index 709b78e4878..0403fa6e15d 100644
 +static uint64_t g_base_ns;
 +static int (*g_elapsed)(float *, void *, void *);
 +static int (*g_set_attribute)(void *, int, const void *);
++static int (*g_stream_create)(void **, unsigned int, int);
++static void *g_streams[3]; /* PyTorch's, our own, our own with the highest priority */
 +static uint64_t trace_ns(void) {
 +    struct timespec ts;
 +    clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -40,16 +44,17 @@ index 709b78e4878..0403fa6e15d 100644
  typedef struct {
      cuda_memcpy_async_fn memcpy_async;
      cuda_event_create_flags_fn ev_create;
-@@ -120,6 +151,8 @@ static bool load_cuda_api(cuda_api_t *c) {
+@@ -120,6 +155,9 @@ static bool load_cuda_api(cuda_api_t *c) {
      c->stream_wait_event = (cuda_stream_wait_event_fn)(uintptr_t)dlsym(dl, "cudaStreamWaitEvent");
      c->stream_is_capturing =
          (cuda_stream_is_capturing_fn)(uintptr_t)dlsym(dl, "cudaStreamIsCapturing");
 +    g_elapsed = (int (*)(float *, void *, void *))(uintptr_t)dlsym(dl, "cudaEventElapsedTime");
 +    g_set_attribute = (int (*)(void *, int, const void *))(uintptr_t)dlsym(dl, "cudaStreamSetAttribute");
++    g_stream_create = (int (*)(void **, unsigned int, int))(uintptr_t)dlsym(dl, "cudaStreamCreateWithPriority");
      return c->memcpy_async != NULL && c->ev_create != NULL && c->ev_record != NULL &&
             c->ev_query != NULL && c->ev_sync != NULL && c->ev_destroy != NULL &&
             c->stream_sync != NULL && c->stream_wait_event != NULL &&
-@@ -380,6 +413,7 @@ static int retire_copies(expert_slot_reader_t *r, bool wait) {
+@@ -380,6 +418,7 @@ static int retire_copies(expert_slot_reader_t *r, bool wait) {
              uint64_t t0 = monotonic_ns();
              ret = r->cuda.ev_sync(event);
              r->copy_wait_ns += monotonic_ns() - t0;
@@ -57,7 +62,7 @@ index 709b78e4878..0403fa6e15d 100644
              wait = false;
          } else {
              ret = r->cuda.ev_query(event);
-@@ -387,6 +421,9 @@ static int retire_copies(expert_slot_reader_t *r, bool wait) {
+@@ -387,6 +426,9 @@ static int retire_copies(expert_slot_reader_t *r, bool wait) {
          }
          if (ret != 0) return -1;
          uint64_t upto = r->marks[r->mark_head].upto;
@@ -67,7 +72,7 @@ index 709b78e4878..0403fa6e15d 100644
          for (; r->copy_retired < upto; r->copy_retired++) {
              uint32_t entry = r->copy_fifo[r->copy_retired % r->copy_fifo_cap];
              free_staging(r, entry >> 24, entry & 0xFFFFFFu);
-@@ -397,12 +434,23 @@ static int retire_copies(expert_slot_reader_t *r, bool wait) {
+@@ -397,12 +439,23 @@ static int retire_copies(expert_slot_reader_t *r, bool wait) {
      return 0;
  }
  
@@ -91,7 +96,7 @@ index 709b78e4878..0403fa6e15d 100644
      r->marks[m].upto = r->copy_issued;
      r->mark_count++;
      r->copy_marked = r->copy_issued;
-@@ -451,6 +499,7 @@ static int order_after_copies(expert_slot_reader_t *r, void *stream, char *err_b
+@@ -451,6 +504,7 @@ static int order_after_copies(expert_slot_reader_t *r, void *stream, char *err_b
      if (r->copy_stream == NULL) return 0;
      int capturing = 0;
      if (mark_copies(r) < 0 || retire_copies(r, false) < 0) goto failed;
@@ -99,7 +104,7 @@ index 709b78e4878..0403fa6e15d 100644
      if (r->mark_count == 0u) return 0;
      if (stream == r->fenced_stream && r->fenced_upto == r->copy_marked) return 0;
      if (r->cuda.stream_is_capturing(stream, &capturing) != 0) goto failed;
-@@ -460,7 +509,9 @@ static int order_after_copies(expert_slot_reader_t *r, void *stream, char *err_b
+@@ -460,7 +514,9 @@ static int order_after_copies(expert_slot_reader_t *r, void *stream, char *err_b
          return 0;
      }
      unsigned last = (r->mark_head + r->mark_count - 1u) % COPY_MARKS;
@@ -109,7 +114,7 @@ index 709b78e4878..0403fa6e15d 100644
      r->fenced_stream = stream;
      r->fenced_upto = r->copy_marked;
      return 0;
-@@ -519,6 +570,8 @@ static int land_read(
+@@ -519,6 +575,8 @@ static int land_read(
  ) {
      if (what == STAGE_TILE && r->tile_pieces == 0u) return 0; /* The read was into the slot. */
      int ret = 0;
@@ -118,7 +123,7 @@ index 709b78e4878..0403fa6e15d 100644
      if (wanted) {
          if (what == STAGE_TILE && r->tile_dst[index] == NULL) {
              /* No slot yet: place_first_half copies it. */
-@@ -527,6 +580,12 @@ static int land_read(
+@@ -527,6 +585,12 @@ static int land_read(
              }
              return 0;
          }
@@ -131,7 +136,7 @@ index 709b78e4878..0403fa6e15d 100644
          if (what == STAGE_TILE) {
              ret = copy_to_slot(
                  r, r->tile_dst[index], r->tile_staging + (size_t)index * PIECE_BYTES, nbytes
-@@ -535,6 +594,7 @@ static int land_read(
+@@ -535,6 +599,7 @@ static int land_read(
              ret = (what == STAGE_W13_META) ? copy_w13_meta(r, d, index) : copy_w2_meta(r, d, index);
          }
          free_staging_after_copy(r, what, index);
@@ -139,7 +144,7 @@ index 709b78e4878..0403fa6e15d 100644
      } else {
          free_staging(r, what, index);
      }
-@@ -579,6 +639,7 @@ static tile_read_t take_tile_read(expert_slot_reader_t *r, unsigned d, bool w2,
+@@ -579,6 +644,7 @@ static tile_read_t take_tile_read(expert_slot_reader_t *r, unsigned d, bool w2,
      }
      unsigned piece = r->tile_free[--r->tile_free_top];
      r->tile_dst[piece] = dst;
@@ -147,7 +152,7 @@ index 709b78e4878..0403fa6e15d 100644
      return (tile_read_t){r->tile_staging + (size_t)piece * PIECE_BYTES, piece, 0u};
  }
  
-@@ -618,7 +679,11 @@ static int submit_ring(struct io_uring *ring, unsigned *accepted) {
+@@ -618,7 +684,11 @@ static int submit_ring(struct io_uring *ring, unsigned *accepted) {
  }
  
  static int submit_queued(expert_slot_reader_t *r) {
@@ -160,7 +165,7 @@ index 709b78e4878..0403fa6e15d 100644
  }
  
  /* A free submission entry, submitting the queue first when it is full. NULL with
-@@ -1772,10 +1837,15 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
+@@ -1772,10 +1842,15 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
      if (copy_stream_ptr != 0ull) {
          bool ok = r->cuda_loaded = load_cuda_api(&r->cuda);
          for (unsigned i = 0; ok && i < COPY_MARKS; i++) {
@@ -177,7 +182,7 @@ index 709b78e4878..0403fa6e15d 100644
          } else {
              for (unsigned i = 0; i < COPY_MARKS; i++) {
                  if (r->marks[i].event != NULL) (void)r->cuda.ev_destroy(r->marks[i].event);
-@@ -3057,6 +3127,8 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
+@@ -3057,6 +3132,8 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
      }
      char err_buf[256] = {0};
      unsigned reaped = 0;
@@ -186,7 +191,7 @@ index 709b78e4878..0403fa6e15d 100644
      int err = collect_arrived(r, UINT_MAX, &reaped, err_buf, sizeof(err_buf));
      if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
          if (pump_demand_queues(r, true, (r->pending_w13 == 0u), false, err_buf, sizeof(err_buf)) < 0) {
-@@ -3072,6 +3144,8 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
+@@ -3072,6 +3149,8 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
      if (err == 0) {
          err = order_after_copies(r, (void *)(uintptr_t)stream_ptr, err_buf, sizeof(err_buf));
      }
@@ -195,7 +200,7 @@ index 709b78e4878..0403fa6e15d 100644
      if (reaped > 0) {
          __atomic_thread_fence(__ATOMIC_SEQ_CST);
      }
-@@ -4201,7 +4275,53 @@ static PyObject *py_close_reader(PyObject *self, PyObject *args) {
+@@ -4201,7 +4280,64 @@ static PyObject *py_close_reader(PyObject *self, PyObject *args) {
      Py_RETURN_NONE;
  }
  
@@ -235,6 +240,17 @@ index 709b78e4878..0403fa6e15d 100644
 +    g_variant = bits;
 +    g_trace_n = 0u;
 +    int ret = -1;
++    if (r->copy_stream != NULL && g_stream_create != NULL) {
++        unsigned which = (bits & 16u) != 0u ? 2u : (bits & 8u) != 0u ? 1u : 0u;
++        if (g_streams[0] == NULL) g_streams[0] = r->copy_stream;
++        if (g_streams[which] == NULL && g_stream_create(&g_streams[which], 1u /* NonBlocking */, which == 2u ? -5 : 0) != 0) return PyLong_FromLong(-2);
++        if (g_streams[which] != r->copy_stream) {
++            if (mark_copies(r) < 0) return PyLong_FromLong(-3);
++            while (r->mark_count > 0u) if (retire_copies(r, true) < 0) return PyLong_FromLong(-4);
++            r->copy_stream = g_streams[which];
++            r->fenced_stream = NULL;
++        }
++    }
 +    if (g_set_attribute != NULL && r->copy_stream != NULL) {
 +        int value[32] = {(bits & 2u) != 0u ? 1 : 0}; /* cudaLaunchMemSyncDomainRemote or Default */
 +        ret = g_set_attribute(r->copy_stream, 10 /* cudaLaunchAttributeMemSyncDomain */, value);
@@ -253,7 +269,7 @@ diff --git a/expert_slots/cache.py b/expert_slots/cache.py
 index 40975b5afaa..43386946e66 100644
 --- a/expert_slots/cache.py
 +++ b/expert_slots/cache.py
-@@ -3802,6 +3802,28 @@ class GlobalExpertSlotPool:
+@@ -3802,6 +3802,34 @@ class GlobalExpertSlotPool:
              self.prefill_layers, self._plan_request = int(layers), request
          else:
              self.prefill_layers, self._plan_request = 0, None
@@ -274,6 +290,12 @@ index 40975b5afaa..43386946e66 100644
 +                    bits = int(open(folder + "/variant").read())
 +                done = self._mod.trace_variant(self._reader, bits)
 +                logger.info("[pieces] variant %d, stream attribute %d", bits, done)
++                import gc
++                streams = [o for o in gc.get_objects() if type(o) is torch.cuda.Stream]
++                handles = [int(o.cuda_stream) for o in streams]
++                mine = int(self._copy_stream.cuda_stream)
++                logger.info("[pieces] %d stream objects, %d streams, %d of the objects have the copies' stream, the main one is %s",
++                            len(handles), len(set(handles)), handles.count(mine), "that too" if int(torch.cuda.current_stream().cuda_stream) == mine else "another")
 +                self._trace_files = -self._trace_files - 1
 +            self._mod.trace("P", tokens_left, 0.0)
 +        elif self._trace_files < 0:
@@ -282,7 +304,7 @@ index 40975b5afaa..43386946e66 100644
  
      def count_prefill_use(self, view_id: int, routes: np.ndarray) -> None:
          """Count a chunk's routes (``routes``, how many name each expert) for the layer."""
-@@ -4045,6 +4067,7 @@ class GlobalExpertSlotPool:
+@@ -4045,6 +4073,7 @@ class GlobalExpertSlotPool:
          self._w2_pending = True
          self._ahead_view = view.view_id
          self.ahead_reads += len(experts)
@@ -290,7 +312,7 @@ index 40975b5afaa..43386946e66 100644
          return len(experts)
  
      def read_ahead_until(self, tensor: torch.Tensor) -> None:
-@@ -4057,9 +4080,13 @@ class GlobalExpertSlotPool:
+@@ -4057,9 +4086,13 @@ class GlobalExpertSlotPool:
              return
          ready = torch.cuda.Event()
          ready.record()
@@ -304,7 +326,7 @@ index 40975b5afaa..43386946e66 100644
  
      def finish_read_ahead(self) -> None:
          """Wait for ``read_ahead``'s reads, and read as much ahead next time as fits before
-@@ -4074,6 +4101,7 @@ class GlobalExpertSlotPool:
+@@ -4074,6 +4107,7 @@ class GlobalExpertSlotPool:
          start = time.perf_counter_ns()
          self.wait_all_pending()
          self.ahead_wait_ns += time.perf_counter_ns() - start

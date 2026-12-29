@@ -1,7 +1,7 @@
 # One Spark: why the copies of experts read ahead finish late
 
 - **Date:** 2026-12-29
-- **Status:** measurement written, not run
+- **Status:** first record made, cause not found yet
 - **Base commit:** `exp/2026-12-28-prompt-gaps-r13` (9898f30a6fa), candidate-91 r13 with that day's decode changes, the 96-row prompt kernels, even misses and prompt gaps
 - **One variable:** what a poll during attention does besides collecting reads.
 
@@ -31,6 +31,19 @@ I expected the first before I read the reader for the fourth; now one of the two
 
 If the cause is found and goes, the drive can deliver up to 40 GB in the attention of a steady chunk, and the chunk reads 53. Then the GPU's waits for experts, about 1 s of 7.7, can go, if what is read ahead is
 right: the 14 a layer were right in 280 of 280, for 100 a layer that is unknown.
+
+## First record: none of the four
+
+`runs/pieces-1/pieces.txt`, dgx4, 01:35 UTC. In all five variants the pieces arrive, their copies are issued within the first milliseconds of attention, and **not one is done before attention's last kernel**:
+issue to done is as long as attention, 110 to 310 ms, for the first piece as for the last, and all end together. Calls are short, except that a poll waits on the CPU once all 64 marks are taken. Without the small copies (4, 7),
+in another memory domain (2, 7) and without the main stream's wait (1, 7) it is the same.
+
+So the copy stream itself stands behind the compute stream. Nothing in the reader tells it to. Three causes are left that no probe has had:
+
+- **It is not a stream of its own.** `torch.cuda.Stream()` hands out 32 streams a priority in turn. The engine makes one for each layer's sparse attention and one for each indexer, so it goes round more than once, and the copies'
+  stream is also some layer's side stream, which waits for the compute stream. Variants 8 and 16: a stream that only the reader has. The log counts the engine's streams.
+- **It shares a hardware queue** with such a stream (32 queues, `CUDA_DEVICE_MAX_CONNECTIONS`). Then 8 changes nothing and 16, whose priority has queues of its own, may.
+- **Kernels chained by programmatic launch** keep other streams out. `chain_queue.cu` has such kernels, many short ones, and many streams that wait.
 
 ## Counted before the run: is a guess needed, and where would the experts go
 

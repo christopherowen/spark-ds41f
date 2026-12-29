@@ -27,6 +27,7 @@ for arm in "${arms[@]}"; do
             READER=1ffdec0efaa $here/unit.sh ahead-old-reader "$ahead" $out/unit-ahead-old-reader.txt tests/test_native_reader_failures.py -k any_number \
                 && echo "the test of the reader passes without its fix"
             $here/unit.sh ahead "$ahead" $out/unit-ahead.txt ;;
+        probe) experiments/2026-12-29-late-copies/probe.sh $out/chain-queue.txt ;;
         pages) experiments/2026-12-29-late-copies/huge-pages.sh $out/huge-pages.txt ;;
         both-unit) $here/unit.sh both "$both" $out/unit-both.txt ;;
         ahead-*|both-*) kind=${arm%%-*}
