@@ -6,7 +6,7 @@ short: four short code questions at once after a pause, 64 tokens; their first t
 300 to 100000: prompts of about so many tokens of source text, one at a time, each with a text of its own, 32 tokens; a short chat before each, so
 that the slots hold what a chat leaves.
 again: the first questions of `one` once more at the end: the same answers, or the two nodes do not compute the same.
-Times are the clock's, so that the samples of both nodes (sample.py) can be laid beside them."""
+Times are the clock's, so that the samples of both nodes (sample.py) can be laid beside them; `times` has the arrival of every piece of an answer, one a step."""
 import hashlib, json, os, random, re, sys, threading, time, urllib.request, uuid
 
 URL, SOURCE, OUT = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3]
@@ -58,7 +58,7 @@ def chat(text, n, eos):
     body = dict(model=MODEL, messages=[dict(role="user", content=text)], max_tokens=n, temperature=0, stream=True, ignore_eos=not eos,
                 stream_options={"include_usage": True}, cache_salt=uuid.uuid4().hex, chat_template_kwargs=dict(thinking=False, enable_thinking=False))
     req = urllib.request.Request(URL + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
-    start = time.time(); first = last = None; usage = {}; answer = ""
+    start = time.time(); first = last = None; usage = {}; answer = ""; times = []
     with urllib.request.urlopen(req, timeout=600) as r:
         for raw in r:
             line = raw.decode("utf-8", "replace").strip()
@@ -68,10 +68,10 @@ def chat(text, n, eos):
             for c in event.get("choices") or []:
                 s = (c.get("delta") or {}).get("content") or ""
                 if s:
-                    last = time.time(); first = first or last; answer += s
+                    last = time.time(); first = first or last; answer += s; times.append(round(last, 3))
     if first is None or not usage.get("completion_tokens"):
         raise SystemExit(f"an empty answer to {text[:60]!r}")
-    return dict(start=start, first=first, last=last, prompt=usage["prompt_tokens"], out=usage["completion_tokens"], sha=hashlib.sha256(answer.encode()).hexdigest()[:12])
+    return dict(start=start, first=first, last=last, prompt=usage["prompt_tokens"], out=usage["completion_tokens"], sha=hashlib.sha256(answer.encode()).hexdigest()[:12], times=times)
 
 
 def group(name, texts, tokens=256, pause=0.5, eos=False):

@@ -45,7 +45,8 @@ a result.
   length to lose: its last chunk finds fewer experts of layers 20 to 39 in memory;
 - four short code questions at once, four times: the case in which a simulation of the pair counts misses more experts in the first step;
 - reads of both nodes, by request;
-- the first four questions once more at the end.
+- the first four questions once more at the end;
+- when every piece of an answer arrives. With the reads of both nodes this gives the time of a step by its rows and missing experts, which two Sparks have no formula for yet.
 
 **Both ranks:** the engine has no comparison of the two ranks, and only the first one answers. If they computed different tokens, their expert sums would no longer belong together and answers would change.
 So the check is indirect: the same question has to get the same answer, twice in a boot and in all boots.
