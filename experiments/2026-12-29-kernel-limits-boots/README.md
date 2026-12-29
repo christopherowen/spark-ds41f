@@ -1,6 +1,6 @@
 # The kernel limits in an engine: one Spark, with and without
 
-**Status: open.** On dgx2 on 29 December 2026, from 02:28 UTC at the latest.
+**Status: finished.** On dgx2 on 29 December 2026, 02:19 to 03:07 UTC. **Answer: all answers the same, every group level. On one Spark the kernels bring no gain and do no harm.**
 
 **Base commit:** `f56dd19caed` (`exp/2026-12-29-proven-for-candidate-91`, candidate-91 r16 with the proven changes). It is the arm `proven`, and this is its first engine: dgx1 stopped it at 2.99 GiB because
 of a connected screen. So its own checks come first.
@@ -66,7 +66,56 @@ which saw their whole window.
 
 ## Results
 
-None yet.
+Raw files in `runs/`; tables from `compare.py` (`runs/compare.txt`). One boot of each arm.
+
+**Answers:** 36 of 36 as recorded in both arms, 31 of 31 of the second client the same between the arms, three next turns and the row of a start token the same to the bit.
+
+**Speed**, tokens a second, mean gain over the requests and its standard error:
+
+| Group | `proven` | `limits` | Gain |
+|---|---:|---:|---:|
+| One request, prose (8) | 19.48 | 19.58 | +0.5% +- 0.3 |
+| One request, code (8) | 23.75 | 23.73 | -0.1% +- 0.4 |
+| Four requests, prose (2) | 29.21 | 29.12 | -0.3% +- 0.5 |
+| Four requests, code (2) | 29.31 | 29.38 | +0.2% +- 0.2 |
+
+**First token**, ms:
+
+| Prompt | `proven` | `limits` | Gain | Spread within a boot |
+|---|---:|---:|---:|---:|
+| 130 tokens (4) | 4,791 | 4,779 | +0.2% +- 0.2 | 17% |
+| 500 (4) | 6,488 | 6,498 | -0.1% +- 0.4 | 7% |
+| 1,000 (4) | 7,720 | 7,691 | +0.4% +- 0.2 | 8% |
+| 2,000 (4) | 8,565 | 8,550 | +0.2% +- 0.1 | 7% |
+| 4,000 (4) | 9,575 | 9,576 | 0.0% +- 0.1 | 1% |
+| Second turn, 511 new tokens (2) | 6,443 | 6,446 | -0.1% +- 0.2 | 1% |
+| Third turn, 23 new tokens (2) | 935 | 934 | -0.1% +- 0.8 | 37% |
+
+- **Both readings are wrong.** Reading A expected 19.8 and 24.1 with one request, reading B 19.65 and 23.95. The mean gain over both texts is 0.2%. So the gap to the recorded stack (1.6 and 1.8%) is not these kernels.
+- **Prompts:** the expected 0.2 to 0.6 s needed the experts in memory. They are not there: 53 GB are read from the drive before the first token at 130 tokens, 81 GB at 500, 96 GB at 1,000 and 111 GB at 4,000.
+- **Why decode does not show the 0.8 to 0.9 ms a step is not known.** A guess: part of a step waits for the drive, and a shorter kernel only makes that wait longer. A GPU trace of the same step from both builds would
+  show it, with busy and idle time apart. If busy time falls by about 0.8 ms and idle time grows by as much, the guess is right. If busy time does not fall, the engine does not have the savings that the single kernels
+  showed. On three and four Sparks nothing waits for a drive, so this boot says nothing about them.
+
+**Starts and memory:**
+
+| Start | Kernel cache | Lowest available | Result |
+|---|---|---:|---|
+| `proven` 1 | empty | 2.98 GiB | stopped by the memory guard |
+| `proven` 2 | warm | 3.90 GiB | ready |
+| `proven` again | warm | 4.02 GiB | ready after 67 s |
+| `limits` 1 | without the new kernels | 2.91 GiB | stopped by the memory guard |
+| `limits` 2 | warm | 3.40 GiB | ready |
+
+- Lowest while serving: 2.96 GiB (`proven`), 2.95 GiB (`limits`). No slots without memory, no failed reads, no errors in the engine's log.
+- The first start of `limits` had 1,522 MiB on the free lists of single CPUs at its lowest point, the second 907 MiB (`runs/lists-limits-start.jsonl.gz`). Available memory and lists together were 4,645 and 4,384 MiB. So those
+  lists explain the whole difference between a first and a second start. The kernel does not count them as available.
+- Both saved conversations came from the drive after the restart, with the same bits as computed whole.
+
+## Conclusion
+
+By the rule above, equal answers and no slower group, the three branches may go in on one Spark. Only the taller expert tiles have a gain on one Spark by their own timing, and they now have a form without the others,
+`exp/2026-12-29-expert-tiles-one-spark-alone-for-candidate-91`. The kernel limits and the attention limits act on three and four Sparks too, where no engine has run them yet.
 
 ## Cluster shapes
 
