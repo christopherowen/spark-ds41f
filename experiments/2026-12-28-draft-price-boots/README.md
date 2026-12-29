@@ -138,8 +138,7 @@ next 24 decode steps then miss 3% more experts. Prompts alone are the same. The 
 ## Rules, set before the boots
 
 `check.py` applies them. Order: without, held, with, with, held, without, the same read backwards, so that a steady drift of the node counts alike for all three. (Until
-the boots moved to dgx4, before any had run, the two held ones came last.) If only four boots fit into the node's time, the two of `with` are left out: then the boots
-show both changes together against the stack, and rules 1 to 5 are applied to `held`.
+the boots moved to dgx4, before any had run, the two held ones came last.)
 
 1. Both `with` boots verify the same number of drafts in every single request. (In two boots of one older build with the fit, 19 to 21 of 30 differ.)
 2. One request, prose and code: both `with` boots at least as fast as the faster `without`. Four requests: not slower than the slower `without`.
@@ -160,19 +159,19 @@ depend on it.
 | | One Spark | Two | Three and four |
 | --- | --- | --- | --- |
 | Price of a drafted row | acts: 0.2 in place of the fit | untouched, a fixed price of their own | untouched |
-| Hold of the step before | acts | acts, the same function | no expert slots, nothing to evict |
-| Measured on | replays; these six boots | replays with 9,980 slots a node for the model: the record of `exp/2026-12-29-one-eviction-rule` | - |
-| To test | the six boots | the unit tests, then a pair of boots with eight requests and copies | nothing |
+| Hold of the step before | acts | runs, but changes nothing: in replays each of seven groups, one to eight requests with and without copies, misses as many experts as before | no expert slots, nothing to evict |
+| Measured on | replays; these six boots | replays with 9,980 slots a node for the model: `experiments/2026-12-29-window-by-step-width` on `exp/2026-12-29-window-by-step-width` | - |
+| To test | the six boots | the unit tests; boots only to show that nothing changes | nothing |
 
 ## Commands
 
-On dgx4, under the hold "one-spark work: draft-price", about two hours (18 minutes a boot by the times of earlier ones, and the unit tests of the hold before its first one):
+On dgx4, under the hold "one-spark work: draft-price", a little over two hours (18 minutes a boot by the times of earlier ones, and the unit tests of the hold twice: before all boots, and by `turn.sh` before its first `held` one):
 
     git show origin/exp/2026-12-28-draft-price-boots:experiments/2026-12-28-draft-price-boots/start-dgx4.sh | ssh dgx4 'cat > ~/one-spark-work/draft-price-start.sh'
     ssh dgx4 'bash ~/one-spark-work/draft-price-start.sh'
 
 `start-dgx4.sh` makes the checkout at `d5e2fba6ba9`, writes the results to `~/draft-price-out-dgx4`, a folder that must not exist yet, and notes the drive's counters first:
-only what a boot adds to them counts. The boots must be over by 04:30 UTC: six start until 02:29, four until 03:07, later none.
+only what a boot adds to them counts. If a unit test fails, nothing boots; if a boot fails, the rest does not follow. The boots must be over by 07:30 UTC, so they start until 05:20.
 
 `turn.sh` checks the hold, the page size, the image, free disk and memory, and that no container runs; `arm.sh` checks that the engine runs the arm's files at the arm's price.
 A node without one Spark's Engram rows gets one start that writes them (196 GiB) and is not timed. Afterwards the engine is stopped and its scratch files are removed;
