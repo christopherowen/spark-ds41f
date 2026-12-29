@@ -110,7 +110,7 @@ What decides whether a change can matter on a shape:
 | One GiB is counted for a compile process, not 1.5 | `2026-12-29-compile-process-memory` | `471c2f45789` | free memory during the start | one, two: the first start of a build | nothing yet; calculated nine processes instead of 5 or 6, about a minute less of 345 s | two: a start with an empty kernel cache |
 | The vocabulary tables may lie in several pieces of the memory reserved for the display | `2026-12-29-display-reserve-in-pieces` | `5e13a3d8015` | r15 (`ae5f6e51511`) | all, on a node whose console splits the reserve | all tables fit beside dgx1's real screen, before 442 MiB did not; the screen wrote into none of them; no engine yet | a start of an engine on each shape |
 | `slot_memory` is no setting any more, expert slots are in GPU memory | `2026-12-29-slots-in-gpu-memory` | `1fc90644672`, `b2f0913fb00`, **on the proven branch** | r15 (`ae5f6e51511`) | one, two; what is served stays the same | unit tests as on the base; no engine | one boot of one Spark, one each of the two shapes of two |
-| Freed memory for more slots, the form for the candidate | `2026-12-29-freed-memory-for-candidate-91` | `2dadb30a48f` | r16 (`3e4970b73d0`) | one with 64 KiB pages: 5,781 slots | in its first form, see the row of `2026-12-28-one-spark-gains-64k`; not in this one | see below |
+| Freed memory for more slots, the form for the candidate | `2026-12-29-freed-memory-for-candidate-91` | `2dadb30a48f` | r16 (`3e4970b73d0`) | one with 64 KiB pages: 5,781 slots | one boot on r16: 11 answers equal, lowest free memory 3.60 GiB; speed only in its first form, see the row of `2026-12-28-one-spark-gains-64k` | see below |
 
 Parts of the freed memory by shape, each in commits of its own:
 

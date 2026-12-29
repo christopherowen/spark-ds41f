@@ -1,6 +1,6 @@
 # Ledger of the branches from 26 to 29 December
 
-Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 207 in all. **As of 02:26 UTC on 29 December 2026.**
+Every branch `origin/exp/2026-12-26-*` to `origin/exp/2026-12-29-*` has exactly one line here, 207 in all. **As of 02:27 UTC on 29 December 2026.**
 Branch names leave out `exp/`. Numbers come from the records on the branches; "not measured" means that there is none.
 
 **What is missing in the candidate, and who does what by when: [`queue.md`](queue.md).** This page is about branches.
@@ -286,7 +286,7 @@ Measured or tested in part, or not at all. The next step is what is missing. "No
 | `2026-12-29-expert-tiles-one-spark-for-candidate-91` | `0d9d81a6b38` | open | `a54fadff90d`. The clean form of `2026-12-29-expert-tiles-one-spark`. Kernels +0.7 to +18.6%. No boot yet. | `2026-12-29-kernel-limits-boots`, two boots of one Spark | 29 December, by 03:12 UTC |
 | `2026-12-29-expert-tiles-two-sparks` | `baec2492a8f` | open | **do not merge: unsafe memory code (569d197ceb2 / 493b8aaeda6).** Take instead: `2026-12-29-expert-tiles-two-sparks-for-candidate-91`. `baec2492a8f`. Kernels +1.0 to +14.6% at 205 to 1,023 rows. | In its clean form | See there |
 | `2026-12-29-expert-tiles-two-sparks-for-candidate-91` | `59a210b3f49` | open | `a32b5813ab1`, `fe94509683c`. The clean form of `2026-12-29-expert-tiles-two-sparks`. Kernels +1.0 to +14.6% at 205 to 1,023 rows. | Arm `all`, first token at 205 to 2,000 rows | Two-Spark window, dgx1 and dgx2, 29 December, about 03:15 to 07:30 UTC |
-| `2026-12-29-freed-memory-for-candidate-91` | `8fe4a084934` | open | The freed memory for more slots in the form for the candidate, on r16 and `16c1ccecd16` (`48d4f7a4829`): 5,781 slots, memory that kernels read is locked and registered. Proven in its first form (`dc0597a3b74`), two boots each: one request +1.2 to +2.1%, four +4.0 to +4.3%, same answers. This form has not run | `2026-12-29-many-lengths-boots`, one boot | dgx4, 29 December, before 02:42 UTC |
+| `2026-12-29-freed-memory-for-candidate-91` | `8fe4a084934` | open | The freed memory for more slots in the form for the candidate, on r16 and `16c1ccecd16` (`48d4f7a4829`): 5,781 slots, memory that kernels read is locked and registered. Proven in its first form (`dc0597a3b74`), two boots each: one request +1.2 to +2.1%, four +4.0 to +4.3%, same answers. This form: one boot on r16 (`8fe4a084934`), 11 answers equal, lowest free memory 3.60 GiB in the start and 3.81 while serving. **Its speed on this base is not measured** | Its speed on candidate-91, and a boot together with the proven changes (`2026-12-29-proven-next-with-freed-memory`) | No time agreed |
 | `2026-12-29-idle-thread-error-on-proven` | `9e62dfee5ad` | open | `9e62dfee5ad`. Only that log line, on the proven branch. Its test has not run | Its test | No time agreed |
 | `2026-12-29-idle-thread-off-the-ring` | `6b3af52e8ad` | open | `338894b2e36` takes `5aff3c52cf7` back, whose idle thread ended in four of four boots; `6b3af52e8ad` logs such an end. Its test has not run | Its test; merge it wherever `5aff3c52cf7` is | Now |
 | `2026-12-29-index-request-groups` | `e89a24a802a` | open | A group of the index scorer holds up to six rows of one request, on top of `2026-12-29-index-scorer`. A split of a text between pages of keys was tried and taken out again (`5fd2d8c50da`). Not timed yet | The tests again, then the timing: is this one as fast as both other ways of scoring everywhere | With or after the timing of `2026-12-29-index-scorer` |
@@ -409,7 +409,7 @@ Every part has its own branch, and that is the one to merge.
 | `2026-12-29-one-spark-test-build` | `f9426257f90` | combined | Everything of both days for one Spark. For speed tests only: the finished repairs of continued turns and start tokens are on the proven branch, not here |
 | `2026-12-29-one-spark-test-build-2` | `445c3f4be4d` | combined | The one-Spark test build without `5aff3c52cf7` and with `16c1ccecd16`. For speed tests only |
 | `2026-12-29-prompt-changes-on-r15` | `fe2deb02e8a` | combined | Even misses, read-ahead, prompt gaps and two chunks on r15 with `16c1ccecd16`. Not tested |
-| `2026-12-29-proven-next-with-freed-memory` | `6baeafc0d94` | combined | The next form of the proven branch with the freed memory. No result yet |
+| `2026-12-29-proven-next-with-freed-memory` | `6baeafc0d94` | combined | The next form of the proven branch with the freed memory. Not run. It needs a new image (vLLM patch 0061) and `bin/spark build prepare --lock` before its first start |
 | `2026-12-29-second-boot` | `cf5b716ca9b` | combined | The second tip of the proven branch, the display's reserve and the prompt victims, for the second boot on dgx1. No result yet |
 | `2026-12-29-second-tip-with-display-reserve` | `f81a60cdd0b` | combined | The second tip of the proven branch with the display's reserve in pieces |
 | `2026-12-29-slots-before-scraps-boot` | `d73c1ac646a` | combined | One boot of the slots before the small free pieces against the freed memory alone. No result yet |
