@@ -94,7 +94,6 @@ def test_full_additional_config_schema_resolution() -> None:
     assert eo.offload_dspark is False
     assert eo.dspark_slots == 48  # 0 resolves to default minimum reserve 48 when unused
     assert eo.prefill_memory_slots == 0
-    assert eo.pair_eviction is False
     assert eo.prefill_next_use is False
     assert eo.prefill_scratch_in_slots is False
 
@@ -126,6 +125,8 @@ def test_a_former_setting_may_only_name_the_path_that_is_left() -> None:
     for sink in ({"threshold": 70000.0}, {"low_threshold": 40000.0}):
         with pytest.raises(ValueError, match="this runtime only has"):
             refuse(NS(additional_config={"sink": sink}))
+    with pytest.raises(ValueError, match="expert_offload.pair_eviction is False"):
+        refuse(NS(additional_config={"expert_offload": {"pair_eviction": False}}))
     other = NS(additional_config={"ced": {"prefix_extend": False}})
     with pytest.raises(ValueError, match="ced.prefix_extend is False"):
         refuse(other)
@@ -144,7 +145,6 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
                 "offload_dspark": True,
                 "dspark_slots": 96,
                 "prefill_memory_slots": 200,
-                "pair_eviction": True,
                 "prefill_next_use": True,
                 "slot_memory": "device",
                 "prefill_scratch_in_slots": True,
@@ -157,7 +157,6 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
     assert eo_tp1.offload_dspark is True
     assert eo_tp1.dspark_slots == 96
     assert eo_tp1.prefill_memory_slots == 200
-    assert eo_tp1.pair_eviction is True
     assert eo_tp1.prefill_next_use is True
     assert eo_tp1.prefill_scratch_in_slots is True
     assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "-1"

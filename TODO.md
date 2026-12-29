@@ -2112,7 +2112,7 @@ Remaining kernel-level investigations:
   - free memory falls by 3.4 GiB at the first long prompt, room for about 200 more experts.
     Measure whether it comes back during decode, and what of it could be lent like the scratch;
   - copies into GPU slots do not finish while the GPU has prompt work queued;
-  - `pair_eviction` and lending on `tp2-*`.
+  - lending on `tp2-*`.
 
 ## Upstream and hygiene
 

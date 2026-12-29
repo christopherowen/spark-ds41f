@@ -3883,9 +3883,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
                 : (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]);
             double s_val = (double)scores[s];
             if (s_val < 0.0) s_val = 0.0;
-            /* A layer of another kind can have more experts than the table is wide. */
-            if (pair_gain != NULL && ow >= 0 && ow < n_layers &&
-                owner_exps[s] >= 0 && owner_exps[s] < pair_width) {
+            if (pair_gain != NULL && ow >= 0 && ow < n_layers && owner_exps[s] >= 0) {
                 double g = (double)pair_gain[(size_t)ow * (size_t)pair_width
                                              + (size_t)owner_exps[s]];
                 s_val = (s_val + 0.05) * g - 0.05;
