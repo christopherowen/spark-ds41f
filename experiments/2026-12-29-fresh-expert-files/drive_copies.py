@@ -4,7 +4,8 @@
 drive_copies.py write PREPARED OUT [--keep GIB]   copies every prepared layer file into OUT, one after another as the preparation writes them (a header page, then
                                                   writes of 16 MiB, direct); before and after them layer_020 in other ways. Stops before less than GIB (150) are free.
 drive_copies.py read LOG FILE...                  reads whole experts of the files in turns and adds one JSON line a file to LOG: GB/s at 17, 34 and 102 reads of
-                                                  1 MiB at a time, age, extents, and the drive's temperature before and after.
+                                                  1 MiB at a time, age, extents, when the node was started, and the drive's temperature before and after.
+Reads and writes are direct, so the page cache plays no part. Compare only files of one call: a restart or a warm drive then meets all of them.
 """
 import json, mmap, os, random, re, shutil, statistics, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +17,12 @@ M, PAGE = 1 << 20, 4096
 def temperature() -> list[float]:
     """Of the NVMe drive, in degrees, from its hwmon sensors (no rights needed)."""
     return [int(p.read_text()) / 1000 for d in Path("/sys/class/hwmon").glob("hwmon*") if (d / "name").read_text().strip() == "nvme" for p in sorted(d.glob("temp*_input"))]
+
+
+def booted() -> str:
+    """When the node was started, as uptime -s says, in UTC."""
+    seconds = next(int(line.split()[1]) for line in open("/proc/stat") if line.startswith("btime"))
+    return time.strftime("%m-%d %H:%M", time.gmtime(seconds))
 
 
 def extents(path: Path) -> list[tuple[int, int, int]]:
@@ -66,7 +73,7 @@ def write(prepared: Path, out: Path, keep: int) -> None:
                 print("stopped: too little space", flush=True)
                 break
             seconds = copy(source, target, way)
-            row = {"at": time.strftime("%H:%M:%S", time.gmtime()), "file": target.name, "way": way, "GB/s": round(source.stat().st_size / seconds / 1e9, 2), "extents": len(extents(target)), "temperature": temperature()}
+            row = {"at": time.strftime("%H:%M:%S", time.gmtime()), "file": target.name, "way": way, "GB/s": round(source.stat().st_size / seconds / 1e9, 2), "extents": len(extents(target)), "booted": booted(), "temperature": temperature()}
             print(json.dumps(row), flush=True)
             log.write(json.dumps(row) + "\n")
 
@@ -98,7 +105,7 @@ def read(log: Path, files: list[Path], turns: int = 60) -> None:
             row = {
                 "at": time.strftime("%m-%d %H:%M", time.gmtime()), "file": "/".join(path.parts[-2:]), "hours": round((time.time() - path.stat().st_mtime) / 3600, 2),
                 **{f"GB/s {d}": round(statistics.median(r[i]), 2) for d, r in rates.items()}, **{f"mean {d}": round(statistics.mean(r[i]), 2) for d, r in rates.items()},
-                "extents": len(parts), "in 2 MiB": round(sum(n for a, b, n in parts if (a - b) % 512 == 0) / sum(n for _, _, n in parts), 3), "temperature": [before, after],
+                "extents": len(parts), "in 2 MiB": round(sum(n for a, b, n in parts if (a - b) % 512 == 0) / sum(n for _, _, n in parts), 3), "booted": booted(), "temperature": [before, after],
             }
             print(json.dumps(row), flush=True)
             out.write(json.dumps(row) + "\n")
