@@ -1063,10 +1063,6 @@ KV_OFFLOAD_KEYS = frozenset({
     "failure_policy",
     "eviction_policy",
     "defer_stores_during_expert_io",
-    "selective_recall",
-    "selective_recall_max_ext_tokens",
-    "selective_recall_min_blocks",
-    "selective_recall_tail_blocks",
 })
 SPARSE_KV_POOL_KEYS = frozenset({
     "enabled",
@@ -1935,46 +1931,6 @@ def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
                 f"got {val!r}"
             )
         out["defer_stores_during_expert_io"] = val
-    if "selective_recall" in kv_cfg and kv_cfg["selective_recall"] is not None:
-        val = kv_cfg["selective_recall"]
-        if not isinstance(val, bool):
-            raise SystemExit(
-                f"kv_offload.selective_recall must be true or false, got {val!r}"
-            )
-        out["selective_recall"] = val
-    if (
-        "selective_recall_max_ext_tokens" in kv_cfg
-        and kv_cfg["selective_recall_max_ext_tokens"] is not None
-    ):
-        val = kv_cfg["selective_recall_max_ext_tokens"]
-        if not _is_int(val) or val < 0:
-            raise SystemExit(
-                "kv_offload.selective_recall_max_ext_tokens must be an integer >= 0, "
-                f"got {val!r}"
-            )
-        out["selective_recall_max_ext_tokens"] = val
-    if (
-        "selective_recall_min_blocks" in kv_cfg
-        and kv_cfg["selective_recall_min_blocks"] is not None
-    ):
-        val = kv_cfg["selective_recall_min_blocks"]
-        if not _is_int(val) or val < 1:
-            raise SystemExit(
-                "kv_offload.selective_recall_min_blocks must be an integer >= 1, "
-                f"got {val!r}"
-            )
-        out["selective_recall_min_blocks"] = val
-    if (
-        "selective_recall_tail_blocks" in kv_cfg
-        and kv_cfg["selective_recall_tail_blocks"] is not None
-    ):
-        val = kv_cfg["selective_recall_tail_blocks"]
-        if not _is_int(val) or val < 0:
-            raise SystemExit(
-                "kv_offload.selective_recall_tail_blocks must be an integer >= 0, "
-                f"got {val!r}"
-            )
-        out["selective_recall_tail_blocks"] = val
     return out
 
 
@@ -2084,20 +2040,6 @@ def _with_kv_offload(cluster: dict, *, had_managed_kv_offload: bool = False) -> 
         if "defer_stores_during_expert_io" in cfg:
             extra["nvme_defer_stores_during_expert_io"] = cfg[
                 "defer_stores_during_expert_io"
-            ]
-        if "selective_recall" in cfg:
-            extra["nvme_selective_recall"] = cfg["selective_recall"]
-        if "selective_recall_max_ext_tokens" in cfg:
-            extra["nvme_selective_recall_max_ext_tokens"] = cfg[
-                "selective_recall_max_ext_tokens"
-            ]
-        if "selective_recall_min_blocks" in cfg:
-            extra["nvme_selective_recall_min_blocks"] = cfg[
-                "selective_recall_min_blocks"
-            ]
-        if "selective_recall_tail_blocks" in cfg:
-            extra["nvme_selective_recall_tail_blocks"] = cfg[
-                "selective_recall_tail_blocks"
             ]
         payload = json.dumps(
             {

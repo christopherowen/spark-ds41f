@@ -2632,14 +2632,10 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 and not torch.cuda.is_current_stream_capturing()
             ):
                 from spark_ds41.kv_offload.sparse_pool import GlobalSparseKVPool
-                from spark_ds41.kv_offload.worker import SparkNVMeOffloadingWorker
 
                 _sparse_pool = GlobalSparseKVPool.get_active_pool()
                 if _sparse_pool is not None:
                     _sparse_pool.end_step()
-                _kv_worker = SparkNVMeOffloadingWorker.get_active_worker()
-                if _kv_worker is not None and _kv_worker.has_pending_selective_recall:
-                    _kv_worker.pump_background_cold_slabs()
 
             if is_non_final_exit:
                 if isinstance(hidden_states, DirectRocePending):
