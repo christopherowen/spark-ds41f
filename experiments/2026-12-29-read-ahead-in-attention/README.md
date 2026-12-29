@@ -52,6 +52,17 @@ the experts that were there before. It could not happen until now: `prefetch_asy
 
 The runs without the change are `base-1` to `-3` and `even-1`, `-2` of `2026-12-28-prompt-gaps`: same node, profile and requests.
 
+## What the first boot has to show, written before it
+
+`boot.sh` runs the variants in one engine, forwards and backwards (`ahead.py`): with and without the read-ahead, each with the marks taken off in the stream and with the old reset. `variants.patch` logs for every layer of a prompt what
+`layers.py` adds up.
+
+- **The floor.** In a probe of one prompt of 120,000 tokens the GPU was busy for 27.7 s of 38.0 s. Reading ahead and earlier starts can only shorten the 10.3 s without GPU work. The GPU's work is the same in all variants, so the
+  difference between two first tokens is what the change takes from that time. To be given for each of the two changes, alone and together.
+- **What is left of each gap.** There the drive rested about 0.14 s in nearly every layer, 60 times, 8.0 s together. At 8 GB/s that is 63 experts. For each layer: how long the drive still rests, and in how many layers it had read all 128
+  experts it may read ahead and then rested.
+- **How many of the experts read ahead are used.** The change takes for granted that a full chunk uses nearly every expert of a layer. For each layer: read ahead, and of these used.
+
 ## Tests
 
 - `test_what_is_read_ahead_takes_no_slot_that_is_still_in_use`: the running wave's slots and the next layer's own are left alone, the likeliest comes first, and nothing counts as in memory before it has arrived.
