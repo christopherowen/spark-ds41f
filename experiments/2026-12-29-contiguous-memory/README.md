@@ -1,10 +1,13 @@
 # Memory as contiguous as possible
 
-**Status (29 December, 08:00 UTC): nothing from here goes into the candidate.** One change was booted and does not do what it was meant to, two ideas are parked, and one question is answered.
+**Status (29 December, 08:25 UTC): closed for one Spark, nothing from here goes into the candidate.** Open for three and four Sparks.
 
-- **Booted, not to be merged:** allocating the expert slots while the loader still holds the "small" free pieces (`exp/2026-12-29-slots-before-scraps`, 504e5f5dfac). It is safe and changes no answer and no speed, but the loader does not hold the small pieces at that moment. The slots still took 3.9 GiB of them.
-- **Answered:** free blocks of 512 MiB cannot be brought back before a start on a node that has been in use. Small kernel objects lie in all of them, and at most a fifth of the slab memory can be dropped.
-- **Parked:** keeping the handles of the lent slot memory, and a pool that takes the large blocks there are. No code, no measured gain.
+- **What contiguity is worth on one Spark: next to nothing.** dgx3 before and after a restart, same build: no slot lay in a whole 512 MiB block before, 84.5 of 87.5 GiB did after. The speeds were 0.18% and 0.39% higher, below the 0.8% that was set as the rule before the test.
+- **Where the small pieces come from:** the kernel's own compaction, every 32 seconds. Our tidying sets that timer, and one run falls between the tidying and the slots.
+- **What tidying can reach:** it already reaches the limit. Whole blocks of 512 MiB come back only with a restart of the node, and of those 233 blocks 46 were gone after one engine and 23 more after two.
+- **Booted, not to be merged:** allocating the slots while the loader still holds the "small" free pieces (`exp/2026-12-29-slots-before-scraps`, 504e5f5dfac). It is safe and changes no answer and no speed, but the loader does not hold the small pieces at that moment.
+- **Parked:** the handles of the lent slot memory; a pool that takes the large blocks there are; the large memory before the compaction, for three and four Sparks. No code.
+- **Dropped before it ran:** the kernel test of block sizes (`block_size.py`).
 
 Base: candidate-91, `ae5f6e51511` (r15) for this record, `3e4970b73d0` (r16) for the change.
 
@@ -106,8 +109,12 @@ Decode differs by 0.2% and the first token by 0.3% at most, in both directions: 
 
 ## Files
 
-- `free_blocks_logger.py`: free blocks and memory figures, every 30 s, on all four nodes since 01:41 UTC; it ends by itself after 30 h.
+- `free_blocks_logger.py`: free blocks, memory figures and the kernel's counters. It ran on all four nodes from 01:41 UTC and was stopped at 08:16 to 08:18 UTC; the logs of dgx1, dgx2 and dgx4 are still in `~/contiguous-memory` there.
+- `log_one_start.sh`, `what_moved.py`: the logger beside one start of somebody else's engine, and its log as a table.
+- `slow_steps.py`: whether steps take longer while the kernel compacts, from the logger's file and a client's token times.
+- `free_map.py`, `best_possible.py`: a copy of `/proc/kpageflags` by memory half and block size, and what could be reached at best.
 - `who_holds_blocks.py`: what lies in every 512 MiB block; stopped.
+- `block_size.py`, `block_size.sh`: the kernel test that was dropped before it ran.
 - `unit.sh`, `boot.sh`, `slots_got.py`: the tests and the boot of the change.
 
 ## Where the small pieces come from: the kernel's own timer (measured, 08:04 to 08:07 UTC)
@@ -143,21 +150,15 @@ alone; its first run took one second instead of 4.5, and I have not explained th
 
 | node | how measured | one run |
 |---|---|---|
-| dgx3, restarted, serving 08:03:40 to 08:07:37 | counters | 0 to 20 ms of processor time, 1 to 124 MiB moved |
+| dgx3, restarted, two engines, 11 minutes in all | counters | 0 to 70 ms of processor time, 1 to 167 MiB moved; 0.5 s in all |
 | dgx4, in use, `slots-first-1`, 07:42 to 07:46 | free lists only | shorter than one reading (0.25 s), 0 to 0.4 GiB of blocks changed |
 
 So at most 0.25 of 32 seconds on a used node, 0.8%, and it is one core and some memory traffic, not a stop of the GPU. Whether single steps get
-slower is not measured: that boot has no times per step. Nor is it known on which core it ran; the logger notes the core from now on.
+slower is not measured: that boot has no times per step, and neither has `base-1` of the series on dgx4. `base-2` of that series will have both;
+its owner has the logger (which now notes the core, too) and `slow_steps.py`, which compares the steps during a run with those 8, 16 and 24
+seconds later. It was tried on made-up data only: it finds a slowdown of 10% during the runs, and none where there is none.
 
-**On a freshly restarted node** (dgx3, 08:02 UTC, 233 free blocks of 512 MiB) more than 10% of the free memory is in whole blocks, and no run
-came until the slots were taken. What the slots got, in GiB:
-
-| | below 2 MiB | 2 to 16 | 32 to 64 | 128 to 256 | 512 MiB |
-|---|---|---|---|---|---|
-| dgx3, restarted | 0.06 | 0.9 | 1.8 | 0.3 | **84.5** |
-| dgx4, in use | 3.1 | 34.2 | 38.1 | 9.6 | 0 |
-
-**What would prevent it.** Neither is built; whether 3 to 4 GiB of small pieces cost any speed is what the test below is for.
+**What would prevent it.** Neither is built, because on one Spark there is next to nothing to win (next section).
 
 | | slots before the weights, in code | the tidying pauses the timer |
 |---|---|---|
@@ -169,7 +170,55 @@ came until the slots were taken. What the slots got, in GiB:
 
 The pause is less code and does more. It is also a Linux setting, and the owner prefers code.
 
-## Plan: does the size of the blocks alone change speed? (written 29 December, 08:05 UTC, before the run)
+## Before and after a restart of the node (measured on dgx3, 07:57 to 08:17 UTC)
+
+The owner asked for this test. The boots and their speeds are the work of `../2026-12-29-gap-to-the-candidate/` (branch of that name, `round6`);
+the free memory is read here from its copies of the page flags and from `free_blocks_logger.py` (`runs/after-restart/`).
+
+| free memory in GiB, no engine running | all | 512 MiB | 128 to 256 | 32 to 64 | 2 to 16 | below 2 MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| before the restart, up for a day and a half | 118.1 | 0 | 22.0 | 50.0 | 40.9 | 5.2 |
+| just after it | 118.1 | 116.5 (233 blocks) | 1.0 | 0.4 | 0.2 | 0.02 |
+| after one start and stop | 119.2 | 93.5 (187) | 9.6 | 9.4 | 5.9 | 0.8 |
+| after two | 119.3 | 82.0 (164) | 15.6 | 12.6 | 7.8 | 1.3 |
+
+By half, whole blocks: lower 107, 88, 85; upper 126, 99, 79. The tidying before the second start won 2 blocks back (187 to 189).
+
+What the slots got, in GiB:
+
+| | below 2 MiB | 2 to 16 | 32 to 64 | 128 to 256 | 512 MiB |
+|---|---:|---:|---:|---:|---:|
+| dgx4, in use (`names-1`) | 3.1 | 34.2 | 38.1 | 9.6 | 0 |
+| dgx3, first start after the restart | 0.1 | 0.9 | 1.8 | 0.3 | **84.5** |
+| dgx3, second start | 0 | 0 | 1.5 | 3.3 | **81.0** |
+
+The second start's row is the difference of two readings while other memory was being freed, so its small numbers are uncertain by about 0.3. By memory half this cannot be told for the slots alone. Of all the engine's GPU memory, 80% in the lower and 76% in the
+upper half lay in whole blocks in the first start, 71 and 60% in the second.
+
+**Speed**, against the start of the same build at 06:25 UTC that morning: +0.18% in the first start and +0.39% in the second, mean of seven groups
+of prompts, six of the seven faster in each. The rule written before the test asked for +0.8% in both starts, so by it the restart does not make
+one Spark faster. A few tenths of a percent may be real; with one start to compare with, that is not proven.
+
+**So a restart is a snapshot, not a remedy.** On one Spark it brings no speed that can be shown, and 46 and then 23 of the
+233 blocks were gone after two starts. In the records of 7 and 27 December a node had 38 to 79 GiB of them after a day and 1 to 67 blocks later.
+
+**What is possible without a restart** (`best_possible.py`: a block counts if all of its pages are free or can be moved; an upper limit):
+
+| blocks of | free on the used dgx3 | at best |
+|---|---:|---:|
+| 2 MiB | 112.9 GiB | 113.4 |
+| 32 MiB | 72.0 | 72.1 |
+| 128 MiB | 22.0 | 22.1 |
+| 256 MiB | 2.8 | 2.8 |
+| 512 MiB | 0 | 0 |
+
+The tidying already reaches the limit at every size. Of the 260 blocks of 512 MiB, 246 hold slab pages, 240 other pages of the kernel or a
+driver, 29 page tables. Page cache and programs' memory, locked or not, stand in the way of next to nothing.
+
+## Plan: does the size of the blocks alone change speed? (written 29 December, 08:05 UTC; never run)
+
+**Dropped at 08:16 UTC**, because the start after the restart answered the question on the full slot table. `block_size.py` and `block_size.sh` have
+never run on a GPU. The plan stays here as it was written.
 
 **Question.** Reads within one memory half are 7 to 9% faster than mixed reads; that is known. Not known is whether the size of the
 physical blocks matters by itself, for the expert kernels, for plain reads and for copies.
