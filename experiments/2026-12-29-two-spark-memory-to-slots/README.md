@@ -2,7 +2,7 @@
 
 **Status, 29 December, 08:15 UTC:** written; **nothing measured yet.** All sizes below are arithmetic or one Spark's figures unless they say otherwise. Open: unit tests in the image, two boots with and two without.
 
-- **Base:** `691166b5d36`, rounds four to six for candidate-91. **Branch:** `exp/2026-12-29-two-spark-memory-to-slots`, one commit for each part.
+- **Base:** `691166b5d36`, rounds four to six for candidate-91; candidate-91 r19 (`60eac444d41`), which holds it, is merged. **Branch:** `exp/2026-12-29-two-spark-memory-to-slots`, one commit for each part.
 - **Why:** two Sparks hold 10,240 of their 15,360 half experts and read the others from the drive. Four ways to free memory acted on one Spark only.
 - **Why they were limited to it:** the comments and records give one reason, that the memory was worth more there. None names a fault.
 - **No new setting.** The condition is `ExpertOffloadConfig.reads_into_slots`: expert offload is on and has a folder on the drive.
@@ -15,8 +15,9 @@
 | 2. The host's copies of the GPU programs in a file | `367db59a921` | about 0.83 GiB, one Spark's figure | about 95 |
 | 3. LoRA batches use the graphs that hold both kinds | `6e70bcac28d` | about 0.1 GiB, 12 of 52 captures | about 9 |
 | 4. KV pool of 10,829 blocks instead of 14,138 | `e9dc1ccddf2` | 719 MiB | 84 |
+| 5. Memory that was free all along, below | the commit after r19's merge | 3.5 of at least 7.31 GiB | 420 |
 
-Together 240 slots: 10,480 instead of 10,240.
+The four parts are 240 slots, 10,480 instead of 10,240. With the fifth it is **10,900**.
 
 ### What each one needs on two Sparks
 
@@ -31,15 +32,19 @@ Together 240 slots: 10,480 instead of 10,240.
 
 ## Memory that is free without any of this
 
-The pair's boots of 29 December left at least 7.31 GiB available on dgx1 and 9.23 on dgx2, start included (`plan-1`, `263b46c2805`, `exp/2026-12-29-two-spark-test-build`). The parts above are the smaller half of what two Sparks can turn into slots.
-How much of it can go is open: that boot had no full context and no `/tokenize` of a million tokens. These boots have both.
+The pair's boots of 29 December left at least 7.31 GiB available on dgx1 and 9.23 on dgx2, start included (`plan-1`, `263b46c2805`, `exp/2026-12-29-two-spark-test-build`). So the four parts are the smaller half of what two Sparks can turn into slots.
+
+- **420 more slots** take 3.5 GiB. By calculation about 3.8 GiB then stay on dgx1 in the same boot, and 5.7 on dgx2.
+- **What that boot did not have:** a full context, and `/tokenize` of a million tokens, which left 0.35 GiB in the API server and up to 0.3 on its CPUs' lists (`exp/2026-12-29-api-memory-back`). With both about 3.1 GiB should stay on dgx1. These boots send both.
+- **dgx1 decides,** since both ranks need the same number. dgx2 keeps about 1.9 GiB that no slot can use this way.
 
 ## Boots
 
-Planned for after 11:45 UTC on dgx1 and dgx2, about 20 minutes each: `without-1 with-1 with-2 without-2`. `without` is the package of `691166b5d36` with the sizes that two Sparks had.
+Planned for the afternoon of 29 December on dgx1 and dgx2, about 20 minutes each: `without-1 with-1 with-2 without-2`. `without` is the package of r19 with the sizes that two Sparks had, `with` is everything with 10,900 slots.
+The four parts get no pair of their own; what each one frees is read from the logs.
 
     setup.sh COMMIT                          # on dgx1, the checkouts; starts nothing
-    HOLDER="..." boot.sh without-1 691166b5d36 ~/two-spark-slots-out
+    HOLDER="..." boot.sh without-1 60eac444d41 ~/two-spark-slots-out
 
 `client.py` of the pair's window gives decode and first tokens, with four groups of short questions. `after.py` then sends the three other names of the model, three `/tokenize` of a million tokens, a full context, ten prompts of 366 to 4,050 tokens and two long ones.
 
