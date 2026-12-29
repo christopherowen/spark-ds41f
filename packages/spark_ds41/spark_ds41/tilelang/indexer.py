@@ -2382,6 +2382,7 @@ def indexer_score_blockmax_v41(
     )
     row_blocks = T.ceildiv(rows, R)
     grid = (request_blocks, 1) if request_blocks else (row_blocks, ctas)
+    source = _BF16X2_EPILOGUE_HEADER + (_REQUEST_SHARE_HEADER if request_blocks else "")
     assert not request_blocks or (
         _REQUEST_SHARE_ROWS <= request_blocks < 256 and R < 16
     ), "a block's share is packed into 8 bits, a group's rows into 4"
@@ -2633,8 +2634,7 @@ def indexer_score_blockmax_v41(
         BlockMax: T.Tensor([rows, n_blocks], T.bfloat16),
     ):
         with T.Kernel(*grid, threads=128) as (rb, cta):
-            T.import_source(_BF16X2_EPILOGUE_HEADER)
-            T.import_source(_REQUEST_SHARE_HEADER)
+            T.import_source(source)
             T.annotate_min_blocks_per_sm(min_blocks)
             pdl.chain()
             tx = T.get_thread_binding()
