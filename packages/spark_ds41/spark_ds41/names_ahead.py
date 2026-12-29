@@ -25,6 +25,11 @@ One pickle per step in /cache/names-ahead/steps.pkl:
             when the run began, [40, 384]), coming (view, expert: being read at that time), ms_experts and ms_next [layers]: the GPU's time for
             the dry experts of a layer and for the pieces from there to the next layer's routes, ms_extra: its time for keeping and putting back
     check   on check steps: see ``_check``. The step's own lists are those of its first true run
+
+While /cache/names-ahead/routes exists, whole conversations are kept as well, one pickle after the other in /cache/names-ahead/routes.pkl:
+    ("layer", time, view, "decode" or "prompt", the routes [rows, 6] (above ``ALL_ROWS`` rows the experts used), the missing experts)
+    ("source", time, the requests' slots, for each where its copy starts, the drafts offered and those after them, the drafts, each one's tokens so far),
+              after the drafter: the rows of the next step stand in the order of its slots
 """
 import os
 import pickle
@@ -39,13 +44,15 @@ STRIDE = 8
 CHECK_EVERY = 64
 TRIES = 4
 ROWS = 64  # rows of a step that are kept
+ALL_ROWS = 4096  # rows of a layer that are kept in routes.pkl
 MOST_KEPT = 256 << 20  # bytes: more live memory than this at a layer, and nothing is run twice
 CHUNK = 16 << 20  # bytes that one checksum covers
 
 _dry = None  # the dry run under way
 _step = None  # the record of the step under way
 _steps = 0
-_file = None
+_file = _routes_file = None
+_whole = False  # routes.pkl is written in this step
 _names = _weights = _keep = _keep_check = _odd = None
 _events: list = []
 _more: list[torch.Tensor] = []  # memory outside the graph pools that a dry run was seen to change; it is put back as well
@@ -235,6 +242,44 @@ def layer(view, routes, missing, coming: int) -> None:
         _step["layers"].append([view.view_id, time.perf_counter(), 0.0, 0.0, len(missing) - coming, coming])
         _step["routes"].append(np.array(routes[:ROWS], np.int16))
         _step["missing"].append(np.array(missing, np.int16))
+
+
+def _write_route(record, new_step: bool = False) -> None:
+    global _whole, _routes_file
+    if new_step:
+        _whole = MODE and os.path.exists(f"{DIR}/routes")
+    if not _whole:
+        return
+    record = record()
+    if _routes_file is None:
+        _routes_file = open(f"{DIR}/routes.pkl", "ab", buffering=1 << 20)
+    pickle.dump(record, _routes_file, protocol=5)
+    _routes_file.flush()
+
+
+def routes(view, kind: str, ids) -> None:
+    """Every layer of a prompt or a decode step, before anything is done about its missing experts."""
+
+    def record():
+        used = np.unique(ids[(ids >= 0) & (ids < view.num_experts)])
+        kept = np.array(ids if len(ids) <= ALL_ROWS else used, np.int16)
+        return "layer", time.perf_counter(), view.view_id, kind, kept, used[view.expert_to_slot_np[used] < 0].astype(np.int16)
+
+    if MODE and not view.nowait_decode:
+        _write_route(record, new_step=view.view_id == 0)
+
+
+def source(slots, states, chosen, drafts) -> None:
+    """After the drafter: whose rows come next, with which tokens, and where copied drafts come from."""
+
+    def record():
+        at = slots.tolist()
+        lengths = states.total_len.gpu.tolist()
+        tokens = [states.all_token_ids.gpu[i, : lengths[i]].cpu().numpy().astype(np.int32) for i in at]
+        return "source", time.perf_counter(), np.array(at), chosen.cpu().numpy(), drafts.cpu().numpy().astype(np.int32), tokens
+
+    if MODE:
+        _write_route(record, new_step=True)
 
 
 def there(part: int) -> None:

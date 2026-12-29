@@ -37,6 +37,7 @@ import torch
 from vllm.config.speculative import CopyDraftsConfig
 from vllm.utils.torch_utils import async_tensor_h2d
 from vllm.v1.utils import CpuGpuBuffer
+from spark_ds41 import names_ahead
 from spark_ds41.sampling import tilelang_inputs
 from spark_ds41.sampling import tilelang_copy
 from vllm.v1.worker.gpu.states import RequestState
@@ -348,4 +349,5 @@ class CopyDrafter:
             confidences,
             planned,
         )
+        names_ahead.source(idx_mapping, self.req_states, self.chosen[:num_reqs], drafts)
         return drafts, confidences, planned

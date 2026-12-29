@@ -52,10 +52,16 @@ same model runs through real captured graphs that share a memory pool, compared 
 
 ## The run
 
-    experiments/2026-12-29-names-while-a-layer-waits/record.sh ~/names-ahead-1 180 150 150
+    experiments/2026-12-29-names-while-a-layer-waits/record.sh ~/names-ahead-1 150 120 120
     python3 experiments/2026-12-29-names-while-a-layer-waits/analyse.py ~/names-ahead-1/steps.pkl
 
-One boot. 8 minutes of questions (3 for one request at a time, 2.5 each for two and four), plus unit tests, boot and the comparison of answers. The node's hold must name
+One boot. 6.5 minutes of questions (2.5 for one request at a time, 2 each for two and four), about 4 of conversations and copies, plus unit tests, boot and the comparison of answers.
+
+The last part runs without dry runs and keeps in `routes.pkl` every layer's routes, prompts too, and each request's tokens, for two other questions:
+
+- `2026-12-29-own-use-counts`: what a conversation's own use counts are worth in its next turn. One agent alone (a talk of three turns and one of two), two beside each other, and three of whom two run at a time. The next turn is a new question or a tool's output, in prose and in code, and what was said before is still in memory. No recording so far has second turns.
+- copied text read ahead, for prose: two answers, one after the other, that repeat about 1,500 tokens word for word. The recordings so far only have copied code.
+ The node's hold must name
 `names-while-a-layer-waits`. Speeds of this run mean nothing: the dry runs slow it down, and give the drive time that it would not have.
 
 ## Limits

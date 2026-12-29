@@ -5809,6 +5809,7 @@ class PooledLayerSlotView:
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
 
+        names_ahead.routes(self, "prompt" if is_prefill else "decode", topk_np)
         if is_prefill:
             if not self.nowait_decode:
                 p.update_pair_gain(self.view_id, topk_np, weigh=False)
@@ -6730,6 +6731,7 @@ class PooledLayerSlotView:
                 missing,
                 sum((self.view_id, int(e)) in p.bg_inflight_map for e in missing),
             )
+            names_ahead.routes(self, "decode", stage_host.numpy()[:n_elem].reshape(rows, topk))
         if n_misses > 0:
             self._start_first_read(miss_bytes)
         if p.pair_gain is not None:

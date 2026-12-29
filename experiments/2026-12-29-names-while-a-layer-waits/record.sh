@@ -19,7 +19,7 @@ docker run --rm --name $c-unit --gpus all --network none --ipc host --cap-add IP
     -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -e TILELANG_CACHE_DIR=/cache/tilelang -e CUDA_CACHE_PATH=/cache/nv-compute -e OMP_NUM_THREADS=8 --entrypoint python3 \
     "$image" -m pytest -p no:cacheprovider -q -rs tests/test_names_ahead.py > "$out/unit.txt" 2>&1
 code=$?; tail -5 "$out/unit.txt"
-[[ $code == 0 ]] && grep -q "^5 passed" "$out/unit.txt" || { echo "unit tests: exit $code, no boot"; exit 1; }
+[[ $code == 0 ]] && grep -q "^6 passed" "$out/unit.txt" || { echo "unit tests: exit $code, no boot"; exit 1; }
 touch cache/names-ahead/mode cache/names-ahead/off; free; ours
 t0=$(date +%s)
 bin/spark --cluster-config $here/record.json cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
@@ -32,4 +32,4 @@ grep MemAvailable /proc/meminfo | tee -a "$out/summary.txt"
 docker logs --timestamps $c > "$out/engine.log" 2>&1
 grep -E "names_ahead|startup complete|KV cache size|total_slots|ERROR|Traceback" "$out/engine.log" | cut -c1-600 | tail -40 >> "$out/summary.txt"
 bin/spark --cluster-config $here/record.json cluster stop --apply > "$out/stop.txt" 2>&1; echo "stop exit $?" | tee -a "$out/summary.txt"
-mv cache/names-ahead/steps.pkl "$out/" && ls -l "$out/steps.pkl" | tee -a "$out/summary.txt"
+mv cache/names-ahead/{steps,routes}.pkl "$out/" && ls -l "$out/"*.pkl | tee -a "$out/summary.txt"

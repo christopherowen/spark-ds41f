@@ -125,7 +125,7 @@ class Pieces:
 
 @pytest.fixture
 def recorder(monkeypatch, tmp_path):
-    fresh = dict(_dry=None, _step=None, _steps=0, _file=None, _names=None, _weights=None, _keep=None, _keep_check=None, _more=[], _cache_at=None)
+    fresh = dict(_dry=None, _step=None, _steps=0, _file=None, _names=None, _weights=None, _keep=None, _keep_check=None, _more=[], _cache_at=None, _routes_file=None, _whole=False, MODE=True)
     for name, value in fresh.items():
         monkeypatch.setattr(names_ahead, name, value)
     monkeypatch.setattr(names_ahead, "DIR", str(tmp_path))
@@ -290,6 +290,34 @@ def test_a_failed_dry_run_does_not_leave_the_mode_on(recorder, monkeypatch):
     with pytest.raises(RuntimeError, match="no memory"):
         names_ahead.replay(capture)
     assert names_ahead._dry is None and names_ahead._step is None
+
+
+def test_whole_conversations_are_kept_while_they_are_asked_for(recorder, tmp_path):
+    """Layers and sources land in routes.pkl, from the first layer of a step on, only while the file ``routes`` is there."""
+    view = lambda k: SimpleNamespace(view_id=k, num_experts=8, nowait_decode=False, expert_to_slot_np=np.array([0, -1, 1, -1, -1, 2, 3, 4]))
+    ids = np.array([[0, 1, 2], [1, 3, 5], [-1, -1, -1]])
+    states = SimpleNamespace(
+        total_len=SimpleNamespace(gpu=torch.tensor([2, 9, 3])), all_token_ids=SimpleNamespace(gpu=torch.arange(12).reshape(3, 4)),
+    )
+    source = lambda: names_ahead.source(torch.tensor([2, 0]), states, torch.tensor([[1, 2, 2], [-1, 0, 0]]), torch.tensor([[5, 6], [7, -1]]))
+    names_ahead.routes(view(0), "prompt", ids)
+    source()
+    (tmp_path / "routes").touch()
+    names_ahead.routes(view(1), "prompt", ids)  # its step began before
+    assert not (tmp_path / "routes.pkl").exists()
+    names_ahead.routes(view(0), "prompt", ids)
+    names_ahead.routes(view(1), "decode", ids)
+    source()
+    (tmp_path / "routes").unlink()
+    names_ahead.routes(view(2), "decode", ids)  # the step goes on to its end
+    names_ahead.routes(view(0), "decode", ids)
+    with open(tmp_path / "routes.pkl", "rb") as f:
+        got = [pickle.load(f) for _ in range(4)]
+        assert not f.read()
+    assert [r[0] for r in got] == ["layer", "layer", "source", "layer"] and [r[2] for r in got if r[0] == "layer"] == [0, 1, 2]
+    np.testing.assert_array_equal(got[0][4], ids)
+    assert got[0][3] == "prompt" and got[0][5].tolist() == [1, 3]
+    assert got[2][2].tolist() == [2, 0] and [t.tolist() for t in got[2][5]] == [[8, 9, 10], [0, 1]]
 
 
 def test_turns():
