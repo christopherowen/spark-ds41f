@@ -178,3 +178,30 @@ def test_the_pool_asks_for_the_nearest_layers_first_and_keeps_what_is_there():
     pool.read_copied_ahead(1, 41, None)  # all there: the next step's first layer
     surest = pool.copied.named(0, 1)[0][: slot_cache.COPY_READS_WAITING]
     assert asked[0] == [(int(e), 44) for e in surest]
+
+
+def test_steps_that_run_as_prompts_leave_the_weights_alone():
+    """Requests that copy together make steps so wide that they run as prompts. Those do
+    not weigh the experts anew, so a weight raised in each of them would end at infinity."""
+    pool = object.__new__(GlobalExpertSlotPool)
+    pool._n_target_views = LAYERS
+    pool.pair_gain = np.ones((LAYERS, 384), dtype=np.float32)
+    prompt = _routes(100)
+
+    def step(rows, source, drafts, *, prompt_step, weigh):
+        pool.note_copy_sources(
+            torch.tensor([0]), torch.full((8,), 120, dtype=torch.int32),
+            torch.tensor([[source, drafts, drafts]], dtype=torch.int32), {"a": 0},
+        )
+        pool.copied.begin_step(["a"], np.array([rows]), np.array([0]), np.array([prompt_step]))
+        for layer in range(LAYERS):
+            pool.hold_copied_text(layer, weigh=weigh)
+            pool.keep_copied_text(layer, prompt[layer, :rows])
+
+    step(100, -1, 0, prompt_step=True, weigh=False)
+    for _ in range(40):
+        step(40, 21, 39, prompt_step=False, weigh=False)
+        assert pool._copying  # its names are still counted
+    assert (pool.pair_gain == 1.0).all()
+    step(16, 21, 15, prompt_step=False, weigh=True)
+    assert np.isfinite(pool.pair_gain).all() and pool.pair_gain.max() > 1.0

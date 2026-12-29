@@ -4325,18 +4325,20 @@ class GlobalExpertSlotPool:
             self.copied = CopiedText(self._n_target_views)
         self.copied.note_sources(slots, lengths, chosen, slot_of)
 
-    def hold_copied_text(self, view_id: int) -> None:
+    def hold_copied_text(self, view_id: int, *, weigh: bool = True) -> None:
         """Hold on to the experts that the copied rows of this step and the next will use.
-        After ``update_pair_gain``, before the eviction."""
+        After ``update_pair_gain``, before the eviction. A step that runs as a prompt
+        (``weigh`` false) does not go by the weights and does not set them anew: raised in
+        every such step, they would grow without end."""
         text = self.copied
         if text is None or view_id >= text.layers:
             return
         if view_id == 0:
             self._copying = text.find_copies(COPY_ROWS)
             self._copy_asked = 0
-            for layer in range(1, text.layers) if self._copying else ():
+            for layer in range(1, text.layers) if self._copying and weigh else ():
                 self.pair_gain[layer][text.named(layer, 0)[0]] *= COPY_KEEP
-        if self._copying:
+        if self._copying and weigh:
             self.pair_gain[view_id][text.named(view_id, 1)[0]] *= COPY_KEEP
 
     def keep_copied_text(self, view_id: int, ids: np.ndarray) -> None:
@@ -5892,7 +5894,7 @@ class PooledLayerSlotView:
                 if p.runs_prompt:
                     routes = np.bincount(valid_flat, minlength=self.num_experts)
                     p.count_prompt_rows(self.view_id, topk_np, routes)
-                p.hold_copied_text(self.view_id)
+                p.hold_copied_text(self.view_id, weigh=False)
                 p.keep_copied_text(self.view_id, topk_np)
             return self._run_prefill(
                 plan,
