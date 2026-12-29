@@ -192,6 +192,7 @@ def test_similarity_with_the_bos_matches_the_torch_reference(dead: bool, dtype):
         cut,
         sample_hidden_states=h_rows,
         bos_hidden=bos_unit,
+        input_ids=torch.arange(1, 9, dtype=torch.int32, device=DEVICE),
     )
     expected = [0, 1, 0, 0, 1, 0 if dead else 1, 0 if dead else 1, 0]
     assert flags.tolist() == expected
@@ -205,6 +206,31 @@ def test_similarity_with_the_bos_matches_the_torch_reference(dead: bool, dtype):
             assert sink.row_cos[r].item() == pytest.approx(ref_cos, abs=1e-4)
         else:
             assert sink.row_cos[r].item() == 0.0
+
+
+def test_the_row_of_a_bos_is_not_sunk():
+    """A BOS that the model wrote inside a text is like the BOS because it is one. Its row
+    runs as in a prompt, where no row goes through again; one with another token that is
+    as much like the BOS is sunk, in the same step. The tokens are read at the rows'
+    places in the step."""
+    gen = torch.Generator(device=DEVICE).manual_seed(43)
+    bos = torch.randn(5120, generator=gen, device=DEVICE)
+    bos /= bos.norm()
+    input_ids = torch.tensor([0, 5, 0, 7, 8, 0, 9, 0, 3], dtype=torch.int32, device=DEVICE)
+    places = torch.tensor([1, 2, 5, 6, 8], device=DEVICE)  # tokens 5, 0, 0, 9, 3
+    sink = _sink(SinkConfig(column=2455, threshold=5000.0, bos_cos_threshold=0.7))
+    flags = sink.flags(
+        torch.full((9, 4), 90000.0, device=DEVICE),
+        places,
+        _cu([2, 3]),
+        2,
+        None,
+        sample_hidden_states=bos.expand(5, -1).contiguous(),
+        bos_hidden=bos,
+        input_ids=input_ids,
+    )
+    assert flags.tolist() == [1, 0, 0, 1, 1]
+    assert sink.row_cos is not None and bool((sink.row_cos > 0.99).all())
 
 
 def _random_logits(rows: int, vocab: int, seed: int = 0) -> torch.Tensor:

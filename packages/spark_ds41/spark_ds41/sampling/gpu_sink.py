@@ -190,10 +190,12 @@ class SinkSampler:
         *,
         sample_hidden_states: torch.Tensor | None = None,
         bos_hidden: torch.Tensor | None = None,
+        input_ids: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """One int8 flag per logits row: some residual stream has
         ``|residual[token, column]| > threshold`` and (with ``bos_cos_threshold``)
-        ``cos(sample_hidden_states[row], bos_hidden) >= bos_cos_threshold``. Until
+        ``cos(sample_hidden_states[row], bos_hidden) >= bos_cos_threshold`` and the
+        row's token (``input_ids``, the step's) is not the BOS itself. Until
         the model has its BOS hidden state (its warmup) nothing is flagged.
         Rows past a request's live drafts (``dead_cut``) are never flagged."""
         from spark_ds41.sampling import tilelang_sampling
@@ -225,8 +227,10 @@ class SinkSampler:
         if bos_hidden is None:
             flags.zero_()
         else:
-            if sample_hidden_states is None:
-                raise ValueError("the sink detector needs the rows' hidden states")
+            if sample_hidden_states is None or input_ids is None:
+                raise ValueError(
+                    "the sink detector needs the rows' hidden states and tokens"
+                )
             self.row_cos = tilelang_sampling.sink_similarity_flags(
                 sample_hidden_states,
                 bos_hidden,
@@ -234,9 +238,12 @@ class SinkSampler:
                 cu_num_logits,
                 num_reqs,
                 dead_cut,
+                input_ids,
+                logits_indices,
                 flags,
                 self.config.threshold,
                 self.config.bos_cos_threshold,
+                self.config.bos_token_id,
                 out_cos=out_cos,
             )
         return flags
