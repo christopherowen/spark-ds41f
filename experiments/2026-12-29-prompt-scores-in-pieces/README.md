@@ -1,6 +1,6 @@
 # Prompt scores in pieces of 256 rows
 
-**Status: unit tests pass; one boot to come.**
+**Status: passed, unit tests and one boot on one Spark.**
 
 Base: `9aada036532` (`exp/2026-12-29-proven-next-with-freed-memory`). Branch: `exp/2026-12-29-prompt-scores-in-pieces`. One variable: how many prompt
 rows have their logits in memory at a time when a request asks for scores (`prompt_logprobs`): 256 instead of 1,024.
@@ -36,7 +36,7 @@ of given token IDs go through the same constant.
 ```
 IMAGE=spark-ds41f:exp-candidate-91-r12 experiments/2026-12-28-one-spark-gains/tests.sh OUTDIR COMMIT 9aada036532 \
     tests/v1/worker/test_gpu_prompt_scores_in_pieces.py tests/v1/worker/test_gpu_logprob_ranks.py tests/test_canonical_rebase_regressions.py
-experiments/2026-12-29-prompt-scores-in-pieces/boot.sh HOLDER      # one boot on one Spark, about 10 minutes
+experiments/2026-12-29-prompt-scores-in-pieces/boot.sh HOLDER      # one boot on one Spark, about 10 minutes; not used, see Results
 ```
 
 `client.py` sends the prompts of `freed-1` in the same order (without its short questions for speed), then its three prompts with scores, then 14 more of 100 to
@@ -56,9 +56,20 @@ before it is what helps.
 - After 14 prompts of 100 to 789 rows PyTorch keeps less than a third of what it kept with 1,024 rows, and less than 379 MiB. The most in use at once is
   below 152 MiB; with 1,024 rows it was at least 389.
 
-**In the engine:** not run yet.
+**In the engine** (one Spark, `dgx4`, 29 December 2026, 06:25 UTC): measured in the boot of round four, which contains this change (`exp/2026-12-29-round-four-boot`, `ef5ac573a1f`),
+instead of a boot of its own. Ten prompts with scores, 330 to 1,010 tokens, each longer than the one before:
+
+| Available memory, GiB | |
+|---|---:|
+| after the first | 4.45 |
+| after the ninth | 4.40 |
+| after the tenth | 4.26 |
+| lowest | 4.09 |
+
+So the level holds; by calculation the ten would have taken about 3 GiB before. The scores of 330, 560 and 800 tokens equal those of `freed-1`, also after a full context.
+The slow first long prompt came again there: 41,227 tokens took 21.44 s as the first long prompt and 19.19 s at the end of the boot. So the order explains it, not this change.
 
 ## Cluster shapes
 
 - **Acts on:** all shapes, only for requests with `prompt_logprobs`.
-- **Measured on:** nothing yet; one Spark is planned. The loss itself was measured on one Spark only.
+- **Measured on:** one Spark. The loss itself was measured on one Spark only.
