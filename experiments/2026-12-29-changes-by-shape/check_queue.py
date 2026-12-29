@@ -50,9 +50,9 @@ MOVES = "Read new experts into a slot only after a move has filled it"
 BUILDS = ("bc9c20312fd", "f9426257f90")  # the recorded stack and the test build of one Spark, 29 December
 STAYS = "Stays parked:"
 PLANNED = (  # the next rounds for the candidate, in order; a row that conflicts with one gets one warning
-    "origin/exp/2026-12-29-rounds-four-and-five",
-    "origin/exp/2026-12-29-copied-text-ahead-on-prompt-plan",
-    "origin/exp/2026-12-29-two-pass-head-on-round-five",
+    "origin/exp/2026-12-29-rounds-four-to-six",
+    "origin/exp/2026-12-29-memory-round-two",
+    "origin/exp/2026-12-29-kernels-for-the-ring",
 )
 HANDED_OVER = datetime.timedelta(hours=12)  # a row handed over longer ago and not in the candidate gets a warning
 HERE = Path(__file__).resolve().parent
