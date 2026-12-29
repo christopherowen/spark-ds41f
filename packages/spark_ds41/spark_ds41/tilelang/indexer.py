@@ -2267,7 +2267,7 @@ def indexer_score_blockmax_v41(
     chunk_b = chunk_t * 2
     chunk_w = chunk_t * 4
     R = row_group
-    min_blocks = min_blocks or (5 if R <= 4 else 4)
+    min_blocks = min_blocks or 4
     stream_scores = width > _LONG_SEGMENT_ENTRIES
 
     rows, table_width, pool_pages, pool_stride, scale_stride = T.dynamic(
