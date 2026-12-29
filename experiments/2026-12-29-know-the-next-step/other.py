@@ -7,6 +7,7 @@ from walk import *
 import sim
 from multiprocessing import get_context
 
+PROMPT_ROWS = {5869: int(os.environ.get("PROMPT_ROWS", 32)), 10240: 64}  # prefill_protect_rows of config/cluster.json: more rows than this go by the prompt's rule
 def walk_boot(groups, slots, own=False, floor=0., own_share=.9, own_rows=0, share=.75, weight=1 / 6, least=0., mix=(.5, 24., 0.), ramp=0, answer_only=False, turn=None, between=False, alone=False):
     """own: from two requests on, each one's own uses choose, and count at least ``floor`` for what ``own_share`` of the prompts used. share, weight: what so many of the prompts used has at least this pair weight. least: below 0, no pair weights. mix: what an own use counts, the rows after which it counts half, and the part of the pool's common score that stays. ramp: that part fades with the rows that the requests have had, prompt and answer, to a half every so many, and the own uses come up from a quarter to a half; answer_only: the prompt's rows do not count, as if it had been in memory from an earlier turn. turn: the second half of every answer is asked as the conversation's next turn, with other seats. The recording has no real second turns, so it goes on with its text where a real one would bring a new question. "new": it starts without counts and rows; "kept": with those of its turn before. between: another group runs before that turn. alone: own uses choose with one request as well. Then only the second halves are counted."""
     pool = new_pool(slots, HOT); rd = new_reads(slots); prot, seen, miss = np.zeros(slots, np.uint8), np.zeros(E, np.uint8), np.empty(6 * 8192, np.int64); prompts = Prompts(pool, rd, slots, hold=share, hold_own=own_share, hold_rows=own_rows); out = []; pool[18][10] = weight; pool[18][11] = least
@@ -25,8 +26,10 @@ def walk_boot(groups, slots, own=False, floor=0., own_share=.9, own_rows=0, shar
             for l in sorted(st["ids"]):
                 if l >= L: continue
                 ids = st["ids"][l].astype(np.int64)
-                if ids.ndim == 1 or len(ids) > 64:  # a prompt that runs as such
-                    x = np.unique(ids[ids >= 0]); m += (pool[0][l, x] < 0).sum(); prefill_layer(pool, l, x); prompts.count(l, x); pool[15][l] = 1 << 60; continue
+                if ids.ndim == 1 or len(ids) > PROMPT_ROWS[slots]:  # a prompt that runs as such, or a step of so many rows, dead ones among them, that it goes by the prompt's rule
+                    x = np.unique(ids[ids >= 0]); m += (pool[0][l, x] < 0).sum(); prefill_layer(pool, l, x); pool[15][l] = 1 << 60
+                    if ids.ndim == 1 or i == 0 or len(ids) > 64: prompts.count(l, x)
+                    continue
                 live = ids[:, 0] >= 0; n = int(live.sum())
                 if not n: continue
                 k = min(q, n, SEATS); ends = np.array([n * (j + 1) // k for j in range(k)]); seats = np.arange(k); prot[:] = 0
