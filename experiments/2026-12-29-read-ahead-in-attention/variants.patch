@@ -1,0 +1,83 @@
+diff --git a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+index 90b09fbdb15..bc2a2bc398b 100644
+--- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py
++++ b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+@@ -2468,6 +2468,17 @@ class ExpertDiskCache:
+ # So many of a prompt's next layer's missing experts are read while the GPU computes its
+ # attention, at most. In 180 ms, the attention of 32K tokens, the drive reads about 125.
+ READ_AHEAD_EXPERTS = 128
++
++
++def _variant() -> tuple[int, bool]:
++    """Measurement only: /tmp/ahead holds how many experts to read ahead, and "reset" to reset the L2 cache."""
++    try:
++        words = open("/tmp/ahead").read().split()
++    except OSError:
++        return READ_AHEAD_EXPERTS, False
++    return int(words[0]), "reset" in words
++
++
+ # A chunk of so many rows uses 9 of 10 missing experts, whichever they are. In a smaller one an
+ # expert is read ahead when the chunks before say that its chance is this or more.
+ READ_AHEAD_ANY_ROWS = 8192
+@@ -4108,6 +4119,18 @@ class GlobalExpertSlotPool:
+         self.ahead_reads += len(experts)
+         return len(experts)
+ 
++    def note_layer(self, view, rows: int, ids: np.ndarray, waited_ns: int) -> None:
++        """Measurement only: a line for each layer of a prompt step when the CPU has its routes."""
++        used = np.unique(ids[ids >= 0])
++        here = view.expert_to_slot_np[used] >= 0
++        ahead = {e for (v, e) in self.bg_inflight_map if v == view.view_id}
++        logger.info(
++            "[layer] %d rows=%d t=%.1f waited=%.1f GB=%.2f used=%d here=%d coming=%d asked=%d variant=%s",
++            view.view_id, rows, time.perf_counter_ns() / 1e6, waited_ns / 1e6,
++            int(self._mod.stats(self._reader)["total_bytes_read"]) / 1e9, used.size, int(here.sum()),
++            sum(int(e) in ahead for e in used), self.ahead_reads, _variant(),
++        )
++
+     def read_ahead_until(self, tensor: torch.Tensor) -> None:
+         """Go on with ``read_ahead``'s reads until the GPU has computed ``tensor``."""
+         if self._ahead_view >= 0 and tensor.is_cuda:
+@@ -4167,7 +4190,7 @@ class GlobalExpertSlotPool:
+         if self.prefill_layers > 0:
+             return self.read_ahead(
+                 self.views[self._next_view], rows,
+-                budget=READ_AHEAD_EXPERTS, protected_slots=protected_slots,
++                budget=_variant()[0], protected_slots=protected_slots,
+             )
+         if self._reader is None or self._mod is None or self._w2_pending:
+             return 0
+@@ -4187,7 +4210,7 @@ class GlobalExpertSlotPool:
+                 spare[np.fromiter(protected_slots, dtype=np.intp)] = False
+             return self.read_ahead(
+                 next_v, rows,
+-                budget=min(READ_AHEAD_EXPERTS, int(spare.sum())),
++                budget=min(_variant()[0], int(spare.sum())),
+                 protected_slots=protected_slots,
+             )
+         max_cap = min(16, max(4, int(self.lookahead_cap) * 4))
+@@ -5778,6 +5801,8 @@ class PooledLayerSlotView:
+         t_sync0 = time.perf_counter_ns()
+         p.read_ahead_until(topk_ids)
+         topk_np = topk_ids.detach().cpu().numpy()
++        if rows >= 1024 and not self.nowait_decode:
++            p.note_layer(self, rows, topk_np, time.perf_counter_ns() - t_sync0)
+         if not is_prefill and not self.nowait_decode:
+             p.host_sync_ns += time.perf_counter_ns() - t_sync0
+         t_host0 = time.perf_counter_ns()
+diff --git a/packages/spark_ds41/spark_ds41/tilelang/mhc.py b/packages/spark_ds41/spark_ds41/tilelang/mhc.py
+index 21ca23b07f8..40d4c66acfc 100644
+--- a/packages/spark_ds41/spark_ds41/tilelang/mhc.py
++++ b/packages/spark_ds41/spark_ds41/tilelang/mhc.py
+@@ -4081,6 +4081,10 @@ def _mhc_pre(
+         finally:
+             if use_l2:
+                 _set_l2_window(stream_ptr, 0, 0, None)
++                from spark_ds41.expert_slots import cache  # measurement only
++
++                if cache._variant()[1]:
++                    _get_cudart().cudaCtxResetPersistingL2Cache()
+                 if l2_marks:  # an error above: nothing has taken the marks off
+                     _get_cudart().cudaCtxResetPersistingL2Cache()
+                 if _L2_PERSIST_SCOPE_DEPTH.get(dev_idx, 0) == 0:
