@@ -1,0 +1,14 @@
+runs/rec-base ['warm', 'warm', 'warm', 'warm', 'one-prose', 'one-code', 'one-prose', 'one-code', 'one-prose', 'one-code', 'one-prose', 'one-code']
+long prompt 110000 given up (before)                            first step: warm  308  231  167  185 |  201  209  285  197  210  200  187  171 | mean 207.5, later  12.3 a step
+long prompt 110000 kept (now)                                   first step: warm  308  240  172  192 |  210  230  289  210  209  209  197  183 | mean 217.1, later  11.5 a step
+long prompt 110000 slot kept, use not counted                   first step: warm  308  244  168  186 |  200  216  290  202  210  199  190  172 | mean 209.9, later  11.6 a step
+long prompt 110000 kept, prompt share 0.5 counts as 0.5 uses    first step: warm  308  240  172  192 |  210  230  289  210  209  209  197  183 | mean 217.1, later  11.5 a step
+long prompt 110000 kept, prompt share 0.5 counts as 1.0 uses    first step: warm  308  240  172  192 |  210  222  289  210  209  209  197  183 | mean 216.1, later  11.5 a step
+long prompt 110000 kept, prompt share 0.5 counts as 2.0 uses    first step: warm  308  240  172  192 |  209  221  283  197  200  196  183  167 | mean 207.0, later  11.5 a step
+long prompt 110000 kept, prompt share 0.5 counts as 4.0 uses    first step: warm  308  240  172  192 |  209  221  283  197  200  196  183  167 | mean 207.0, later  11.5 a step
+long prompt 110000 kept, prompt share 0.75 counts as 0.5 uses   first step: warm  308  240  172  192 |  210  230  289  210  209  209  197  183 | mean 217.1, later  11.5 a step
+long prompt 110000 kept, prompt share 0.75 counts as 1.0 uses   first step: warm  308  240  172  192 |  210  230  289  210  209  209  197  183 | mean 217.1, later  11.5 a step
+long prompt 110000 kept, prompt share 0.75 counts as 2.0 uses   first step: warm  308  240  172  192 |  210  230  288  207  207  209  197  181 | mean 216.1, later  11.5 a step
+long prompt 110000 kept, prompt share 0.75 counts as 4.0 uses   first step: warm  308  240  172  192 |  210  230  288  207  207  209  197  181 | mean 216.1, later  11.5 a step
+long prompt 110000 given up, idle reads before each             first step: warm  308  231  167  185 |  201  203  285  188  201  188  180  165 | mean 201.4, later  12.3 a step
+long prompt 110000 kept, idle reads before each                 first step: warm  308  240  172  192 |  209  223  285  197  200  197  183  169 | mean 207.9, later  11.5 a step
