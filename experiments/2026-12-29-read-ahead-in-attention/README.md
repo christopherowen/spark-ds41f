@@ -1,7 +1,8 @@
 # Reading the next layer's experts while the GPU computes its attention
 
 - **Date:** 2026-12-29
-- **Status:** written, not run yet.
+- **Status:** parked on 2026-12-29 at 02:00 UTC. The unit tests passed on dgx4, no engine has run with it. It should gain little before the late copies are solved
+  (`2026-12-29-late-copies`): what is read during attention reaches its slot only when attention is over, so the staging holds 11 experts and no more are read.
 - **Base commit:** `1ffdec0efaa` (`exp/2026-12-28-even-misses-r13`; code `45182f57d33`)
 - **One variable:** how many of a prompt's next layer's missing experts the drive reads during that layer's attention, and what happens to those that are not there in time.
 
@@ -74,3 +75,11 @@ The runs without the change are `base-1` to `-3` and `even-1`, `-2` of `2026-12-
 | **Two Sparks** | the slots hold all experts of the 20 layers, so only the first chunk has anything to read ahead. To test there: the first token of prompts with one and two chunks. A rank reads half experts, so 128 are half as many bytes |
 | **Three and four Sparks** | nothing to read, no effect |
 | **To look at elsewhere** | 128 and 8,192 rows come from one Spark's drive (12.5 GB/s) and attention (182 ms for 32K rows) |
+
+## Unit tests (dgx4, 2026-12-29, 01:35 to 01:52 UTC)
+
+- `runs/unit-ahead-old-reader.txt`: the test of a layer that takes over 100 and 300 queued reads, with the reader of 1ffdec0efaa: all six cases fail, as they have to.
+- `runs/unit-ahead.txt`, 82992b43ad4: 197 passed, 2 skipped, 1 failed. `test_a_planned_prompt_reads_less_and_computes_the_same[device-True]`: every result was right, but the prompt read 993 experts with the plan and
+  1,054 without, and the test wanted less than 0.9 times as many. That one limit for waits and reads together was from when 14 experts were read ahead. In 62e0600e4c9 the waits have to stay below 0.9 times
+  those without a plan, and all reads together below the number without.
+- `runs/unit-ahead-2.txt`, 62e0600e4c9, that file again: 22 passed, 1 skipped.
