@@ -129,8 +129,23 @@ On the lists of the processors lay another 0.12 GiB while serving and 0.5 to 1.2
 Two more commits follow this record: the slots, and the tokenizers' patch with its lock.
 
 **Slots there: 5,781, 563 of them for prompts.** This is the number computed from the boots with candidate-91 r13: 5,836 less the 55 of the token rows. The combined branch has 5,816, because short boots there showed room for 35 more. The KV cache (2.56 GiB)
-and the prompt settings are the same in both profiles today; what differs is the head (its two halves against a 4-bit copy) and the kernels. With r15 no engine has run with these parts. Before a timed run: one short boot with the client's
-groups `warm,longer,edge`. At least 2.71 GiB must stay while serving and 3.3 GiB while starting; if it is as much as in the combined branch, 5,816 fit here too.
+and the prompt settings are the same in both profiles today; what differs is the head (its two halves against a 4-bit copy) and the kernels.
+
+**One boot with 5,781 slots confirms the number** (`48d4f7a4829`, on r16 with `16c1ccecd16`; dgx4, 2026-12-29, 02:18 UTC; `results/candidate-91/freed-1`). It started at the first try, and that start compiled its 625 kernels
+beside the loaded model. Its 11 answers equal those of the combined branch. No slots stayed without memory.
+
+| lowest MemAvailable, GiB | candidate-91 with this work, 5,781 | must stay |
+|---|---:|---:|
+| new prompt of 1,999 tokens | 4.15 | 2.71 |
+| of 3,489 | 3.90 | 2.71 |
+| of 4,045 and 4,049 | 3.81 | 2.71 |
+| prompts of about 138,000 | 4.39 | 2.71 |
+| while starting | 3.60, with 1.6 on the processors' lists | 3.3 |
+
+The speed is not measured on this base. The boot runs without the decode gains of the combined branch and on another node, so its tokens a second do not compare with the tables above.
+
+**Were the idle reads alive in the timed boots?** Both arms of the comparison above contain `5aff3c52cf7`, whose fault can end the thread that reads experts in idle times ("io_uring_submit failed: File exists"). It did not happen here: in
+all five timed boots the pauses before the later groups read 8.5 to 11.8 GB each (`gb_idle`), up to the last prompt 11.5 minutes after the first request, and none of the engine logs has the line. Candidate-91 does not contain that commit.
 
 ## Host memory that kernels read: a hang and wrong words
 
