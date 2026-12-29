@@ -121,8 +121,10 @@ In slots of 15.4 MiB: the lower new start against the lowest old one gives 908 M
 With a filled cache there is nothing to compile and nothing to gain here. The lists were emptied 25 and 23 times in a start, 0.15 to 2.4 GiB
 at a time, in 9 to 124 ms, 2 seconds in all, which the times above contain.
 
-**While serving nothing changes**, as intended. All 13 answers have the same hash in all three boots. First tokens and speeds differ by less than
-1.5% in either direction, in no order. The lowest point there is a prompt of 4,040 tokens: 3,256 and 3,249 MiB in the new boots, and 3,256 after
+**While serving nothing changes**, as intended. All 13 answers have the same hash in all three boots. First tokens differ by less than
+1%. The speeds of the answers differ by up to 1.2%, but for one of 48 tokens that was 3.0% slower in `new-2` and 0.4% in `new-1`. The two answers
+after a prompt of 4,040 tokens were 0.9 to 1.2% slower in both new boots, the two after 2,000 and 2,499 tokens 0.2 to 0.8% faster. The code that serves is the same,
+and with one old boot this cannot be told from the difference between boots. The lowest point there is a prompt of 4,040 tokens: 3,256 and 3,249 MiB in the new boots, and 3,256 after
 that step in `old-1` (from the engine's marks; its recording of the lists ended after 8 minutes, before that prompt). That is PyTorch's
 own memory, see `2026-12-29-memory-of-middle-prompts`.
 
@@ -158,6 +160,6 @@ characters; it is corrected.
 
 ## Worth trying next
 
-**More compile processes.** Even with the lists emptied, the rule `(available - 8 GiB) / 1.5 GiB` allows 6 of 9 processes. Two more processes took at most 2.2 GiB
-of the lowest free memory during the compile phases (12.7 GiB with 4, 10.5 to 10.8 with 6), so one needs about 1 GiB, not 1.5. Nine would
-leave about 7.5 GiB. If the time falls as it did from 4 to 6, a first start gets about another minute shorter (calculated).
+**More compile processes.** Even with the lists emptied, the rule `(available - 8 GiB) / 1.5 GiB` allows 6 of 9 processes. Two more processes took 1.8 to 2.1 GiB
+of the lowest free memory during the first compile phase (12.4 GiB with 4, 10.3 and 10.5 with 6), so one needs about 1 GiB, not 1.5. Nine would
+leave about 7 GiB. If the time falls as it did from 4 to 6, a first start gets about another minute shorter (calculated).
