@@ -32,6 +32,7 @@ from vllm.v1.kv_offload.base import (
     TransferResult,
 )
 
+from spark_ds41.kv_offload.end_transfers import END_JOBS, EndTransfers
 from spark_ds41.kv_offload.spec import (
     DEFAULT_BOUNCE_SLOT_BYTES,
     DEFAULT_BOUNCE_SLOTS,
@@ -53,74 +54,6 @@ def _begin_inflight_store_d2h() -> Any:
     except ImportError:
         return None
     return begin_inflight_d2h()
-
-
-def extract_selected_gpu_block_ids(
-    block_table: Any,
-    req_id_per_token: Any,
-    raw_indices: Any,
-    states_per_block: int,
-    *,
-    row_lo: int = 0,
-    row_hi: int | None = None,
-) -> list[int]:
-    """Compute unique physical Group-0 ``block_table`` IDs referenced by
-    ``raw_indices[row_lo:row_hi]`` (e.g. ``topk_indices_buffer`` with
-    ``states_per_block=128`` or ``L20._candidates`` with ``states_per_block=32``).
-
-    Works on both PyTorch CUDA/CPU tensors and plain Python/array sequences.
-    """
-    div = max(1, int(states_per_block))
-    if hasattr(raw_indices, "shape") and hasattr(raw_indices, "device"):
-        import torch
-
-        hi = int(raw_indices.shape[0]) if row_hi is None else int(row_hi)
-        lo = max(0, int(row_lo))
-        if hi <= lo or int(block_table.numel()) == 0:
-            return []
-        idx_slice = raw_indices[lo:hi]
-        if int(idx_slice.numel()) == 0:
-            return []
-        req_rows = req_id_per_token[lo:hi].to(torch.long)
-        valid_req = (req_rows >= 0) & (req_rows < block_table.shape[0])
-        safe_reqs = torch.where(valid_req, req_rows, 0).unsqueeze(1)
-        valid = (idx_slice >= 0) & valid_req.unsqueeze(1)
-        if (div & (div - 1)) == 0:
-            shift = div.bit_length() - 1
-            cols = torch.where(valid, idx_slice >> shift, 0)
-        else:
-            cols = torch.where(
-                valid,
-                torch.div(idx_slice, div, rounding_mode="floor"),
-                0,
-            )
-        max_col = int(block_table.shape[1])
-        valid = valid & (cols < max_col)
-        safe_cols = torch.where(valid, cols, 0).to(torch.long)
-        phys = block_table[safe_reqs.expand_as(safe_cols), safe_cols]
-        uniq = torch.unique(torch.where(valid, phys, -1))
-        return [int(b) for b in uniq.detach().cpu().tolist() if int(b) >= 0]
-
-    hi = len(raw_indices) if row_hi is None else min(len(raw_indices), int(row_hi))
-    lo = max(0, int(row_lo))
-    selected: set[int] = set()
-    num_bt_reqs = len(block_table)
-    for r in range(lo, hi):
-        req_idx = int(req_id_per_token[r])
-        if req_idx < 0 or req_idx >= num_bt_reqs:
-            continue
-        bt_row = block_table[req_idx]
-        row_len = len(bt_row)
-        for val in raw_indices[r]:
-            iv = int(val)
-            if iv < 0:
-                continue
-            col = iv // div
-            if 0 <= col < row_len:
-                blk = int(bt_row[col])
-                if blk >= 0:
-                    selected.add(blk)
-    return sorted(selected)
 
 
 def _if_imported(module: str, name: str) -> Any:
@@ -711,6 +644,8 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         self._deferred_store_blocks: int = 0
 
         self._ready_public_results: deque[TransferResult] = deque()
+        # Finished jobs of saved ends, and whether each could (kv_offload/ends.py).
+        self._end_results: dict[int, bool] = {}
         self._inflight_store_d2h: dict[int, Any] = {}
         self._draining_completions: bool = False
 
@@ -983,7 +918,43 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         self._drain_engine_completions()
         out: list[TransferResult] = []
         while self._ready_public_results:
-            out.append(self._ready_public_results.popleft())
+            result = self._ready_public_results.popleft()
+            if result.job_id >= END_JOBS:
+                self._end_results[int(result.job_id)] = bool(result.success)
+            else:
+                out.append(result)
+        return out
+
+    def _pool_pointers(self, block_ids: list[int]) -> DevicePointers:
+        """Whole blocks of the pool that every KV group takes its blocks from."""
+        count = len(block_ids)
+        return DevicePointers(
+            ptrs=array.array(
+                "Q", (self._g0_base_ptr + b * self._g0_stride for b in block_ids)
+            ),
+            sizes=array.array("Q", [self._payload_bytes] * count),
+            group_block_counts=(count,),
+            group_data_ref_counts=(1,),
+            block_indices=(0,),
+        )
+
+    def begin_end_transfers(self, ends: EndTransfers) -> None:
+        """Start a step's transfers of saved ends, before the step writes any block:
+        first the saves, then the wait for those whose blocks the step writes, and the
+        loads last, for they write blocks themselves."""
+        for job, block_ids, spec in ends.stores:
+            if not self.submit_store(job, self._pool_pointers(block_ids), spec):
+                self._end_results[job] = False
+        if ends.flush:
+            self.wait(ends.flush)
+        for job, block_ids, spec in ends.loads:
+            if not self.submit_load(
+                job, spec, self._pool_pointers(block_ids), expedited=True
+            ):
+                self._end_results[job] = False
+
+    def take_end_results(self) -> dict[int, bool]:
+        out, self._end_results = self._end_results, {}
         return out
 
     def wait(self, job_ids: set[int]) -> None:

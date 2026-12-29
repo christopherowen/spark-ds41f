@@ -195,11 +195,14 @@ class _Pool:
         return (held[role + "_tiles"].ctypes.data, self.tiles, held[role + "_codes"].ctypes.data,
                 self.codes, 0, 0, held[role + "_base"].ctypes.data, self.base, self.meta)
 
-    def read(self, experts, slots, background=False, first=0):
-        experts, slots = (np.asarray(ids, dtype=np.int32) for ids in (experts, slots))
+    def read(self, experts, slots, background=False, first=0, taken_over=()):
+        experts, slots, taken_over = (
+            np.asarray(ids, dtype=np.int32) for ids in (experts, slots, taken_over)
+        )
         layers = np.full(experts.size, self.layer, dtype=np.int32)
         self.reader.submit_pool_reads(
-            self.capsule, layers.tobytes(), experts.tobytes(), slots.tobytes(), background, b"", first
+            self.capsule, layers.tobytes(), experts.tobytes(), slots.tobytes(), background,
+            taken_over.tobytes(), first,
         )
 
     def guess(self, experts, slots, chance):
@@ -358,6 +361,40 @@ def test_guesses_are_sent_while_the_cpu_waits_for_the_gpu(monkeypatch, disk, sta
     with pytest.raises(RuntimeError, match="short io_uring read"):
         reader.wait_stream(pool.capsule, KERNEL_STREAM)
     reader.close_reader(pool.capsule)
+
+
+@pytest.mark.parametrize("staging", [(600, 300), (3, 2)], ids=["ample-staging", "short-staging"])
+@pytest.mark.parametrize("taken", [100, 300])
+def test_a_layer_takes_over_any_number_of_queued_reads(monkeypatch, disk, taken, staging):
+    """Reads that nobody waited for become a layer's own while nearly all are still queued. Each
+    slot holds its expert when the layer has waited, and can be given to another one after."""
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+    pool = _Pool(reader, disk, 800, 350, *staging, stream=KERNEL_STREAM)
+    capsule, stream = pool.capsule, pool.stream
+    reader.set_queue_limits(capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+    for _ in range(2):
+        experts, slots = pool.rng.permutation(800)[:350], pool.rng.permutation(350)
+        later = slice(taken, taken + 20)  # queued as well, and not taken over
+        own = slice(taken + 20, None)
+        pool.guess(experts[: taken + 20], slots[: taken + 20], 0.9)
+        assert reader.guesses_waiting(capsule) > taken
+        pool.read(experts[own], slots[own], taken_over=slots[:taken])
+        reader.wait_role(capsule, reader.ROLE_W13, stream)
+        pool.check(experts[:taken], slots[:taken], ["w13"])
+        pool.check(experts[own], slots[own], ["w13"])
+        reader.wait_role(capsule, reader.ROLE_W2, stream)
+        pool.check(experts[:taken], slots[:taken])
+        pool.check(experts[own], slots[own])
+        assert pool.ready[slots[:taken]].all()
+        for slot in slots[later]:
+            reader.wait_slot_ready(capsule, int(slot), stream)
+        pool.check(experts, slots)
+        stats = reader.stats(capsule)
+        assert not any(stats[k] for k in ("pending_w13", "pending_w2", "pending_bg", "bg_queue_active"))
+        assert pool.ready.all()
+    reader.close_reader(capsule)
 
 
 def test_a_marked_wait_leaves_out_what_the_stream_got_later(monkeypatch, disk):

@@ -5,8 +5,9 @@ import torch
 
 from vllm.sampling_params import SamplingParams
 from vllm.utils.math_utils import next_power_of_2
-from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor, UvaBackedTensor
+from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor
 from spark_ds41.sampling import tilelang_bias
+from spark_ds41.sampling.step_buffers import UvaBackedTensor
 
 MAX_NUM_ALLOWED_TOKEN_IDS = 1024
 MAX_NUM_LOGIT_BIAS_TOKENS = 1024

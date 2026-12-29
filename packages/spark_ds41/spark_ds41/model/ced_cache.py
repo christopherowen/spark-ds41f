@@ -6,16 +6,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from vllm.v1.core.kv_cache_utils import resolve_block_hashes
-from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
 from vllm.v1.kv_cache_interface import ManagerConfig
 from vllm.v1.request import RequestStatus
 
 from spark_ds41.model.saved_ends import install_saved_ends
+from spark_ds41.model.shared_window import SharedWindowManager
 
 
-class CEDWindowManager(SlidingWindowManager):
+class CEDWindowManager(SharedWindowManager):
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Params(SlidingWindowManager.Params):
+    class Params(SharedWindowManager.Params):
         replay_tokens: int
 
     @classmethod
@@ -354,5 +354,9 @@ def install_prefix_restore(scheduler) -> None:
     manager.get_num_cached_tokens = count
     # Past the last whole block, a hit goes on to where the cached sequence ended.
     scheduler._saved_ends = install_saved_ends(
-        manager, groups, _eligible, keep_rows=_model_pass_can_be_skipped(scheduler)
+        manager,
+        groups,
+        _eligible,
+        keep_rows=_model_pass_can_be_skipped(scheduler),
+        connector=connector,
     )

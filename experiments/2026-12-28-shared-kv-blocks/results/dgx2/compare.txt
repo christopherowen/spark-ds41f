@@ -1,0 +1,290 @@
+
+tok/s from the first token
+                  base-1    base-2  shared-1  shared-2    change
+warm              20.390    20.401    20.569    20.542     +0.8%  better
+c1-prose          19.332    19.333    19.459    19.467     +0.7%  better
+c1-code           23.549    23.521    23.812    23.838     +1.2%  better
+c4-prose          28.965    28.674    29.547    29.585     +2.6%  better
+c4-code           29.165    28.964    29.633    29.552     +1.8%  better
+chat-first        16.368    16.273    16.558    16.563     +1.5%  better
+chat-next         22.380    22.327    22.751    22.802     +1.9%  better
+short             20.053    19.890    20.150    20.187     +1.0%  better
+long              17.997    17.591    18.031    17.894     +0.9%  within the spread
+after-long        20.239    20.003    20.260    20.364     +0.9%  better
+huge              16.662    15.057    16.321    16.411     +3.2%  within the spread
+after-huge        17.829    16.991    17.088    17.917     +0.5%  within the spread
+back-1            22.016    22.179    22.639    22.571     +2.3%  better
+back-1-short      17.778    17.823    17.873    17.875     +0.4%  better
+full              13.666         –    13.859         –     +1.4%  one boot each
+full-next         18.680         –    18.991         –     +1.7%  one boot each
+back-2            26.692    23.086    24.828    23.401     -3.1%  within the spread
+back-2-short      46.980    28.959    29.786    29.575    -21.8%  within the spread
+once              24.320    21.501    21.755    21.631     -5.3%  within the spread
+evict             10.414     9.085     8.836     9.996     -3.4%  within the spread
+again             24.242    25.035    24.358    25.121     +0.4%  within the spread
+same-first        17.842    18.097    17.828    18.253     +0.4%  within the spread
+same-memory       20.900    21.481    21.838    21.786     +2.9%  better
+same-fresh        21.720    22.131    22.869    22.547     +3.6%  better
+
+s to the first token
+                  base-1    base-2  shared-1  shared-2    change
+warm               1.300     1.296     1.285     1.286     -1.0%  better
+c1-prose           1.810     1.808     1.779     1.780     -1.6%  better
+c1-code            1.578     1.572     1.542     1.544     -2.0%  better
+c4-prose           3.970     3.975     3.896     3.915     -1.7%  better
+c4-code            4.053     4.123     4.053     4.074     -0.6%  within the spread
+chat-first        10.955    10.963    10.891    10.919     -0.5%  better
+chat-next          0.741     0.750     0.725     0.725     -2.8%  better
+short              1.508     1.520     1.488     1.497     -1.4%  better
+long              20.390    20.433    20.212    20.247     -0.9%  better
+after-long         1.341     1.345     1.320     1.323     -1.6%  better
+huge              40.986    41.089    40.646    40.530     -1.1%  better
+after-huge         1.329     1.368     1.350     1.322     -0.9%  within the spread
+back-1             0.688     0.656     0.662     0.660     -1.7%  within the spread
+back-1-short       0.974     0.970     0.950     0.940     -2.8%  better
+full             319.597         –   316.067         –     -1.1%  one boot each
+full-next          0.987         –     0.977         –     -1.0%  one boot each
+back-2             4.453     0.687     0.562     0.654    -76.4%  better
+back-2-short       4.810     0.962     0.939     0.944    -67.4%  better
+once               3.896     0.841     0.824     0.823    -65.2%  better
+evict             41.161    41.057    40.779    40.663     -0.9%  better
+again              1.842     0.144     0.341     0.142    -75.7%  within the spread
+same-first         9.373     9.225     9.143     9.146     -1.7%  better
+same-memory        0.797     0.754     0.716     0.737     -6.3%  better
+same-fresh         9.583     9.411     9.303     9.313     -2.0%  better
+
+s for the whole answer
+                  base-1    base-2  shared-1  shared-2    change
+warm              13.806    13.795    13.682    13.699     -0.8%  better
+c1-prose          15.001    14.998    14.884    14.879     -0.8%  better
+c1-code           12.407    12.413    12.251    12.241     -1.3%  better
+c4-prose          39.185    39.547    38.417    38.391     -2.4%  better
+c4-code           39.027    39.339    38.473    38.589     -1.7%  better
+chat-first        14.804    14.834    14.696    14.722     -0.7%  better
+chat-next          3.556     3.572     3.494     3.487     -2.1%  better
+short              4.650     4.687     4.614     4.617     -1.1%  better
+long              23.891    24.014    23.707    23.768     -0.9%  better
+after-long         4.454     4.495     4.430     4.416     -1.1%  better
+huge              44.767    45.274    44.506    44.369     -1.3%  better
+after-huge         4.862     5.076     5.037     4.839     -0.6%  within the spread
+back-1             3.550     3.497     3.445     3.451     -2.1%  better
+back-1-short       4.518     4.504     4.474     4.464     -0.9%  better
+full             324.207         –   320.613         –     -1.1%  one boot each
+full-next          4.360         –     4.295         –     -1.5%  one boot each
+back-2             6.813     3.416     3.099     3.346    -37.0%  better
+back-2-short       6.151     3.137     3.054     3.074    -34.0%  better
+once               6.487     3.771     3.720     3.735    -27.3%  better
+evict             41.833    41.828    41.571    41.363     -0.9%  better
+again              4.441     2.661     2.928     2.650    -21.5%  within the spread
+same-first        12.007    11.822    11.779    11.721     -1.4%  better
+same-memory        5.342     5.176     5.066     5.097     -3.4%  better
+same-fresh        13.957    13.704    13.457    13.527     -2.4%  better
+
+GiB available at the lowest
+                  base-1    base-2  shared-1  shared-2    change
+warm               3.650     3.770     3.690     3.790     +0.8%  within the spread
+c1-prose           4.280     4.330     4.290     4.390     +0.8%  within the spread
+c1-code            4.280     4.340     4.380     4.330     +1.0%  within the spread
+c4-prose           4.240     4.280     4.330     4.310     +1.4%  better
+c4-code            4.250     4.250     4.320     4.260     +0.9%  better
+chat-first         4.190     4.220     4.270     4.240     +1.2%  better
+chat-next          4.210     4.170     4.260     4.250     +1.6%  better
+short              4.230     4.190     4.280     4.240     +1.2%  better
+long               3.870     3.900     3.750     3.960     -0.8%  within the spread
+after-long         3.870     3.920     3.780     3.960     -0.6%  within the spread
+huge               3.610     3.600     3.630     3.670     +1.2%  better
+after-huge         3.620     3.630     3.630     3.670     +0.7%  within the spread
+back-1             3.630     3.620     3.640     3.670     +0.8%  better
+back-1-short       3.640     3.640     3.670     3.690     +1.1%  better
+full               2.990         –     3.070         –     +2.7%  one boot each
+full-next          3.070         –     3.140         –     +2.3%  one boot each
+back-2             3.070     3.630     3.150     3.700     +2.2%  within the spread
+back-2-short       3.080     3.650     3.180     3.700     +2.2%  within the spread
+once               3.050     3.660     3.190     3.680     +2.4%  within the spread
+evict              3.060     3.640     3.170     3.680     +2.2%  within the spread
+again              3.050     3.600     3.140     3.660     +2.3%  within the spread
+same-first         2.320     2.710     2.350     2.880     +4.0%  within the spread
+same-memory        2.320     2.710     2.360     2.860     +3.8%  within the spread
+same-fresh         2.340     2.700     2.370     2.870     +4.0%  within the spread
+
+next turns, one by one: prompt and cached tokens, s to the first token + s for the other tokens = whole turn, answer
+chat-next[0] base-1        5829     5814   0.905 +  2.959 =  3.863  ce8180ecb6fa
+chat-next[0] base-2        5829     5814   0.914 +  2.980 =  3.894  ce8180ecb6fa
+chat-next[0] shared-1      5829     5814   0.901 +  2.910 =  3.811  ce8180ecb6fa
+chat-next[0] shared-2      5829     5814   0.903 +  2.947 =  3.849  ce8180ecb6fa
+chat-next[1] base-1        6606     6592   0.785 +  3.043 =  3.828  6a345403f95a
+chat-next[1] base-2        6606     6592   0.786 +  2.928 =  3.714  6a345403f95a
+chat-next[1] shared-1      6606     6592   0.761 +  2.949 =  3.711  6a345403f95a
+chat-next[1] shared-2      6606     6592   0.768 +  2.962 =  3.730  6a345403f95a
+chat-next[2] base-1        6022     6008   0.762 +  2.787 =  3.549  4c4641350504
+chat-next[2] base-2        6022     6008   0.789 +  2.762 =  3.550  4c4641350504
+chat-next[2] shared-1      6022     6008   0.734 +  2.736 =  3.470  4c4641350504
+chat-next[2] shared-2      6022     6008   0.720 +  2.709 =  3.428  4c4641350504
+chat-next[3] base-1        6466     6452   0.660 +  2.775 =  3.436  2721e02f2f5f
+chat-next[3] base-2        6466     6452   0.676 +  2.764 =  3.440  2721e02f2f5f
+chat-next[3] shared-1      6466     6452   0.661 +  2.726 =  3.387  2721e02f2f5f
+chat-next[3] shared-2      6466     6452   0.651 +  2.724 =  3.375  2721e02f2f5f
+chat-next[4] base-1        5907     5892   0.920 +  2.547 =  3.468  330eab847353
+chat-next[4] base-2        5907     5892   0.941 +  2.596 =  3.537  330eab847353
+chat-next[4] shared-1      5907     5892   0.907 +  2.556 =  3.463  330eab847353
+chat-next[4] shared-2      5907     5892   0.913 +  2.514 =  3.428  330eab847353
+chat-next[5] base-1        6684     6670   0.661 +  3.199 =  3.859  0bbd00958b96
+chat-next[5] base-2        6684     6670   0.680 +  3.248 =  3.928  0bbd00958b96
+chat-next[5] shared-1      6684     6670   0.644 +  3.170 =  3.814  0bbd00958b96
+chat-next[5] shared-2      6684     6670   0.619 +  3.115 =  3.734  0bbd00958b96
+chat-next[6] base-1        6100     6086   0.827 +  2.981 =  3.808  07d5a19c481c
+chat-next[6] base-2        6100     6086   0.825 +  3.029 =  3.854  07d5a19c481c
+chat-next[6] shared-1      6100     6086   0.786 +  2.934 =  3.720  07d5a19c481c
+chat-next[6] shared-2      6100     6086   0.791 +  2.896 =  3.688  07d5a19c481c
+chat-next[7] base-1        6544     6530   0.691 +  2.636 =  3.327  c4ddb8532732
+chat-next[7] base-2        6544     6530   0.707 +  2.671 =  3.378  c4ddb8532732
+chat-next[7] shared-1      6544     6530   0.676 +  2.639 =  3.316  c4ddb8532732
+chat-next[7] shared-2      6544     6530   0.670 +  2.599 =  3.269  c4ddb8532732
+chat-next[8] base-1        5986     5970   0.845 +  2.246 =  3.091  a631bf4b6665
+chat-next[8] base-2        5986     5970   0.845 +  2.387 =  3.232  a631bf4b6665
+chat-next[8] shared-1      5986     5970   0.816 +  2.249 =  3.065  a631bf4b6665
+chat-next[8] shared-2      5986     5970   0.827 +  2.334 =  3.162  a631bf4b6665
+chat-next[9] base-1        6763     6748   0.691 +  3.446 =  4.137  7f060503800c
+chat-next[9] base-2        6763     6748   0.718 +  3.332 =  4.050  7f060503800c
+chat-next[9] shared-1      6763     6748   0.706 +  3.298 =  4.004  7f060503800c
+chat-next[9] shared-2      6763     6748   0.735 +  3.288 =  4.023  7f060503800c
+chat-next[10] base-1        6179     6164   0.605 +  2.776 =  3.381  0a6a3042b48b
+chat-next[10] base-2        6179     6164   0.600 +  2.761 =  3.361  0a6a3042b48b
+chat-next[10] shared-1      6179     6164   0.590 +  2.716 =  3.306  0a6a3042b48b
+chat-next[10] shared-2      6179     6164   0.587 +  2.733 =  3.320  0a6a3042b48b
+chat-next[11] base-1        6623     6608   0.538 +  2.386 =  2.924  9879bdd81849
+chat-next[11] base-2        6623     6608   0.524 +  2.402 =  2.927  9879bdd81849
+chat-next[11] shared-1      6623     6608   0.518 +  2.345 =  2.864  9879bdd81849
+chat-next[11] shared-2      6623     6608   0.510 +  2.333 =  2.843  9879bdd81849
+back-1[0] base-1        6063     6048   1.130 +  2.633 =  3.763  601396c2ae22
+back-1[0] base-2        6063     6050   1.020 +  2.475 =  3.495  380bf67ff9f2
+back-1[0] shared-1      6063     6050   0.981 +  2.473 =  3.454  380bf67ff9f2
+back-1[0] shared-2      6063     6048   1.098 +  2.508 =  3.605  601396c2ae22
+back-1[1] base-1        6840     6826   0.538 +  3.210 =  3.748  ed646a1fa8c2
+back-1[1] base-2        6840     6826   0.528 +  3.231 =  3.759  ed646a1fa8c2
+back-1[1] shared-1      6840     6826   0.622 +  3.132 =  3.754  ed646a1fa8c2
+back-1[1] shared-2      6840     6826   0.506 +  3.125 =  3.631  ed646a1fa8c2
+back-1[2] base-1        6256     6242   0.583 +  2.939 =  3.522  9ad09d2886e1
+back-1[2] base-2        6256     6242   0.587 +  2.986 =  3.573  9ad09d2886e1
+back-1[2] shared-1      6256     6242   0.565 +  2.896 =  3.461  9ad09d2886e1
+back-1[2] shared-2      6256     6242   0.556 +  2.895 =  3.451  9ad09d2886e1
+back-1[3] base-1        6700     6686   0.502 +  2.664 =  3.166  5741a3566886
+back-1[3] base-2        6700     6686   0.489 +  2.670 =  3.159  5741a3566886
+back-1[3] shared-1      6700     6686   0.480 +  2.630 =  3.110  5741a3566886
+back-1[3] shared-2      6700     6686   0.479 +  2.637 =  3.116  5741a3566886
+back-1-short[0] base-1         100       84   0.948 +  3.760 =  4.708  c22e973e8529
+back-1-short[0] base-2         100       84   0.952 +  3.740 =  4.692  c22e973e8529
+back-1-short[0] shared-1       100       84   0.922 +  3.774 =  4.695  c22e973e8529
+back-1-short[0] shared-2       100       84   0.926 +  3.730 =  4.656  c22e973e8529
+back-1-short[1] base-1         101       86   1.001 +  3.327 =  4.328  3a84df4a601f
+back-1-short[1] base-2         101       86   0.987 +  3.330 =  4.317  3a84df4a601f
+back-1-short[1] shared-1       101       86   0.977 +  3.276 =  4.253  3a84df4a601f
+back-1-short[1] shared-2       101       86   0.953 +  3.319 =  4.272  3a84df4a601f
+full-next[0] base-1     1047019  1047004   0.987 +  3.373 =  4.360  8d38b62b5d2c
+full-next[0] shared-1   1047019  1047004   0.977 +  3.317 =  4.295  8d38b62b5d2c
+back-2[0] base-1        6140     5888   4.293 +  2.694 =  6.987  49b52c03d606
+back-2[0] base-2        6140     6126   1.170 +  2.999 =  4.169  49b52c03d606
+back-2[0] shared-1      6140     6126   0.714 +  2.686 =  3.400  49b52c03d606
+back-2[0] shared-2      6140     6126   1.114 +  2.995 =  4.108  49b52c03d606
+back-2[1] base-1        6917     6656   4.557 +  2.292 =  6.849  1843ac9d71fd
+back-2[1] base-2        6917     6904   0.567 +  2.480 =  3.047  1843ac9d71fd
+back-2[1] shared-1      6917     6904   0.550 +  2.321 =  2.871  1843ac9d71fd
+back-2[1] shared-2      6917     6904   0.541 +  2.436 =  2.977  1843ac9d71fd
+back-2[2] base-1        6333     6144   3.981 +  2.116 =  6.097  51e5c93a9993
+back-2[2] base-2        6333     6320   0.474 +  3.078 =  3.551  29249d8e6f26
+back-2[2] shared-1      6333     6320   0.454 +  2.876 =  3.330  29249d8e6f26
+back-2[2] shared-2      6333     6320   0.451 +  3.037 =  3.487  29249d8e6f26
+back-2[3] base-1        6777     6400   4.981 +  2.339 =  7.320  58f913429666
+back-2[3] base-2        6777     6764   0.536 +  2.360 =  2.896  533b8f643fe7
+back-2[3] shared-1      6777     6764   0.529 +  2.267 =  2.795  533b8f643fe7
+back-2[3] shared-2      6777     6764   0.509 +  2.302 =  2.811  533b8f643fe7
+back-2-short[0] base-1         179        0   4.367 +  1.292 =  5.658  a398e84a96d1
+back-2-short[0] base-2         179      162   1.067 +  1.857 =  2.924  a398e84a96d1
+back-2-short[0] shared-1       179      162   1.048 +  1.820 =  2.867  a398e84a96d1
+back-2-short[0] shared-2       179      162   1.041 +  1.796 =  2.836  a398e84a96d1
+back-2-short[1] base-1         180        0   5.253 +  1.390 =  6.643  3a84df4a601f
+back-2-short[1] base-2         180      164   0.856 +  2.494 =  3.350  3a84df4a601f
+back-2-short[1] shared-1       180      164   0.830 +  2.411 =  3.241  3a84df4a601f
+back-2-short[1] shared-2       180      164   0.846 +  2.465 =  3.311  3a84df4a601f
+once[0] base-1          99        0   3.925 +  2.733 =  6.658  176f75904e48
+once[0] base-2          99       84   0.729 +  3.377 =  4.106  176f75904e48
+once[0] shared-1        99       84   0.716 +  3.317 =  4.033  176f75904e48
+once[0] shared-2        99       84   0.712 +  3.357 =  4.068  176f75904e48
+once[1] base-1         102        0   3.868 +  2.448 =  6.316  1a7f9c274f56
+once[1] base-2         102       86   0.953 +  2.483 =  3.437  1a7f9c274f56
+once[1] shared-1       102       86   0.932 +  2.475 =  3.407  1a7f9c274f56
+once[1] shared-2       102       86   0.933 +  2.468 =  3.402  1a7f9c274f56
+same-memory[0] base-1         849      834   0.685 +  4.231 =  4.916  f2e1d786e75a
+same-memory[0] base-2         849      834   0.666 +  4.129 =  4.795  f2e1d786e75a
+same-memory[0] shared-1       849      834   0.627 +  3.994 =  4.621  f2e1d786e75a
+same-memory[0] shared-2       849      834   0.655 +  4.197 =  4.852  f2e1d786e75a
+same-memory[1] base-1        1937     1922   0.775 +  3.905 =  4.680  1c1a44ba40a5
+same-memory[1] base-2        1937     1922   0.756 +  3.830 =  4.585  1c1a44ba40a5
+same-memory[1] shared-1      1937     1922   0.712 +  3.783 =  4.495  1c1a44ba40a5
+same-memory[1] shared-2      1937     1922   0.748 +  3.809 =  4.557  1c1a44ba40a5
+same-memory[2] base-1        1958     1942   0.861 +  5.074 =  5.934  155aebce3b37
+same-memory[2] base-2        1958     1942   0.827 +  5.074 =  5.901  155aebce3b37
+same-memory[2] shared-1      1958     1942   0.804 +  5.021 =  5.825  155aebce3b37
+same-memory[2] shared-2      1958     1942   0.816 +  5.038 =  5.854  155aebce3b37
+same-memory[3] base-1        4105     4092   0.678 +  4.042 =  4.720  28480eac9170
+same-memory[3] base-2        4105     4092   0.665 +  4.053 =  4.718  28480eac9170
+same-memory[3] shared-1      4105     4092   0.640 +  4.026 =  4.667  28480eac9170
+same-memory[3] shared-2      4105     4092   0.643 +  3.895 =  4.538  28480eac9170
+same-memory[4] base-1        3519     3504   0.814 +  4.909 =  5.723  b477f789d546
+same-memory[4] base-2        3519     3504   0.697 +  4.465 =  5.161  b477f789d546
+same-memory[4] shared-1      3519     3504   0.666 +  4.371 =  5.037  b477f789d546
+same-memory[4] shared-2      3519     3504   0.680 +  4.493 =  5.172  b477f789d546
+same-memory[5] base-1        4092     4076   0.928 +  5.451 =  6.380  ecbf4528eb31
+same-memory[5] base-2        4092     4076   0.800 +  5.096 =  5.896  ecbf4528eb31
+same-memory[5] shared-1      4092     4076   0.743 +  5.064 =  5.808  ecbf4528eb31
+same-memory[5] shared-2      4092     4076   0.777 +  4.901 =  5.679  ecbf4528eb31
+same-memory[6] base-1        5837     5820   0.837 +  4.205 =  5.042  64347e40f0d5
+same-memory[6] base-2        5837     5820   0.866 +  4.311 =  5.177  64347e40f0d5
+same-memory[6] shared-1      5837     5820   0.820 +  4.192 =  5.012  64347e40f0d5
+same-memory[6] shared-2      5837     5820   0.837 +  4.190 =  5.027  64347e40f0d5
+same-fresh[0] base-1         849        0   7.605 +  4.324 = 11.930  a20ec22a8f63
+same-fresh[0] base-2         849        0   7.561 +  4.339 = 11.900  a20ec22a8f63
+same-fresh[0] shared-1       849        0   7.456 +  4.363 = 11.819  a20ec22a8f63
+same-fresh[0] shared-2       849        0   7.462 +  4.274 = 11.736  a20ec22a8f63
+same-fresh[1] base-1        1937        0   8.876 +  3.642 = 12.518  1c1a44ba40a5
+same-fresh[1] base-2        1937        0   8.890 +  3.597 = 12.487  1c1a44ba40a5
+same-fresh[1] shared-1      1937        0   8.771 +  3.564 = 12.335  1c1a44ba40a5
+same-fresh[1] shared-2      1937        0   8.783 +  3.597 = 12.380  1c1a44ba40a5
+same-fresh[2] base-1        1958        0   9.307 +  4.243 = 13.550  49825f328b84
+same-fresh[2] base-2        1958        0   9.317 +  4.251 = 13.568  49825f328b84
+same-fresh[2] shared-1      1958        0   9.221 +  4.247 = 13.468  49825f328b84
+same-fresh[2] shared-2      1958        0   9.260 +  4.173 = 13.433  49825f328b84
+same-fresh[3] base-1        4105        0   9.874 +  4.421 = 14.295  28480eac9170
+same-fresh[3] base-2        4105        0   9.840 +  4.416 = 14.256  28480eac9170
+same-fresh[3] shared-1      4105        0   9.731 +  4.142 = 13.873  28480eac9170
+same-fresh[3] shared-2      4105        0   9.720 +  4.300 = 14.021  28480eac9170
+same-fresh[4] base-1        3519        0  10.026 +  4.445 = 14.471  d4a4bf2cc4a9
+same-fresh[4] base-2        3519        0   9.410 +  4.014 = 13.424  d4a4bf2cc4a9
+same-fresh[4] shared-1      3519        0   9.325 +  3.904 = 13.229  d4a4bf2cc4a9
+same-fresh[4] shared-2      3519        0   9.335 +  4.173 = 13.508  d4a4bf2cc4a9
+same-fresh[5] base-1        4092        0  10.326 +  5.174 = 15.500  ecbf4528eb31
+same-fresh[5] base-2        4092        0   9.794 +  4.945 = 14.739  ecbf4528eb31
+same-fresh[5] shared-1      4092        0   9.755 +  4.613 = 14.367  ecbf4528eb31
+same-fresh[5] shared-2      4092        0   9.712 +  4.749 = 14.461  ecbf4528eb31
+same-fresh[6] base-1        5837        0  11.067 +  4.367 = 15.434  64347e40f0d5
+same-fresh[6] base-2        5837        0  11.065 +  4.486 = 15.551  64347e40f0d5
+same-fresh[6] shared-1      5837        0  10.863 +  4.246 = 15.110  64347e40f0d5
+same-fresh[6] shared-2      5837        0  10.921 +  4.228 = 15.149  64347e40f0d5
+
+answers
+base-1 and base-2: 98 the same, 16 different: back-1[0] from 6048 and 6050 cached tokens; back-2[2] from 6144 and 6320 cached tokens; back-2[3] from 6400 and 6764 cached tokens; again[0] from 5632 and 5826 cached tokens; again[1] from 6400 and 6604 cached tokens; again[2] from 5888 and 6020 cached tokens; again[6] from 6022 and 6098 cached tokens; again[7] from 6530 and 6542 cached tokens; again[8] from 5970 and 5984 cached tokens; again[10] from 6100 and 6176 cached tokens; again[11] from 6544 and 6620 cached tokens; again[12] from 5986 and 6060 cached tokens; again[14] from 6178 and 6254 cached tokens; again[15] from 6622 and 6698 cached tokens; again[18] from 6330 and 6330 cached tokens; again[19] from 6774 and 6774 cached tokens
+base-1 and shared-1: 101 the same, 15 different: back-1[0] from 6048 and 6050 cached tokens; back-2[2] from 6144 and 6320 cached tokens; back-2[3] from 6400 and 6764 cached tokens; again[0] from 5632 and 5826 cached tokens; again[1] from 6400 and 6604 cached tokens; again[2] from 5888 and 6020 cached tokens; again[6] from 6022 and 6086 cached tokens; again[7] from 6530 and 6530 cached tokens; again[8] from 5970 and 5970 cached tokens; again[10] from 6100 and 6164 cached tokens; again[11] from 6544 and 6608 cached tokens; again[14] from 6178 and 6242 cached tokens; again[15] from 6622 and 6686 cached tokens; again[18] from 6330 and 6330 cached tokens; again[19] from 6774 and 6774 cached tokens
+base-1 and shared-2: 100 the same, 14 different: back-2[2] from 6144 and 6320 cached tokens; back-2[3] from 6400 and 6764 cached tokens; again[0] from 5632 and 5826 cached tokens; again[1] from 6400 and 6604 cached tokens; again[2] from 5888 and 6020 cached tokens; again[6] from 6022 and 6098 cached tokens; again[7] from 6530 and 6542 cached tokens; again[8] from 5970 and 5984 cached tokens; again[10] from 6100 and 6176 cached tokens; again[11] from 6544 and 6620 cached tokens; again[14] from 6178 and 6254 cached tokens; again[15] from 6622 and 6698 cached tokens; again[18] from 6330 and 6330 cached tokens; again[19] from 6774 and 6774 cached tokens
+base-2 and shared-1: 113 the same, 1 different: again[12] from 6060 and 6048 cached tokens
+base-2 and shared-2: 112 the same, 2 different: back-1[0] from 6050 and 6048 cached tokens; again[12] from 6060 and 6060 cached tokens
+shared-1 and shared-2: 113 the same, 1 different: back-1[0] from 6050 and 6048 cached tokens
+base-1, from memory and without a cache: 4 of 7 the same
+base-2, from memory and without a cache: 4 of 7 the same
+shared-1, from memory and without a cache: 4 of 7 the same
+shared-2, from memory and without a cache: 4 of 7 the same
+base-1, next turns sent again: 12 of 22 the same; from the same number of cached tokens 2 of 4; with 5 MB or more read for conversations and experts 12 of 22
+base-2, next turns sent again: 22 of 22 the same; from the same number of cached tokens 0 of 0; with 5 MB or more read for conversations and experts 22 of 22
+shared-1, next turns sent again: 21 of 22 the same; from the same number of cached tokens 11 of 11; with 5 MB or more read for conversations and experts 21 of 22
+shared-2, next turns sent again: 22 of 22 the same; from the same number of cached tokens 0 of 0; with 5 MB or more read for conversations and experts 22 of 22
+
+written to the drive, GB: {'base-1': 4.0, 'base-2': 1.36, 'shared-1': 4.83, 'shared-2': 2.08}  left out for lack of time: {}

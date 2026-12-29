@@ -1,0 +1,33 @@
+{
+  "notes": "candidate-91 r10's one-Spark profile for 64 KiB pages, from a checkout of its own, with 16 GB of the drive for saved conversations instead of 128.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {
+      "path": "{home}/memory-for-experts/repo"
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    },
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/memory-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ]
+      ]
+    },
+    "expert_offload": {
+      "global_slots": 5640,
+      "prefill_memory_slots": 526
+    }
+  }
+}

@@ -652,7 +652,7 @@ def test_deferred_lm_head_after_compaction(required, monkeypatch, compact_embedd
             params_dtype=torch.bfloat16,
         )
     assert not display_carveout.holds(model.lm_head.weight)
-    assert getattr(model.lm_head.weight, "_display_carveout_deferred", False)
+    assert getattr(model.lm_head.weight, "_direct_own_storage", False)
     assert display_carveout.total_bytes() == 128 << 20
 
     if not compact_embedding:

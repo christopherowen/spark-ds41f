@@ -12,7 +12,10 @@
 #include <fcntl.h>
 #include <time.h>
 #define PLE_BLOCK 4096u
-#define PLE_READ_MAX 65536u
+/* The longest read: every slot of every ring has a registered buffer of this size. Hashed rows
+ * are far apart: a 32K prompt chunk reads 3% of a column's pages, so four in a row are one in
+ * a million. */
+#define PLE_READ_MAX 16384u
 #define PLE_COLUMNS 24u
 #define PLE_ALL_COLUMNS ((1u << PLE_COLUMNS) - 1u)
 #define PLE_PACKED_ROW_BYTES 264u
@@ -85,6 +88,10 @@ typedef struct {
     uint32_t *miss_lookups;
     int64_t *miss_ids;
     size_t miss_count;
+    /* Rows on their way into the cache: a small step's in buffers of their own, any
+     * other's in larger ones the caller lends for the read (ple_stage_misses). */
+    char *small_miss_weights, *small_miss_scales;
+    size_t small_miss_rows;
     char *miss_weights, *miss_scales;
     const char *miss_src_weights, *miss_src_scales;
     uint64_t cache_hits, cache_misses;
@@ -110,8 +117,8 @@ static inline void ple_plan_release(ple_plan_t *reader) {
     free(reader->cache_scales);
     free(reader->miss_lookups);
     free(reader->miss_ids);
-    free(reader->miss_weights);
-    free(reader->miss_scales);
+    free(reader->small_miss_weights);
+    free(reader->small_miss_scales);
 }
 
 static inline int ple_plan_init(ple_plan_t *reader, int64_t shard_rows,
@@ -171,12 +178,13 @@ static inline int ple_plan_init(ple_plan_t *reader, int64_t shard_rows,
         if (sets > SIZE_MAX / (PLE_CACHE_WAYS * 256u)) return EOVERFLOW;
         size_t total_ways = sets * PLE_CACHE_WAYS;
         size_t miss_cap = max_owned;
+        size_t small = max_owned < PLE_CACHE_MAX_LOOKUPS ? max_owned : PLE_CACHE_MAX_LOOKUPS;
         reader->cache_sets = sets;
         reader->cache_set_mask = sets - 1;
         void *tags_ptr = NULL, *weights_ptr = NULL, *miss_w_ptr = NULL;
         if (posix_memalign(&tags_ptr, 64u, sets * sizeof(*reader->cache_tags)) != 0 ||
             posix_memalign(&weights_ptr, 64u, total_ways * 256u) != 0 ||
-            posix_memalign(&miss_w_ptr, 64u, miss_cap * 256u) != 0) {
+            posix_memalign(&miss_w_ptr, 64u, small * 256u) != 0) {
             free(tags_ptr);
             free(weights_ptr);
             free(miss_w_ptr);
@@ -184,23 +192,35 @@ static inline int ple_plan_init(ple_plan_t *reader, int64_t shard_rows,
         }
         reader->cache_tags = tags_ptr;
         reader->cache_weights = weights_ptr;
-        reader->miss_weights = miss_w_ptr;
+        reader->miss_weights = reader->small_miss_weights = miss_w_ptr;
+        reader->small_miss_rows = small;
         reader->cache_clocks = calloc(sets, sizeof(*reader->cache_clocks));
         reader->cache_usage = calloc(sets, sizeof(*reader->cache_usage));
         reader->cache_scales = malloc(total_ways * 8u);
         reader->miss_lookups = malloc(miss_cap * sizeof(*reader->miss_lookups));
         reader->miss_ids = malloc(miss_cap * sizeof(*reader->miss_ids));
-        reader->miss_scales = malloc(miss_cap * 8u);
+        reader->miss_scales = reader->small_miss_scales = malloc(small * 8u);
         if (!reader->cache_clocks || !reader->cache_usage || !reader->cache_scales ||
             !reader->miss_lookups || !reader->miss_ids || !reader->miss_scales)
             return ENOMEM;
         memset(reader->cache_tags, 0xFF, sets * sizeof(*reader->cache_tags));
         memset(reader->cache_weights, 0, total_ways * 256u);
         memset(reader->cache_scales, 0, total_ways * 8u);
-        memset(reader->miss_weights, 0, miss_cap * 256u);
-        memset(reader->miss_scales, 0, miss_cap * 8u);
     }
     return 0;
+}
+
+/* Whether a read of ``count`` rows stages those for the cache in the caller's buffers. */
+static inline bool ple_stages_apart(const ple_plan_t *reader, size_t count) {
+    return count > reader->small_miss_rows;
+}
+
+/* Where the next read stages its ``count`` rows for the cache: ``weights`` and ``scales``
+ * are buffers of max_owned_lookups rows, used if ple_stages_apart. */
+static inline void ple_stage_misses(ple_plan_t *reader, size_t count, char *weights, char *scales) {
+    bool lent = ple_stages_apart(reader, count);
+    reader->miss_weights = lent ? weights : reader->small_miss_weights;
+    reader->miss_scales = lent ? scales : reader->small_miss_scales;
 }
 
 static inline int64_t ple_packed_span_bytes(int64_t rows) {

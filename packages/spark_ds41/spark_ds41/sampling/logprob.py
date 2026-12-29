@@ -8,8 +8,9 @@ import torch
 
 from vllm.sampling_params import MAX_LOGPROB_TOKEN_IDS, SamplingParams
 from vllm.v1.outputs import LogprobsTensors
-from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor, UvaBackedTensor
+from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor
 from spark_ds41.sampling import tilelang_auxiliary, tilelang_topk_ids
+from spark_ds41.sampling.step_buffers import UvaBackedTensor
 
 # Upper bound on the topk kernel's per-iteration gather width.
 _MAX_TOPK_BLOCK = 1024

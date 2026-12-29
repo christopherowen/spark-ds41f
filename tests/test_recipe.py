@@ -1395,7 +1395,7 @@ class OverlayValidationAndDraftsTest(unittest.TestCase):
 
     def test_overlay_set_fails_closed_on_unknown_keys(self):
         base = recipe.resolve(load("config/cluster.json"), "tp4-switched")
-        for bad_key in ("env", "cudagraph_mode", "shapes", "default_shape", "unknown_knob"):
+        for bad_key in ("env", "cudagraph_mode", "shapes", "default_shape", "sparse_kv_pool", "unknown_knob"):
             with self.assertRaises(SystemExit, msg=f"expected refusal for set.{bad_key}") as ctx:
                 recipe.overlay({"extends": {}, "set": {bad_key: {}}}, base)
             if bad_key == "env":

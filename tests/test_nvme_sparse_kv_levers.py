@@ -1,16 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for 0-ULP NVMe co-tenant write isolation, L15..L39 next-chunk
-Engram pre-submission, flat slot descriptor exact-LRU + O(1) session generation
-eviction, and GlobalSparseKVPool.
+Engram pre-submission, and flat slot descriptor exact-LRU + O(1) session generation
+eviction.
 """
 
 from __future__ import annotations
 
 import array
 import ctypes
-import json
 import os
-import random
 import tempfile
 import time
 import types
@@ -28,34 +26,22 @@ _install_vllm_stubs()
 
 from vllm.v1.kv_offload.base import (  # noqa: E402
     CompletedTransfer,
-    LookupResult,
     StepEndContext,
     StoreTrigger,
     make_offload_key,
 )
 
-from spark_ds41.cluster_features import (  # noqa: E402
-    get_sparse_kv_pool_config,
-    provenance_fingerprint,
-)
 from spark_ds41.kv_offload.manager import (  # noqa: E402
     SparkNVMeOffloadingManager,
-    offload_key_hash64,
 )
 from spark_ds41.kv_offload.slot_table import (  # noqa: E402
     FlatSessionTable,
     FlatSlotLRUTable,
 )
-from spark_ds41.kv_offload.sparse_pool import (  # noqa: E402
-    ENC_PAGE_BYTES,
-    L20_PAGE_BYTES,
-    GlobalSparseKVPool,
-)
 from spark_ds41.kv_offload.worker import (  # noqa: E402
     COTENANT_MAX_WRITE_EXTENT_BYTES,
     _PortableRingEngine,
     compute_cotenant_write_limits,
-    extract_selected_gpu_block_ids,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -173,7 +159,7 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
         self.assertIn("paused_for_demand", kv_c)
         self.assertIn("set_engram_active_flag", kv_c)
 
-        self.assertIn("#define ABI_VERSION 8", engram_c)
+        self.assertIn("#define ABI_VERSION 9", engram_c)
         self.assertIn("g_engram_active_readers", engram_c)
         self.assertIn("active_readers_flag_ptr", engram_c)
         self.assertIn("in_tail_pad", engram_c)
@@ -247,195 +233,8 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
         self.assertLess(total_ms, 250.0)
         self.assertEqual(mgr.num_resident, 2048)
 
-    def test_global_sparse_kv_pool_l20_superset_cross_session_lru_and_0ulp(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            # Tight GPU slab pool: 6 L20 slabs (72 KiB each) and 8 encoder slabs
-            # (36 KiB each) shared across 3 concurrent sessions (18 logical blocks!).
-            pool = GlobalSparseKVPool(
-                ring_dir=tmp,
-                rank=0,
-                l20_gpu_slots=6,
-                enc_gpu_slots=8,
-                nvme_capacity_bytes=16 * 1024 * 1024,
-                boot_epoch=0x13579BDF2468ACE0,
-                device=None,
-                initial_index_blocks=32,
-                verify_crc=True,
-                use_native=False,
-            )
-            try:
-                rng = random.Random(20261221)
-                num_logical_blocks = 18  # 3 sessions x 6 blocks each
-                golden_l20: dict[int, bytes] = {}
-                golden_enc: dict[tuple[int, int], bytes] = {}
-
-                # Write 18 logical blocks across L2, L8, L14, and L20, forcing
-                # repeated exact-LRU evictions to NVMe and sealing blocks.
-                for blk in range(1, num_logical_blocks + 1):
-                    idx_meta_l20 = types.SimpleNamespace(
-                        block_table=[[blk]],
-                        slot_mapping=[blk * 256 + off for off in range(256)],
-                        req_id_per_token=[0] * 256,
-                    )
-                    remapped_l20 = pool.prepare_write_metadata(20, idx_meta_l20, 256)
-                    pslot_l20 = remapped_l20.block_table[0][0]
-                    self.assertGreaterEqual(pslot_l20, 1)  # slot 0 reserved!
-                    self.assertEqual(remapped_l20.slot_mapping[0], pslot_l20 * 256)
-                    self.assertEqual(
-                        remapped_l20.slot_mapping[255], pslot_l20 * 256 + 255
-                    )
-                    data_l20 = rng.randbytes(L20_PAGE_BYTES)
-                    pool.l20_plane.write_slot_bytes(pslot_l20, data_l20)
-                    golden_l20[blk] = data_l20
-
-                    for enc_layer in (2, 8, 14):
-                        idx_meta_enc = types.SimpleNamespace(
-                            block_table=[[blk]],
-                            slot_mapping=[blk * 128 + off for off in range(128)],
-                            req_id_per_token=[0] * 128,
-                        )
-                        remapped_enc = pool.prepare_write_metadata(
-                            enc_layer, idx_meta_enc, 128
-                        )
-                        pslot_enc = remapped_enc.block_table[0][0]
-                        self.assertGreaterEqual(pslot_enc, 1)
-                        data_enc = rng.randbytes(ENC_PAGE_BYTES)
-                        pool.enc_plane.write_slot_bytes(pslot_enc, data_enc)
-                        golden_enc[(enc_layer, blk)] = data_enc
-
-                    pool.end_step(flush_sealed=True)
-
-                self.assertGreater(pool.l20_plane.stats.nvme_stores, 10)
-                self.assertGreater(pool.enc_plane.stats.nvme_stores, 30)
-
-                # Multi-session decode step across 3 concurrent sessions:
-                # Session 0 owns blocks [1..6], Session 1 [7..12], Session 2 [13..18].
-                bt = [
-                    [1, 2, 3, 4, 5, 6],
-                    [7, 8, 9, 10, 11, 12],
-                    [13, 14, 15, 16, 17, 18],
-                ]
-                decode_idx_meta = types.SimpleNamespace(
-                    block_table=bt,
-                    slot_mapping=[-1, -1, -1],
-                    req_id_per_token=[0, 1, 2],
-                )
-                # L20._candidates selects 4 unique 256-tok slabs across the 3 sessions:
-                # Session 0 -> col 0 (blk 1), col 4 (blk 5)
-                # Session 1 -> col 2 (blk 9)
-                # Session 2 -> col 5 (blk 18)
-                l20_candidates = [
-                    [0 * 32 + 3, 4 * 32 + 17, -1],
-                    [2 * 32 + 0, 2 * 32 + 31, -1],
-                    [5 * 32 + 12, -1, -1],
-                ]
-                remapped_l20_dec = pool.prepare_l20_superset(
-                    decode_idx_meta, l20_candidates, 3
-                )
-                misses_after_l20 = pool.l20_plane.stats.gpu_misses
-
-                # Verify all 4 selected L20 slabs are resident (pool_slot >= 1) and
-                # 0-ULP bit-identical to golden_l20, while evicted non-attended slabs
-                # map to 0 (hole sentinel).
-                attended_l20 = [
-                    (0, 0, 1),
-                    (0, 4, 5),
-                    (1, 2, 9),
-                    (2, 5, 18),
-                ]
-                for s_idx, col_idx, blk_id in attended_l20:
-                    pslot = remapped_l20_dec.block_table[s_idx][col_idx]
-                    self.assertGreaterEqual(pslot, 1)
-                    self.assertEqual(
-                        pool.l20_plane.read_slot_bytes(pslot), golden_l20[blk_id]
-                    )
-
-                # Simulate all 19 downstream layers L21..L39 (including L24, L28,
-                # L32, L36 reindexers picking subsets of L20._candidates): ZERO
-                # additional L20 misses occur!
-                subset_blocks = extract_selected_gpu_block_ids(
-                    bt, [0, 1, 2], [[4 * 32 + 17], [2 * 32 + 0], [5 * 32 + 12]], 32
-                )
-                extra_loads = pool.l20_plane.ensure_superset_resident(
-                    3, 0, subset_blocks
-                )
-                self.assertEqual(extra_loads, 0)
-                self.assertEqual(pool.l20_plane.stats.gpu_misses, misses_after_l20)
-
-                # Partial tail-block append test: append at offset 64 (> 0) onto an
-                # evicted block (blk 2, evicted long ago!) -> MUST reload [0..64)
-                # from NVMe before writing [64..128) so prefix states are 0-ULP intact!
-                self.assertEqual(pool.l20_plane.gpu_table.find_slot((3 << 32) | 2), -1)
-                partial_meta = types.SimpleNamespace(
-                    block_table=[[2]],
-                    slot_mapping=[2 * 256 + 64],
-                    req_id_per_token=[0],
-                )
-                remapped_partial = pool.prepare_write_metadata(20, partial_meta, 1)
-                pslot_p = remapped_partial.block_table[0][0]
-                self.assertGreaterEqual(pslot_p, 1)
-                self.assertEqual(
-                    pool.l20_plane.read_slot_bytes(pslot_p), golden_l20[2]
-                )
-                pool.end_step(flush_sealed=False)
-            finally:
-                pool.shutdown()
-
-    def test_experiment_profiles_and_recipe_validation(self) -> None:
-        import importlib.machinery
-        import importlib.util
-        import sys
-
-        if str(REPO_ROOT / "scripts") not in sys.path:
-            sys.path.insert(0, str(REPO_ROOT / "scripts"))
-        import recipe
-
-        loader = importlib.machinery.SourceFileLoader(
-            "spark_cli_mod", str(REPO_ROOT / "bin" / "spark")
-        )
-        spec = importlib.util.spec_from_loader("spark_cli_mod", loader)
-        assert spec is not None and spec.loader is not None
-        spark = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(spark)
-
-        tp1_rel = "experiments/2026-12-20-nvme-sparse-kv-recall/tp1-sparse-pool.json"
-        tp2_rel = "experiments/2026-12-20-nvme-sparse-kv-recall/tp2-direct-sparse-pool.json"
-
-        for rel_path, expected_l20 in ((tp1_rel, 8192), (tp2_rel, 12288)):
-            rendered = spark.read_cluster(rel_path)
-            s_args = rendered["serve_args"]
-            self.assertNotIn("--kv-transfer-config", s_args)
-            add_idx = s_args.index("--additional-config")
-            add_payload = json.loads(s_args[add_idx + 1])
-            self.assertIn("sparse_kv_pool", add_payload)
-            sp_raw = add_payload["sparse_kv_pool"]
-            self.assertTrue(sp_raw["enabled"])
-            self.assertEqual(sp_raw["l20_gpu_slots"], expected_l20)
-            self.assertEqual(sp_raw["swa_block_size"], 64)
-
-            fake_vllm_cfg = types.SimpleNamespace(additional_config=add_payload)
-            parsed = get_sparse_kv_pool_config(fake_vllm_cfg)
-            self.assertTrue(parsed.enabled)
-            self.assertEqual(parsed.l20_gpu_slots, expected_l20)
-            self.assertEqual(parsed.swa_block_size, 64)
-            self.assertIn("sparse_kv_pool", provenance_fingerprint(fake_vllm_cfg))
-
-        # Fail-closed validation checks for invalid sparse_kv_pool knobs.
-        base = recipe.resolve(
-            json.loads((REPO_ROOT / "config/cluster.json").read_text(encoding="utf-8")),
-            "tp4-ring",
-        )
-        with self.assertRaises(SystemExit):
-            recipe.overlay(
-                {"extends": {}, "set": {"sparse_kv_pool": {"bogus_knob": 1}}},
-                base,
-            )
-
-    def test_model_state_requires_eager_execution_and_cudagraph_case(self) -> None:
+    def test_model_state_cudagraph_case(self) -> None:
         try:
-            from spark_ds41.kv_offload.sparse_pool import GlobalSparseKVPool
             from spark_ds41.model.model_state import DeepseekV41ModelState
         except ImportError as exc:
             self.skipTest(f"model_state requires runtime deps: {exc}")
@@ -447,19 +246,8 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
         fake_state._lite_req_ids = {"req-lite"}
         batch = types.SimpleNamespace(req_ids=["req-lite"])
 
-        prev_pool = GlobalSparseKVPool._active_pool
-        try:
-            GlobalSparseKVPool._active_pool = None
-            self.assertFalse(fake_state.requires_eager_execution(batch))
-            self.assertEqual(fake_state.cudagraph_dispatch_case(batch), 1)
-
-            # An active sparse KV pool forces eager via requires_eager_execution(),
-            # never via cudagraph_dispatch_case returning -1 (which maps to case 0).
-            GlobalSparseKVPool._active_pool = object()  # type: ignore[assignment]
-            self.assertTrue(fake_state.requires_eager_execution(batch))
-            self.assertEqual(fake_state.cudagraph_dispatch_case(batch), 1)
-        finally:
-            GlobalSparseKVPool._active_pool = prev_pool
+        self.assertFalse(fake_state.requires_eager_execution(batch))
+        self.assertEqual(fake_state.cudagraph_dispatch_case(batch), 1)
 
 
 if __name__ == "__main__":
