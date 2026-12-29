@@ -8,7 +8,7 @@ cd "$top/tree"; old=experiments/2026-12-28-mma-throughput/tools new=/w/experimen
 sed "s#\$HOME/mma-throughput#$top/mma-throughput#g" $old/tests.sh > "$top/tests.sh"
 declare -A files=(
     [attention]="$new::test_attention" [halves]="$new::test_head_in_two_halves" [drafter]="$new::test_drafter_head" [vocab]="/w/$old/test_vocab_widths.py"
-    [router]="/w/$old/test_head_widths.py::test_router_partials"
+    [thresholds]="$new::test_row_thresholds" [router]="/w/$old/test_head_widths.py::test_router_partials"
     [indexer]="tests/kernels/attention/test_deepseek_v41_tilelang.py::test_candidate_chain_matches_the_release_positions")
 out=$top/mma-throughput/out; mkdir -p "$out"
 jobs=("$@"); ((${#jobs[@]})) || jobs=(attention vocab drafter halves indexer router)
