@@ -21,6 +21,7 @@ freed-memory	c9f141b72dd	older	Give the capture tests' runners a configuration
 freed-memory	d1ca3a6c492	older	Move the program copies before the graphs are captured, and the rest after
 freed-memory	d745fdb0a51	older	Lock every row of the position tables before the step that uses it
 freed-memory	f09eb9dab87	older	Allow for the unwritten pages of a program's image in the test
+cache-back-when-low	68d497b517a	-	Merge round seven: its middle prompts get their memory from the slots, so the cache is watched for shorter ones
 cache-back-when-low	c50594fd7de	-	Give PyTorch's cache back before little memory reaches the guard's limit
 shared-window-blocks	05bdbbdad5d	older	Tests of the admission limit of shared window blocks
 shared-window-blocks	1f8d8483a62	older	Test a save that is under way when its blocks go
@@ -196,6 +197,7 @@ mma-throughput	6c18cb4d7b3	-	Let single sparse attention kernels take the direct
 mma-throughput	8e9a5003b4e	-	Strips of long prompts: the directive on four and three Sparks only
 mma-throughput	9216799f7c5	-	Directive in the projection tiles that gained in both repeats (not compiled yet: waits for a node)
 mma-throughput	a75f7a3cb5a	-	Vocabulary kernels at the widths of one to four Sparks; candidates for the rule; compare boots
+mma-throughput	f52eda7f8a6	-	Directive for matrix kernels: its header only in kernels that have it; the timings of today's kernels
 index-request-groups	15e9a54fcab	-	Index scorer: a group of rows begins with each request
 index-request-groups	1f1e8e416d6	-	Index scorer: share blocks out right for short texts, and test them
 index-request-groups	2b24cad8c1a	-	Index scorer: a cheaper search for a block's rows
@@ -218,6 +220,8 @@ eviction-rules	7977e573cb9	-	Hold what running answers used last while a prompt 
 eviction-rules	cc15e2b1063	-	Average the pair weights of a step's requests by their rows
 eviction-rules	def5463e147	-	Let wide steps of answers evict by the answers' rule
 eviction-rules	f5f3920c39e	-	Prompt victims' test of the answers' latest step: name the route counts
+names-while-waiting	063fb7bebea	-	Names while a layer waits: the recorder's test sets its own mode
+names-while-waiting	3afe4a6a81c	-	Names while a layer waits: conversations of several turns and copied prose, with every layer's routes
 names-while-waiting	72ea1ecf776	-	Record which experts a run on what is in memory names for the next layers
 names-while-waiting	9a84dc705da	-	Names while a layer waits: the run, its questions and the analysis
 names-while-waiting	a1cb1a72fca	-	Names while a layer waits: also what the drive does in each step
