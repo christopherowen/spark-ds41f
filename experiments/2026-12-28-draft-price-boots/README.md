@@ -106,19 +106,22 @@ stays: without it one and two requests lose 0.4 and 0.7%.
 
 **Copies need no price of their own.** With the experts held, a copied token misses 19.4 to 20.0 experts in steps of 24 to 64 rows. A row that is right brings its reads
 forward and adds none, so more rows cost only their computing, 3 to 4 ms each, 0.06 of a step's fixed time. A price in two parts, one for every row and one for a wrong
-one, says that in one formula and would tell copies from guesses by itself. It was tried in 16 settings for one, two, four and eight requests, copies and mixtures of both.
-If steps of all widths choose by the decode rule, the best settings are within 0.6% of the plain 0.2 everywhere but in one place (two copies, +1.3%, where the replay's
-formula for a step's time changes between 24 and 28 rows). So the plain price stays. The copies lost with it because of the eviction, not because of the price:
+one, says that in one formula and would tell copies from guesses by itself. It was tried in 12 settings with the hold. None beats the plain 0.2 by more than its
+noise for four copies, four mixed requests, or one, four or eight ordinary ones. Two copies gain 1.3% with one setting, two ordinary requests 0.5% with a second and eight mixed
+ones 0.8 ±1.3% with a third; each costs other groups as much or more. So the plain price stays. The copies lost with it because of the eviction, not because of the price:
 
-| Requests, against the repaired fit | 0.2 as in `with` | 0.2 as in `held` | 0.2, held, and wide steps of answers by the decode rule (not built) |
-| --- | ---: | ---: | ---: |
-| four copies | -0.2% | +1.6% | +5.9% |
-| two copies | -3.3% | +8.6% | +8.6% |
-| copies and ordinary requests, four at once | -1.7% | +2.8% | +2.8% |
-| eight ordinary requests | -0.2% | +2.4% | +2.4% |
+| Requests, against the repaired fit | 0.2 as in `with` | 0.2 as in `held` |
+| --- | ---: | ---: |
+| four copies | +2.5% | +4.1% |
+| two copies | -3.3% | +8.6% |
+| copies and ordinary requests, four at once | -1.7% | +2.8% |
+| copies and ordinary requests, eight at once (not in the client) | +5.1% | +15.6% |
+| eight ordinary requests | -0.2% | +2.4% |
 
-**Corrected before the boots.** The first version of this page gave four copies +5.6%, and +6.1% against `with`. Those replays let every step choose by the decode rule. The
-engine, and `held` with it, takes a step of more than 32 rows for a prompt's, and the four copies make many of those. With that limit it is the middle column.
+**Corrected twice before the boots.** The first version gave four copies +6.1% for `held` against `with`. Those replays let every step choose by the decode rule, but the
+engine takes a step of more than 32 rows for a prompt's, and four copies make many of those. The second correction is about the same steps: the engine counts the experts
+of a prompt step's last 64 rows as used at least once, which the replay left out. Both are in the tables now. The table of row counts above is from before the second
+one; it reaches 32 rows by the decode rule, where nothing changes, and its lines for 40 and 64 rows are for steps the engine does not run that way.
 
 These replays, unlike those above, count pairs of experts by row, as the stack does. `held` against `with`, which is what the boots should show:
 
@@ -127,7 +130,10 @@ These replays, unlike those above, count pairs of experts by row, as the stack d
 | one, two, four ordinary ones | 0.0% (the same experts leave) |
 | eight ordinary ones | +2.6 ±0.2% |
 | copies and ordinary requests, four at once | +4.6 ±0.3% |
-| four copies / two copies | +1.8 ±0.6% / +12.4 ±1.1% |
+| four copies / two copies | +1.6 ±0.5% / +12.4 ±1.1% |
+
+**What the boots do not show.** After a long prompt beside running answers `held` also holds the prompt's last chunk. In replays of prompts of 30,000 and 120,000 tokens the
+next 24 decode steps then miss 3% more experts. Prompts alone are the same. The next branch, `exp/2026-12-29-one-eviction-rule`, ends the hold at a prompt's step.
 
 ## Rules, set before the boots
 
@@ -147,6 +153,15 @@ against `without-1` shows how large it is.
 
 If `with` fails rule 3 and `held` passes 6 to 8, both go in together, the hold first. If rule 2 fails, the fixed price is dropped and the repair stays; the hold does not
 depend on it.
+
+## Cluster shapes
+
+| | One Spark | Two | Three and four |
+| --- | --- | --- | --- |
+| Price of a drafted row | acts: 0.2 in place of the fit | untouched, a fixed price of their own | untouched |
+| Hold of the step before | acts | acts, the same function | no expert slots, nothing to evict |
+| Measured on | replays; these six boots | replays with 9,980 slots a node for the model: the record of `exp/2026-12-29-one-eviction-rule` | - |
+| To test | the six boots | the unit tests, then a pair of boots with eight requests and copies | nothing |
 
 ## Commands
 
