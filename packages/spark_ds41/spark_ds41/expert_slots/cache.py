@@ -3,18 +3,10 @@
 """Routed MoE expert slot cache: resident experts in memory, the rest on NVMe.
 
 On integrated-memory SM121 (GB10) all memory is the same LPDDR5x, but how it is
-allocated decides what may use it, and ``slot_memory`` says which kind holds the slots:
-
-1. ``"device"``: ``cudaMalloc`` memory is cached by the GPU's L2 and gives kernels the
-   full DRAM read rate. The CPU and the drive cannot access it, so a read lands in a small
-   pinned staging ring and the C reader copies each piece to its slot.
-2. ``"pinned"``: ``cudaHostAlloc`` memory can be registered with
-   ``io_uring_register_buffers``, so ``O_DIRECT`` ``IORING_OP_READ_FIXED`` reads go
-   straight into the slots. The L2 does not cache it, so a kernel that reads a tile again
-   reads DRAM again.
-
-``"device"`` is faster when most experts are resident, ``"pinned"`` when most are read
-from the drive and every one of them would need the copy.
+allocated decides what may use it. The slots are ``cudaMalloc`` memory, which the GPU's L2
+caches and which gives kernels the full DRAM read rate. The CPU and the drive cannot access
+it, so a read lands in a small pinned staging ring and the C reader copies each piece to its
+slot.
 
 All layers share one pool of slots, fewer than there are experts. A slot holds one
 expert's tiles and fixed-stride 1-bit scale codes + bases (with per-layer CSR
@@ -1477,7 +1469,7 @@ def drop_checkpoint_page_cache(
     include_mapped_safetensors: bool = True,
 ) -> tuple[int, int]:
     """Evict clean checkpoint shard / pack file pages from Linux page cache
-    before large host-pinned ``GlobalExpertSlotPool`` allocations.
+    before large ``GlobalExpertSlotPool`` allocations.
 
     Uses ``posix_fadvise(POSIX_FADV_DONTNEED)`` on file descriptors and
     ``madvise(MADV_DONTNEED)`` strictly on read-only file-backed
@@ -1652,12 +1644,11 @@ def plan_layer_slot_budgets(
     total_slot_budget: int,
     min_slots_per_layer: int = 64,
     max_slots_per_layer: int = 384,
-    dynamic_slots_per_layer: int = 48,
     *,
     temperature: float | None = None,
-) -> list[tuple[int, int]]:
+) -> list[int]:
     """Distribute ``total_slot_budget`` across MoE layers proportionally to each
-    layer's routing Shannon entropy, returning ``[(num_slots_l, static_slots_l), ...]``."""
+    layer's routing Shannon entropy."""
     num_layers = len(layer_biases)
     if num_layers == 0:
         return []
@@ -1752,63 +1743,7 @@ def plan_layer_slot_budgets(
                 floors[i] -= 1
                 deficit += 1
 
-    result: list[tuple[int, int]] = []
-    for slots in floors:
-        dyn = min(max(0, int(dynamic_slots_per_layer)), slots)
-        static = max(0, slots - dyn)
-        result.append((int(slots), int(static)))
-    return result
-
-
-def _read_proc_memavailable_bytes() -> int:
-    try:
-        with open("/proc/meminfo", encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    parts = line.split()
-                    return int(parts[1]) * 1024
-    except OSError:
-        pass
-    try:
-        page_size = int(os.sysconf("SC_PAGE_SIZE"))
-        phys_pages = int(os.sysconf("SC_PHYS_PAGES"))
-        if page_size > 0 and phys_pages > 0:
-            return page_size * phys_pages
-    except (ValueError, OSError, AttributeError):
-        pass
-    return 120 * (1 << 30)
-
-
-def compute_uma_slot_budget(
-    num_layers: int = 40,
-    expert_bytes: int = 9_134_080,
-    non_routed_bytes: int = 0,
-    kv_reserve_bytes: int = 0,
-    system_reserve_bytes: int = 8 * (1 << 30),
-    available_bytes: int | None = None,
-    *,
-    min_slots: int = 64,
-    max_slots: int = 384,
-) -> int:
-    """Compute a safe per-layer resident MoE slot budget from Linux ``MemAvailable``
-    on integrated-memory (UMA) hosts after subtracting system, KV, and non-routed
-    weight reserves."""
-    if num_layers <= 0 or expert_bytes <= 0:
-        raise ValueError(
-            f"num_layers ({num_layers}) and expert_bytes ({expert_bytes}) must be positive"
-        )
-    avail = (
-        int(available_bytes)
-        if available_bytes is not None
-        else _read_proc_memavailable_bytes()
-    )
-    usable = max(
-        0,
-        avail - int(system_reserve_bytes) - int(kv_reserve_bytes) - int(non_routed_bytes),
-    )
-    per_layer_bytes = usable // int(num_layers)
-    raw_slots = per_layer_bytes // int(expert_bytes)
-    return int(max(min_slots, min(max_slots, raw_slots)))
+    return [int(slots) for slots in floors]
 
 
 class RouterLookaheadPredictor:
@@ -2559,8 +2494,7 @@ MEMORY_BACK_RETRY_STEPS = 256
 
 class GlobalExpertSlotPool:
     """Shared MoE expert slot pool across all target (and optional DSpark draft) layers
-    on unified-memory SM121 (GB10). ``slot_memory`` is ``"device"`` or ``"pinned"``: see
-    the module docstring."""
+    on unified-memory SM121 (GB10)."""
 
     _active_pool: GlobalExpertSlotPool | None = None
     # [layer, expert] weight on the use count when a decode step picks victims, or
@@ -2608,7 +2542,6 @@ class GlobalExpertSlotPool:
         meta_staging_slots: int = 64,
         lookahead_cap: int = 2,
         lru_window_frac: float = 0.5,
-        slot_memory: str = "pinned",
         pair_eviction: bool = False,
         prefill_next_use: bool = False,
         prefill_scratch_in_slots: bool = False,
@@ -2616,14 +2549,6 @@ class GlobalExpertSlotPool:
     ) -> None:
         if total_slots <= 0:
             raise ValueError(f"total_slots ({total_slots}) must be >= 1")
-        if slot_memory not in ("pinned", "device"):
-            raise ValueError(f"slot_memory ({slot_memory!r}) must be 'pinned' or 'device'")
-        self.slot_memory = slot_memory
-        if prefill_scratch_in_slots and slot_memory != "device":
-            raise ValueError(
-                "prefill_scratch_in_slots needs slot_memory 'device': the GPU's L2 does not "
-                "cache pinned memory"
-            )
         # The last ``lent_slots`` slots hold a long prompt's scratch. See ``borrow_scratch``.
         self.prefill_scratch_in_slots = bool(prefill_scratch_in_slots)
         self.lent_slots: int = 0
@@ -2633,12 +2558,10 @@ class GlobalExpertSlotPool:
         # for their other buffers. The slots before ``mapped_slots`` have memory now. See
         # ``prepare_memory``.
         self.memory_slots = int(prefill_memory_slots)
-        if self.memory_slots and (
-            slot_memory != "device" or not 0 < self.memory_slots <= self.total_slots // 2
-        ):
+        if not 0 <= self.memory_slots <= self.total_slots // 2:
             raise ValueError(
-                f"prefill_memory_slots ({prefill_memory_slots}) needs slot_memory 'device' and "
-                f"at most half of the {total_slots} slots"
+                f"prefill_memory_slots ({prefill_memory_slots}) can be at most half of the "
+                f"{total_slots} slots"
             )
         self.mapped_slots = self.total_slots - self.memory_slots
         self._mapped_arrays: list[_MappedDeviceArray] = []
@@ -3080,10 +3003,7 @@ class GlobalExpertSlotPool:
         return int(self.mapped_slots * slot_bytes + meta_bytes + tile_staging_bytes)
 
     def _staging_pieces(self) -> int:
-        """Pieces of tile staging: enough for every slot at once in a small pool, and none
-        for pinned slots, which the drive writes to itself."""
-        if self.slot_memory == "pinned":
-            return 0
+        """Pieces of tile staging: enough for every slot at once in a small pool."""
         per_slot = sum(
             -(-nbytes // STAGING_PIECE_BYTES)
             for nbytes in (self.meta.w13_tiles_slot_bytes, self.meta.w2_tiles_slot_bytes)
@@ -3100,23 +3020,21 @@ class GlobalExpertSlotPool:
         S = self.total_slots
         block_K = 128
         m = self.meta
-        # Each role's slots in the order of its pack record, as the CPU can write them.
+        # Each role's slots in the order of its pack record.
         self._slot_writes: dict[str, list[torch.Tensor]] = {"w13": [], "w2": []}
 
         def slots(role: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
-            if self.slot_memory == "pinned":
-                writable, held = alloc_pinned_aligned(shape, dtype, device=self.device)
-            elif self.memory_slots > 0:
+            if self.memory_slots > 0:
                 nbytes = math.prod(shape) * dtype.itemsize
                 array = _MappedDeviceArray(
                     nbytes, nbytes // S * self.mapped_slots, self.device.index or 0
                 )
                 self._mapped_arrays.append(array)
                 raw = torch.as_tensor(array, device=self.device)
-                writable = held = raw.view(dtype).view(shape)
+                held = raw.view(dtype).view(shape)
             else:
-                writable = held = alloc_device_aligned(shape, dtype, device=self.device)
-            self._slot_writes[role].append(writable)
+                held = alloc_device_aligned(shape, dtype, device=self.device)
+            self._slot_writes[role].append(held)
             return held
 
         self.w13_tiles = slots(
@@ -3180,12 +3098,10 @@ class GlobalExpertSlotPool:
         self._meta_staging_host, _ = alloc_pinned_aligned(
             (meta_bytes,), torch.uint8, device=self.device
         )
-        tile_pieces = self._staging_pieces()
-        if tile_pieces > 0:
-            self._tile_staging_host, _ = alloc_pinned_aligned(
-                (tile_pieces * STAGING_PIECE_BYTES,), torch.uint8, device=self.device
-            )
-            self._copy_stream = torch.cuda.Stream(self.device)
+        self._tile_staging_host, _ = alloc_pinned_aligned(
+            (self._staging_pieces() * STAGING_PIECE_BYTES,), torch.uint8, device=self.device
+        )
+        self._copy_stream = torch.cuda.Stream(self.device)
         self._slot_ready_t = torch.ones((S,), dtype=torch.uint8)
         self.slot_ready_np = self._slot_ready_t.numpy()
         self.slot_ready_np[self.mapped_slots :] = 0  # never a victim
@@ -3244,9 +3160,9 @@ class GlobalExpertSlotPool:
             self._meta_staging_host.data_ptr(),
             self._slot_ready_t.data_ptr(),
             self._meta_staging_slots,
-            self._tile_staging_host.data_ptr() if self._tile_staging_host is not None else 0,
+            self._tile_staging_host.data_ptr(),
             self._staging_pieces(),
-            int(self._copy_stream.cuda_stream) if self._copy_stream is not None else 0,
+            int(self._copy_stream.cuda_stream),
         )
 
     @property
@@ -4244,8 +4160,6 @@ class GlobalExpertSlotPool:
 
     def _consumer_stream(self) -> int:
         """The stream that reads the slots next: the reader orders it after its copies."""
-        if self._copy_stream is None:
-            return 0
         return int(torch.cuda.current_stream(self.device).cuda_stream)
 
     def mark_stream(self) -> None:
@@ -4731,8 +4645,6 @@ class PooledLayerSlotView:
         self.pack_path = Path(pack_path)
         self.num_experts = int(meta.num_experts)
         self.num_slots = int(pool.total_slots)
-        self.static_slots = 0
-        self.dynamic_slots = int(pool.total_slots)
         self.device = pool.device
         self.nowait_decode = bool(nowait_decode)
         self._disk_ready_event = disk_ready_event

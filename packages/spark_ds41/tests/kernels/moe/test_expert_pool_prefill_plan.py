@@ -191,25 +191,19 @@ def test_memory_goes_and_comes_back():
     assert calls == ["back", "back", "release"]
 
 
-@pytest.mark.parametrize("option", [{"prefill_scratch_in_slots": True}, {"prefill_memory_slots": 4}])
-def test_only_gpu_memory_is_lent(option: dict):
-    with pytest.raises(ValueError, match="slot_memory"):
+def test_at_most_half_of_the_slots_give_their_memory():
+    with pytest.raises(ValueError, match="at most half"):
         GlobalExpertSlotPool(
             SimpleNamespace(num_experts=EXPERTS), total_slots=16, allocate_on_init=False, defer_allocation=True,
-            **option,
+            prefill_memory_slots=9,
         )
 
 
 @pytest.mark.parametrize("lend", [False, True])
-@pytest.mark.usefixtures("slot_memory")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_a_planned_prompt_reads_less_and_computes_the_same(
-    tmp_path: Path, lend: bool, request: pytest.FixtureRequest
-):
+def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path, lend: bool):
     from spark_ds41.tilelang import linear, moe
 
-    if lend and request.getfixturevalue("slot_memory") != "device":
-        pytest.skip("only GPU memory is lent")
     layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
     if lend:
         hidden, inter = 1024, 512  # so that the scratch takes a quarter of the slots, not most
@@ -322,7 +316,6 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
 
 
 @pytest.mark.parametrize("kept", [EXPERTS, EXPERTS - 16, 8])
-@pytest.mark.usefixtures("slot_memory")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_the_ranks_need_not_hold_the_same_experts(tmp_path: Path, kept: int):
     """A prompt's layer on one of two ranks, as ``run_ab_ffn_sp`` runs it: with all its experts

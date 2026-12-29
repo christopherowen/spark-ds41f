@@ -15,8 +15,6 @@ from spark_ds41.expert_slots.cache import (
 from spark_ds41.tilelang import linear
 from spark_ds41.tilelang.moe import MoeExpertsV41Plan
 
-pytestmark = pytest.mark.usefixtures("slot_memory")
-
 
 def _make_random_weights(
     num_experts: int, hidden: int, intermediate: int, *, seed: int
@@ -334,7 +332,7 @@ def test_priority_io_defers_captured_nowait_behind_demand_misses(tmp_path: Path)
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_deferred_pool_allocation_and_breakable_shared_mxfp8_replay(tmp_path: Path):
     """Verify (1) GlobalExpertSlotPool(defer_allocation=True) registers both cold
-    and warm layers without allocating pinned slots until finalize_allocation(),
+    and warm layers without allocating slots until finalize_allocation(),
     and (2) _run_breakable_slot_cache re-establishes provide_mxfp8(x_mxfp8) for
     deferred shared_experts replay when no outer provide_mxfp8 context is active."""
     from spark_ds41.expert_slots import ExpertDiskCache

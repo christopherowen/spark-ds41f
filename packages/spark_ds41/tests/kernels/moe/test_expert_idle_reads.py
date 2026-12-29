@@ -12,10 +12,7 @@ from spark_ds41.expert_slots import cache
 from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
 from tests.kernels.moe.test_expert_first_fill import SLOTS, parts  # noqa: F401 - a fixture
 
-pytestmark = [
-    pytest.mark.usefixtures("slot_memory"),
-    pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
-]
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 PROMPT = [[0, 1], [2, 0], [1, 2]]  # what every prompt here uses, in both layers
 ANSWER = [[5, 6], [7, 8], [9, 10], [11, 5]]  # pushes that out of the eight slots

@@ -124,7 +124,6 @@ class SparkMxfp4MoEMethod:
                 **extra_weight_attrs,
             ):
                 eo = get_expert_offload_config()
-                slot_target = eo.slots
                 prefix = getattr(layer, "prefix", None) or getattr(layer, "layer_name", "") or ""
                 is_draft_layer = "dspark" in prefix or "mtp" in prefix
                 if not is_draft_layer and "layers." in prefix:
@@ -133,16 +132,7 @@ class SparkMxfp4MoEMethod:
                         is_draft_layer = extract_layer_index(prefix) >= 40
                     except ValueError:
                         pass
-                offload_dspark = eo.offload_dspark
-                use_slot_meta = (
-                    slot_target != 0
-                    and (not is_draft_layer or offload_dspark)
-                    and (
-                        slot_target < 0
-                        or slot_target < num_experts
-                        or (is_draft_layer and offload_dspark)
-                    )
-                )
+                use_slot_meta = eo.enabled and (not is_draft_layer or eo.offload_dspark)
                 from spark_ds41.direct_io.direct_loader import (
                     is_deferring_arena_weight_alloc,
                 )
