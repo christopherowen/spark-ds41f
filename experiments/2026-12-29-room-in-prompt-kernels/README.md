@@ -1,6 +1,6 @@
 # What faster prompt kernels can bring on one Spark
 
-Status: read and calculated; the timings below are written and not run. Code read at `09ae09fccde` (`exp/2026-12-29-proven-next`). The change of part 1 is on its own branch,
+Status: read, calculated and timed once on 29 December 2026 (dgx2, 05:46 to 05:50 UTC, kernels alone); see "What the timings said". Code read at `09ae09fccde` (`exp/2026-12-29-proven-next`). The change of part 1 is on its own branch,
 `exp/2026-12-29-experts-without-the-copy`, and merged here so that it can be timed alone.
 
 **Result: the copy of the experts' result rows can go for 96-row tiles without touching the down kernel, because it copies every row onto its own number. That is 0.2 to 1.6 s of a
@@ -105,6 +105,48 @@ $run OUT/whole.jsonl       2026-12-29-room-in-prompt-kernels/expert_kernels.py w
 In this order. Rule, before the first run: an arm wins at a row count if its bytes are equal and all its blocks are faster than what the served kernel shows against itself (`control`). It is taken over
 for the rows where it wins at each timed count. `panels` counts only if it wins with all experts in the layout and with half of them, as in a wave. `copy` has to show the copy's time gone; it is no
 condition for the change, which removes work.
+
+## What the timings said
+
+One run on dgx2 at `8bc2c100624`, image `spark-ds41f:exp-candidate-91-r12`, the checkpoint's experts, cold, four pairs in each of five blocks. Per cent faster than the served kernel, in brackets the range of the blocks. `runs/*.jsonl`.
+
+**The copy** costs 2.5% of a layer at 2,048 rows, 9.5% at 8,192 and 13.2% at 32,816. It is gone on its own branch, where the table stands.
+
+**Launch order of gate and up.** Served are panels of 8; 12 is a whole row of tiles.
+
+| Rows | Experts | Control | 2 | 3 | 4 | 6 | 12 |
+|---:|---|---|---:|---:|---:|---:|---|
+| 8,192 | all | +0.7 [-2.1, +1.4] | -18.6 | -10.3 | -9.4 | -1.1 | **+3.9 [+3.1, +5.0]** |
+| 8,192 | every second | -0.4 [-3.3, +1.6] | -19.8 | -8.7 | -11.1 | -4.0 | +0.3 [-2.0, +3.3] |
+| 32,816 | all | +0.6 [-0.5, +1.5] | -2.3 | -1.5 | -1.3 | -0.5 | +0.2 [-0.8, +2.3] |
+| 32,816 | every second | -0.4 [-1.1, +1.3] | -2.9 | -1.3 | -2.3 | -0.3 | +0.6 [-32.4, +1.3] |
+
+Narrower panels lose everywhere. Whole rows win at 8,192 rows with all experts and are level in the other three cases, so by the rule they are not taken over yet. No case lost, so it is worth a second run at more row counts.
+The guess of a tenth was wrong: at a full chunk the launch order is worth nothing.
+
+**Projections.** The served tile, two stages of 128, stays.
+
+| Kernel | Rows | Four stages of 64, panels of 4 | Panels of 8 | Served with `mma_throughput` | Control |
+|---|---:|---:|---:|---|---|
+| Output, second half | 2,048 | -7.9 cold, -13.7 warm | -6.0, -7.0 | +0.5 [-0.1, +2.8], +0.2 [-0.4, +3.8] | +0.1, -6.5 |
+| Query | 2,048 | +1.1 [-6.9, +8.4], +2.8 [-4.5, +7.5] | -4.6, -5.8 | -2.6 [-9.9, +2.2], +1.5 [-1.6, +6.3] | -1.8, +0.8 |
+| Shared experts, up | 32,816 | -7.3 | -7.1 | -0.1 | +0.4 |
+| Shared experts, down | 32,816 | -8.9 | -8.0 | -4.2 | +3.7 |
+
+The output projection's gain of 28 December (+1.1% cold, +3.2% warm) did not come back: it loses here. The query is level within its wide control.
+
+**Strips against tickets, a layer with all experts in memory.**
+
+| Rows | Tickets, ms | Strips in place, ms | Strips | Strips with the copy |
+|---:|---:|---:|---|---|
+| 2,048 | 31.2 | 29.9 | +4.6 [+2.7, +5.7], **other bytes** | +1.6, **other bytes** |
+| 8,192 | 45.5 | 42.5 | +7.1 [+5.4, +8.7] | -3.2 |
+| 32,816 | 133.6 | 115.6 | +15.4 [+15.1, +15.7] | +0.5 |
+
+So the strips are now the faster way at a full chunk, as calculated. On one Spark it brings nothing today: no layer of the traced prompt had all its experts in memory. Two Sparks and more never use the tickets this way.
+
+**Open, and more important than the time:** at 2,048 rows both kinds of strips wrote other bytes than the tickets, and at 8,192 and 32,816 rows the same. The engine takes tickets for a layer whose experts are all in memory and waves for one that has to read,
+so the two must agree, or an answer depends on what happened to be in memory. Whether this is the kernels or the harness is not known. Next: which rows differ, in one wave and in two, from 1,280 to 4,096 rows.
 
 ## Cluster shapes
 
