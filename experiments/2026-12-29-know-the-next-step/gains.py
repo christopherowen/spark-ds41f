@@ -70,6 +70,11 @@ if __name__ == "__main__":
         load = lambda t: np.load(f"{names_dir}/{t}.npy", mmap_mode="r"); two = tuple(np.stack([a, b]) for a, b in zip(files(names_dir, "near1+fit"), files(names_dir, "near2+fit")))
         pol |= {f"own x 0.5, half 16, {t} x {g_}": Policy(c, .3, near=NEAR1, own=(.5, 16., 0.), soon=load(t), g_soon=g_) for t in ("small-live-32", "small-live-states-32", "soon-counts", "soon") for g_ in (1., 4.)} | {"own x 0.5, half 16, fitted look-ahead": Policy(c, .3, near=two, near_low=.1, near_most=1, own=(.5, 16., 0.))}
         t = compare(pol, "engine", off=(0, 5)); verdict(t, best(t, "own"), "engine")
+    if what == "several":  # c) the same for other numbers of requests: MANY, JOIN
+        soon = np.load(f"{names_dir}/soon.npy", mmap_mode="r"); two = tuple(np.stack([a, b]) for a, b in zip(files(names_dir, "near1+fit"), files(names_dir, "near2+fit"))); kw = dict(near=two, near_low=.1, near_most=1)
+        pol = {"engine": Policy(c, .3, near=NEAR1)} | {f"own x {g_}, half {h}": Policy(c, .3, near=NEAR1, own=(g_, h, 0.)) for g_, h in ((.5, 16.), (.5, 48.), (1., 48.))}
+        pol |= {"fitted look-ahead": Policy(c, .3, **kw), "own x 0.5, half 48, fitted look-ahead": Policy(c, .3, own=(.5, 48., 0.), **kw), "states x 30": Policy(c, .3, near=NEAR1, soon=soon, g_soon=30.), "own x 0.5, half 48, states x 1": Policy(c, .3, near=NEAR1, own=(.5, 48., 0.), soon=soon, g_soon=1.)}
+        compare(pol, "engine", off=(0, 5))
     if what == "counts":  # c) expected uses in the choice of victims, by where the chance comes from
         load = lambda t: np.load(f"{names_dir}/{t}.npy", mmap_mode="r"); tags = sys.argv[4].split(",") if len(sys.argv) > 4 else sorted(f[:-4] for f in os.listdir(names_dir) if f.startswith("free-")); pol = {"engine": Policy(c, .3, near=NEAR1)}
         for tag in ["soon-counts", "soon"] + tags: soon = load(tag); pol |= {f"{tag} x {g_}": Policy(c, .3, near=NEAR1, soon=soon, g_soon=g_) for g_ in (10., 30.)}
