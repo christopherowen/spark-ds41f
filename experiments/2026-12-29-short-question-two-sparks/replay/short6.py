@@ -1,0 +1,59 @@
+"""One rule for the first step of a short question and for the steps after it: what is added to an expert's count when a victim is chosen.
+Two Sparks simulated (10,240 slots, no pair counts), the experts of rejected drafts kept. Missing experts of the first steps and of the later ones by number of
+requests, with the groups as recorded, shuffled, and all prose before all code (then the first code questions are a kind of text that no count has seen).
+even: after so many later steps they have used up what the first step won ("never" if they win too, "loses" if nothing is won).
+
+rules: share t c r    at least c uses for an expert that a share t of the recent prompt steps used
+       prompt w r     plus w times the chance that a prompt of 20 rows uses it, by its rate in the rows of the recent prompts
+       pmax w r       the larger of the count and that
+       past w r h     plus w times its share of all steps so far (each step weighs one in h)
+       both w v r h   prompt and past
+r: times r/rows in steps of more than r rows, 0: always whole"""
+exec(open("short3.py").read().rsplit('\nif __name__=="__main__":',1)[0])
+import random
+class RP(TP):
+    form=("none",)
+    def start(s): super().start(); s.past=np.zeros((L,E)); s.np_=np.zeros(L)
+    def floor_gain_(s,l):
+        f=s.form; n=s.spans[-1][1]; e=np.maximum(s.es[l],0).astype(float); k=f[0]
+        if k=="none": return
+        sh=lambda r: min(1.,r/max(1,n)) if r else 1.
+        P=lambda: 1-np.exp(-20*s.rate[l]); Q=lambda h: s.past[l]/max(1e-9,1-(1-1/h)**s.np_[l])
+        if k=="share": v=np.where(s.shares(l)>=f[1],np.maximum(e,f[2]*sh(f[3])),e)
+        elif k=="prompt": v=e+f[1]*sh(f[2])*P()
+        elif k=="pmax": v=np.maximum(e,f[1]*sh(f[2])*P())
+        elif k=="past": v=e+f[1]*sh(f[2])*Q(f[3])
+        elif k=="both": v=e+sh(f[3])*(f[1]*P()+f[2]*Q(f[4]))
+        s.gain[l]=((v+.05)/(e+.05)).astype(f32)
+        if k in("past","both"): h=f[-1]; used=np.zeros(E); used[s.cur_u]=1; s.past[l]+=(used-s.past[l])/h; s.np_[l]+=1
+src=open("short3.py").read(); a=src.index("def group("); b=src.index("def job("); g=src[a:b]
+o="            p.pairs(l,ids); p.floor_gain_(l)"; assert g.count(o)==1
+exec(g.replace(o,"            p.cur_u=u; p.floor_gain_(l)"))
+def job(j):
+    rule_,order=j; p=RP(10240,count="spans",chunk=1,norm=12)
+    for k,v in {**NEW,**H,**new_,"form":rule_}.items(): setattr(p,k,v)
+    p.start(); p.begin(D_[0]); p.pp2=None; long(p,110000); out=[]
+    for i in order:
+        g=D_[i]
+        if g["n"]==4 and not g["name"].startswith("copy"): p.idle()
+        out.append((g["name"],g["n"])+tuple(group(p,g,False)))
+    return out
+new_=dict(prule=rule,mode="each",ahead=60.)
+K=("one","four","eight","text","copy")
+def kind(n,c): return "copy" if n.startswith("copy") else "text" if n.startswith("ask") else "one" if c==1 else "four" if c==4 else "eight"
+if __name__=="__main__":
+    D_=mix.load(sys.argv[1]); after.DATA=D_; R=eval(open(sys.argv[2]).read()); n=len(D_); some=[i for i in range(4,n) if D_[i]["name"]!="ask4"]
+    def mixed(seed): x=some[:]; random.Random(seed).shuffle(x); return [0,1,2,3]+x
+    pro=[i for i in some if "prose" in D_[i]["name"]]; cod=[i for i in some if "code" in D_[i]["name"]]
+    O={"recorded":list(range(n)),"shuffled 1":mixed(1),"shuffled 2":mixed(2),"prose, then code":[0,1,2,3]+pro+cod}
+    J=[(r,O[o]) for o in O for r in R]; print(sys.argv[1],{k:sum(kind(g["name"],g["n"])==k for g in D_[4:]) for k in K},flush=True)
+    with mp.get_context("fork").Pool(int(sys.argv[3])) as w:
+        for (r,_),o,x in zip(J,[o for o in O for _ in R],w.imap(job,J)):
+            x=x[4:]; S={k:[y for y in x if kind(y[0],y[1])==k] for k in K}
+            if o=="prose, then code": S["first 3 code"]=[y for y in x if y[0]=="one-code"][:3]
+            v={k:(np.mean([y[2] for y in q]),sum(y[3] for y in q)/sum(y[4] for y in q)) for k,q in S.items() if q}; tot=sum(y[2]+y[3] for y in x)
+            if r==R[0]: ref=(v,tot)
+            def cell(k,a,b):
+                A,B=ref[0][k]; e="" if r==R[0] else " even loses" if a>=A and b>=B else " even never" if a<=A and b<=B else f" even {(A-a)/(b-B):.0f}"
+                return f"{k} {a:.0f}/{b:.1f} ({100*(a/A-1):+.1f}/{100*(b/B-1):+.1f}%{e})"
+            print(f"{o:17s} {' '.join(map(str,r)):24s} "+"  ".join(cell(k,a,b) for k,(a,b) in v.items())+f" | both {100*(tot/ref[1]-1):+.1f}%",flush=True)
