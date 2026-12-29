@@ -17,7 +17,6 @@ pair-counts	ea7685055b6	-	Count the last rows of prompt steps in the expert pair
 pair-counts	f929ebe81e6	-	Keep some weight on the experts that most prompts use
 even-misses	4da4aff709d	-	Spread a long prompt's missing experts evenly over the layers
 freed-memory	0e4e0063bbb	older	Keep the driver's images of the GPU programs in the file too
-freed-memory	19f27d2752d	-	Read new experts into a slot only after a move has filled it
 freed-memory	1ab537fdf12	-	Give back the bytes that packing the vocabulary tables frees
 freed-memory	27133b55299	-	One Spark: memory only for the rows of the position tables that are in use
 freed-memory	2c5da2c34a7	older	Find a program's driver image by the allocation it lies in
@@ -65,6 +64,8 @@ display-reserve	5e13a3d8015	-	Wait for the GPU before a buffer in the display's 
 display-reserve	60801177304	-	Record the display's reserve in pieces and the test with a screen
 display-reserve	75989dd1482	-	Keep one block of the display's reserve free for a picture
 display-reserve	a73fc663093	-	Place the vocabulary tables in several pieces of the display's reserve
+settings-buffers	72844e91805	-	Test that a late drafter reads the settings of its own step
+settings-buffers	91040fb8183	-	Give the sampling settings one buffer more than steps are in flight
 kernel-limits	0dccee8ac67	-	mhc_finalize reads its row before the first store
 kernel-limits	1a474afcd07	-	Free the weights' registers in the prefill finalize kernel; leave the engram gate as it was
 kernel-limits	1fcba30b209	-	Experts with a slot map: 32-row tiles from 256 rows and 64-row ones from 1,024; driver to time the starts
@@ -106,6 +107,7 @@ attention-limits	e7657ca7cef	-	Take the split attention kernel up to 24 rows, wi
 index-scorer	77e4e1ee75d	older	Record the survey, the timings and why restrict is not allowed on chained kernels; no source change
 index-scorer	97aca91a64e	-	Index scorers: dead rows no longer decide how a group reads, and the text sets the chunks
 index-scorer	b40975f301b	-	Index scorer: four blocks an SM for groups of four rows too
+draft-price	3478da81d6a	-	Merge the fixed price of a drafted row on one Spark (a63c35b9f47)
 draft-price	5c38cdf9a92	-	Give a drafted row a fixed price where the experts come from the drive
 draft-price	7b8794e3f0b	-	Time a step of the draft budget only when nothing came before the next
 draft-price	a63c35b9f47	-	Refuse the former fit's starting price on one Spark, and price "auto" slots too
