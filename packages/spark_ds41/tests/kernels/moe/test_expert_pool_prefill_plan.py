@@ -314,7 +314,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                     for a in pool._mapped_arrays
                 )
                 with request.getfixturevalue("monkeypatch").context() as patch:
-                    patch.setattr(cache, "_cpu_list_bytes", lambda cpu=None: 0)
+                    patch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
                     patch.setattr(
                         cache, "_mem_available_bytes", lambda: cache.MEMORY_BACK_MIN_AVAILABLE + half
                     )
