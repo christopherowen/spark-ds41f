@@ -1,6 +1,7 @@
 # What the padding rows of a decode step cost in the experts
 
-**Status: open. Both changed kernels compile; nothing is timed yet.**
+**Status: closed on 29 December 2026, not taken over. Tiles without routes cost no measurable time at six launched rows, on three or on four Sparks, and the change is 1.2 to 5.1% slower.
+The 0.7 ms a step under "Why" was calculated from two timings and wrongly put down to the empty tiles.**
 
 **Base:** `exp/2026-12-29-kernel-limits-for-candidate-91` (`de15338cd45`).
 
@@ -47,6 +48,46 @@ From the timings of 28 December (`2026-12-28-kernel-limits-by-shape/runs`), us a
 2. If they explain it: can a block take several tiles in turn, so that a launch has as many blocks as the GPU can hold and no block for an empty tile? It is kept where it is faster than
    the control's spread at 1 and 2 of 6 rows and not slower at 6 of 6, with the same bytes. If full steps lose, their cause comes first.
 
+## Result
+
+29 December, dgx1, 06:03 to 06:05 UTC, image `candidate-91-r15-locked`, the checkpoint's experts of layer 20, weights from memory, five blocks of pairs, one run. Positive is faster than the kernels of `de15338cd45`. Every arm wrote the same bytes.
+
+| Sparks | Rows: live of 6 | Tiles with routes | Served, us | Served against itself | Only tiles with routes, both kernels | The change (`turns`) | Only the live rows launched |
+|---:|---:|---:|---:|---|---|---|---|
+| 4 | 6: 1 | 6 of 36 | 141 | -0.2% [-17.7, +4.4] | +0.8% [+0.4, +11.5] | -1.5% [-4.1, -0.6] | +8.1% [+7.8, +9.1] |
+| 4 | 6: 2 | 12 of 36 | 244 | -0.4% [-0.5, +1.3] | +0.3% [-0.2, +0.4] | -2.4% [-3.3, -1.0] | +3.2% [-5.1, +4.0] |
+| 4 | 6: 3 | 18 of 36 | 356 | -0.1% [-0.8, +0.4] | +0.0% [-0.4, +0.6] | -2.5% [-3.2, -1.8] | +0.1% [-0.1, +0.9] |
+| 4 | 6: 6 | 35 of 36 | 650 | -0.2% [-2.3, +1.8] | -0.1% [-0.3, +0.2] | -3.0% [-3.6, -2.2] |  |
+| 4 | 24: 1 | 24 of 144 | 466 | -0.2% [-0.6, +0.5] | +1.4% [+0.8, +1.9] | -2.2% [-2.4, -1.5] |  |
+| 4 | 24: 2 | 46 of 144 | 920 | +0.4% [-1.1, +0.5] | +0.4% [+0.3, +1.2] | -5.1% [-14.9, -1.2] |  |
+| 4 | 24: 6 | 120 of 144 | 2,170 | -0.0% [-0.5, +0.2] | -0.1% [-0.3, +0.3] | -2.8% [-3.1, -1.9] |  |
+| 4 | 48: 2 | 87 of 288 | 1,685 | +0.1% [-0.2, +0.4] | +1.0% [+0.4, +1.1] | -2.0% [-2.3, -1.8] |  |
+| 3 | 6: 1 | 6 of 36 | 167 | -0.7% [-5.3, +0.2] | +0.0% [-1.0, +0.3] | -1.5% [-1.7, -1.1] | +0.2% [-8.2, +0.4] |
+| 3 | 6: 2 | 12 of 36 | 303 | -0.2% [-0.7, +0.3] | -0.0% [-0.1, +0.3] | -1.2% [-1.8, -0.3] | -1.5% [-11.4, +0.6] |
+| 3 | 6: 6 | 34 of 36 | 872 | -0.3% [-1.1, +0.4] | -0.0% [-0.3, +0.1] | -1.7% [-2.2, -0.9] |  |
+| 3 | 24: 1 | 23 of 144 | 596 | -0.2% [-0.6, +0.4] | +0.5% [+0.5, +0.9] | -1.2% [-1.9, -0.8] |  |
+
+1. **The empty tiles do not explain the 17.6 us.** Launched for the tiles with routes only, both kernels take the same time at six rows, whatever number is live. From 24 rows on the second kernel gains 0.4 to 1.5% that way: 5 to 16 us a layer, and only if the
+   host knew the number of tiles with routes.
+2. **What does explain it on four Sparks:** a launch of one or two rows gets other kernels, made for them. They are 8.1% (10.5 us) faster at one row and 3.2% (7.8 us) at two; at three live rows, where the plan has no such kernel, launching only the live
+   rows gains nothing. On three Sparks it gains nothing at one or two rows either.
+3. **The change loses everywhere.** Its first kernel needs 149 registers a thread instead of 107 on four Sparks and 162 instead of 107 on three, where only three blocks fit on an SM instead of four. A block also has a fixed share of the
+   tiles, while the GPU gives each new block to the first SM that is free.
+
+A run at 06:03 on four Sparks ended at once: `TURNS` set other numbers of blocks, which one of the kernels does not accept. No time was lost to it, and as fewer empty blocks bring nothing, other numbers were not tried. Two Sparks and one were not
+timed: the change does not act there.
+
+**What is left of the idea:** 10.5 us a layer, 0.4 ms of a step on four Sparks, when only one of a request's six rows is live. The step is launched before the number of live rows is known, so it would take a second set of kernels in the step, of which one
+does nothing. `2026-12-29-attention-pair` did that for the attention; there the idle one cost 1.1 us of its own and about 2.5 us together with the other.
+
+## Two faults that came with the change
+
+- Wrong sums on one and two Sparks, below, cured in `e27e5c17e78`.
+- The second kernel waits for the kernel before it inside its loop over the tiles. Every thread that computes passes the wait in its first tile, so nothing is read too early, but the check of the launch order accepts a wait only outside of
+  any block and ends with four findings.
+
+It was in the ring branch (`exp/2026-12-29-kernels-for-the-ring`) from `1118e750bde` to `15cfe9117b6` and is out again.
+
 ## The change, written before any timing
 
 Both kernels launch a fixed number of blocks, 48 and 96 to begin with. Block `b` of `n` takes the slabs `b`, `b + n`, `b + 2n` and so on of the used tiles and then ends. The first kernel ends at the first tile
@@ -77,4 +118,5 @@ On a node held for it, with the experts of layer 20 of the served checkpoint:
 
 | Shape | Empty tiles | Measured | Left to test |
 |---|---|---|---|
-| All | in every decode step with padding rows | nothing | the kernels of 1, 2, 3 and 4 Sparks, then decode with one and four requests |
+| Three and four | in every decode step with padding rows | level without empty tiles; the change slower | nothing |
+| One and two | the same, but the change does not act with a slot map | not timed | nothing |
