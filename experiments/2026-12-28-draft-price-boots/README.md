@@ -139,8 +139,7 @@ next 24 decode steps then miss 3% more experts. Prompts alone are the same. The 
 
 ## Rules, set before the boots
 
-`check.py` applies them. Order: without, held, with, whole, whole, with, held, without, the same read backwards, so that a steady drift of the node counts alike for all.
-`whole` is the arm of `2026-12-29-eviction-boots`; the two `held` boots are shared with it, see "Commands".
+`check.py` applies them. Order: without, held, with, with, held, without, the same read backwards, so that a steady drift of the node counts alike for all.
 
 1. Both `with` boots verify the same number of drafts in every single request. (In two boots of one older build with the fit, 19 to 21 of 30 differ.)
 2. One request, prose and code: both `with` boots at least as fast as the faster `without`. Four requests: not slower than the slower `without`.
@@ -160,6 +159,22 @@ depend on it.
 step's fixed time stays right: 0.15 is level, 0.1 and 0.3 lose 0.2 to 1.1% in most groups, 0.25 loses 0.5 and 0.8% with one and two answers. The discount to 0.7 above 32 rows also stays: without
 it eight requests that partly copy gain 0.7%, but eight copies lose 5%.
 
+**Parked: why single groups gained with a price in two parts, and what is left of it** (replays on 29 December, four seeds a group, all rules of 29 December in place). The question was whether the price in
+two parts, or no discount above 32 rows, should be chosen by the share of copied rows in a step. It should not:
+
+- Two copies +1.7% and eight mixed requests +2.5% came from the replay's clock, not from the price. Its step time has two fits, one up to 24 rows and one from there on, with a jump between them; the better
+  settings just stopped at 20 to 24 rows. Without the jump two copies lose 0.6% and eight mixed requests gain 0.4 ±0.3%. No step of 25 to 40 rows has been timed yet.
+- Eight copies lose 5% without the discount because a copied draft counts as 98.5% sure, 80% for the fifteenth, although every one was right in these texts. The discount makes up for that. With 99.8% it is
+  not needed:
+
+| Against today, copies 99.8% sure, no discount | two, four, eight copies | one copy beside others: two, four, eight at once | eight ordinary requests |
+| --- | ---: | ---: | ---: |
+| price 0.2 | 0.0, -0.4, +0.2% | +0.3, +0.6, +3.5 ±0.3% | -0.2 ±0.2% |
+| price from the experts missed per row lately | 0.0, -0.4, +0.2% | +0.2, +0.8, +4.0 ±0.3% | -0.6 ±0.8% |
+
+So the open lever is the engine's estimate of a copy (`PRIOR_HITS`, `PRIOR_TRIALS` and `DECAY` in `sampling/tilelang_copy.py`), not the price. Missing: the engine starts at 95% and reaches 99.4% after many
+full copies, which the replay does not model, so its gain is smaller than this; copies that end or go wrong; and the time of steps with 25 to 40 rows.
+
 ## Cluster shapes
 
 | | One Spark | Two | Three and four |
@@ -171,14 +186,9 @@ it eight requests that partly copy gain 0.7%, but eight copies lose 5%.
 
 ## Commands
 
-The boots run in one turn with those of `experiments/2026-12-29-eviction-boots` on `exp/2026-12-29-eviction-boots`, where the scripts, the commands and the rule for a third
-`held` are: `without-1 held-1 with-1 whole-1 whole-2 with-2 held-2 without-2`, a little under three hours on dgx4. **`held-1`, `held-2` and, if the rule asks for it, `held-3` are
-shared:** here they are compared with `without` and `with`, there with `whole`. All boots are in both records. Shared, one bad `held` boot would harm both comparisons, hence the rule.
-
-The two sets were to run one after the other, with two `held` boots each. `start-dgx4.sh` and `turn.sh` in this folder are from that plan; `turn.sh OUTDIR HOLDER` still
-runs the six boots alone on any node with 64 KiB pages, the image and one Spark's Engram rows.
-
-`held` runs a client with two more groups at its very end; they are left out here, and nothing before them differs.
+The scripts are in `experiments/2026-12-29-eviction-boots` on `exp/2026-12-29-eviction-boots`: `start-eight.sh` starts `eight.sh` on dgx4, a little over two hours. It boots
+`without-1 held-1 with-1 with-2 held-2 without-2`, and a third `held` if the rule in `third.py` asks for it. A fourth arm with all eviction rules of 29 December was planned there and is parked.
+`start-dgx4.sh` and `turn.sh` in this folder are older and boot the arms without the fix of late moves.
 
 ## Runs
 
