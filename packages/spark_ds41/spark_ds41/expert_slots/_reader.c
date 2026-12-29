@@ -238,10 +238,11 @@ typedef struct {
     void *stream_event; /* of wait_stream */
     /* When the GPU last got work that waits for nothing, whether that was after a wait for a
      * layer's own experts, and how long the GPU then takes until the next routes (the middle
-     * of what was seen, for both cases). */
+     * of what was seen, for both cases, and for a step's first routes, which come after the
+     * drafter). */
     uint64_t launch_ns;
     bool launch_waited;
-    double until_routes_ns[2];
+    double until_routes_ns[3];
     void *copy_stream;
     uint32_t *copy_fifo;
     unsigned copy_fifo_cap;
@@ -938,7 +939,7 @@ static int pump_bg_pieces(
     bool do_submit,
     bool force_for_wait,
     unsigned most,      /* start at most so many reads now */
-    float least_chance, /* of guesses */
+    float least_chance, /* that the next step to run needs it */
     char *err_buf,
     size_t err_cap
 ) {
@@ -971,7 +972,7 @@ static int pump_bg_pieces(
             const bg_req_t *q = &r->bg_queue[i];
             if (!q->active) continue;
             if (behind_w2 && q->tier != BG_TIER_PRED) continue;
-            if (q->tier == BG_TIER_PRED && q->prob < least_chance) continue;
+            if (q->prob < least_chance) continue;
             /* Skip a request whose next piece has no staging. */
             bool have_staging = (q->w13_off < r->w13_tiles_slot_bytes) ? have_tile
                                 : !q->w13_meta_sent                    ? have_w13_meta
@@ -1300,15 +1301,17 @@ static PyObject *py_mark_stream(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
-/* wait_stream(reader, stream, marked=False): wait on the CPU until the GPU has run everything
- * the stream holds, or, if marked, what it held at mark_stream. Meanwhile collect the reads that arrive and send the next ones: the drive would
+/* wait_stream(reader, stream, marked=False, first=False): wait on the CPU until the GPU has run
+ * everything the stream holds, or, if marked, what it held at mark_stream; first: for a step's
+ * first routes. Meanwhile collect the reads that arrive and send the next ones: the drive would
  * stand still otherwise once it has read what it was given. */
 static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
     unsigned long long stream_ptr = 0;
     int marked = 0;
-    if (!PyArg_ParseTuple(args, "OK|p", &capsule, &stream_ptr, &marked)) {
+    int first = 0;
+    if (!PyArg_ParseTuple(args, "OK|pp", &capsule, &stream_ptr, &marked, &first)) {
         return NULL;
     }
     expert_slot_reader_t *r = get_reader(capsule);
@@ -1328,7 +1331,7 @@ static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
     unsigned arrived = 0;
     int state;
     bool waited = false;
-    double *until_routes = &r->until_routes_ns[r->launch_waited ? 1 : 0];
+    double *until_routes = &r->until_routes_ns[first ? 2 : r->launch_waited ? 1 : 0];
     while ((state = r->cuda.ev_query(r->stream_event)) == CUDA_ERROR_NOT_READY && err == 0) {
         waited = true;
         if (r->kernel_inflight == 0u && r->bg_queue_active == 0u) {
@@ -1355,10 +1358,10 @@ static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
     if (err < 0) state = r->cuda.ev_sync(r->stream_event);
     uint64_t now = monotonic_ns();
     if (r->launch_ns != 0u) {
-        /* A step of 2% towards each new time ends at their middle; the few long ones (the
-         * drafter between two steps, a prompt) do not move it. */
+        /* A step of 2% towards each new time ends at their middle; the few long ones (a
+         * prompt, a pause before a step) do not move it. */
         bool longer = (double)(now - r->launch_ns) > *until_routes;
-        if (*until_routes == 0.0) *until_routes = 1e6;
+        if (*until_routes == 0.0) *until_routes = first ? 1e7 : 1e6;
         else if (!longer) *until_routes *= 0.98;
         else if (waited) *until_routes *= 1.02;
     }

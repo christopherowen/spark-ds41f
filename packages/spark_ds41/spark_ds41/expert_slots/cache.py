@@ -114,6 +114,16 @@ READS_BEFORE_LAUNCH_BYTES = 8 * 1024 * 1024
 # reads; how many go out is limited by how many still wait for the drive.
 GUESS_LEAST_CHANCE = 0.2
 MAX_BG_INFLIGHT = 64  # guesses asked for and not landed: only a bound, the drive is the limit
+
+# Experts named for the steps to come (``offer_names``), read while nothing else waits for the
+# drive. An expert gives its slot up when a name gets one, so only as many are asked for as can
+# be read soon: in the layers of a step, and in its first, which waits for the drafter too.
+NAMES_A_STEP = 32
+NAMES_ASKED = 2
+NAMES_ASKED_FIRST = 8
+# How likely the next step needs an expert that is worth ``w`` in the choice of the victims (its
+# uses times its pair weight): w / (w + this), from the replay of two recorded boots.
+WORTH_OF_EVEN_CHANCE = 200.0
 DEFAULT_PIN_ALIGN = 65536
 # Tile staging of the reader, in pieces of 1 MiB (PIECE_BYTES in _reader.c). The reader's
 # queue limits keep at most about 135 MiB of reads in flight; the rest covers copies.
@@ -2532,6 +2542,34 @@ MEMORY_BACK_MIN_AVAILABLE = 3 << 30
 MEMORY_BACK_RETRY_STEPS = 256
 
 
+class MostUsedExperts:
+    """Names the experts that the answers use most and that are not in memory.
+
+    Their worth is what the choice of the victims goes by: how often decode used an expert
+    lately, times how often it was used together with the last step's. Needs no fit, and names
+    what the coming steps need rather than the very next one: in a replay of two recorded
+    boots 7% of 16 names a step were used in the next step, 31% within eight.
+    """
+
+    def names(
+        self, pool: GlobalExpertSlotPool
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        views = pool.views[: pool._n_target_views]
+        scores = np.stack([v.expert_scores for v in views])
+        worth = (scores + 0.05) * pool.pair_gain[: len(views), : scores.shape[1]]
+        held = np.stack([v.expert_to_slot_np for v in views]) >= 0
+        missing = np.where(held, 0.0, worth).ravel()
+        most = min(NAMES_A_STEP, missing.size)
+        best = np.argpartition(-missing, most - 1)[:most]
+        best = best[np.argsort(-missing[best], kind="stable")]
+        # The likeliest name takes the place of the expert that is worth least, and so on.
+        least = np.where(held, worth, np.inf).ravel()
+        least = np.sort(np.partition(least, most - 1)[:most])
+        best = best[missing[best] > least]
+        layers, experts = np.divmod(best, worth.shape[1])
+        return layers, experts, missing[best] / (missing[best] + WORTH_OF_EVEN_CHANCE)
+
+
 class GlobalExpertSlotPool:
     """Shared MoE expert slot pool across all target (and optional DSpark draft) layers
     on unified-memory SM121 (GB10). ``slot_memory`` is ``"device"`` or ``"pinned"``: see
@@ -2545,6 +2583,8 @@ class GlobalExpertSlotPool:
     # ``pair_past``. ``None`` before the first step: all rows are one request's.
     pair_ends: np.ndarray | None = None
     pair_seats: np.ndarray | None = None
+    # Names the experts of the steps to come: ``names(pool)`` gives (layers, experts, chances).
+    namer: Any = None
     # [layer, expert] uses per chunk of a long prompt, or ``None`` without
     # ``prefill_next_use``. See ``plan_prefill``.
     prefill_use: np.ndarray | None = None
@@ -2720,6 +2760,13 @@ class GlobalExpertSlotPool:
         self.bg_slot_to_key: dict[int, tuple[int, int]] = {}
         self._bg_prev_owner: dict[int, tuple[int, int, float, int]] = {}
         self.bg_demand_set: set[tuple[int, int]] = set()
+        self._names: collections.deque[tuple[int, int]] = collections.deque()  # not asked for yet
+        self._named: set[tuple[int, int]] = set()  # asked for, perhaps landed since
+        self._names_offered = False  # for the next step to run
+        self._layer_tick = 0  # of the last layer that asked for names
+        self.names_read = 0
+        if self.pair_gain is not None:
+            self.namer = MostUsedExperts()
         _prior_la = np.array(
             [0.96, 0.90, 0.80, 0.68, 0.55, 0.40, 0.30, 0.22], dtype=np.float64
         )
@@ -3003,6 +3050,7 @@ class GlobalExpertSlotPool:
         experts that decode misses least, but never from one that prompts use often. None
         while reads that a step started are under way.
         """
+        self.drop_names()  # nobody sends them now
         self.poll_completed_bg()  # no step will land what the last one read ahead
         reader = self._mod.stats(self._reader)
         if self.bg_inflight_map or any(
@@ -3751,6 +3799,7 @@ class GlobalExpertSlotPool:
                 del self.bg_inflight_map[key]
                 self.bg_slot_to_key.pop(slot, None)
                 self._bg_prev_owner.pop(slot, None)
+                named = key in self._named
                 was_demand = key in self.bg_demand_set
                 if was_demand:
                     self.bg_demand_set.discard(key)
@@ -3761,9 +3810,13 @@ class GlobalExpertSlotPool:
                     self.slot_last_call[slot] = self.call_counter
                     self.slot_alloc_tick[slot] = self.call_counter
                     v = self.views[vid]
-                    v.expert_scores[exp] = min(
-                        self.max_score, float(v.expert_scores[exp]) + 1.0
-                    )
+                    if named:  # nothing has used it
+                        self._named.discard(key)
+                        self.names_read += 1
+                    else:
+                        v.expert_scores[exp] = min(
+                            self.max_score, float(v.expert_scores[exp]) + 1.0
+                        )
                     self.slot_score[slot] = float(v.expert_scores[exp])
                 landed += 1
         return landed
@@ -3792,6 +3845,8 @@ class GlobalExpertSlotPool:
         ):
             return 0
         landed = self.poll_completed_bg()
+        if drain_deferred and not self.runs_prompt:
+            self.read_names(0)
         if drain_deferred and self._deferred_nowait_queue:
             self.drain_deferred_nowait_if_idle(
                 max_inflight=max_inflight,
@@ -3806,6 +3861,67 @@ class GlobalExpertSlotPool:
         else:
             landed += self.poll_completed_bg()
         return landed
+
+    def offer_names(self, layers: np.ndarray, experts: np.ndarray, chances: np.ndarray) -> None:
+        """Name experts that the next step to run may need: three arrays of one length, in any
+        order, with the chance that it does. They replace the names not asked for yet.
+
+        Read are those that are not in memory, the likeliest first, while no layer waits for
+        the drive, no guess for the next layer does, and the next routes are not due. A name
+        is dropped when its layer runs. A name decides what is read early, never a result."""
+        order = np.argsort(-chances, kind="stable")[:NAMES_A_STEP]
+        self._names = collections.deque(zip(layers[order].tolist(), experts[order].tolist()))
+        self._names_offered = True
+
+    def read_names(self, view_id: int, tick: int | None = None) -> None:
+        """Ask the drive for the likeliest names. Called while the CPU waits for the routes of
+        layer ``view_id``, and, without a ``tick``, when the drafter starts (``view_id`` 0)."""
+        first = view_id == 0
+        if first and not self._names_offered and self.namer is not None:
+            self.offer_names(*self.namer.names(self))
+        # The GPU may still run the experts of the last layer before this one, and the
+        # drafter's: their slots stay.
+        used_since = self._layer_tick
+        if tick is not None:
+            self._layer_tick = tick
+            self._names_offered = first and self._names_offered
+        if not self._names:
+            return
+        self._named.intersection_update(self.bg_inflight_map)
+        room = (NAMES_ASKED_FIRST if first else NAMES_ASKED) - len(self._named)
+        kept: np.ndarray | None = None
+        while room > 0 and self._names:
+            layer, expert = self._names.popleft()
+            view = self.views[layer]
+            if (
+                (layer <= view_id and not first)  # it has run
+                or view.expert_to_slot_np[expert] >= 0
+                or (layer, expert) in self.bg_inflight_map
+            ):
+                continue
+            if kept is None:
+                drafters = self.slot_owner_layer >= self._n_target_views
+                kept = np.flatnonzero(drafters | (self.slot_last_call >= used_since))
+            if not view.prefetch_async(
+                (expert,),
+                max_prefetch=1,
+                protected_slots=kept,
+                allow_behind_demand=True,
+                max_bg_inflight=MAX_BG_INFLIGHT,
+                stream_synced=True,
+                demand_nowait=True,
+            ):
+                return
+            self._named.add((layer, expert))
+            room -= 1
+
+    def drop_names(self) -> None:
+        """Forget the names. The slots of those that were asked for go back."""
+        self._names.clear()
+        self._names_offered = False
+        for layer in {layer for layer, _ in self._named}:
+            self.cancel_stale_bg_for_view(self.views[layer].file_idx, 2**62)
+        self._named.clear()
 
     def plan_prefill(
         self, request: str | None, layers: int, tokens_left: int, *, alone: bool
@@ -3853,6 +3969,7 @@ class GlobalExpertSlotPool:
         between two layers goes on under the same name, and its layers so far have run.
         ``answering``: other requests are being answered meanwhile, in this step or between."""
         self.runs_prompt = True
+        self.drop_names()  # the prompt's own reads come first
         self._need_per_use = NEED_PER_USE_ANSWERING if answering else NEED_PER_USE
         self._prompt_ends = [np.cumsum(rows), np.cumsum(later_rows)]
         if step == self._prompt_step:
@@ -4300,14 +4417,14 @@ class GlobalExpertSlotPool:
             stream = torch.cuda.current_stream(self.device)
             self._mod.mark_stream(self._reader, int(stream.cuda_stream))
 
-    def wait_stream(self, *, marked: bool = False) -> None:
+    def wait_stream(self, *, marked: bool = False, first: bool = False) -> None:
         """Wait until the GPU has run what the current stream holds, or held at
-        ``mark_stream``; the drive goes on."""
+        ``mark_stream``; the drive goes on. ``first``: for a step's first routes."""
         stream = torch.cuda.current_stream(self.device)
         if self._reader is None:
             stream.synchronize()
         else:
-            self._mod.wait_stream(self._reader, int(stream.cuda_stream), marked)
+            self._mod.wait_stream(self._reader, int(stream.cuda_stream), marked, first)
 
     def wait_role(self, role: int) -> None:
         self._mod.wait_role(self._reader, role, self._consumer_stream())
@@ -6699,8 +6816,9 @@ class PooledLayerSlotView:
             # While the GPU computes the routes, do what does not need them. The wait sends
             # the guesses that are still queued, as long as they are in time.
             p.poll_completed_bg(send=False)
+            p.read_names(self.view_id, tick)
         if topk_ids.is_cuda:
-            p.wait_stream(marked=True)
+            p.wait_stream(marked=True, first=self.view_id == 0)
         p.host_sync_ns += time.perf_counter_ns() - t_sync0
         if p.lent_slots > 0:
             p.return_scratch()
