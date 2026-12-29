@@ -1,0 +1,20 @@
+{
+  "notes": "candidate-92 on tp1-4k (stock 4 KiB-page kernel without Memory Saver): extends tp1.json with 4 KiB host kernel policy, display_carveout_weights=false, and 5,560 GPU-device expert slots.",
+  "extends": {
+    "config": "experiments/2026-12-29-candidate-92/tp1.json"
+  },
+  "set": {
+    "host": {
+      "display_carveout_weights": false,
+      "kernel": {
+        "release": "7.0.0-1027-nvidia",
+        "page_size": 4096,
+        "memory_saver_required": false
+      }
+    },
+    "expert_offload": {
+      "global_slots": 5560,
+      "prefill_memory_slots": 526
+    }
+  }
+}

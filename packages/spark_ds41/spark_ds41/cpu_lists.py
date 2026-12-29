@@ -21,6 +21,7 @@ import mmap
 import os
 import re
 import time
+from collections.abc import Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -110,24 +111,27 @@ def _take_list(cpu: int, held: list[object]) -> None:
                 break
 
 
-def empty_cpu_lists() -> int:
+def empty_cpu_lists(cpus: Iterable[int] | None = None) -> int:
     """Give what waits on long lists back to the free memory that all CPUs share and that
     ``MemAvailable`` counts. Returns how much that was.
 
     For each long list the thread goes to that CPU, takes the memory from the list, and frees it
     on the CPU whose own list may keep the least, which passes it on. It needs at most twice
     ``STEP`` of other memory. For the start: while the engine serves, the memory that its one
-    thread has freed is best left where that thread finds it.
+    thread has freed is best left where that thread finds it. A process that shares no CPU with
+    the engine may name its own ``cpus`` at any time: then only their lists are emptied. The CPU
+    that passes the memory on may still be any, for a millisecond a step.
     """
     from spark_ds41.worker.cpu_affinity import get_container_cpuset
 
     started = time.perf_counter()
     lists = _read_lists()
-    cpus = get_container_cpuset(record_env=False) & lists.keys()
-    if len(cpus) < 2:
+    all_cpus = get_container_cpuset(record_env=False) & lists.keys()
+    if len(all_cpus) < 2:
         return 0
-    passes_on = min(cpus, key=lambda cpu: (lists[cpu][1], cpu))
-    long = sorted(cpu for cpu in cpus - {passes_on} if lists[cpu][0] >= LONG_LIST)
+    passes_on = min(all_cpus, key=lambda cpu: (lists[cpu][1], cpu))
+    emptied = all_cpus if cpus is None else all_cpus & set(cpus)
+    long = sorted(cpu for cpu in emptied - {passes_on} if lists[cpu][0] >= LONG_LIST)
     if not long:
         return 0
     allowed = os.sched_getaffinity(0)

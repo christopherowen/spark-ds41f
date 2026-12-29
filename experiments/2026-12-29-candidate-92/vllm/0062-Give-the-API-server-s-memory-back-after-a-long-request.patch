@@ -1,0 +1,74 @@
+From 6c14b4979afdaea9e927228fb3c6e47f3c7714fa Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 07:56:06 +0000
+Subject: [PATCH] Give the API server's memory back after a long request
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus the
+61 patches of candidate-91.
+Rationale: After a text of a million tokens the C library keeps about 300 MiB
+in the API server, and more waits on the lists of its CPUs. On one Spark the
+engine is short of that memory while it reads the same text. The middleware of
+spark_ds41 returns both, in a thread of its own, when the answer to a request
+of 256 KiB or more starts and when it has ended.
+Quality impact: None. Requests and answers pass through unchanged.
+Tests: tests/entrypoints/unit_tests/serve/middleware/test_memory_back_middleware.py
+and packages/spark_ds41/tests/test_api_memory.py.
+Upstream status: Local; it needs the package spark_ds41.
+---
+ .../middleware/test_memory_back_middleware.py | 30 +++++++++++++++++++
+ vllm/entrypoints/serve/middleware/register.py |  5 ++++
+ 2 files changed, 35 insertions(+)
+ create mode 100644 tests/entrypoints/unit_tests/serve/middleware/test_memory_back_middleware.py
+
+diff --git a/tests/entrypoints/unit_tests/serve/middleware/test_memory_back_middleware.py b/tests/entrypoints/unit_tests/serve/middleware/test_memory_back_middleware.py
+new file mode 100644
+index 0000000000..82939965e7
+--- /dev/null
++++ b/tests/entrypoints/unit_tests/serve/middleware/test_memory_back_middleware.py
+@@ -0,0 +1,30 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++
++import time
++
++from fastapi import FastAPI, Request
++from spark_ds41 import api_memory
++from starlette.testclient import TestClient
++
++from vllm.entrypoints.common.cli_args import FrontendArgs
++from vllm.entrypoints.serve.middleware.register import init_entrypoints_middleware
++
++
++def test_the_server_gives_memory_back_after_a_long_request_only(monkeypatch):
++    given = []
++    monkeypatch.setattr(api_memory, "SETTLE", 0.02)
++    monkeypatch.setattr(api_memory, "give_memory_back", lambda: given.append(True))
++    app = FastAPI()
++
++    @app.post("/tokenize")
++    async def tokenize(request: Request):
++        return {"count": len(await request.body())}
++
++    init_entrypoints_middleware(FrontendArgs(), app, ())
++    with TestClient(app) as client:
++        for size, times in ((1000, 0), (api_memory.LONG_REQUEST, 1)):
++            reply = client.post("/tokenize", content=b"x" * size)
++            assert reply.json() == {"count": size}
++            time.sleep(0.2)
++            assert len(given) == times
+diff --git a/vllm/entrypoints/serve/middleware/register.py b/vllm/entrypoints/serve/middleware/register.py
+index 3b132ce088..1e55e5b896 100644
+--- a/vllm/entrypoints/serve/middleware/register.py
++++ b/vllm/entrypoints/serve/middleware/register.py
+@@ -62,6 +62,11 @@ def init_entrypoints_middleware(
+         )
+         app.middleware("http")(log_response)
+ 
++    # Around everything above, so that a long request is gone when it acts.
++    from spark_ds41.api_memory import GiveMemoryBack
++
++    app.add_middleware(GiveMemoryBack)
++
+     for middleware in args.middleware:
+         module_path, object_name = middleware.rsplit(".", 1)
+         imported = getattr(importlib.import_module(module_path), object_name)

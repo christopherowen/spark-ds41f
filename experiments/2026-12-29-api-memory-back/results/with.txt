@@ -1,0 +1,21 @@
+dgx2, 7.0.0-1027-nvidia-64k, bacc4ed1c, spark-ds41f:exp-candidate-91-r12, 8 workers, server on CPUs 8,9, options: --middleware spark_ds41.api_memory.GiveMemoryBack
+longest wait for /health in a quiet second: 1 ms
+before: 933 MiB anonymous after; node: 118,512 MiB available, 667 on the CPUs' lists, 43 + 213 of them on the server's
+a short text, 7,571 tokens in 0.01 s, longest wait after it 1 ms: 935 MiB anonymous after; node: 118,458 MiB available, 637 on the CPUs' lists, 43 + 204 of them on the server's
+100,000 characters, 36,229 tokens in 0.04 s, longest wait after it 2 ms: 940 MiB anonymous after; node: 118,464 MiB available, 624 on the CPUs' lists, 46 + 190 of them on the server's
+1,000,000 characters, 288,750 tokens in 0.37 s, longest wait after it 3 ms: 974 MiB anonymous after; node: 118,595 MiB available, 397 on the CPUs' lists, 12 + 24 of them on the server's
+3,400,000 characters, 982,515 tokens in 1.29 s, longest wait after it 6 ms: 978 MiB anonymous after; node: 118,171 MiB available, 274 on the CPUs' lists, 13 + 27 of them on the server's
+3,400,000 characters, again, 982,515 tokens in 1.36 s, longest wait after it 3 ms: 979 MiB anonymous after; node: 117,037 MiB available, 657 on the CPUs' lists, 12 + 28 of them on the server's
+3,399,000 characters, others, 982,210 tokens in 1.38 s, longest wait after it 2 ms: 980 MiB anonymous after; node: 116,774 MiB available, 1,488 on the CPUs' lists, 29 + 3 of them on the server's
+the same as a chat message, 982,559 tokens in 0.63 s, longest wait after it 2 ms: 1018 MiB anonymous after; node: 116,792 MiB available, 1,483 on the CPUs' lists, 10 + 25 of them on the server's
+eight texts of 900,000 characters at once, round 1, in 2.41 s: 1332 MiB anonymous after; node: 115,738 MiB available, 880 on the CPUs' lists, 20 + 2 of them on the server's
+eight texts of 900,000 characters at once, round 2, in 1.89 s: 1338 MiB anonymous after; node: 116,120 MiB available, 1,173 on the CPUs' lists, 12 + 5 of them on the server's
+eight texts of 900,000 characters at once, round 3, in 1.87 s: 1336 MiB anonymous after; node: 116,145 MiB available, 1,195 on the CPUs' lists, 12 + 23 of them on the server's
+five seconds later: 1336 MiB anonymous after; node: 115,432 MiB available, 1,041 on the CPUs' lists, 10 + 22 of them on the server's
+info: 1336 MiB anonymous before, 1336 MiB anonymous after, 22 ms; 1336 MiB anonymous; C library, arenas above 8 MiB: 0: 756 of which free 446; 1: 263 of which free 941; mapped alone: 12 with 57 MiB; Python: # arenas allocated total = 649; # arenas reclaimed = 139; # arenas highwater mark = 527; # arenas allocated current = 510; # bytes in allocated blocks = 522,657,792; # bytes in available blocks = 1,418,352; 436 unused pools * 16384 bytes = 7,143,424; 79 free PyDictObjects * 48 bytes each = 3,792; 79 free PyDictKeysObjects * 32 bytes each = 2,528; 20 free PyFloatObjects * 24 bytes each = 480; 78 free PyListObjects * 40 bytes each = 3,120; 60 free 1-sized PyTupleObjects * 40 bytes each = 2,
+collect: 1336 MiB anonymous before, 1335 MiB anonymous after, 4 ms; 113 objects | node: 115,404 MiB available, 960 on the CPUs' lists, 10 + 24 of them on the server's
+trim: 1335 MiB anonymous before, 1335 MiB anonymous after, 0 ms; returned 1 | node: 115,397 MiB available, 961 on the CPUs' lists, 10 + 24 of them on the server's
+mimalloc: 1335 MiB anonymous before, 1335 MiB anonymous after, 0 ms; PyTorch has no mimalloc | node: 115,397 MiB available, 961 on the CPUs' lists, 10 + 24 of them on the server's
+pieces: 1335 MiB anonymous before, 1319 MiB anonymous after, 5 ms; 184 pieces dropped | node: 115,397 MiB available, 1,025 on the CPUs' lists, 10 + 40 of them on the server's
+trim: 1319 MiB anonymous before, 1318 MiB anonymous after, 0 ms; returned 1 | node: 115,397 MiB available, 1,023 on the CPUs' lists, 10 + 42 of them on the server's
+client: exit 0
