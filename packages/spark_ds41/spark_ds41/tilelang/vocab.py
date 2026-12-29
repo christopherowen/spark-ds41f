@@ -7281,7 +7281,6 @@ def drafter_mxfp4_lm_head_pp256_kernel(
     block_N: int = 64,
     block_K: int = 128,
     threads: int = 256,
-    blocks_per_sm: int = 1,
 ):
     assert N_pad % block_N == 0 and K % block_K == 0 and block_K == 128 and block_N % 4 == 0
     sub_M = 64
@@ -7327,9 +7326,8 @@ def drafter_mxfp4_lm_head_pp256_kernel(
         C: T.Tensor((M, N_out), T.bfloat16),
     ):
         with T.Kernel(num_tiles, T.ceildiv(M, block_M), threads=threads) as (bx, by):
-            if blocks_per_sm > 1:
-                # Shared memory has room for two; without the limit the compiler takes registers for one.
-                T.annotate_min_blocks_per_sm(blocks_per_sm)
+            # Shared memory has room for two; without the limit the compiler takes registers for one.
+            T.annotate_min_blocks_per_sm(2)
             pdl.chain()
             tx = T.get_thread_binding()
             A_sh = T.alloc_shared((2, sub_M, block_K), T.float8_e4m3fn)
