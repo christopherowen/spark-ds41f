@@ -67,6 +67,8 @@ if __name__ == "__main__":
         if part == "uses":  # every request's own uses in the choice of victims (own), alone and with true names; MANY requests at once
             own_ = lambda g_, h: dict(own=(g_, h, 0.)); pol |= {f"own x {g_}, half {h}": Policy(c, .3, near=NEAR1, **own_(g_, h)) for g_, h in ((.2, 8.), (.5, 16.), (.5, 48.), (1., 48.))}
             pol |= {"every expert in memory": Policy(c, .3, slots=L * E), "true names, 1 ahead": Policy(c, .3, near=first(exact, 1), near_most=64), "true names, 2 ahead": Policy(c, .3, near=first(exact, 2), near_most=64), "own x 0.5, half 16, true names, 2 ahead": Policy(c, .3, near=first(exact, 2), near_most=64, **own_(.5, 16.))}
+        if part == "half":  # the same between 16 and 48 rows
+            pol |= {f"own x {g_}, half {h}": Policy(c, .3, near=NEAR1, own=(g_, h, 0.)) for g_, h in ((.5, 16.), (.5, 24.), (.5, 32.), (.35, 24.), (.7, 24.))}
         if part == "reads":  # where the bytes go, and the ceilings of better victims, better guesses, better drafts and more slots
             yes = np.where(np.arange(7) < ACC[:, None], 1, 0); near2 = dict(near=first(exact, 2), near_most=64); today = dict(near=NEAR1)
             pol |= {"perfect victims": Policy(c, .3, perfect=True, **today), "true names, 2 ahead": Policy(c, .3, **near2), "perfect victims, true names, 2 ahead": Policy(c, .3, perfect=True, **near2), "no unused guesses": Policy(c, .3, honest=True, **today)}

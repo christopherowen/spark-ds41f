@@ -41,8 +41,9 @@ NEVER, SUMS = -(10 ** 9), ("step", "missing", "used guess, late", "used guess, i
 # own_par[2]: the share of the pool's common score that stays
 # --- the rule of the stack (exp/2026-12-29-one-eviction-rule), with STACK=1: pairs are counted by row and request, what the latest step used goes last, the newer half stays only while a step uses less than
 # WINDOW_SHARE of the slots, and what OFTEN of the recent prompts used weighs at least FLOOR in an answer (``often``: that set, kept by walk.py). Without STACK the rule is r10's.
+# WINDOW=2 HELD=0: as the proven branch has it before that rule: the newer half always stays, and nothing is held for the latest step (each with a NUMBA_CACHE_DIR of its own)
 STACK, SEATS, BACK = int(os.environ.get("STACK", 1)), 8, 12
-WINDOW_SHARE, FLOOR = 0.3, np.float32(float(os.environ.get("FLOOR", 1 / 6)))
+WINDOW_SHARE, HELD, FLOOR = float(os.environ.get("WINDOW", 0.3)), int(os.environ.get("HELD", 1)), np.float32(float(os.environ.get("FLOOR", 1 / 6)))
 @J
 def bits(x):
     a = np.empty(1, np.float32); a[0] = x; return a.view(np.int32)[0]
@@ -116,7 +117,7 @@ def victims_stack(pool, take, l, prot):
         if prot[s]: nu += 1; continue
         nc += 1; a = ol[s]
         if a < 0 or pr[s]: continue
-        held[s] = lc[s] > 0 and a != l and lc[s] >= hold[a]; nu += held[s]
+        held[s] = HELD and lc[s] > 0 and a != l and lc[s] >= hold[a]; nu += held[s]
         if cnt[a] > fl: pl[n] = lc[s]; n += 1
     use = False; cut = 0
     if nc > max(16, 2 * take) and n > take and nu < WINDOW_SHARE * S:

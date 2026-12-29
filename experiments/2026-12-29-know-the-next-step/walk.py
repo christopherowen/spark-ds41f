@@ -26,18 +26,18 @@ sig = lambda x: 1 / (1 + np.exp(-x))
 
 class Prompts:
     """What a prompt does to the pool. Counts for the stack's rule how many of the recent prompt steps used each expert (IDLE_PROMPT_STEPS 8, PROMPT_HELD_SHARE 0.75, from the second step on)."""
-    def __init__(s, pool, rd, slots): s.pool, s.rd, s.use, s.steps, s.prot, s.seen, s.miss = pool, rd, np.zeros((L, E)), np.zeros(L), np.zeros(slots, np.uint8), np.zeros(E, np.uint8), np.empty(6 * 512, np.int64)
+    def __init__(s, pool, rd, slots): s.pool, s.rd, s.use, s.steps, s.prot, s.seen, s.miss = pool, rd, np.zeros((L, E)), np.zeros(L), np.zeros(slots, np.uint8), np.zeros(E, np.uint8), np.empty(6 * 512, np.int64); s.missing = s.asked = 0
     def count(s, l, ids):
-        used = np.zeros(E); used[ids[ids >= 0]] = 1; s.use[l] += (used - s.use[l]) / 8; s.steps[l] += 1
+        used = np.zeros(E); used[ids[ids >= 0]] = 1; s.asked += used.sum(); s.use[l] += (used - s.use[l]) / 8; s.steps[l] += 1
         if s.steps[l] >= 2: s.pool[16][l] = s.use[l] / (1 - (7 / 8) ** s.steps[l]) >= .75
     def enter(s, i, seat, alone):
         """Prompt i takes a seat; alone: no answer runs beside it."""
         pool = s.pool; pool[14][:, seat] = -1; pool[17][seat] = 0
         if alone and STACK: pool[8][:] = 1; pool[23][:] = 0
-        for l, x in PRE.get(i, ()): prefill_layer(pool, l, x); pool[15][l] = 1 << 60; s.count(l, x)
+        for l, x in PRE.get(i, ()): s.missing += (pool[0][l, np.unique(x[x >= 0])] < 0).sum(); prefill_layer(pool, l, x); pool[15][l] = 1 << 60; s.count(l, x)
         if i in PROMPT:
             r = PROMPT[i]; n = r.shape[1]
-            for l in range(L): s.prot[:] = 0; layer_pool(pool, s.rd, l, np.ascontiguousarray(r[l]), np.full(n, L), s.prot, s.seen, s.miss, np.array([n]), np.array([seat])); pool[15][l] = 1 << 60; s.count(l, r[l])
+            for l in range(L): s.prot[:] = 0; s.missing += layer_pool(pool, s.rd, l, np.ascontiguousarray(r[l]), np.full(n, L), s.prot, s.seen, s.miss, np.array([n]), np.array([seat])); pool[15][l] = 1 << 60; s.count(l, r[l])
 
 class Policy:
     """What is verified, where rows stop, and what is read ahead. chance: [position, 7] log odds of each draft; cut: the least survival that is verified; most: drafts a step.
@@ -155,7 +155,7 @@ def walk_many(pol, off=0, many=4):
                 if JOIN:
                     while len(now) < many and todo: now.append(enter(todo.pop(0), now))
                 elif len(now) < many and len(todo) >= many: now = []; steps = 0; [now.append(enter(todo.pop(0), now)) for _ in range(many)]
-            out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle], part.ravel()]))
+            out.append(np.concatenate([t, stat, [d[MIB] - mib, d[IDLE] - idle], part.ravel(), [prompts.missing, prompts.asked]])); prompts.missing = prompts.asked = 0
     return np.array(out)
 KIND, FOLD = np.array([is_code[i] for i, *_ in ANSWERS]), np.array([fold_of[i] for i, *_ in ANSWERS])
 def tps(o, pick): s = o[pick].sum(0); return 1e3 * s[0] / s[4]
@@ -178,6 +178,7 @@ def compare(policies, ref, off=OFF, workers=18, quiet=False):
         g = np.array([100 * (score(res[n, o]) / base[o] - 1) for o in off]); s = sum(res[n, o].sum(0) for o in off); st = s[1]; table[n] = g.mean(0); s0 = sum(res[ref, o].sum(0) for o in off); steps_ = "" if len(s) < 20 else " | steps 1-12, 13-32, later " + " ".join(f"{100 * (s[14 + 2 * b] / s[15 + 2 * b] / (s0[14 + 2 * b] / s0[15 + 2 * b]) - 1):+.1f}" for b in range(3))
         if not quiet: print(f"{n:58s} {np.mean([score(res[n, o])[0] for o in off]):6.2f} tok/s {g[:, 0].mean():+6.2f}% ±{g[:, 0].std(ddof=1) / len(off) ** .5:.2f} prose {g[:, 1].mean():+6.2f} code {g[:, 2].mean():+6.2f} folds {' '.join(f'{v:+5.1f}' for v in g[:, 3:].mean(0))} | "
               f"ms {s[4] / st:5.1f} tokens {s[0] / st:.2f} drafts {s[2] / st:.2f} right {s[3] / max(1, s[2]):.2f} missing {s[5] / st:4.1f} late {s[9] / st:4.1f} in time {s[7] / st:4.1f} named {s[8] / st:4.1f} rows {s[10] / st / 40:.2f} GiB {s[12] / st / 1024:.2f} idle {s[13] / st:4.1f} ms{steps_}", flush=True)
-        if os.environ.get("READS") and len(s) > 20:
+        if len(s) == 22: print(f"      experts that the prompts used and did not find in memory: {100 * s[20] / s[21]:.1f}%", flush=True)
+        elif os.environ.get("READS") and len(s) > 20:
             u = s[20:] / st; mb = S13 * N13 + S2 * N2; total = s[12] / st; print(f"      MiB a step {total:.0f}: missing {u[1] * mb:.0f}, used guesses {(u[2] + u[3]) * mb:.0f}, unused {total - u[1:4].sum() * mb:.0f} | experts a step: " + ", ".join(f"{n} {v:.1f}" for n, v in zip(sim.SUMS[1:], u[1:])), flush=True)
     return table
