@@ -221,14 +221,15 @@ It says nothing about the real image, the engine's start, the direct link's spee
 
 ## After the window: prompt chunks of 32,768 tokens
 
-The planned boots do not change for this. If the window has ended well and 48 minutes are left before 07:30 UTC, `chunks.sh` boots `chunk16k-1 chunk32k-1 chunk32k-2 chunk16k-2`; else they go into the next window.
+**State: prepared, not run.** The boots stand on round four's package with the plan (`263b46c2805`, the arm `plan`), not on `all` as first planned: that is the code that goes into the candidate. If at least 22 minutes are left before 07:55 UTC, `chunks.sh` boots
+`chunk32k-1 chunk16k-1 chunk16k-2 chunk32k-2`, as many as fit; else they go into the next window. The calculation below was made for `all`; `plan` leaves 0.1 to 0.4 GiB more.
 
     ssh dgx1 'nohup bash ~/projects/two-spark-window/experiments/2026-12-29-two-spark-window/chunks.sh > ~/two-spark-chunks.txt 2>&1 < /dev/null &'
 
 Chunks of this size were prepared for two Sparks on 26 December and never timed: 480 of the 10,240 slots were to pay for their buffers for good. One Spark has since learned to lend: `prefill_scratch_in_slots`
 puts the experts' scratch of a prompt step into the last slots, which come back at the next decode step. On two Sparks the setting has not run before.
 
-- `chunk16k`: the profile `all`. `chunk32k`: the same with `max_num_batched_tokens` 32,816, `prefill_scratch_in_slots`, and 704 instead of 320 MiB for the network buffer, so that
+- `chunk16k`: the profile `plan`. `chunk32k`: the same with `max_num_batched_tokens` 32,816, `prefill_scratch_in_slots`, and 704 instead of 320 MiB for the network buffer, so that
   32,816 rows still go through it in one piece (167.6 MiB of 176 for the gathered inputs, 320.5 of 352 for the exchanged outputs). All 10,240 slots stay.
 - The client starts with the same prompt of 120,000 tokens, asks four single questions and two groups of four, then prompts of about 8,000, 20,000, 30,000 and 120,000 tokens with 128 tokens after each.
 
@@ -253,7 +254,7 @@ For each node, hidden size 5,120, six experts a row, an expert's half 1,152 wide
 | **together** | **+1.1 to +2.1 GiB** |
 
 So it fits without giving up a slot if `all` leaves 4.6 GiB or more. Recorded lowest values of candidate-91 on two Sparks with 4 KiB pages are 4.2 to 5.0 GiB on one node and 6.4 on the other; one Spark had 2.4 to 3.0 GiB more on
-these nodes' 64 KiB pages. `chunks.sh` reads the lowest value of the window's `all` boots on both nodes, from after their prompt of 120,000 tokens, and runs nothing below 4.6 GiB.
+these nodes' 64 KiB pages. `chunks.sh` reads the lowest value of the boot `plan-1` on both nodes, from after its prompt of 120,000 tokens, and runs nothing below 4.6 GiB. It is 7.3 GiB on dgx1 and 9.3 GiB on dgx2.
 
 9,679 slots hold experts while a chunk runs. A chunk needs layers 0 to 19, 7,680 experts at most, so all of them still fit beside the scratch.
 

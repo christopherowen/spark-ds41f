@@ -14,7 +14,7 @@ mkdir -p "$out"; [[ -e $profile ]] || stop "no profile $profile"
 both 'test -z "$(docker ps -q)"' || stop "a container runs"
 both "rm -rf cache/two-spark-engine && mkdir -p cache/two-spark-engine && git archive $commit:packages/spark_ds41/spark_ds41 | tar -x -C cache/two-spark-engine" || stop "the package of $commit"
 # Round four and later import two tokenizer files of vLLM patch 0061, which the test image does not have. The patch is that commit's own.
-if [[ $name == plan-* ]]; then
+if [[ $name == plan-* || $name == chunk* ]]; then
     both "rm -rf cache/two-spark-tokenizers && mkdir -p cache/two-spark-tokenizers && docker run --rm --network none --entrypoint tar spark-ds41f:exp-candidate-91-r15-locked -C /opt/spark-ds41f/candidate/vllm -c vllm/tokenizers tests/tokenizers_ | tar -x -C cache/two-spark-tokenizers \
         && git show $commit:experiments/2026-12-27-candidate-91/vllm-shared-vocabulary/0061-Share-the-vocabulary-between-copies-of-a-tokenizer.patch | patch -s -p1 -d cache/two-spark-tokenizers" || stop "the tokenizer files of vLLM patch 0061"
 fi
