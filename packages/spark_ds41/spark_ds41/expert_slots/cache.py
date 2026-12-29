@@ -2450,8 +2450,9 @@ class ExpertDiskCache:
 # So many of a prompt's next layer's missing experts are read while the GPU computes its
 # attention, at most. In 180 ms, the attention of 32K tokens, the drive reads about 125.
 READ_AHEAD_EXPERTS = 128
-# A chunk of so many rows uses 9 of 10 missing experts, whichever they are. In a smaller one an
-# expert is read ahead when the chunks before say that its chance is this or more.
+# A prompt's first chunk of so many rows uses 9 of 10 missing experts, whichever they are. In a
+# smaller or a later one an expert is read ahead when the chunks before say that its chance is
+# this or more: where the slots hold all that a prompt uses, only the rest is missing by then.
 READ_AHEAD_ANY_ROWS = 8192
 READ_AHEAD_MIN_CHANCE = 0.6
 # In a chunk of ``SPLIT_MIN_ROWS`` and more, a layer that misses more than ``WAIT_FOR_EXPERTS``
@@ -2492,6 +2493,9 @@ class GlobalExpertSlotPool:
     # Whether the step has a prompt's rows. See ``start_prompt``.
     runs_prompt: bool = False
     _ahead_view: int = -1
+    # The prompt that ran last, where its first chunk began, and whether this one is a later one.
+    _chunk_of: tuple[str | None, int] = (None, 0)
+    later_chunk: bool = False
 
     @classmethod
     def get_active_pool(cls) -> GlobalExpertSlotPool | None:
@@ -3773,6 +3777,12 @@ class GlobalExpertSlotPool:
         else:
             self.prefill_layers, self._plan_request = 0, None
 
+    def start_chunk(self, request: str, start: int) -> None:
+        """Tell the pool whose rows a prompt step runs, and from which token of the prompt on."""
+        if request != self._chunk_of[0]:
+            self._chunk_of = request, start
+        self.later_chunk = start > self._chunk_of[1]
+
     def count_prefill_use(self, view_id: int, routes: np.ndarray) -> None:
         """Count a chunk's routes (``routes``, how many name each expert) for the layer."""
         if self.prefill_use is not None:
@@ -4120,7 +4130,7 @@ class GlobalExpertSlotPool:
             return 0
         use = self.prefill_use[view.view_id, : view.num_experts]
         missing = view.expert_to_slot_np < 0
-        if rows < READ_AHEAD_ANY_ROWS:
+        if self.later_chunk or rows < READ_AHEAD_ANY_ROWS:
             missing &= use >= -np.log(1.0 - READ_AHEAD_MIN_CHANCE)
         cold = np.flatnonzero(missing)
         cold = cold[np.lexsort((-view.expert_scores[cold], -use[cold]))]

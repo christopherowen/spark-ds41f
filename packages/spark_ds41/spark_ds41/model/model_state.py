@@ -677,6 +677,11 @@ class DeepseekV41ModelState(DefaultModelState):
             )
             layers = pool.whole_layers
             tokens_left = int(batch.prefill_len_np[0]) - end
+        if batch.num_reqs > 0 and batch.has_prefill:
+            widest = int(np.argmax(batch.num_scheduled_tokens[: batch.num_reqs]))
+            pool.start_chunk(
+                batch.req_ids[widest], int(batch.num_computed_prefill_tokens_np[widest])
+            )
         pool.plan_prefill(
             batch.req_ids[0] if layers else None,
             layers,
