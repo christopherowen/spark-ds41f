@@ -108,11 +108,14 @@ comparisons are the real ones; `ssh`, `docker`, the start, the stop and the engi
 | --- | --- |
 | dgx2 falls to 1.4 GiB in the second boot | its guard ends the engine, the client stops at once although the other engine only hangs, both engines are stopped, no further boot |
 | the same on dgx1 in the first boot | the same |
-| dgx2's engine holds no locked memory | UNLOCKED |
+| dgx2's engine holds no locked memory | the boot counts as failed before the first request, no further boot |
 | dgx2 cannot start its guard | the boot counts as failed before the first request, no further boot |
 | a unit test fails on dgx2 | no boot |
 | dgx2 runs another package than dgx1 | the boot counts as failed before the first request, no further boot |
-| WHOLE |
+| nothing fails | all nine boots in the order above, each comparison, `WINDOW DONE`; then `chunks.sh` refuses with 4,600 MiB as the lowest value of `all-2` and runs its four boots with the real one |
+
+The case without locked memory and the one without a fault were run with `c89455c0236`, the others before the locked memory was counted. Two mistakes were found and repaired: a boot failed if the check for the guards came before they had found their
+engine, and a client would have waited up to 20 minutes for an engine that hung.
 
 It says nothing about the real image, the engine's start, the direct link's speed or the paths on the nodes. `window.sh` checks the image, the files and the holds on both nodes before its first test.
 
