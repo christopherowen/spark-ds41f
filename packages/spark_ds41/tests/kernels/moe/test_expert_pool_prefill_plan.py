@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import torch
 
+from spark_ds41.expert_slots import cache
 from spark_ds41.expert_slots.cache import (
     ExpertPackMeta,
     GlobalExpertSlotPool,
@@ -173,22 +174,29 @@ def test_memory_goes_and_comes_back():
         calls.append("release")
         pool.mapped_slots = slots - 4
 
-    pool._take_memory_back, pool._release_memory = back, release
+    def lend() -> None:
+        calls.append("lend")
+        pool._lent_to_step, pool.mapped_slots = True, slots - 2
+
+    pool._take_memory_back, pool._release_memory, pool._lend_to_step = back, release, lend
     pool.prepare_memory(16384, prompt_under_way=True)
     assert calls == []  # the prompt has it already
     for _ in range(10):
         pool.prepare_memory(1, prompt_under_way=True)
     assert calls == []
-    for _ in range(4 + 255):
+    for _ in range(4 + cache.MEMORY_BACK_RETRY_STEPS - 1):
         pool.prepare_memory(1, prompt_under_way=False)
     assert calls == ["back"]
     pool.prepare_memory(1, prompt_under_way=False)
     assert calls == ["back", "back"]
-    for rows in (200, 2000, 4095):  # the buffers always have the rows of these steps
+    calls.clear()
+    pool.prepare_memory(1023, prompt_under_way=False)
+    assert calls == []
+    for rows in (2000, 4095):  # the buffers always have the rows of these steps
         pool.prepare_memory(rows, prompt_under_way=False)
-    assert calls == ["back", "back"]
+    assert calls == ["lend"]
     pool.prepare_memory(4096, prompt_under_way=False)
-    assert calls == ["back", "back", "release"]
+    assert calls == ["lend", "release"]
 
 
 def test_at_most_half_of_the_slots_give_their_memory():
@@ -294,9 +302,37 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path, lend:
             pool.plan_prefill(None, 0, 0, alone=True)
             for lid in range(layers):
                 step(lid, chunks[-1][lid])
-            for _ in range(4):
+            if lend:  # first there is memory for half of the slots
+                half = sum(
+                    a.missing_bytes(a.nbytes // slots * (slots - away // 2))
+                    for a in pool._mapped_arrays
+                )
+                with request.getfixturevalue("monkeypatch").context() as patch:
+                    patch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
+                    patch.setattr(
+                        cache, "_mem_available_bytes", lambda: cache.MEMORY_BACK_MIN_AVAILABLE + half
+                    )
+                    patch.setattr(cache.prompt_memory, "mapped_tail_bytes", lambda: 0)
+                    for _ in range(4):
+                        pool.prepare_memory(1, prompt_under_way=False)
+                assert slots - away // 2 <= pool.mapped_slots < slots
+                for n in (rows, 1, rows // 2):  # with scratch in the slots, and without
+                    for lid in range(layers):
+                        step(lid, before[lid][:n])
+                assert pool.lent_slots == 0
+                assert pool.slot_owner_layer[slots - away : pool.mapped_slots].max() >= 0
+                assert (pool.slot_owner_layer[pool.mapped_slots :] == -1).all()
+            for _ in range(cache.MEMORY_BACK_RETRY_STEPS):
                 pool.prepare_memory(1, prompt_under_way=False)
             assert pool.mapped_slots == slots
+            if lend:  # a prompt that borrows less
+                pool.prepare_memory(rows, prompt_under_way=False)
+                assert pool.mapped_slots < slots
+                for lid in range(layers):
+                    step(lid, chunks[0][lid])
+                for _ in range(4):
+                    pool.prepare_memory(1, prompt_under_way=False)
+                assert pool.mapped_slots == slots
             for lid in range(layers):
                 step(lid, decode[lid])
             assert pool._ahead_view == -1 and not pool._w2_pending and pool.lent_slots == 0
