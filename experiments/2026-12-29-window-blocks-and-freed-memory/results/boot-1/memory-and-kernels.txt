@@ -1,0 +1,19 @@
+(EngineCore pid=79) INFO 12-29 03:08:26 [model.py:3200] Configured DS4.1 expert slot cache across 40 MoE layers (E=384, tp=0/1, total_slots=5869, init_min=124, init_max=129, dir=/cache/ds41_expert_slots/8108c1f477ea07125394e8be834696f6f9b13cfe/tp1-rank0)
+(EngineCore pid=79) INFO 12-29 03:08:31 [prepare.py:678] TileLang process compile: 4 of 4 kernels left, 9 worker(s)
+(EngineCore pid=79) INFO 12-29 03:08:35 [prepare.py:985] TileLang warm index: 0 fast-loaded, 4 compiled/missed (process) in 3.85 s (index=prepare-index-7765dc2ca8dcb0f6.json)
+(EngineCore pid=79) INFO 12-29 03:08:38 [prepare.py:678] TileLang process compile: 4 of 4 kernels left, 9 worker(s)
+(EngineCore pid=79) INFO 12-29 03:08:41 [prepare.py:985] TileLang warm index: 0 fast-loaded, 4 compiled/missed (process) in 3.58 s (index=prepare-index-7765dc2ca8dcb0f6.json)
+(EngineCore pid=79) INFO 12-29 03:08:45 [display_carveout.py:1290] Display carve-out holds 1960.0 MiB of streamed weights in 3 buffers (8 pieces), loaded in place (language_model.model.embed_tokens.weight, language_model.lm_head.weight, model.markov_head.markov_w1.weight); debug integrity check off
+(EngineCore pid=79) INFO 12-29 03:08:45 [model_runner.py:554] Model loading took 8.41 GiB memory and 23.587013 seconds
+(EngineCore pid=79) INFO 12-29 03:08:48 [cpu_lists.py:148] Free memory on the lists of 7 CPUs is back in the shared free memory: 1.15 GiB in 50 ms
+(EngineCore pid=79) INFO 12-29 03:08:48 [prepare.py:678] TileLang process compile: 378 of 378 kernels left, 4 worker(s)
+(EngineCore pid=79) INFO 12-29 03:09:21 [prepare.py:985] TileLang warm index: 0 fast-loaded, 378 compiled/missed (process) in 35.04 s (index=prepare-index-7765dc2ca8dcb0f6.json)
+(EngineCore pid=79) INFO 12-29 03:09:21 [cpu_lists.py:148] Free memory on the lists of 5 CPUs is back in the shared free memory: 0.82 GiB in 34 ms
+(EngineCore pid=79) INFO 12-29 03:09:22 [cpu_lists.py:148] Free memory on the lists of 1 CPUs is back in the shared free memory: 0.25 GiB in 14 ms
+(EngineCore pid=79) INFO 12-29 03:09:22 [prepare.py:678] TileLang process compile: 247 of 247 kernels left, 4 worker(s)
+(EngineCore pid=79) INFO 12-29 03:09:35 [cpu_lists.py:148] Free memory on the lists of 5 CPUs is back in the shared free memory: 1.18 GiB in 47 ms
+(EngineCore pid=79) INFO 12-29 03:09:36 [prepare.py:985] TileLang warm index: 0 fast-loaded, 247 compiled/missed (process) in 14.13 s (index=prepare-index-7765dc2ca8dcb0f6.json)
+(EngineCore pid=79) INFO 12-29 03:09:36 [cpu_lists.py:148] Free memory on the lists of 5 CPUs is back in the shared free memory: 1.31 GiB in 47 ms
+(EngineCore pid=79) INFO 12-29 03:09:37 [cpu_lists.py:148] Free memory on the lists of 1 CPUs is back in the shared free memory: 0.01 GiB in 3 ms
+(EngineCore pid=79) INFO 12-29 03:09:37 [kv_cache_utils.py:1242] GPU KV cache size: 1,051,106 tokens, Maximum concurrency for 1,048,576 tokens per request: 1.00x
+(EngineCore pid=79) INFO 12-29 03:09:49 [mixin.py:419] [memory_breakdown] rank=0 weights=8.41 GiB kv_cache=1.07 GiB workspace=0.66 GiB other_torch_allocated=0.0 GiB torch_allocated=9.96 GiB torch_reserved=10.09 GiB torch_allocator_slack=0.13 GiB peak_activation=0.0 GiB cudagraph=0.97 GiB non_torch_cuda=109.47 GiB free_memory=4.22 GiB
