@@ -228,7 +228,7 @@ def declared_calls(registry: JitWarmupRegistry) -> list[TileLangCall]:
 
 _COMPILE_RESERVE_GIB = 8.0
 _COMPILE_MEM_PER_WORKER_GIB = 3.0
-_PROCESS_COMPILE_MEM_PER_WORKER_GIB = 1.5
+_PROCESS_COMPILE_MEM_PER_WORKER_GIB = 1.0  # measured, experiments/2026-12-29-compile-process-memory
 _TIGHT_MEMORY_GIB = 24.0
 _FAST_LOAD_TIGHT_GIB = 12.0
 
