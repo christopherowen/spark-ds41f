@@ -7,7 +7,8 @@
 #     && setsid -f bash ~/memory-round-two/visit.sh HOLDER END > ~/memory-round-two/visit.txt 2>&1 < /dev/null
 #
 #   old   the common tip (OLD), 5,869 slots      new   the same with the changes of this branch (NEW, its own tip) and 58 more slots, 5,927
-# old-1 and new-1 are first starts, with nothing in the kernel cache: they show what the compile processes gain. new-2 and old-2 start with new-1's kernels.
+# new-1 is a first start, with nothing in the kernel cache, and runs all recorded prompts and those with scores: the lowest memory with 58 more slots. The others start with its
+# kernels. The first start of old was measured before (results/first-start-dgx4), and so was its lowest memory with these prompts (2026-12-29-window-blocks-and-freed-memory).
 set -uo pipefail
 holder=${1:?a word in the hold of this node} end=${2:?HHMM}
 work=~/memory-round-two main=~/projects/spark-ds41f out=~/memory-round-two/runs here=experiments/2026-12-29-memory-round-two old=${OLD:-84301477269}
@@ -23,17 +24,18 @@ mkdir -p $out
 cd $work/repo && git fetch -q origin exp/2026-12-29-memory-round-two && git checkout -q --detach FETCH_HEAD && git cat-file -e $old && new=${NEW:-$(git rev-parse HEAD)} || exit 1
 printf '{\n  "schema_version": 1,\n  "ssh_user": "%s",\n  "nodes": [\n    {"name": "%s", "rank": 0, "management_ip": "127.0.0.1", "head": true}\n  ]\n}\n' "$USER" "$(hostname)" > config/nodes-tp1.local.json
 echo "$(date -u +%T) $(git log --oneline -1); old $old, new $new"
-for boot in old-1 new-1 new-2 old-2; do  # a stop half way still leaves one pair
+declare -A parts=([new-1]="speed rest lengths" [old-2]="speed beside" [new-2]="speed beside lengths rest" [old-3]="speed beside")
+for boot in new-1 old-2 new-2 old-3; do  # the memory of the 58 slots first; a stop after the second still leaves one pair
     mine || { echo "the hold names somebody else, stopped before $boot"; exit 3; }
     [[ -e $work/stop ]] && { echo "stopped before $boot"; exit 3; }
     kind=${boot%-*} cold=; [[ $boot == *-1 ]] && cold=cold
-    need=840; [[ $cold ]] && need=1260; (( $(left) > need )) || { echo "no time for $boot"; break; }
+    need=720; [[ $cold ]] && need=1260; (( $(left) > need )) || { echo "no time for $boot"; break; }
     echo "$(date -u +%T) $boot"
-    timeout --signal=TERM $(( $(left) - 60 )) $here/boot.sh $boot "${!kind}" $out $cold > $out/$boot.log 2>&1 ||
-        { echo "$boot failed: $(tail -3 $out/$boot/start.txt | cut -c1-300)"; docker logs --timestamps memory-round-two > $out/$boot/engine-failed.log 2>&1; docker rm -f memory-round-two > /dev/null 2>&1; [[ $boot == old-1 ]] || break; }  # a first start that the guard stops is a result; go on
+    timeout --signal=TERM $(( $(left) - 60 )) env END=$end PARTS="${parts[$boot]}" bash $here/boot.sh $boot "${!kind}" $out $cold > $out/$boot.log 2>&1 ||
+        { echo "$boot failed: $(tail -3 $out/$boot/start.txt | cut -c1-300)"; docker logs --timestamps memory-round-two > $out/$boot/engine-failed.log 2>&1; docker rm -f memory-round-two > /dev/null 2>&1; [[ $boot == new-1 ]] || break; }  # a first start that the guard stops is a result; go on
 done
 python3 experiments/2026-12-29-memory-of-middle-prompts/table.py $out | tee $out/table.txt
-python3 experiments/2026-12-29-proven-for-candidate-91/speeds.py $(ls $out/{old,new}-{1,2}/speed.json 2> /dev/null) | tee $out/speeds.txt
-tail -n +1 $out/*/beside.txt $out/*-2/lengths.txt
-grep -hE '_release_memory|_take_memory_back|stay without memory' $out/*-2/engine.log | cut -c1-260
+python3 experiments/2026-12-29-proven-for-candidate-91/speeds.py $(ls $out/{old,new}-{1,2,3}/speed.json 2> /dev/null) | tee $out/speeds.txt
+tail -n +1 $out/*/beside.txt $out/*/lengths.txt $out/*/summary.txt
+grep -hE '_release_memory|_take_memory_back|stay without memory' $out/new-*/engine.log | cut -c1-260
 echo "$(date -u +%T) all done"

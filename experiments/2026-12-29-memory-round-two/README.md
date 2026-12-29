@@ -44,11 +44,13 @@ joined rule the slots that fit must be back after four small steps, and the rest
 
 ## The visit
 
-`visit.sh` boots `old-1 new-1 new-2 old-2`, about 65 minutes, so that a stop half way leaves one pair; the first two are first starts with an empty kernel cache. The first start of an arm runs
-`client.py` of `2026-12-29-memory-of-middle-prompts`. Then each boot runs the recorded prose and code prompts with one and four requests, for speed and for the answers, then `while_answering.py`,
-and the second start of an arm
-`lengths.py` of `2026-12-29-window-blocks-and-freed-memory` (eight rising lengths and three prompts with scores). The first prompts are those of
-`2026-12-29-memory-of-middle-prompts/client.py`, the table is made by that folder's `table.py`.
+`visit.sh` boots `new-1 old-2 new-2 old-3`, as many as fit before its end; a stop after the second still leaves one pair. This order is from 06:17 UTC, before the first boot: the lowest memory with
+5,927 slots is what decides, the speed comes second.
+
+- `new-1` is a first start with an empty kernel cache. It runs the recorded prose and code prompts with one and four requests, then all other recorded prompts (400 to 4,050 tokens, 41,400 and 138,000), then `lengths.py` of
+  `2026-12-29-window-blocks-and-freed-memory` (eight rising lengths and three prompts with scores).
+- `old-2` and `old-3` run the prose and code prompts and `while_answering.py`; `new-2` runs everything.
+- What `old` leaves with these prompts was measured in the common boot (`2026-12-29-window-blocks-and-freed-memory`): 3.44 GiB with ordinary prompts, 2.91 after those with scores, 2.47 after a full context, which this visit does not run.
 
 ## Results
 

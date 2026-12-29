@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One boot on this node: boot.sh NAME COMMIT OUTDIR [cold]   cold: a first start, with nothing in the kernel cache
-# Starts the engine with that commit's spark_ds41 and the two tokenizer files of vLLM patch 0061, records the lists of the CPUs ten times a second, then, in the first start of an arm, prompts of 1,000 to 4,041 tokens between long ones, then the
-# recorded prose and code prompts with one and four requests, then prompts beside a running answer,
-# then, in the second start, rising lengths and prompts with the scores of their tokens, which leave the least memory. Stops the engine. new-* has 58 slots more than old-*.
+# Starts the engine with that commit's spark_ds41 and the two tokenizer files of vLLM patch 0061, records the lists of the CPUs ten times a second, then the
+# PARTS in their order: speed, the recorded prose and code prompts with one and four requests; beside, prompts beside a running answer; rest, the other recorded prompts up to
+# 138,000 tokens; lengths, rising lengths and prompts with the scores of their tokens, which leave the least memory. Nothing runs after END (HHMM, UTC). Stops the engine. new-* has 58 slots more than old-*.
 # START_ONLY=MINUTES: only the start and one request at a time for two minutes; then the engine serves others for MINUTES at most.
 set -uo pipefail
 name=$1 version=$2; out=$(realpath -m "$3")/$1
@@ -41,15 +41,23 @@ if [[ $code == 0 && -n ${START_ONLY:-} ]]; then
     for ((i = 0; i < 12 * START_ONLY; i++)); do [[ -e $out/release ]] && break; sleep 5; done; echo "released at $(date -u +%T)" | tee -a "$out/summary.txt"
 elif [[ $code == 0 ]]; then
     python3 $here/threads.py $engine > "$out/threads-start.txt" 2>&1
-    [[ $name == *-1 ]] && timeout 360 python3 $here/client.py http://127.0.0.1:8000 "$out/client.json" > "$out/client.txt" 2>&1
     sudo -n rm -rf cache/client; mkdir cache/client && git archive $texts docs | tar -x -C cache/client
     git show $clients:experiments/2026-12-28-memory-for-experts/client.py > cache/client/client.py; git show $clients:experiments/2026-12-28-one-spark-gains/same.py > cache/client/same.py
-    git show $clients:experiments/2026-12-28-one-spark-gains/results/stack/base-2/client.json > "$out/recorded.json"
-    groups=straight,four; [[ $name == *-2 ]] && groups=straight,four,long  # a prompt of 41,400 tokens: do the lent slots come back?
-    ( cd cache/client && timeout 540 python3 client.py http://127.0.0.1:8000 "$out/speed.json" $groups ) > "$out/speed.txt" 2>&1 || code=1
-    tail -1 "$out/speed.txt" | tee -a "$out/summary.txt"; python3 cache/client/same.py "$out/recorded.json" "$out/speed.json" | tee -a "$out/summary.txt"
-    timeout 300 python3 $round/while_answering.py http://127.0.0.1:8000 cache/client "$out/beside.json" 2>&1 | tee "$out/beside.txt" >> "$out/summary.txt" || code=1
-    [[ $name == *-2 ]] && timeout 240 python3 experiments/2026-12-29-window-blocks-and-freed-memory/lengths.py http://127.0.0.1:8000 cache/client > "$out/lengths.txt" 2>&1
+    git show $clients:experiments/2026-12-28-one-spark-gains/results/stack/base-2/client.json > "$out/recorded-2.json"
+    git show $clients:experiments/2026-12-28-one-spark-gains/results/stack/base-0/client.json | jq --slurpfile b "$out/recorded-2.json" '$b[0] + {groups: ($b[0].groups + [.groups[] | select(.name | startswith("edge"))])}' > "$out/recorded.json"
+    room() { local n=$(( $(date -u -d "${END:0:2}:${END:2:2}" +%s) - $(date +%s) - 75 )); echo $(( n > 5 ? n : 5 )); }  # 75 s for the end of the boot
+    recorded() {  # recorded FILE GROUPS: recorded prompts, their lowest memory and whether the answers are the recorded ones
+        ( cd cache/client && timeout $(room) python3 client.py http://127.0.0.1:8000 "$out/$1.json" $2 ) > "$out/$1.txt" 2>&1 || code=1
+        echo "$1 ($2): $(tail -2 "$out/$1.txt" | xargs), ended $(date -u +%T)" | tee -a "$out/summary.txt"; python3 cache/client/same.py "$out/recorded.json" "$out/$1.json" | tee -a "$out/summary.txt"
+    }
+    for part in ${PARTS:-speed beside}; do
+        case $part in
+        speed) recorded speed straight,four ;;
+        rest) recorded rest mid,edge,long,longer ;;  # 400 to 3,500 tokens, 2,000 to 4,050 after 30,000, 41,400, 138,000
+        beside) timeout $(room) python3 $round/while_answering.py http://127.0.0.1:8000 cache/client "$out/beside.json" 2>&1 | tee "$out/beside.txt" >> "$out/summary.txt" || code=1 ;;
+        lengths) timeout $(room) python3 experiments/2026-12-29-window-blocks-and-freed-memory/lengths.py http://127.0.0.1:8000 cache/client > "$out/lengths.txt" 2>&1; tail -4 "$out/lengths.txt" >> "$out/summary.txt" ;;
+        esac
+    done
     python3 $here/threads.py $engine > "$out/threads-end.txt" 2>&1
 fi
 docker logs --timestamps $engine > "$out/engine.log" 2>&1
