@@ -7283,6 +7283,7 @@ def drafter_mxfp4_lm_head_pp256_kernel(
     threads: int = 256,
     split: bool = True,
     skip_loads: bool = True,
+    order: str = "full",
 ):
     assert N_pad % block_N == 0 and K % block_K == 0 and block_K == 128 and block_N % 4 == 0
     sub_M = 64
@@ -7457,7 +7458,17 @@ def drafter_mxfp4_lm_head_pp256_kernel(
             T.ptx_commit_group()
             load_a(A, SFA, A_sh, SFA_sh, base_r, 0, 0, tx)
 
-            if split:
+            if order == "partial":
+                if base_r + 3 * sub_M >= M:
+                    partial(A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3, loaded, bx, base_r, tx)
+                else:
+                    full(A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3, loaded, bx, base_r, tx)
+            elif order == "apart":
+                if base_r + 3 * sub_M < M:
+                    full(A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3, loaded, bx, base_r, tx)
+                if base_r + 3 * sub_M >= M:
+                    partial(A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3, loaded, bx, base_r, tx)
+            elif split:
                 if base_r + 3 * sub_M < M:
                     full(A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3, loaded, bx, base_r, tx)
                 else:
