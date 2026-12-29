@@ -1335,10 +1335,10 @@ static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
     }
     char err_buf[256] = {0};
     int err = 0;
+    int landing = 0;
     Py_BEGIN_ALLOW_THREADS
     unsigned arrived = 0;
     int state;
-    int landing = 0;
     bool waited = r->wait_goes_on;
     double *until_routes = &r->until_routes_ns[r->launch_waited ? 1 : 0];
     while ((state = r->cuda.ev_query(r->stream_event)) == CUDA_ERROR_NOT_READY && err == 0) {
