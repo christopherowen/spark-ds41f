@@ -118,7 +118,7 @@ Hand a tip over only after the experts' list has run on it. The last one is `ccf
 | `render_docs.py --check` | OK |
 | Repository tests, 1,392 | OK, two skipped; the test that failed on `ccfd78ff9b5` is repaired here |
 | Each merge of round six against its branch | adds exactly the branch's change |
-| The release's list of tests | two new files are not named in it: `test_deepseek_v41_tilelang_head_halves.py` and `test_host_memory_for_kernels.py`. `release_tests.py check` stops there, by reading. Two lines on `fix/2026-12-29-two-tests-in-the-release-list` (`8f36b29031b`) name them; with them all 197 package test files are classified |
+| The release's list of tests, `release_tests.py check` on vLLM with all 61 patches (the lock's tree `367cb56e4213`) | our two new test files are named since `e7e50411a50`. One file is left, from r18: `tests/tokenizers_/test_hf.py`, changed by vLLM patch 0061. Its line waits on `fix/2026-12-29-tokenizer-test-in-the-release-list` (`8974238f6ab`) until the test has passed once in the image |
 | Tests of the head and of copied text, starts on one and four Sparks | to come |
 
 **Next in line** (proof under way on 29 December): the eviction rules.
