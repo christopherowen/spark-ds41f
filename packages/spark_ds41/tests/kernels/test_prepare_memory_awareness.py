@@ -176,8 +176,10 @@ def compile_in_process(monkeypatch):
 
     from tilelang import env as tl_env
 
+    from spark_ds41 import cpu_lists
     from spark_ds41.worker import mem_utils
 
+    monkeypatch.setattr(cpu_lists, "empty_cpu_lists", lambda: 0)
     monkeypatch.setattr(tl_env, "is_cache_enabled", lambda: True)
     monkeypatch.setattr(
         prepare,
@@ -228,6 +230,19 @@ def test_the_pool_is_replaced_only_when_memory_shrinks_it(compile_in_process):
     pools = compile_in_process(100, 22.0, 22.0, 23.0, 23.0, 14.0, 14.0)
     assert [(p.workers, p.max_tasks_per_child) for p in pools] == [(9, 32), (4, 32)]
     assert [p.tasks for p in pools] == [36, 64]
+
+
+def test_memory_on_the_lists_of_the_cpus_counts_for_the_pool(
+    compile_in_process, monkeypatch
+):
+    from spark_ds41 import cpu_lists
+
+    emptied = []
+    monkeypatch.setattr(cpu_lists, "empty_cpu_lists", lambda: emptied.append(True))
+    # 1.5 GiB waits on the lists before the pool starts, 2 GiB at the third check, where
+    # nine workers would be too many. The second check finds enough and leaves the lists.
+    (pool,) = compile_in_process(100, 20.0, 21.5, 23.0, 23.0, 19.5, 21.5, 22.0)
+    assert (pool.workers, pool.tasks, len(emptied)) == (9, 100, 2)
 
 
 def test_a_failed_compile_closes_the_pool(compile_in_process, monkeypatch):

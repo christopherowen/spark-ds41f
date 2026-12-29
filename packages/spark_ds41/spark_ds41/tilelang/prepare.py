@@ -578,6 +578,7 @@ def _prepare_misses_in_processes(
     from tilelang import env as tl_env
     from vllm.logger import init_logger
 
+    from spark_ds41.cpu_lists import empty_cpu_lists
     from spark_ds41.worker.mem_utils import reclaim_uma_memory
 
     if not tl_env.is_cache_enabled():
@@ -615,6 +616,8 @@ def _prepare_misses_in_processes(
         tight = free is not None and free < _TIGHT_MEMORY_GIB
         if tight:
             reclaim_uma_memory(synchronize=False)
+            if pool is None or _process_compile_workers(available_gib=free) < pool_workers:
+                empty_cpu_lists()  # that memory is free too, but ``available`` leaves it out
             free = available()
         return _process_compile_workers(available_gib=free), tight
 
@@ -1006,10 +1009,13 @@ def prepare_declared(registry: JitWarmupRegistry) -> int:
 def release_host_memory() -> None:
     """Return the compile threads' freed heap and warmup allocator blocks to the
     system (glibc keeps a malloc arena per thread and libc10 retains mimalloc
-    CPU tensor segments), so memory profiling starts from what serving holds."""
+    CPU tensor segments), and what the ended compile processes left on the lists of
+    their CPUs, so memory profiling starts from what serving holds."""
+    from spark_ds41.cpu_lists import empty_cpu_lists
     from spark_ds41.worker.mem_utils import reclaim_uma_memory
 
     reclaim_uma_memory(synchronize=True)
+    empty_cpu_lists()
 
 
 _SAFE_CELL_ATOMS = (int, float, str, bytes, bool, type(None), type)
