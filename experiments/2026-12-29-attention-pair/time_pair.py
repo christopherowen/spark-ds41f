@@ -13,7 +13,7 @@ from spark_ds41.tilelang.sparse_mla import HEAD_DIM, PAIR_ROWS, SparseMlaV41Plan
 from tests.kernels.attention.test_deepseek_v41_tilelang import _gen, _pack_idx, _pack_swa, _paged
 from tests.kernels.deepseek_v41_contracts import rope_table
 
-DEVICE, COPIES = "cuda", 8
+DEVICE, COPIES = "cuda", 32  # a cold launch takes 17 to 50 us: enough separate arguments for a train of 500 us
 ROWS = {64: (12,), 32: (24,), 24: (30, 36, 48), 16: (36, 42, 48), 8: (36, 48)}
 
 
@@ -50,7 +50,9 @@ def main():
                 raise SystemExit(f"{rows} rows take {pair.kernel_for(rows)}, not the pair")
             for live in (1, 2, 3, 4, 5, 6):
                 for indexed in (512, 100):
-                    copies = [case(heads, rows, live, indexed, gen) for _ in range(COPIES)]
+                    copies = [case(heads, rows, live, indexed, gen)]
+                    own = lambda v: tuple(t.clone() for t in v) if isinstance(v, tuple) else v.clone()
+                    copies += [{name: own(v) for name, v in copies[0].items()} for _ in range(COPIES - 1)]
                     scratch = [torch.empty(s, dtype=t, device=DEVICE) for s, t in decode.scratch_specs(rows, "decode")]
 
                     def arm(plan, route):
@@ -61,7 +63,7 @@ def main():
                         return launch
 
                     ab.compare({"served": arm(served, route), "pair": arm(pair, "pair"), "decode": arm(decode, "decode")}, "served", lambda i: copies[i]["out"], count=COPIES,
-                               states=("cold", "served"), served=lambda i: copies[i]["q"].copy_(copies[i]["q_source"]),
+                               states=("cold", "served"), served=lambda i: copies[i]["q"].copy_(copies[i]["q_source"]), each=2 * copies[0]["q"].numel(),
                                note=dict(heads=heads, rows=rows, live=live, indexed=indexed, route=route))
             c = copies[0]  # every row live
             first = lambda i: pair.kernels["few"](c["q"], c["swa"][:, : pair.swa_bytes], c["swa_idx"], c["swa_len"], c["idx"][:, : pair.idx_bytes], c["idx_idx"], c["idx_len"], c["table"], *scratch)
