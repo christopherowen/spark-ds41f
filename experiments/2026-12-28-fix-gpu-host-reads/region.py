@@ -25,9 +25,14 @@ def flags(address: int) -> set[str] | None:
     return None
 
 
+def registered(address: int) -> bool:
+    """cudaHostGetFlags knows only registered memory. cudaHostGetDevicePointer accepts every address on these machines."""
+    return ctypes.CDLL("libcudart.so").cudaHostGetFlags(ctypes.byref(ctypes.c_uint()), ctypes.c_void_p(address)) == 0
+
+
 def create(*args):
     address = getattr(args[3], "value", args[3])
-    seen.update(address=address, bytes=int(getattr(args[4], "value", args[4])), flags=flags(address))
+    seen.update(address=address, bytes=int(getattr(args[4], "value", args[4])), flags=flags(address), registered=registered(address))
 
 
 lib = mock.MagicMock()
@@ -43,9 +48,7 @@ with mock.patch.multiple(mesh, _load_proxy_library=lambda: lib, _bind_mesh_symbo
     except RuntimeError as error:
         assert "roce_mesh_create failed" in str(error), error
 gc.collect()
-device = ctypes.c_uint64()
-still = ctypes.CDLL("libcudart.so").cudaHostGetDevicePointer(ctypes.byref(device), ctypes.c_void_p(seen["address"]), 0) == 0
-locked, released = "lo" in seen["flags"], not still
+locked, released = "lo" in seen["flags"], seen["registered"] and not registered(seen["address"])
 print(f"exchange region of {seen['bytes'] >> 20} MiB: {'locked' if locked else 'NOT locked, Linux may age its pages'}; "
       f"after a failed setup: {'released' if released else 'STILL registered'}")
 raise SystemExit(0 if locked and released else 1)

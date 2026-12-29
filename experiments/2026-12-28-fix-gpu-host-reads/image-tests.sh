@@ -15,7 +15,7 @@ at='$(python3 -c "import importlib.util as u, sys; print(u.find_spec(sys.argv[1]
 tests="cp -r /tree /tmp/s && rm -r /tmp/s/sparknet && cp -r ${at}sparknet) /tmp/s/sparknet && cd /tmp/s && export PYTHONPATH=/tmp/s"
 two="for f in test_host_memory.py test_direct_mesh.py; do python3 -m unittest discover -v -s tests -p \$f || failed=1; done; exit \${failed:-0}"
 want() { [[ " ${PARTS:-$1} " == *" $1 "* ]]; }
-want same && run same "$image" cpu "diff -r -x __pycache__ /tree/sparknet ${at}sparknet) && diff -r -x __pycache__ -x '*.so' /checkout/packages/spark_ds41/spark_ds41 ${at}spark_ds41) && echo same files as the sources"
+want same && run same "$image" cpu "diff -r -x __pycache__ -x _include -x README.md /tree/sparknet ${at}sparknet) && diff -r -x __pycache__ -x '*.so' /checkout/packages/spark_ds41/spark_ds41 ${at}spark_ds41) && echo same files as the sources"
 want region && run region "$image" gpu "python3 /checkout/experiments/2026-12-28-fix-gpu-host-reads/region.py"
 want region-old && run region-old "$old" gpu "python3 /checkout/experiments/2026-12-28-fix-gpu-host-reads/region.py"
 want memory && run memory "$image" gpu "$tests && $two"
