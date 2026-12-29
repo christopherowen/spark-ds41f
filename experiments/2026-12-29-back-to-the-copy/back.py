@@ -21,27 +21,34 @@ def rate_of(c):
 class Rule:
     def __init__(s, name, **k): s.name = name; s.k = k
     def __getattr__(s, a): return s.__dict__["k"].get(a)
-def locate(ids, p, cur, W, words, back=8):
-    best = None
-    for s in range(max(1, cur-W), min(p-1, cur+W)+1):
+def locate(ids, p, cur, W, words, back=8, root=None):
+    best = None; near = range(max(1, cur-W), min(p-1, cur+W)+1)
+    for s in near if root is None or abs(root-cur) <= 1 else sorted(set(near) | set(range(max(1, root-4), min(p-1, root+W)+1))):
         a = same = 0
         while a < back and s-1-a >= 0:
             u, v = ids[s-1-a], ids[p-1-a]
             if u != v and not (words and u in words and words[u][0] == v): break
             a += 1; same += u == v
-        x = (a-.02*abs(s-cur), a, s)
+        x = (a-.02*min(abs(s-cur), abs(s-root) if root is not None else 10**9), a, s)
         if best is None or x > best: best = x
     return best[1], best[2]
-def walk(ids, a, b, dr, R, kind_at, late=.9, trace=None):
-    p = a+1; full = 0; laid = 5; rate = None; h = tr = hr = ht = h2 = t2 = 0.; dbl = 0; cur = None; words = {}; since = 0; W = 32; cap_max = R.cap or CAP; f_h = [0.]*9; f_t = [0.]*9; out = collections.defaultdict(lambda: [0.]*9); eq = 0; pend = None; change = 10**9; paid = 0.; same = 0.
+def walk(ids, a, b, dr, R, kind_at, late=.9, trace=None, true=None):
+    p = a+1; full = 0; laid = 5; rate = None; h = tr = hr = ht = h2 = t2 = 0.; dbl = 0; cur = None; words = {}; since = 0; W = 32; cap_max = R.cap or CAP; f_h = [0.]*9; f_t = [0.]*9; out = collections.defaultdict(lambda: [0.]*9); eq = 0; pend = None; change = 10**9; paid = 0.; same = 0.; fails = 0; won = 0; root = None
     while p < b:
         dbl0 = dbl; run, src = dr.matches[p-a]; depth = 7 if full >= 2 else 5; right, conf = dr.draft(p, b, depth, late); exact = run >= 16; T, C, Wd = None, conf, None; n = depth; after = 0; dy = ssum(conf); kind = 0; x = 8
-        if exact:
+        if exact and not R.oracle:
             est = (h+PRIOR_H)/(tr+PRIOR_T); cap = cap_max if R.first else min(INITIAL << dbl, cap_max); o = min(cap, p-src); cur = src; since = 0
             T = ids[src:src+o]; C = [est]*o; Wd = [0]*o; kind = 1; after = min(2*cap, cap_max, p-src)
+        elif R.oracle and any(true.get(q) is not None for q in range(p, min(p+depth, b))):
+            cur = next(true[q]-(q-p) for q in range(p, min(p+depth, b)) if q in true); T = []; C = []; q = p
+            while len(T) < cap_max and q < b:    # the right place all along: the source where nothing changed, the drafter's own token (as far as its block goes) where something did
+                j = q-p; s = true.get(q)
+                if s is None and j >= depth: break
+                T.append(ids[s] if s is not None else ids[q] if j < right else -1); C.append(.97 if s is not None else conf[j]); q += 1
+            o = len(T); Wd = [2]*o; kind = 2; since = 0; x = 8
         elif R.need is not None and cur is not None and since <= (R.hold or 10**9):
-            x, cur = locate(ids, p, cur, W, words if R.learn else None)
-            if x >= R.need and same >= (R.share or 0):
+            x, cur = locate(ids, p, cur, W, words if R.learn else None, root=root if R.gap else None)
+            if x >= (R.need if not R.wait or won else R.wait) and not (R.fails and fails >= R.fails) and same >= (R.share or 0):
                 e2 = (h2+(R.prior or .88)*10)/(t2+10); c0 = (f_h[x]+FIRST[x]*4)/(f_t[x]+4); o = min(cap_max, p-cur); T = ids[cur:cur+o]; C = [min(c0, 1.)]+[e2]*(o-1); Wd = [0]*o; kind = 2
         if T is not None:
             T, C = list(T), list(C)
@@ -60,7 +67,8 @@ def walk(ids, a, b, dr, R, kind_at, late=.9, trace=None):
             if kind == 1 and R.always: ok = True
             if ok: n = len(T)
             else: T, C, kind = None, conf, 0
-        if R.lay and cur is not None and since <= (R.hold or 10**9) and (kind == 2 or R.lay == 1 or x >= R.lay or (R.trust and paid >= R.trust)) and kind != 1: after = cap_max
+        if R.lay and cur is not None and not (R.fails and fails >= R.fails) and not (R.wait and not won) and since <= (R.hold or 10**9) and (kind == 2 or R.lay == 1 or x >= R.lay or (R.trust and paid >= R.trust)) and kind != 1: after = cap_max
+        if R.oracle: after = cap_max
         if T is None and 8 <= run < 16 and src >= 0:
             m = min(depth, p-src); ag = 0
             while ag < m and p+ag < b and (ids[src+ag] == ids[p+ag] if ag < right else False): ag += 1
@@ -87,6 +95,7 @@ def walk(ids, a, b, dr, R, kind_at, late=.9, trace=None):
                         else: h2 = h2*.98+(j < acc); t2 = t2*.98+1
                 dbl = min(dbl+1, 16) if acc >= live else max(dbl-1, 0) if acc >= INITIAL else 0
         if kind == 2 or (kind == 1 and (change <= 32)): paid = paid*.8+(acc >= 6)
+        if kind == 2 and live: fails = 0 if acc >= min(4, live) else fails+1; won = 1 if acc >= min(4, live) else won
         take = min(acc+1, b-p); o = out[kind_at(p)]; o[0] += 1; o[1] += 1+live; o[2] += take; o[3+kind] += 1; o[6] += take if kind == 2 else 0; o[7] += 1+live if kind == 2 else 0; o[8] += max(0, laid-live)
         if trace is not None: trace.append(dict(at=p-a, kind=kind, run=run, x=x, n=n, laid=laid, width=width, live=live, acc=acc, take=take, change=change, depth=depth, text=(T or [])[:live], cap=min(INITIAL << dbl0, cap_max)))
         for i in range(p, p+take):
@@ -94,6 +103,7 @@ def walk(ids, a, b, dr, R, kind_at, late=.9, trace=None):
                 u, v = ids[cur], ids[i]
                 change = change+1 if u == v else 0; same = same*(1-1/(R.span or 32))+(u == v or (u in words and words[u][0] == v))/(R.span or 32)
                 if u == v:
+                    root = cur+1 if eq >= 2 else root
                     eq += 1; words.pop(u, None)
                     if pend and eq >= 2: w0, w1 = pend; words[w0] = [w1, 1]; pend = None
                 else:
@@ -101,8 +111,9 @@ def walk(ids, a, b, dr, R, kind_at, late=.9, trace=None):
                     else: pend = (u, v) if eq >= 2 else None; eq = 0
                 cur += 1
             elif cur is None: pass
-            if i+1 < b and dr.matches[i+1-a][0] >= 16 and cur is None: same = .4
-            if i+1 < b and dr.matches[i+1-a][0] >= 16: cur = dr.matches[i+1-a][1]; since = 0
+            if i+1 < b and dr.matches[i+1-a][0] >= 16 and (i == p+take-1 or not R.ends):
+                if cur is None: same = .4
+                cur = root = dr.matches[i+1-a][1]; since = 0; fails = 0
         since += take; full = full+1 if acc >= 5 else 0; laid = max(after, depth); p += take
     return out
 B = dict(need=3, hold=64, lay=5, share=.6, span=32, over=1, near=32, odds=3.)

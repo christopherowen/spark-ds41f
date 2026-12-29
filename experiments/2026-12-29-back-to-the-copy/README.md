@@ -122,6 +122,10 @@ No boot, so an estimate: the earlier rule searched 320 places on the GPU and too
 
 Record the drafter's tokens and chances at every step of four rewriting requests, with changes that repeat and changes that do not, and replay the rules on them. This can go into the recording of `exp/2026-12-29-names-while-a-layer-waits`. Build only what holds there.
 
+## Unfinished
+
+`HANDOFF.md` has the state of 29 December, the recording as a command, and the replays whose output is still missing here (`places.py`, `losers.py`, both run by `after.sh`).
+
 ## Files
 
 - `run.sh`: every run of this record, CPU only. `four.py`: the four requests and their answers, checked against the recorded sums. `bpe.py`: the model's tokenizer without its library; its token counts equal the recorded ones.
