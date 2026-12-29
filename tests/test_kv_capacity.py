@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import kv_capacity  # noqa: E402
+import recipe  # noqa: E402
 
 RECIPE = json.loads((ROOT / "config/cluster.json").read_text())
 RECIPE_1107 = json.loads((ROOT / "releases/spark-ds41f-1107/cluster.json").read_text())
@@ -109,6 +110,21 @@ class CapacityTest(unittest.TestCase):
                 self.assertEqual(pool["full_contexts"], 1)
         # The one-Spark engine logged 1,051,106 tokens for this pool.
         self.assertAlmostEqual(pool["vllm_capacity_tokens"] / 1_051_106, 1, delta=0.002)
+
+    def test_two_sparks_keep_their_conversations_with_a_smaller_pool(self):
+        """What the shared windows no longer need left the pool of two Sparks for expert slots."""
+        geo = kv_capacity.geometry(MODEL, block_size=256, drafts=5)
+        base = recipe.shape_entry(RECIPE, "tp2-direct")["sizing"]
+        for profile in ("tp2-direct", "tp2-switched"):
+            path = ROOT / f"experiments/2026-12-27-candidate-91/{profile}.json"
+            now = {**base, **json.loads(path.read_text())["set"]["sizing"]}
+            before = {**now, "kv_cache_memory_bytes": base["kv_cache_memory_bytes"]}
+            old, new = (kv_capacity.capacity(geo, sizing, 5, None, shared)
+                        for sizing, shared in ((before, False), (now, True)))
+            with self.subTest(profile=profile):
+                self.assertEqual((old["pool_blocks"], new["pool_blocks"]), (14_138, 10_829))
+                for figure in ("contexts", "full_contexts", "every_sequence_tokens"):
+                    self.assertEqual(new[figure], old[figure])
 
     def test_budget_override(self):
         rows_1107 = kv_capacity.report(RECIPE_1107, MODEL, ["tp4-ring"], budget=16384)
