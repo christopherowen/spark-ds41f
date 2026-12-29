@@ -49,7 +49,7 @@ One Spark on dgx1, its screen connected, build `cf5b716ca9b` (this change, the m
 
 - The log: "holds 1960.0 MiB of streamed weights in 3 buffers (8 pieces)", with the embedding, the head and the drafter's table, and no line about ordinary memory.
 - Weights in ordinary memory: 8.93 GiB instead of 9.44, as on a node without a screen.
-- 36 of 36 answers at temperature 0 as recorded, no errors.
+- 46 of 46 answers at temperature 0 as recorded, no errors.
 
 The record of these starts is `experiments/2026-12-29-second-boot` on `exp/2026-12-29-second-boot`.
 
