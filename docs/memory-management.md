@@ -159,6 +159,18 @@ older way, through `/dev/dri/card0`, reached 10 GB/s at random. One arrangement 
 869 MiB of ordinary memory. A desktop on the node uses the same reservation, which is one reason
 why the nodes boot without one.
 
+**A connected screen.** Its console needs only 2 MiB, but that block lies inside the reservation,
+and the driver gives out contiguous blocks only. A table that had to be one block then no longer
+fitted: on `dgx1`, the one node with a screen, 0.5 GiB of weights went to ordinary memory, and the
+log did not say how much. In `exp/2026-12-29-display-reserve-in-pieces` a table may consist of several
+blocks behind one address, 64 MiB stay free for the screen, and only what does not fit goes to
+ordinary memory. Beside the real screen all tables then fit.
+
+**A screen that is used does not write into the tables.** With the tables' memory held on `dgx1`,
+the console was filled, switched off and on, and pictures of 3840x2160 were shown; no word of 2 GB
+changed. When the reservation is full the driver refuses the screen's next picture. It takes
+nothing back from the engine.
+
 ## Host memory that kernels read
 
 The GPU reads memory that CUDA did not allocate through the page table of the process. On 64 KiB
@@ -355,6 +367,24 @@ Other finds:
   layers now share 1 MiB.
 - **Tensors held twice:** none. The engine's tensors add up to what PyTorch has allocated.
 
+## Memory that a kernel still uses
+
+The CPU runs ahead of the GPU by up to two steps. Memory must not change or go away until the last
+kernel that uses it is done. Three places got this wrong; all were found on 2026-12-29:
+
+- **A slot that moves.** A move and the read of a new expert into the freed slot run on two GPU
+  streams. The read could finish first, and the late move then overwrote the new expert. In the
+  candidate from 26 December to r16, on one Spark. The copy stream now waits for the move.
+- **A prompt buffer that is dropped.** Its memory went while kernels still wrote to it: an illegal
+  address, and the engine stops. It now waits for the GPU first.
+- **Sampling settings in host memory.** Two buffers were used in turn, but the drafter of the step
+  before last can still read one when the CPU writes it. By reading, no answer could change. Three
+  buffers rule it out.
+
+The first and the third cost no waiting on the CPU: a stream waits for an event, or there is one
+buffer more. A test finds such faults only when the GPU is kept busy, because on an idle GPU the
+kernels are done in time.
+
 ## KV cache
 
 Most of one Spark's KV pool was not for conversations. Of 12,076 blocks, 7,680 were window blocks
@@ -452,3 +482,6 @@ Folders are under `experiments/`. "On main's line" means the record is in candid
 | Page tables, memory saver | `2026-10-02-kernel-64k/memory-profile`, `2026-10-02-kernel-64k/uvm-pool` | on main's line |
 | NCCL's memory | `2026-10-26-spark-ds41f-candidate/candidate-55/boot-memory` | on main's line |
 | Display memory | `TODO.md`, "Display reserve" | on main's line |
+| Display memory beside a screen | `2026-12-29-display-reserve-in-pieces` | `exp/2026-12-29-display-reserve-in-pieces` |
+| Memory still in use | `2026-12-29-reads-after-moves`, `2026-12-29-settings-buffers` | on main's line since r17; `exp/2026-12-29-settings-buffers` |
+| Dropped buffers | tests in `tests/test_prompt_memory.py` | `exp/2026-12-29-proven-second-tip` |
