@@ -4,13 +4,13 @@
 # Image, checkouts, unit tests on both nodes, then the boots, each only if it still fits; ARMS picks others or another order. The first failure ends it.
 # Starts nothing at the end. Results: ~/two-spark-out on dgx1.
 set -uo pipefail
-holder="one-spark work: two-spark-window" base=5a3b86bea1e proven=f56dd19caed image=spark-ds41f:exp-candidate-91-r15-locked
+holder="one-spark work: two-spark-window" base=5a3b86bea1e proven=537981faad1 image=spark-ds41f:exp-candidate-91-r15-locked
 commit=$1 end=$(date -d "${2:-2026-12-29T07:30:00Z}" +%s) out=~/two-spark-out own=~/projects/two-spark-window here=experiments/2026-12-29-two-spark-window
 peer=swank@dgx2-internal  # the direct link; the engine's own commands take the addresses of the node map
 far() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$peer" "$@"; }
 stop() { echo "STOP $(date -u +%T): $*"; exit 1; }
 left() { echo $(( (end - $(date +%s)) / 60 )); }
-ours='test "$(python3 -c "import json, os; print(json.load(open(os.path.expanduser(\"~/spark-hold.json\")))[\"holder\"])" 2>/dev/null)" = "'$holder'"'
+ours='test "$(python3 -c "import json, os; print(json.load(open(os.path.expanduser(\"~/spark-hold.json\")))[\"holder\"].removeprefix(\"spark-lab: \"))" 2>/dev/null)" = "'$holder'"'
 free='test -z "$(docker ps -q)" && test -z "$(docker ps -aq --filter name=^spark-ds41f-two-spark-window\$)" && test $(getconf PAGESIZE) = 65536 && test $(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) -gt 90'
 both() { bash -c "$1" && far "$1"; }
 [[ $(hostname) == dgx1 && $(far hostname) == dgx2 ]] || stop "this is not dgx1 with dgx2 beside it"

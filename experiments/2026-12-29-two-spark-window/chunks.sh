@@ -7,7 +7,7 @@ holder="one-spark work: two-spark-window" end=$(date -d "${1:-2026-12-29T07:30:0
 far() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 swank@dgx2-internal "$@"; }
 stop() { echo "STOP $(date -u +%T): $*"; exit 1; }
 left() { echo $(( (end - $(date +%s)) / 60 )); }
-ours='test "$(python3 -c "import json, os; print(json.load(open(os.path.expanduser(\"~/spark-hold.json\")))[\"holder\"])" 2>/dev/null)" = "'$holder'"'
+ours='test "$(python3 -c "import json, os; print(json.load(open(os.path.expanduser(\"~/spark-hold.json\")))[\"holder\"].removeprefix(\"spark-lab: \"))" 2>/dev/null)" = "'$holder'"'
 both() { bash -c "$1" && far "$1"; }
 grep -q "^WINDOW DONE" ~/two-spark-window.txt || stop "the window has not ended well"
 both "$ours" || stop "a hold does not name $holder"

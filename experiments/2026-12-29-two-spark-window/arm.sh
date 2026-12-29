@@ -62,14 +62,15 @@ sleep 6; kill $sampler 2>/dev/null  # samples are written every 5 s
 far "pkill -f '[t]wo-spark-window.samples'"; wait $remote 2>/dev/null
 scp -q -o BatchMode=yes "$peer:/tmp/two-spark-window.samples" "$out/peer.samples"; far "rm -f /tmp/two-spark-window.samples"
 # RISING: once, after everything that is timed and after its samples are closed, prompts of rising length, with the state of both nodes' memory. Its answers and
-# its memory are not part of the boot's result, but an engine that ends here counts as a failed boot like any other.
+# its memory are not part of the boot's result. An engine that ends here is a result of this test, not a failed boot: both are stopped as usual, and the next
+# boot waits until 110 GiB are available on each node.
 if [[ -n ${RISING:-} && $code == 0 && $(tail -1 "$out/client.txt") == ok ]]; then
     mkdir -p "$out/rising"
     python3 $here/state.py "$out/rising/head.state" & state=$!
     far "exec python3 $here/state.py /tmp/two-spark-window.state" & remote=$!
     timeout 300 $here/rising.sh "$out/rising" > "$out/rising/client.txt" 2>&1 & client=$!
     wait -n $client $near_guard $far_guard
-    kill $client 2>/dev/null && { echo "$name: an engine ended, or was still at work, in the prompts of rising length" | tee -a "$out/summary.txt"; code=1; }
+    kill $client 2>/dev/null && echo "$name: an engine ended in the prompts of rising length" | tee -a "$out/summary.txt"
     wait $client 2>/dev/null; sleep 1; kill $state 2>/dev/null
     far "pkill -f '[t]wo-spark-window.state'"; wait $remote 2>/dev/null
     scp -q -o BatchMode=yes "$peer:/tmp/two-spark-window.state" "$out/rising/peer.state"; far "rm -f /tmp/two-spark-window.state"

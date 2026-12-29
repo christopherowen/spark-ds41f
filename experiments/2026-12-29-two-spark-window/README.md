@@ -11,7 +11,7 @@
 | Arm | Package | `pair_eviction` | `prefill_next_use` |
 |---|---|---|---|
 | `base` | `5a3b86bea1e` | - | - |
-| `proven` | `f56dd19caed`, the package of `exp/2026-12-29-proven-for-candidate-91`: r16 with the decode gains and the fixes of its table. Its profile for two Sparks is that of r15 | - | - |
+| `proven` | `537981faad1`, the package of `exp/2026-12-29-proven-for-candidate-91` as handed over at 02:47 UTC (until 02:57 this script had `f56dd19caed`): r17 with the decode gains, the pair counts and prompt victims, the display's reserve in pieces and the fixes of its table. Its profile for two Sparks is that of r15 | - | - |
 | `all` | this branch | on | on |
 | `no-pairs` | this branch | off | on |
 | `no-plan` | this branch | on | off |
@@ -40,6 +40,7 @@ fused expert kernel stay without `__restrict__`, as in r15.
 
 - `base` comes first, because the locked host memory waits only for its two boots to go into candidate-91.
 - `proven` is what goes into the candidate next. It acts on two Sparks and has run on one only. The third boot of `base` after it shows a drift of the nodes.
+- `all` was built before `537981faad1` and does not have what came to the proven branch after `f56dd19caed`, so it is compared with `base`, not with `proven`.
 - `all`, with the prompt plan and the eviction by pairs, follows. The last two arms have one boot each and no spread: a hint at what a part does, not a result.
 - If fewer than 122 minutes are left after the unit tests, only `base-1 base-2 proven-1 proven-2`.
 - `base-2` ends with the prompts of rising length (below), four minutes. If the window runs late, `no-plan-1` falls away before that test does.
@@ -67,14 +68,14 @@ fused expert kernel stay without `__restrict__`, as in r15.
 (`exp/2026-12-29-memory-of-many-lengths`). For two Sparks that is only read from the code. `two_nodes.py`, unchanged from that branch, sends 40 lengths from 50 to 4,095 tokens between
 prompts of 6,000 tokens, after which the engine empties PyTorch's cache, and three prompts with scores. `state.py` notes on both nodes, twice a second, the available memory, the pages on the CPUs' own lists, the page
 tables and Linux's largest free blocks (`base-2/rising/`). It starts after everything that is timed and after the boot's own samples are closed, so it changes neither the times nor the lowest free memory of the boot.
-It stops itself at 2.75 GiB. If an engine ends in it, the boot counts as failed, and the window stops.
+It stops itself at 2.75 GiB. If an engine ends in it, that is a result of this test and not a failed boot: both engines are stopped, and the next boot waits until 110 GiB are available on each node.
 
 **Both ranks:** the engine has no comparison of the two ranks, and only the first one answers. If they computed different tokens, their expert sums would no longer belong together and answers would change.
 So the check is indirect: the same question has to get the same answer, twice in a boot and in all boots.
 
 ## Rules, set before the first boot
 
-1. The unit tests of this branch pass in the image. Otherwise nothing boots. Any boot that fails ends the window.
+1. The unit tests of this branch pass in the image. Otherwise nothing boots. Any boot that fails ends the window; an engine that ends in the prompts of rising length after `base-2` does not (above).
 2. Every question gets the same answer twice in each boot, and the same in every arm, except where the two boots of `base` differ.
 3. `proven` against `base` decides whether the proven branch can go in for two Sparks: no kind of answer slower in both boots than all of `base`, and rule 2 for its answers.
 4. `all` against `base`, kind by kind. Better in both boots than both of `base`: a gain. Worse in both: the change that acts there is found with `no-pairs`, `no-plan` or a later window, and `all` is not
