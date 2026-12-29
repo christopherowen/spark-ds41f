@@ -1,6 +1,6 @@
 # Round four: late slots, prompt scores in pieces, the index over all positions, taller expert tiles, the price of an added draft
 
-Status: merged; all tests passed; boot to come (`exp/2026-12-29-round-four-boot`). Base: `84301477269` (`exp/2026-12-29-proven-next`, candidate-91 r18 with the shared window blocks, the prompt gaps and 5,869 slots). Branch: `exp/2026-12-29-round-four`, one merge each.
+Status: all tests passed, one boot on one Spark passed (`exp/2026-12-29-round-four-boot`), one on two Sparks together with the prompt plan. Base: `84301477269` (`exp/2026-12-29-proven-next`, candidate-91 r18 with the shared window blocks, the prompt gaps and 5,869 slots). Branch: `exp/2026-12-29-round-four`, one merge each.
 
 | Part | Branch, commit | File it changes | On one Spark it should |
 | --- | --- | --- | --- |
@@ -23,6 +23,42 @@ Each part but the last changes another file of the package, and each merge adds 
 5. Speeds beside the boot before.
 
 If the index, the tiles or the draft price fail, they come out, and the prompt scores and the late slots go on alone: those two repair faults.
+
+## What the boot showed
+
+One boot on dgx4, no screen connected, 29 December, 06:25 to 06:47 UTC: `ef5ac573a1f`, the package of `d6743208faf`, 5,869 slots of which 563 are lent, `kv_cache_memory_bytes` 1,148,313,600. Reported; scripts and results are in `2026-12-29-round-four-boot`. GiB are available memory, in brackets with the free memory on the CPUs' own lists.
+
+- **Answers:** 42 of 42 recorded ones the same. The scores of 330, 560 and 800 tokens, both prompts of 41,227 tokens and the full context as in earlier boots; six scored prompts the same after the full context as before it; three recorded next turns to the bit. No error, no failed read.
+- **Ten prompts with scores**, level with the lists at the end of each: 4.45, 4.44, 4.44, 4.44, 4.41, 4.41, 4.41, 4.40, 4.40, 4.26. From the first to the tenth 0.19 GiB, where the old way takes 3.0 for the ten by calculation. Lowest 4.09 (4.22).
+- **Lent slots:** no refusal; back 0.03 s after the first token.
+- **Start:** ready in 117 s, lowest 4.72 (4.99).
+- **First token:** 41,227 tokens 21.44 s as the first long prompt and 19.19 s at the end; 138,574 tokens 42.6 s; 1,046,941 tokens 280.3 s, then 14.21 tokens a second.
+
+| Lowest available memory during | GiB |
+| --- | ---: |
+| the recorded answers | 4.68 |
+| 41,227 tokens | 3.92 (4.08) |
+| 1,046,941 tokens | 3.77 (3.91) |
+| six scored prompts after it | 3.48 (3.61) |
+| 366 to 2,955 tokens | 3.18 (3.31) |
+| 3,020 and 4,050 tokens | 2.95 (3.08) |
+| **138,574 tokens, at its start** | **2.73 (2.91)** |
+| 41,227 tokens again | 3.58 (3.85) |
+
+2.73 GiB is just above the 2.71 asked for, 0.73 above the memory guard's limit.
+
+| Decode in tokens a second, first token in s | this boot, dgx4 | common boot `1e6f109fa1a`, dgx1 |
+| --- | --- | --- |
+| one request, prose | 20.16, 1.45 | 19.95, 1.45 |
+| one request, code | 24.71, 1.32 | 24.39, 1.31 |
+| four, prose | 32.16, 2.78 | 31.87, 2.77 |
+| four, code | 34.23, 2.80 | 34.38, 2.84 |
+| after 366 to 2,955 tokens | 21.14, 5.43 | 21.86, 5.89 |
+
+One boot each on two different nodes, so differences of this size prove no gain and no loss. After the middle prompts decode was 3.3% slower and the first token 7.8% sooner.
+
+**Known limit, by calculation, not measured:** with a connected screen about 0.4 GiB less is available. The same order of prompts would then reach about 2.3 GiB, and 1.8 to 2.1 GiB if a text of a million tokens was sent to `/tokenize` before. The memory guard's limit is 2 GiB. Two repairs are in work: the engine gives back the cache of its position
+tables when little is left, and the API server gives its memory back after a very long text.
 
 ## Which shapes lose memory to prompt scores
 
@@ -53,7 +89,22 @@ dgx3, 29 December, 05:17 to 05:32 UTC, r12 image, no engine (`results/tests.txt`
 
 ## Who holds 0.6 GiB after a full context
 
-Open. In the common boot 0.64 GiB went between 03:24:47 and 03:24:54 UTC, while the API server answered the first `/tokenize` calls for 3.4 million characters and before their prompt step. So the tokenizer was the suspect. `tokenizer_memory.py` measured it alone, in the image, with 64 KiB pages:
+**Answered by the boot:** a request to `/tokenize`. Anonymous memory of each process around a text of 1,046,941 tokens, MiB:
+
+| | API server | engine | client | available | with the lists |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| before the full context | 1,043 | 2,186 | 54 | 4,315 | 4,648 |
+| after its answer | 1,170 | 2,661 | 54 | 3,895 | 4,036 |
+| before `/tokenize` of the same text | 1,174 | 2,648 | 55 | 3,884 | 4,050 |
+| after it | 1,397 | 2,648 | 65 | 3,417 | 3,814 |
+| after a second one | 1,402 | 2,648 | 66 | 3,421 | 3,806 |
+
+- `/tokenize` takes 467 MiB: 223 stay in the API server, about 230 lie free on the CPUs' own lists, 11 are the client's. A second one takes nothing more.
+- The prompt itself leaves 127 MiB in the API server.
+- The engine's 475 MiB are the position tables: two new areas of 256 and 224 MiB, locked.
+- Together about the 1.0 GiB between 3.97 and 2.96 in the common boot. There 0.64 GiB went between 03:24:47 and 03:24:54 UTC, while the server answered the first `/tokenize` calls for 3.4 million characters.
+
+What follows was measured before the boot and is about the tokenizer alone. `tokenizer_memory.py` measured it alone, in the image, with 64 KiB pages:
 
 | MiB a process holds | as it is | ids of 32 bits in the cache |
 | --- | ---: | ---: |
@@ -63,19 +114,16 @@ Open. In the common boot 0.64 GiB went between 03:24:47 and 03:24:54 UTC, while 
 | after both ways and both threads | 690 | 660 |
 | caches of pieces emptied, trimmed | 645 | 643 |
 
-**So the tokenizer keeps about 0.18 GiB, not 0.64.** Of that, `malloc_trim` gives back 0.03, and the caches of pieces hold 0.04 to 0.06, three times what they count, because each id is a Python number. The rest of the 0.64 GiB is not explained by this. It can lie in what the server does around the tokenizer, in the client, which ran on the same node, or in the
-engine. The boot of round four records the memory of each process. The ids of 32 bits (same ids by checksum) are a small repair worth 0.03 GiB here, and more with many different long prompts: each cache may grow to 64 MiB by its own count.
+**So the tokenizer keeps about 0.18 GiB, not 0.64.** Of that, `malloc_trim` gives back 0.03, and the caches of pieces hold 0.04 to 0.06, three times what they count, because each id is a Python number. The ids of 32 bits (same ids by checksum) are a small repair worth 0.03 GiB here, and more with many different long prompts: each cache may grow to 64 MiB by its own count.
 
 ## Commands
 
-On a node with 64 KiB pages, whose hold names `round-four`, from a checkout at `~/round-four/repo`:
-
-    bash experiments/2026-12-29-round-four/boot.sh ~/round-four/out HHMM
+The boot: `experiments/2026-12-29-round-four-boot/boot.sh`.
 
 Unit tests before it, on a node without an engine, about 10 minutes: `experiments/2026-12-29-round-four/tests.sh DIRECTORY` (the experts' list, the changed kernels, constant reads, prompt scores, then `test_prompt_memory.py` alone).
 
 ## Cluster shapes
 
 - **Acts on:** the scores and the index on all shapes; the late slots and the tiles on one Spark.
-- **Measured on:** nothing yet with all four.
-- **To test on the others:** one boot of two Sparks and one of the ring with the recorded answers, for the index and the scores.
+- **Measured on:** one Spark with 64 KiB pages, one boot; two Sparks over the direct link, one boot together with the prompt plan (`263b46c2805`, 109 of 109 answers the same).
+- **To test on the others:** one boot of the ring with the recorded answers, for the index and the scores.

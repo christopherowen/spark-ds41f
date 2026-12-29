@@ -293,8 +293,8 @@ class ReferenceShapeTest(unittest.TestCase):
         real, started = subprocess.Popen, []
 
         def sleep(argv, cwd, env):
-            started.append(real([sys.executable, "-c", "import time; time.sleep(30)"],
-                                preexec_fn=lambda: signal.signal(signal.SIGINT, on_interrupt)))
+            # Not a Python child: on a busy machine the signal reaches it while it still starts.
+            started.append(real(["sleep", "30"], preexec_fn=lambda: signal.signal(signal.SIGINT, on_interrupt)))
             return started[-1]
 
         options = spark.parser().parse_args(["--cluster-config", "config/cluster.json", "bench", "--suite", "release",
