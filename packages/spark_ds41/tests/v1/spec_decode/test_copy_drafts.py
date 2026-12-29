@@ -642,10 +642,14 @@ def engine_walk(drafter, states, S, start, end, req_id="r"):
 @pytest.mark.parametrize("seed", range(4))
 def test_proposer_takes_the_designs_steps(seed):
     rng = np.random.default_rng(100 + seed)
-    streams = [copy_stream(rng, VOCAB), prose_stream(rng, 64), copy_stream(rng, 300)]
+    unchanged = [
+        copy_stream(rng, VOCAB, edits=0),
+        prose_stream(rng, 64),
+        copy_stream(rng, 300, edits=0),
+    ]
     states = _request_state(8192)
     drafter = _drafter(states)
-    for i, (S, start) in enumerate(streams):
+    for i, (S, start) in enumerate(unchanged):
         req_id = f"r{seed}-{i}"
         _set_history(states, req_id, S[:start])
         drafter.add_request(states.req_id_to_index[req_id])
@@ -654,6 +658,18 @@ def test_proposer_takes_the_designs_steps(seed):
             S, start, len(S)
         )
         states.remove_request(req_id)
+    # On an edited copy, cursor resumption finishes the exact reply in strictly
+    # fewer decode steps than waiting 16 equal tokens after each edit.
+    S_edit, edit_start = copy_stream(rng, VOCAB, doc=1000, edits=8)
+    req_id = f"r{seed}-edited"
+    _set_history(states, req_id, S_edit[:edit_start])
+    drafter.add_request(states.req_id_to_index[req_id])
+    drafter.apply_staged_writes()
+    got_steps = engine_walk(drafter, states, S_edit, edit_start, len(S_edit), req_id)
+    old_steps = design_walk(S_edit, edit_start, len(S_edit))
+    assert sum(t for *_, t in got_steps) == len(S_edit) - edit_start
+    assert len(got_steps) < len(old_steps)
+    states.remove_request(req_id)
 
 
 def test_a_slot_starts_afresh_with_each_request():
@@ -2033,3 +2049,139 @@ def test_replaced_words_learned_between_equal_tokens_and_isolated_per_slot():
     drafter.add_request(slot_reused)
     drafter.apply_staged_writes()
     assert int(drafter.word_table[slot_reused].abs().sum()) == 0
+
+
+def test_cursor_resumes_copy_from_three_equal_tokens_and_lays_out_from_five():
+    """After a copy breaks off at an edit (substitution, insertion or deletion),
+    the cursor resumes offering the full lookahead from 3 equal tokens within
+    [-32, +32] while 32-token agreement >= 0.60 and <= 64 tokens have passed
+    since the last 16-match, lays out ``alloc = LOOKAHEAD`` from 5 equal tokens
+    even when agreement < 0.60, and stops resuming once > 64 tokens pass without
+    a 16-match."""
+    doc = np.arange(3000, 3250, dtype=np.int32)
+    states = _request_state(2048)
+    drafter = _drafter(states)
+    low_dspark = (
+        torch.zeros((1, BLOCK), dtype=torch.int64, device=DEVICE),
+        torch.full((1, BLOCK), 0.35, device=DEVICE),
+    )
+
+    for mode, edit_part, resume_at in (
+        ("replace", [9101], 46),
+        ("insert2", [9101, 9102], 45),
+        ("delete2", [], 47),
+    ):
+        # Start with a 16+ token copy up to doc[45] so 32-token agreement climbs > 0.70.
+        ctx = np.concatenate([doc, doc[:20]])
+        slot = _set_history(states, mode, ctx)
+        drafter.add_request(slot)
+        drafter.apply_staged_writes()
+        idx = torch.tensor([slot], dtype=torch.int64, device=DEVICE)
+        drafter.prepare_alloc(
+            idx,
+            torch.ones(1, dtype=torch.int32, device=DEVICE),
+            torch.zeros(1, dtype=torch.int32, device=DEVICE),
+            None,
+        )
+        drafter.propose(idx, *low_dspark)
+
+        # Commit 25 matching tokens doc[20:45] (three decode steps) so same > 0.70.
+        for chunk in (doc[20:28], doc[28:36], doc[36:45]):
+            ctx = np.concatenate([ctx, chunk])
+            _set_history(states, mode, ctx)
+            drafter.prepare_alloc(
+                idx,
+                torch.tensor([len(chunk)], dtype=torch.int32, device=DEVICE),
+                torch.tensor([INITIAL], dtype=torch.int32, device=DEVICE),
+                None,
+            )
+            drafter.propose(idx, *low_dspark)
+
+        # Apply the edit + 3 equal tokens from doc[resume_at : resume_at + 3] (run == 3 < 16!):
+        tail3 = np.concatenate(
+            [np.asarray(edit_part, dtype=np.int32), doc[resume_at : resume_at + 3]]
+        )
+        ctx = np.concatenate([ctx, tail3])
+        _set_history(states, mode, ctx)
+        drafter.prepare_alloc(
+            idx,
+            torch.tensor([len(tail3)], dtype=torch.int32, device=DEVICE),
+            torch.tensor([LOOKAHEAD], dtype=torch.int32, device=DEVICE),
+            None,
+        )
+        drafts, confs, planned = drafter.propose(idx, *low_dspark)
+        assert int(drafter.resume_int[slot, 7]) == 2, mode
+        assert int(drafter.alloc[0]) == LOOKAHEAD, mode
+        assert drafts[0, :LOOKAHEAD].tolist() == doc[
+            resume_at + 3 : resume_at + 3 + LOOKAHEAD
+        ].tolist(), mode
+        assert (confs[0, :LOOKAHEAD] > 0).all()
+        assert (planned[0, :LOOKAHEAD] > 0).all()
+        states.remove_request(mode)
+
+    # Low agreement (< 0.60, right after the very first 16-match where same starts
+    # at 0.40) does NOT offer a copy at 3 equal tokens, lays out alloc = LOOKAHEAD
+    # at 5 equal tokens, and stops once > 64 tokens pass without a 16-match.
+    ctx = np.concatenate([doc, doc[:20]])
+    slot = _set_history(states, "gates", ctx)
+    drafter.add_request(slot)
+    drafter.apply_staged_writes()
+    idx = torch.tensor([slot], dtype=torch.int64, device=DEVICE)
+    drafter.prepare_alloc(
+        idx,
+        torch.ones(1, dtype=torch.int32, device=DEVICE),
+        torch.zeros(1, dtype=torch.int32, device=DEVICE),
+        None,
+    )
+    drafter.propose(idx, *low_dspark)
+    # 1 changed token + 3 equal tokens -> same < 0.60 -> no copy, alloc == BLOCK.
+    step3 = np.concatenate([[9201], doc[21:24]])
+    ctx = np.concatenate([ctx, step3])
+    _set_history(states, "gates", ctx)
+    drafter.prepare_alloc(
+        idx,
+        torch.tensor([len(step3)], dtype=torch.int32, device=DEVICE),
+        torch.tensor([INITIAL], dtype=torch.int32, device=DEVICE),
+        None,
+    )
+    drafts, _, _ = drafter.propose(idx, *low_dspark)
+    assert int(drafter.int_state[slot, 1]) == 0
+    assert int(drafter.alloc[0]) == BLOCK
+    # 2 more equal tokens -> 5 equal tokens -> lays out alloc == LOOKAHEAD early!
+    ctx = np.concatenate([ctx, doc[24:26]])
+    _set_history(states, "gates", ctx)
+    drafter.prepare_alloc(
+        idx,
+        torch.tensor([2], dtype=torch.int32, device=DEVICE),
+        torch.tensor([BLOCK], dtype=torch.int32, device=DEVICE),
+        None,
+    )
+    _, _, planned = drafter.propose(idx, *low_dspark)
+    assert int(drafter.alloc[0]) == LOOKAHEAD
+    assert (planned[0, :LOOKAHEAD] > 0).all()
+    # Walk > 64 unrelated tokens without a 16-match -> cursor expires even at 5 equal.
+    noise = np.arange(8000, 8070, dtype=np.int32)
+    for start_i in range(0, len(noise), 10):
+        piece = noise[start_i : start_i + 10]
+        ctx = np.concatenate([ctx, piece])
+        _set_history(states, "gates", ctx)
+        drafter.prepare_alloc(
+            idx,
+            torch.tensor([len(piece)], dtype=torch.int32, device=DEVICE),
+            torch.tensor([BLOCK], dtype=torch.int32, device=DEVICE),
+            None,
+        )
+        drafter.propose(idx, *low_dspark)
+    expired_cur = int(drafter.resume_int[slot, 0]) - 1
+    tail5 = doc[min(expired_cur, len(doc) - 10) : min(expired_cur, len(doc) - 10) + 5]
+    ctx = np.concatenate([ctx, tail5])
+    _set_history(states, "gates", ctx)
+    drafter.prepare_alloc(
+        idx,
+        torch.tensor([len(tail5)], dtype=torch.int32, device=DEVICE),
+        torch.tensor([BLOCK], dtype=torch.int32, device=DEVICE),
+        None,
+    )
+    assert int(drafter.int_state[slot, 1]) == 0
+    assert int(drafter.alloc[0]) == BLOCK
+    states.remove_request("gates")
