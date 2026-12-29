@@ -129,7 +129,8 @@ static bool load_cuda_api(cuda_api_t *c) {
 
 enum {
     BG_TIER_PRED = 0u,
-    BG_TIER_LOW = 1u
+    BG_TIER_LOW = 1u,
+    BG_TIER_AHEAD = 2u /* for a prompt's next layer: as many at once as the staging holds */
 };
 
 enum {
@@ -781,8 +782,20 @@ static inline unsigned demand_w2_queued(const expert_slot_reader_t *r) {
 static volatile uint32_t g_expert_demand_active = 0u;
 static volatile uint32_t g_prefill_demand_depth = 0u;
 
+/* Whether reads for a prompt's next layer are queued. */
+static bool ahead_queued(const expert_slot_reader_t *r) {
+    unsigned left = r->bg_queue_active;
+    for (unsigned i = 0; i < MAX_BG_QUEUE && left > 0u; i++) {
+        if (!r->bg_queue[i].active) continue;
+        if (r->bg_queue[i].tier == BG_TIER_AHEAD) return true;
+        left--;
+    }
+    return false;
+}
+
 static inline void sync_expert_demand_flag(const expert_slot_reader_t *r) {
     bool busy = (r != NULL) && (
+        ahead_queued(r) ||
         r->pending_w13 > 0u ||
         r->pending_w2 > 0u ||
         demand_w13_queued(r) > 0u ||
@@ -920,6 +933,12 @@ static int init_reader_ring(struct io_uring *ring, unsigned entries) {
     return io_uring_queue_init(entries, ring, 0u);
 }
 
+/* All of the staging, or as much as a layer's own reads when the drive writes the slots. */
+static size_t ahead_cap_bytes(const expert_slot_reader_t *r) {
+    size_t staging = (size_t)r->tile_pieces * PIECE_BYTES;
+    return staging > 0u ? staging : DEMAND_INFLIGHT_CAP_BYTES;
+}
+
 static int pump_bg_pieces(
     expert_slot_reader_t *r,
     bool do_submit,
@@ -942,6 +961,9 @@ static int pump_bg_pieces(
 
     unsigned sqes_queued = 0;
     size_t step = r->piece_bytes;
+    /* The CPU comes back to what is read ahead for a prompt, and has kernels to launch until
+     * then: it does not wait for staging here. */
+    bool ahead = ahead_queued(r);
 
     while (r->bg_queue_active > 0 && most-- > 0u) {
         if (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH) {
@@ -949,7 +971,7 @@ static int pump_bg_pieces(
         }
         /* With no read in flight only running copies can hold staging, so wait for them:
          * nothing else would free it. */
-        bool wait = force_for_wait || r->kernel_inflight == 0u;
+        bool wait = force_for_wait || (r->kernel_inflight == 0u && !ahead);
         bool have_tile = tiles_ready(r, 1u, wait);
         bool have_w13_meta = staging_ready(r, &r->w13_meta_free_top, 1u, wait);
         bool have_w2_meta = staging_ready(r, &r->w2_meta_free_top, 1u, wait);
@@ -976,7 +998,9 @@ static int pump_bg_pieces(
         bg_req_t *best = &r->bg_queue[best_idx];
         size_t cap = force_for_wait
             ? r->knee_bytes
-            : ((best->tier == BG_TIER_PRED) ? r->pred_cap_bytes : r->low_bg_cap_bytes);
+            : (best->tier == BG_TIER_PRED)  ? r->pred_cap_bytes
+            : (best->tier == BG_TIER_AHEAD) ? ahead_cap_bytes(r)
+                                            : r->low_bg_cap_bytes;
         if (r->bg_inflight_bytes >= cap || (behind_w2 && r->inflight_bytes >= r->knee_bytes)) {
             break;
         }
@@ -1506,6 +1530,54 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     Py_END_ALLOW_THREADS
 
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+/* read_until_mark(reader): wait on the CPU until the GPU has reached mark_stream, and keep the
+ * drive reading ahead meanwhile: collect what arrives, copy it to its slot, and give its
+ * staging to the next read as soon as the copy is done. The stream is not told to wait for the
+ * copies: nothing on it reads those slots before the caller asks for them. */
+static PyObject *py_read_until_mark(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    if (!PyArg_ParseTuple(args, "O", &capsule)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    if (r->stream_event == NULL) {
+        PyErr_SetString(PyExc_ValueError, "no mark to wait for");
+        return NULL;
+    }
+    char err_buf[256] = {0};
+    int err = 0;
+    Py_BEGIN_ALLOW_THREADS
+    unsigned arrived = 0;
+    int state;
+    while ((state = r->cuda.ev_query(r->stream_event)) == CUDA_ERROR_NOT_READY && err == 0) {
+        if (r->kernel_inflight == 0u && r->bg_queue_active == 0u) {
+            state = r->cuda.ev_sync(r->stream_event); /* nothing left to read */
+            break;
+        }
+        if (r->kernel_inflight > 0u) (void)io_uring_get_events(&r->ring); /* see wait_stream */
+        err = collect_arrived(r, UINT_MAX, &arrived, err_buf, sizeof(err_buf));
+        if (err == 0) err = pump_bg_queue(r, true, false, err_buf, sizeof(err_buf));
+        usleep(20);
+    }
+    if (err < 0) state = r->cuda.ev_sync(r->stream_event);
+    if (err == 0 && state != 0) {
+        snprintf(err_buf, sizeof(err_buf), "waiting for the stream failed: CUDA error %d", state);
+        err = -1;
+    }
+    sync_expert_demand_flag(r);
+    if (arrived > 0u) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    Py_END_ALLOW_THREADS
     if (err < 0) {
         PyErr_SetString(PyExc_RuntimeError, err_buf);
         return NULL;
@@ -2880,7 +2952,7 @@ static PyObject *py_enqueue_pool_bg_reads(PyObject *self, PyObject *args) {
 
     char err_buf[256] = {0};
     int err = 0;
-    unsigned eff_tier = (tier == BG_TIER_PRED) ? BG_TIER_PRED : BG_TIER_LOW;
+    unsigned eff_tier = (tier <= BG_TIER_AHEAD) ? tier : BG_TIER_LOW;
 
     Py_BEGIN_ALLOW_THREADS
     for (unsigned i = 0; i < count; i++) {
@@ -2903,6 +2975,7 @@ static PyObject *py_enqueue_pool_bg_reads(PyObject *self, PyObject *args) {
             err = -1;
         }
     }
+    sync_expert_demand_flag(r);
     Py_END_ALLOW_THREADS
 
     PyBuffer_Release(&files_buf);
@@ -2967,7 +3040,7 @@ static PyObject *py_cancel_stale_bg(PyObject *self, PyObject *args) {
         bg_req_t *q = &r->bg_queue[i];
         if (!q->active) continue;
         if (file_idx >= 0 && (int)q->file_idx != file_idx) continue;
-        if (file_idx >= -1 && q->tier != BG_TIER_PRED) continue;
+        if (file_idx >= -1 && q->tier == BG_TIER_LOW) continue;
         if (q->target_step > max_target_step) continue;
 
         unsigned d = q->dyn_slot;
@@ -4265,6 +4338,7 @@ static PyMethodDef methods[] = {
     {"update_pair_gain", py_update_pair_gain, METH_VARARGS, "Weigh a layer's experts by how often they were used together with this step's experts, then count the step's rows."},
     {"pool_select_victims", py_pool_select_victims, METH_VARARGS, "Select lowest-priority eligible victim slots in O(slots) C."},
     {"set_queue_limits", py_set_queue_limits, METH_VARARGS, "Tests only: smaller queue limits."},
+    {"read_until_mark", py_read_until_mark, METH_VARARGS, "Read ahead until the GPU reaches the mark of mark_stream."},
     {"sync_copies", py_sync_copies, METH_VARARGS, "Wait on the CPU until every copy to a slot has finished."},
     {"stats", py_stats, METH_VARARGS, "Return reader telemetry and registration flags."},
     {"read_file_uring_pipelined", py_read_file_uring_pipelined, METH_VARARGS, "Pipelined O_DIRECT io_uring READ_FIXED into host bounce + overlapped H2D copy."},
@@ -4297,5 +4371,6 @@ PyMODINIT_FUNC PyInit__expert_slots_reader(void) {
     if (PyModule_AddIntConstant(m, "ROLE_ALL", ROLE_ALL) < 0) return NULL;
     if (PyModule_AddIntConstant(m, "BG_TIER_PRED", BG_TIER_PRED) < 0) return NULL;
     if (PyModule_AddIntConstant(m, "BG_TIER_LOW", BG_TIER_LOW) < 0) return NULL;
+    if (PyModule_AddIntConstant(m, "BG_TIER_AHEAD", BG_TIER_AHEAD) < 0) return NULL;
     return m;
 }

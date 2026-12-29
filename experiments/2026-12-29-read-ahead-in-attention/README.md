@@ -1,0 +1,64 @@
+# Reading the next layer's experts while the GPU computes its attention
+
+- **Date:** 2026-12-29
+- **Status:** written, not run yet.
+- **Base commit:** `1ffdec0efaa` (`exp/2026-12-28-even-misses-r13`; code `45182f57d33`)
+- **One variable:** how many of a prompt's next layer's missing experts the drive reads during that layer's attention, and what happens to those that are not there in time.
+
+## Question
+
+On one Spark a layer of a long prompt misses about 149 of 384 experts. Its attention takes 182 ms, in which the drive could read about 125. It reads about 14: 4 of the 43 GB of a chunk
+(`2026-12-28-prompt-gaps`, "Where a chunk's time goes"). Then the GPU waits 0.9 to 1.1 s of a 7.7 s chunk for the rest, about 3 s of the first chunk's 10, and 2.8 of the 15.3 s of a prompt of 27.6K tokens.
+
+Three things keep it at 14:
+
+1. The number follows what was read in time, and the staging was filled once per attention: 192 pieces of 1 MiB, 11 experts. Why its copies finish late is recorded in `2026-12-29-late-copies`.
+2. When attention ends, the CPU waits for everything that was read ahead. So reading more than fits costs time.
+3. A prompt of one chunk reads at most 8 ahead, and only experts that decode has used.
+
+## The change
+
+- After a layer's last wave has arrived, the next layer's missing experts are queued, up to 128 (`READ_AHEAD_EXPERTS`): the most used first, each one whole before the next. The slots come from the experts that the prompt
+  needs last (`2026-12-28-even-misses`). The slots of the wave that still runs are left alone. Everything before that wave has finished on the GPU.
+- They go through the reader's queue for reads that nobody waits for, as a kind of their own: as many at once as the staging holds, and the CPU never waits for staging while it has kernels to launch.
+- `read_until_mark` waits for the end of attention without the interpreter's lock. It collects what arrives, copies it, frees the staging of finished copies and starts the next reads. It does not make the main stream wait
+  for the copies each time, as every poll did before. Once, when the layer knows its routes, is enough.
+- When attention ends, nobody waits. What has arrived counts as in memory and runs first. What is on its way or queued, and is used, becomes the layer's next wave, ahead of its other misses. What is not used and
+  has not started is dropped, and its slot goes back to the expert that was there.
+- A chunk of 8,192 rows or more reads any missing expert, since it uses about nine of ten. So the first chunk of a prompt reads ahead as well. A smaller one asks for a chance of 0.6 from the chunks before, as today.
+- A prompt of one chunk does the same for the layers that run all of its rows, but only in slots of waves that are done. The later layers and prompts below 8,192 tokens stay as they are.
+- A layer of 16,384 rows or more starts with the experts it has if it misses more than 8. These lines are the same as in `2026-12-28-prompt-gaps`: without them, a layer that now misses 40 would wait for all 40.
+
+**A fault in the reader that this would have met:** taking over more than 64 queued reads at once dropped the others without a word and still reported their slots as ready. The kernels would have read
+the experts that were there before. Decode takes over the few guesses a step uses, so it has hardly come near 64; nobody has seen it happen. Now there is room for the whole queue.
+
+## Rule, written before any run
+
+- Every answer is the same as without the change, in every request. Otherwise it does not go in.
+- Keep it if the first token comes sooner at 48K and above in both boots, by whatever amount, and no size below gets slower by more than its runs differ.
+- Decode, one and four at a time: no slower than the runs without it differ among themselves.
+- Bytes read per prompt may grow by the experts read ahead and not used, about 6% of 60 to 128 a layer. More than that needs an explanation.
+
+## How to run it
+
+`unit.sh`, `arm.sh` and `client.py` of `2026-12-28-prompt-gaps`, on a dgx node that its `node.sh` has prepared. The boots are part of `window.sh` in `2026-12-29-late-copies`:
+
+    window.sh ahead-unit ahead-1        # unit tests, then a boot with the prompts of 2K to 350K tokens
+
+The runs without the change are `base-1` to `-3` and `even-1`, `-2` of `2026-12-28-prompt-gaps`: same node, profile and requests.
+
+## Tests
+
+- `test_what_is_read_ahead_takes_no_slot_that_is_still_in_use`: the running wave's slots and the next layer's own are left alone, the likeliest comes first, and nothing counts as in memory before it has arrived.
+- `test_the_answers_do_not_depend_on_what_is_read_ahead`: 384 experts a layer, 0, 60 and 128 read ahead, with a plan and without one, both kinds of slots. The layer finds none, a part or all of them in its slots. Every
+  answer is compared bit by bit with one computed from weights in memory.
+
+## Cluster shapes
+
+| | |
+|---|---|
+| **Acts on** | shapes with `prefill_next_use` whose slots do not hold every expert of the prompt's layers: today one Spark |
+| **Measured on** | nothing yet |
+| **Two Sparks** | the slots hold all experts of the 20 layers, so only the first chunk has anything to read ahead. To test there: the first token of prompts with one and two chunks. A rank reads half experts, so 128 are half as many bytes |
+| **Three and four Sparks** | nothing to read, no effect |
+| **To look at elsewhere** | 128 and 8,192 rows come from one Spark's drive (12.5 GB/s) and attention (182 ms for 32K rows) |

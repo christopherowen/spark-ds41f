@@ -343,6 +343,169 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
     assert with_plan < 0.9 * without, (with_plan, without)
 
 
+def test_what_is_read_ahead_takes_no_slot_that_is_still_in_use(monkeypatch):
+    """Layer 0 has just started its last wave, in slots 0, 4 and 8. Reading ahead for layer 1
+    leaves those alone, and layer 1's own."""
+    from spark_ds41.expert_slots import cache
+
+    monkeypatch.setattr(cache, "READ_AHEAD_EXPERTS", 30)  # layers 2 and 3 hold only 24
+    pool = _bare_pool(48, layers=4)
+    pool.views = [
+        SimpleNamespace(
+            view_id=i, num_experts=EXPERTS, nowait_decode=False, file_idx=i,
+            expert_scores=np.zeros(EXPERTS, dtype=np.float32),
+            expert_to_slot_np=np.full(EXPERTS, -1), _ensure_file_registered=lambda i=i: i,
+        )
+        for i in range(4)
+    ]
+    for slot in range(48):
+        pool.views[slot % 4].expert_to_slot_np[slot // 4] = slot
+    sent = []
+    pool._reader = object()
+    pool._mod = SimpleNamespace(
+        BG_TIER_AHEAD=2, enqueue_pool_bg_reads=lambda *a: sent.append(a[1:])
+    )
+    pool.plan_prefill("a", 2, 40000, alone=True)
+    pool.prefill_use[:2] = 50.0
+    pool.prefill_use[1, 30], pool.prefill_use[1, 40] = 90.0, 0.0
+    pool._next_view = 1
+    running = {0, 4, 8}
+
+    assert pool.prefetch_next_target_hotlist_for_prefill(
+        0, rows=4096, protected_slots=running
+    ) == 30
+    _, experts, slots, _, order, tier = sent[0]
+    experts, slots = np.frombuffer(experts, np.int32), np.frombuffer(slots, np.int32)
+    assert tier == 2 and 40 not in experts  # nobody used it
+    assert (slots % 4 != 1).all() and (slots % 4 == 0).sum() == 6
+    assert experts[np.argmax(np.frombuffer(order, np.float32))] == 30  # the likeliest first
+    assert not running & set(slots.tolist()) and len(set(slots.tolist())) == slots.size
+    assert all(pool.views[0].expert_to_slot_np[s // 4] == s for s in running)
+    # Nobody takes an expert for resident before it has arrived.
+    assert (pool.views[1].expert_to_slot_np[experts] == -1).all()
+    assert {pool.bg_inflight_map[(1, int(e))] for e in experts} == set(slots.tolist())
+
+
+def _wide_layers(tmp_path: Path, layers: int, experts: int, topk: int):
+    from spark_ds41.tilelang import moe
+
+    hidden, inter = 256, 128
+    ref_plan = moe.MoeExpertsV41Plan(
+        experts, topk, hidden, inter, narrow_codes=False, slot_map=False
+    )
+    plan = moe.MoeExpertsV41Plan(
+        experts, topk, hidden, inter, num_slots=900, narrow_codes=False, slot_map=True
+    )
+    ref_plan.declare_kernels()
+    plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(plan)
+    refs, packs = [], []
+    for lid in range(layers):
+        raw = _make_random_weights(experts, hidden, inter, seed=9500 + lid)
+        refs.append(ref_plan.prepare_weights(*raw))
+        packs.append(
+            pack_layer_experts(tmp_path / f"w{lid}.bin", meta, *plan.prepare_weights(*raw))
+        )
+    return ref_plan, plan, meta, refs, packs
+
+
+@pytest.mark.parametrize("planned", [4, 0])
+@pytest.mark.usefixtures("slot_memory")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_the_answers_do_not_depend_on_what_is_read_ahead(
+    tmp_path: Path, planned: int, monkeypatch: pytest.MonkeyPatch
+):
+    """Chunks that use nearly all of 384 experts a layer, in slots for 225, with 0, 60 or 128
+    of the next layer's read ahead. The layer finds none of them, a part or all in its slots;
+    the reader has metadata staging for 16, so more than 64 of them are taken over unstarted."""
+    from spark_ds41.expert_slots import cache
+    from spark_ds41.tilelang import linear
+
+    layers, experts, topk, rows, slots = 6, 384, 6, 1024, 900
+    monkeypatch.setattr(cache, "READ_AHEAD_ANY_ROWS", rows)
+    monkeypatch.setattr(cache, "SPLIT_MIN_ROWS", rows)
+    ref_plan, plan, meta, refs, packs = _wide_layers(tmp_path, layers, experts, topk)
+    gen = torch.Generator(device="cuda").manual_seed(9501)
+    x = linear.cast_mxfp8(torch.randn(rows, 256, generator=gen, device="cuda").bfloat16())
+    weights = torch.softmax(torch.randn(rows, topk, generator=gen, device="cuda"), dim=-1)
+    shared = torch.randn(rows, 256, generator=gen, device="cuda").bfloat16()
+    chunks = [
+        [
+            torch.rand((rows, experts), generator=gen, device="cuda")
+            .argsort(dim=1)[:, :topk].to(torch.int32).contiguous()
+            for _ in range(layers)
+        ]
+        for _ in range(4)
+    ]
+    want = [
+        [
+            ref_plan.run(
+                x, ids, weights, refs[lid],
+                torch.empty(rows, 256, dtype=torch.bfloat16, device="cuda"), shared=shared,
+            ).clone()
+            for lid, ids in enumerate(chunk)
+        ]
+        for chunk in chunks
+    ]
+
+    def serve(ahead: int) -> tuple[int, int, int]:
+        monkeypatch.setattr(cache, "READ_AHEAD_EXPERTS", ahead)
+        pool = GlobalExpertSlotPool(
+            meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
+            prefill_next_use=True, meta_staging_slots=16,
+        )
+        taken_over = 0
+        claim = pool.claim_read_ahead
+
+        def count(*args):
+            nonlocal taken_over
+            coming, where = claim(*args)
+            taken_over = max(taken_over, len(coming))
+            return coming, where
+
+        pool.claim_read_ahead = count
+        try:
+            views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
+            pool.finalize_allocation()
+            pool.whole_layers = 4
+            for n, chunk in enumerate(chunks):
+                pool.plan_prefill("a" if planned else None, planned, 40000, alone=True)
+                for lid in range(planned or layers):
+                    if (lid + n) % 3 == 1:  # an attention that takes until all has arrived
+                        while pool.bg_inflight_map:
+                            pool.poll_completed_bg()
+                    elif (lid + n) % 3 == 2:  # and one that ends in between
+                        for _ in range(40):
+                            pool.poll_completed_bg()
+                    got = torch.full((rows, 256), float("nan"), dtype=torch.bfloat16, device="cuda")
+                    views[lid].run(plan, x, chunk[lid], weights, got, shared=shared)
+                    torch.cuda.synchronize()
+                    assert torch.equal(got, want[n][lid]), (ahead, n, lid)
+                    for view in views:
+                        held = np.flatnonzero(view.expert_to_slot_np >= 0)
+                        where = view.expert_to_slot_np[held]
+                        assert (pool.slot_owner_layer[where] == view.view_id).all()
+                        assert (pool.slot_owner_expert[where] == held).all()
+            one = torch.empty(1, 256, dtype=torch.bfloat16, device="cuda")
+            part = type(x)(*(t[:1] for t in x)) if isinstance(x, tuple) else x[:1]
+            pool.plan_prefill(None, 0, 0, alone=True)
+            for lid in range(layers):
+                views[lid].run(plan, part, chunks[0][lid][:1], weights[:1], one, shared=shared[:1])
+                torch.cuda.synchronize()
+                assert torch.equal(one, want[0][lid][:1]), (ahead, lid)
+            assert pool._ahead_view == -1
+            return pool.ahead_reads, taken_over, int(pool._mod.stats(pool._reader)["total_bytes_read"])
+        finally:
+            pool.close()
+
+    assert serve(0)[:2] == (0, 0)
+    few, _, _ = serve(60)
+    many, taken_over, _ = serve(128)
+    assert 0 < few < many
+    if planned:
+        assert taken_over > 64
+
+
 @pytest.mark.parametrize("kept", [EXPERTS, EXPERTS - 16, 8])
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_the_ranks_need_not_hold_the_same_experts(tmp_path: Path, kept: int):
