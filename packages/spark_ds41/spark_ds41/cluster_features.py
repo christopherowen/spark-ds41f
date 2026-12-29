@@ -79,6 +79,7 @@ _SETTLED: dict[str, Any] = {
     "expert_offload.lookahead_topk": 4,
     "expert_offload.lru_window_frac": 0.5,
     "expert_offload.slot_memory": "device",
+    "expert_offload.prefill_next_use": True,
     "l2_prefetch.enabled": True,
     "l2_prefetch.grid": 4,
     "scheduler.idle_burst_coalesce_ms": 20,
@@ -108,6 +109,29 @@ def refuse_other_paths(vllm_config: Any = None) -> None:
                 f"additional_config {name} is {value!r}, and this runtime only has {only!r}: "
                 "drop the setting, or run the image that profile was written for"
             )
+
+
+# Up to candidate-91 r14 one Spark fitted a drafted row's price to step times and the recipe's
+# price, 0.38, was where that fit began. Now the recipe's price is the price, and twice too
+# high a one drops drafts that pay, so a profile from before is refused.
+MOST_DRIVE_ROW_COST = 0.3
+
+
+def refuse_fitted_row_cost(vllm_config: Any = None) -> None:
+    """Refuse a row price that was meant as the start of the former fit (one Spark, experts in slots)."""
+    parallel = getattr(vllm_config, "parallel_config", None)
+    if int(getattr(parallel, "tensor_parallel_size", 1) or 1) != 1:
+        return
+    if not get_expert_offload_config(vllm_config).enabled:
+        return
+    speculative = getattr(vllm_config, "speculative_config", None)
+    price = getattr(speculative, "adaptive_verification_row_cost", None)
+    if price is not None and price > MOST_DRIVE_ROW_COST:
+        raise ValueError(
+            f"speculative adaptive_verification_row_cost is {price!r}: with experts in slots on "
+            "one Spark it is the price of a drafted row now, no longer the start of a fit. Set "
+            "0.2, or run the image that profile was written for"
+        )
 
 
 def get_display_carveout_weights(vllm_config: Any = None) -> bool | None:
@@ -267,8 +291,6 @@ class ExpertOffloadConfig:
     dspark_slots: int = 48
     # Evict with the counts of which experts run together. Off until it is tested with the engine.
     pair_eviction: bool = False
-    # Give a long prompt's slots to the layers its next chunks run, and read ahead for them.
-    prefill_next_use: bool = False
     # Keep a long prompt's scratch in the memory of the last slots, which hold experts
     # otherwise.
     prefill_scratch_in_slots: bool = False
@@ -295,7 +317,6 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         offload_dspark=_parse_bool(cfg.get("offload_dspark"), False),
         dspark_slots=max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48,
         pair_eviction=_parse_bool(cfg.get("pair_eviction"), False),
-        prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),
         prefill_scratch_in_slots=_parse_bool(cfg.get("prefill_scratch_in_slots"), False),
         prefill_memory_slots=int(cfg.get("prefill_memory_slots", 0) or 0),
     )
@@ -328,6 +349,7 @@ def configure_cluster_features(vllm_config: Any) -> None:
     add_cfg = dict(raw) if isinstance(raw, Mapping) else {}
     _ACTIVE_ADDITIONAL_CONFIG = add_cfg
     refuse_other_paths(vllm_config)
+    refuse_fitted_row_cost(vllm_config)
 
     # 1. Scheduler (prefill layer segments, and the name vLLM's engine core and model
     # runner read the late-admission layer from)
