@@ -1,0 +1,38 @@
+{
+  "notes": "The ring of four with this checkout's spark_ds41 over that of the r12 image, 16 GB of each drive for saved conversations, and the KV pool of one Spark (5,040 blocks instead of 77,759): the full context has to fit, and what it takes from other conversations has to come back from the drives.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp4.json"
+  },
+  "set": {
+    "container": {
+      "name": "spark-ds41f-kv-blocks",
+      "image": "spark-ds41f:exp-candidate-91-r12",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "b5f4d98f11700a98ce3287dffe555a24a4287c893696b30d379add7b9f6ea7c4"
+      },
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/shared-kv-blocks/kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    },
+    "sizing": {
+      "kv_cache_memory_bytes": 1148313600
+    }
+  }
+}
