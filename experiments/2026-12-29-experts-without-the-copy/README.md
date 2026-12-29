@@ -49,14 +49,15 @@ Bold: what the copy stood between before.
 **What a down kernel and the next wave share:** the next dispatch writes `Order` and `TileExpert`, and the next gate and up writes `hq`. In the engine a PyTorch kernel lies between, which starts only when
 the down kernel has ended. Without it, as in the test, the dispatch waits before it writes.
 
-**Blocks of empty tiles** return before their wait. That is safe: a kernel lets the next one start only when all its blocks have triggered or ended, and the blocks with rows wait. A wave without
-any row would write nothing, and its gate and up is a barrier of its own.
+**Blocks of empty tiles** return before their wait. That is safe as long as the wave has one route: a kernel lets the next one start only when all its blocks have triggered or ended, and the blocks with
+rows wait. Every wave has one, because it holds only experts that the chunk uses. A wave without any row would write nothing, and everything before it has ended when its gate and up starts, so it would
+be safe too. The condition stands in the comment of `run_stripped_scatter`, and a test runs the case nearest to it: a last wave of one expert with one route.
 
 ## Tests
 
 In `tests/kernels/moe/test_tilelang_moe_column_strips.py`, one Spark's sizes with 64 experts of very different row counts:
 
-- `test_tall_tiles_write_each_wave_in_place`: two and three waves at 2,048, 8,192 and 32,816 rows. The reference is the old way: one kernel at a time, a buffer of its own for each wave, then a copy.
+- `test_tall_tiles_write_each_wave_in_place`: two and three waves at 2,048, 8,192 and 32,816 rows, and two waves whose last one is a single route. The reference is the old way: one kernel at a time, a buffer of its own for each wave, then a copy.
   Every row of both strips and of the join has the same bits in five runs back to back. Rows that no wave holds keep the pattern they were filled with.
 - `test_nothing_uses_what_a_down_kernel_beside_it_writes`: the launches of two waves and the join, recorded. Down follows down and the join follows down directly, and no kernel that may overlap a down
   kernel takes an address that this one writes.

@@ -1154,17 +1154,23 @@ def one_spark():
 
 class _Waves:
     """A prompt step of a layer whose experts come in several waves, as ``cache.py`` launches
-    it: some experts are wanted much more than others, and some rows have a route less."""
+    it: some experts are wanted much more than others, and some rows have a route less. With
+    ``one_route`` the last wave holds one expert with one route."""
 
-    def __init__(self, one_spark, rows: int, waves: int):
+    def __init__(self, one_spark, rows: int, waves: int, one_route: bool = False):
         self.plan, self.weights = one_spark
         plan, gen = self.plan, torch.Generator("cuda").manual_seed(93)
         draw = lambda *shape: torch.rand(shape, generator=gen, device="cuda")
         wanted = torch.randn(plan.num_experts, generator=gen, device="cuda")
+        if one_route:
+            wanted[-1] = -torch.inf
         noise = -torch.log(-torch.log(draw(rows, plan.num_experts).clamp(1e-20, 1 - 1e-7)))
         ids = (wanted + noise).topk(plan.topk, -1).indices
         ids[::97, -1] = -1
-        wave_of = torch.randperm(plan.num_experts, generator=gen, device="cuda") % waves
+        wave_of = torch.randperm(plan.num_experts, generator=gen, device="cuda") % (waves - one_route)
+        if one_route:
+            ids[rows // 2, 0] = plan.num_experts - 1
+            wave_of[-1] = waves - 1
         of_route = torch.where(ids >= 0, wave_of[ids.clamp(min=0)], -1)
         self.waves = [torch.where(of_route == wave, ids, -1) for wave in range(waves)]
         self.routes = torch.arange(rows * plan.topk, dtype=torch.int32, device="cuda")
@@ -1206,14 +1212,15 @@ class _Waves:
         return self.join(*last, strips)
 
 
-@pytest.mark.parametrize("waves", [2, 3])
+@pytest.mark.parametrize("waves, one_route", [(2, False), (3, False), (2, True)])
 @pytest.mark.parametrize("rows", [2048, 8192, 32816])
-def test_tall_tiles_write_each_wave_in_place(monkeypatch, one_spark, rows: int, waves: int):
+def test_tall_tiles_write_each_wave_in_place(monkeypatch, one_spark, rows: int, waves: int, one_route: bool):
     """The down kernel writes a wave's rows where the join reads them and touches no other
     row: the same bits as one kernel at a time, a buffer for each wave, and a copy."""
     import importlib
 
-    step = _Waves(one_spark, rows, waves)
+    step = _Waves(one_spark, rows, waves, one_route)
+    assert not one_route or (step.waves[-1] >= 0).sum() == 1
     assert step.plan.tile_height(rows) == TALL_BLOCK_M
     kernels = importlib.import_module("tilelang.jit.kernel").JITKernel
     launch, want = kernels.__call__, step.strips()
