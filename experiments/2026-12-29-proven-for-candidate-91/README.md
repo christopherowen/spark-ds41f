@@ -1,18 +1,35 @@
 # Proven changes, ready for candidate-91
 
-> **For the integrator, on candidate-91 r18:**
+> **For the integrator: everything since candidate-91 r18, on `exp/2026-12-29-rounds-four-and-five`.** Merge it as one, with one new image and one lock command.
 >
 > 1. **Build a new image, and lock once for everything together, in the commit of the build:**
 >    `bin/spark --cluster-config experiments/2026-12-27-candidate-91/tp4.json build prepare --lock`. It needs no command of its own for SparkNet, and `tp4.json` stands for all shapes: the command
 >    writes the labels of the package and of SparkNet into the lock and all 12 profiles. One image serves all shapes.
->    Two parts of the image change against r18: the package (shared window blocks, sampling settings, the expert reader, prompt steps) and SparkNet (locked host memory: 17 patches instead of 14,
->    tree `1a74aef1ff11`). vLLM and its patches stay as in r18. The lock and the manifest already hold SparkNet's series, tree and number of patches; the command does not write all of them.
+>    Two parts of the image change against r18: the package, and SparkNet (locked host memory: 17 patches instead of 14, tree `1a74aef1ff11`). vLLM and its patches stay as in r18. The lock and the manifest already hold SparkNet's series, tree and number of patches; the command does not write all of them.
 >    By hand is left only `container.image` in the profiles. Until the command has run, the profiles still name r18's SparkNet, and `doctor` with one of them says so.
-> 2. **One Spark's profile `tp1.json` changes with it: 5,869 slots instead of 5,781 and `kv_cache_memory_bytes` 1,148,313,600 instead of 2,751,463,424.** The window blocks give one Spark nothing
->    without these two numbers. The first start then compiles all kernels again, because the slot count is part of them: about seven minutes with a truly empty cache. Measured on dgx4 with `84301477269`:
->    first try, ready in 423 s, 344 of them compiling, lowest memory available 4.54 GiB (4.89 with the free memory on the CPUs' lists), guard 3 GiB. On dgx1 it took 113 s, very probably because programs compiled for earlier builds were still in the cache, and 4.14 GiB were the lowest. Not shown: an empty cache together with a connected screen, as on dgx1.
->    A site that keeps its own copy of this profile has to change both numbers there too.
-> 3. **The same profile has `adaptive_verification_row_cost` 0.2 instead of 0.38.** The engine refuses 0.38 on one Spark, so a site's own copy of the profile, or a boot file with the old number, has to change it too.
+> 2. **One Spark's profile `tp1.json` changes in four places. A site's own copy of it needs all four:**
+>
+>    | Setting | r18 | now | Otherwise |
+>    | --- | --- | --- | --- |
+>    | `global_slots` | 5,781 | 5,869 | the window blocks give one Spark nothing |
+>    | `kv_cache_memory_bytes` | 2,751,463,424 | 1,148,313,600 | the same; the old number with 5,869 slots leaves 1.5 GiB less free |
+>    | `adaptive_verification_row_cost` | 0.38 | 0.2 | the engine refuses 0.38 on one Spark |
+>    | `prefill_next_use` | `true` | gone | `false` is refused |
+>
+> 3. **The merge and the new image belong together.** An image from before, started with the new `tp1.json`, would run one Spark without the plan for long prompts and say nothing.
+> 4. **The first start of one Spark compiles all kernels again,** because the slot count is part of them: about seven minutes with a truly empty cache. Measured on dgx4 with `84301477269`: first try, ready in 423 s, 344 of them compiling, lowest memory available 4.54 GiB (4.89 with the free memory
+>    on the CPUs' lists), guard 3 GiB. On dgx1 it took 113 s, very probably because programs compiled for earlier builds were still in the cache, and 4.14 GiB were the lowest.
+> 5. **What has run, and what has not:**
+>
+>    | Sparks | Engine |
+>    | --- | --- |
+>    | one, 64 KiB pages | everything up to `84301477269`, three starts. Round four (`d6743208faf`): boot to come. The plan of round five changes nothing here, by reading: the setting was on |
+>    | one, 4 KiB pages | **nothing since r18** |
+>    | two, direct link | everything in one boot (`263b46c2805`, in an image with the locked SparkNet), but for the error line of the idle thread; 109 of 109 answers the same |
+>    | two over a switch | **nothing since r18** |
+>    | three and four | **nothing since r18.** What acts there: the locked host memory, the index over all positions, prompt scores in pieces, the window blocks |
+>
+>    Also not shown: a first start with an empty cache on a node with a connected screen.
 
 This branch is the way from the experiments into the candidate. It starts at the candidate's tip and takes a change as soon as it is proven, one merge
 each, so that proven work does not wait for the rest. Every change also keeps its own branch and record (`exp/2026-12-29-changes-by-shape`).
