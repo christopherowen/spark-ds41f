@@ -1,0 +1,7 @@
+2026-12-29T02:18:52.895516147Z (EngineCore pid=84) INFO 12-29 02:18:52 [mixin.py:1232] Skipping contiguous CUDA pool pre-allocation under expert offload (routed MoE weights live in host-pinned slot cache; direct_loader buddy hugepage sponge places target and draft weights without pinning unused pool slack)
+2026-12-29T02:18:58.262324680Z (EngineCore pid=84) INFO 12-29 02:18:58 [direct_loader.py:490] Buddy hugepage sponge soaked 4096.0 MiB (32 chunks) in 0.10 s so 10828.2 MiB of weights draw >= 128.0 MiB contiguous physical blocks (15232.0 MiB available)
+2026-12-29T02:19:08.904652019Z (EngineCore pid=84) INFO 12-29 02:19:08 [direct_loader.py:490] Buddy hugepage sponge soaked 4864.0 MiB (38 chunks) in 0.14 s so 834.7 MiB of weights draw >= 128.0 MiB contiguous physical blocks (12544.0 MiB available)
+2026-12-29T02:20:13.167711238Z (EngineCore pid=84) INFO 12-29 02:20:13 [kv_cache_utils.py:1242] GPU KV cache size: 1,108,769 tokens, Maximum concurrency for 1,048,576 tokens per request: 1.06x
+2026-12-29T02:20:24.210969426Z (EngineCore pid=84) INFO 12-29 02:20:24 [model_runner.py:1579] Graph capturing finished in 4 secs, took 1.10 GiB
+2026-12-29T02:20:25.741531459Z (EngineCore pid=84) INFO 12-29 02:20:25 [mixin.py:419] [memory_breakdown] rank=0 weights=8.41 GiB kv_cache=2.56 GiB workspace=0.66 GiB other_torch_allocated=0.0 GiB torch_allocated=11.46 GiB torch_reserved=11.59 GiB torch_allocator_slack=0.13 GiB peak_activation=0.0 GiB cudagraph=1.1 GiB non_torch_
+2026-12-29T02:20:26.812549361Z INFO:     Application startup complete.

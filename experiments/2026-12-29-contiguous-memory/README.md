@@ -1,8 +1,8 @@
 # Memory as contiguous as possible
 
-**Status (29 December, 02:05 UTC): one change is ready for its boot, two are parked, and one question is answered.** Nothing here shows a speed gain yet.
+**Status (29 December, 02:50 UTC): one change is ready for its boot, two are parked, and one question is answered.** Nothing here shows a speed gain yet.
 
-- **Ready for a boot:** the expert slots are allocated while the loader still holds the small free pieces (`exp/2026-12-29-slots-before-scraps`, 504e5f5dfac on candidate-91 r16). Its test file passes. It has not started an engine.
+- **Ready for a boot:** the expert slots are allocated while the loader still holds the small free pieces (`exp/2026-12-29-slots-before-scraps`, 504e5f5dfac on candidate-91 r16). Its test file passes. It has not started an engine: its boot is on `dgx4` after about 06:05 UTC.
 - **Answered:** free blocks of 512 MiB cannot be brought back before a start on a node that has been in use. Small kernel objects lie in all of them, and at most a fifth of the slab memory can be dropped.
 - **Parked:** keeping the handles of the lent slot memory, and a pool that takes the large blocks there are. No code, no measured gain.
 
@@ -77,6 +77,16 @@ It acts on one and two Sparks, only during the start.
 ```
 experiments/2026-12-29-contiguous-memory/boot.sh HOLDER
 ```
+
+`freed-1` ran at 02:18 UTC (copied from `dgx4:~/many-lengths/out`, `runs/freed-1/`). It started in 123 s, its answers are the recorded ones (11 of 11), and the loader had soaked up 8.75 GiB (4.0 and 4.75), all released before the slots.
+
+| `freed-1` | MemAvailable |
+|---|---:|
+| right after the slots were allocated (02:19:16) | 15.9 GiB |
+| lowest during the start (02:20:19, a minute after the slots) | 3.60 GiB, with 1.63 GiB more on the CPUs' lists |
+| lowest while serving | 3.03 GiB |
+
+So with the change about 7.1 GiB would be left during the slots if all pieces were held, and the 8 GiB rule releases about 0.9 GiB of them early (calculated). The start's lowest point comes later, when all pieces are released in both builds, so it should stay near 3.6 GiB (expected, not measured). That is only 0.6 GiB above the guard's line, with or without the change.
 
 It passes if the start succeeds, the lowest `MemAvailable` during the start stays above the guard's 3 GiB, the answers are the recorded ones, and the new line shows that the pieces were held.
 
