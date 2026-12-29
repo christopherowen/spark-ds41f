@@ -430,12 +430,14 @@ def test_expandable_weights_span_cuda_mappings_and_reject_unmapped_tail(tmp_path
     )
 
 
+@pytest.mark.parametrize("packed", [False, True])
 def test_external_dmabuf_carveout_loads_and_rejects_out_of_bounds(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, packed
 ):
     """Imported DRM dma-buf weights (display_carveout) must pass device_range
     including under CUDA 13.5 forward compatibility, while still rejecting
-    out-of-bounds extents and pinned host buffers."""
+    out-of-bounds extents and pinned host buffers. A table to be packed lies in
+    two mappings at one address, and the loader must read across the border."""
     from spark_ds41.worker import display_carveout
 
     if not Path(display_carveout._RM_NODE).exists():
@@ -450,12 +452,13 @@ def test_external_dmabuf_carveout_loads_and_rejects_out_of_bounds(
     save_file({"weight": expected}, path)
     try:
         target = display_carveout.allocate(
-            expected.shape, expected.dtype, "cuda:0"
+            expected.shape, expected.dtype, "cuda:0", packed=packed
         )
     except RuntimeError as exc:
         pytest.skip(f"display carve-out unavailable: {exc}")
     assert target is not None
     carve_bytes = display_carveout._carveouts[0].nbytes
+    assert len(display_carveout._carveouts[0].pieces) >= 1 + packed
     try:
         with DirectWeightSession() as session:
             source = dict(session.weights([path]))["weight"]
