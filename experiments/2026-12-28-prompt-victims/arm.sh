@@ -5,7 +5,7 @@
 set -uo pipefail
 name=$1 commit=$2 only=${4:-}; out=$(realpath -m "$3")/$1
 cd "$(git rev-parse --show-toplevel)" || exit 1
-here=experiments/2026-12-28-prompt-victims tools=experiments/2026-12-28-pair-counts-by-row profile=$here/engine.json own=spark-ds41f-prompt-victims
+here=experiments/2026-12-28-prompt-victims tools=experiments/2026-12-28-pair-counts-by-row profile=${PROFILE:-$here/engine.json} own=spark-ds41f-prompt-victims
 stop() { echo "$name: $*: nothing started"; exit 1; }
 available() { awk '/MemAvailable/{print int($2 / 1048576)}' /proc/meminfo; }
 mkdir -p "$out" cache/prompt-victims-kv && rm -rf cache/prompt-victims/engine && mkdir -p cache/prompt-victims/engine

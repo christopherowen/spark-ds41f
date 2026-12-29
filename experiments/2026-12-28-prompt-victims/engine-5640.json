@@ -1,0 +1,11 @@
+{
+  "notes": "engine.json with candidate-91's own 5,640 slots, for the pair on dgx4 (pair.sh), where the output head fits into the display memory.",
+  "extends": {
+    "config": "experiments/2026-12-28-prompt-victims/engine.json"
+  },
+  "set": {
+    "expert_offload": {
+      "global_slots": 5640
+    }
+  }
+}

@@ -1,7 +1,8 @@
 # A prompt evicted the experts of the layers it still had to run
 
 - **Date:** 2026-12-29
-- **Status:** the unit tests passed on dgx1 (349 passed, 1 skipped, `runs/tests-with/summary.txt`). The boots run there now, with 5,600 slots, see "The boots on dgx1".
+- **Status:** four boots on dgx1, one of them disturbed: the first token of prompts of 1,500 to 4,000 tokens comes 13 to 17% sooner, all answers are the same. See "Results". The merge
+  for candidate-91 is `2fe5b7949ad` (`exp/2026-12-29-prompt-victims-for-candidate-91`), without `5aff3c52cf7`, which has a fault. One pair of boots on that build is still to run.
 - **Change:** `148876b9107`, and `8262b18c686` with two small ones on top (see "After the first commit"), in `expert_slots/cache.py` and one place in `model/model_state.py`; tests in `tests/kernels/moe/test_prompt_victims.py`
 - **Base commit:** `840ec68f5be`. The change does not need the pair counts it builds on, but alone it does not apply to candidate-91 r14 without a conflict.
 - **One variable:** which experts a step with a prompt's rows evicts, when the prompt has no chunk plan
@@ -106,7 +107,7 @@ the layers between them have not run yet.
 
 - **Acts on:** one and two Sparks, the shapes with expert slots. It needs neither `pair_eviction` nor `prefill_next_use`. Three and four Sparks hold all experts in
   memory; nothing changes there.
-- **Measured on:** no shape. Replays for one Spark, above. For two Sparks a simulation, `runs/two-sparks.txt`: the routes recorded on one, with 10,240 slots, no pair counts and
+- **Measured on:** one Spark, four boots, see "Results". For two Sparks a simulation, `runs/two-sparks.txt`: the routes recorded on one, with 10,240 slots, no pair counts and
   `prefill_protect_rows` 64. Missing experts of the first step / each later step, recording 1; the second one differs by at most 2% in the first step:
 
 | two Sparks, simulated | without | with | first step |
@@ -156,13 +157,84 @@ Two starts do not count, and are kept:
 - `runs/compiling-without-1`: the first start with 5,600. The number of slots is part of what a kernel is compiled for, so all 629 kernels were compiled again. After that the start-up guard (3 GiB) stopped
   it at 2.96 GiB while the graphs were captured. The next start found the kernels and had 3.5 GiB available when it was ready.
 
+## Results
+
+One Spark (dgx1), 5,600 slots, 01:01 to 02:02 UTC on 29 December, in the order without-1, with-1, with-2, without-2. `runs/compare.txt` has every table.
+
+**without-2 was disturbed.** From about 01:48:05 to 01:49:45 UTC somebody else scanned a directory of about a million files on this node. It read from the drive all that time, the page cache fell from 3.7 to
+1.6 GiB, and 1.2 GiB of file entries stayed. Its answers count, its times do not, also where they look favourable; the lowest free memory of all four boots, 2.50 GiB, was in it. So the
+result rests on **one boot without against two with**. (For what it is worth: without-2's first tokens of single requests are within 0.6% of without-1's.)
+
+| First token, s | without-1 | with-1, with-2 | change | read before it, GB |
+| --- | ---: | ---: | ---: | ---: |
+| one request, 1,500 tokens | 9.31 | 7.75, 7.75 | -17% | -18% |
+| 2,000 | 9.46 | 7.83, 7.83 | -17% | -18% |
+| 3,000 | 9.39 | 8.06, 8.07 | -14% | -15% |
+| 4,000 | 10.42 | 9.05, 9.08 | -13% | -14% |
+| 12,000 | 12.81 | 11.38, 11.36 | -11% | -13% |
+| 30,000 | 14.87 | 13.74, 13.73 | -8% | -11% |
+| 1,500 to 4,000 beside two running answers | 9.88 to 11.79 | 8.23 to 10.46 | -11 to -18% | -12 to -19% |
+| four, prose | 4.08 | 3.54, 3.55 | -13% | -15% |
+| four, code | 3.51 | 3.17, 3.18 | -9% | -10% |
+| four that copy a file | 14.94 | 12.60, 12.61 | -16% | -17% |
+| one, prose; code | 1.50; 1.53 | 1.44, 1.45; 1.45, 1.46 | -4%; -5% | -3%; -5.5% |
+
+- **The two running answers** stand still 17 to 19% shorter while such a prompt runs.
+- **Decode:** one and four requests, prose and code, -0.7 to +0.9%; copying +2.5%, after copying +2.8%.
+- **Slower in both boots with it:** the 64-token answers after prompts of 4,000 tokens (-3.8%) and 12,000 (-5.7%); 3,000 and 30,000 -1.3 and -1.5%. No whole group got slower.
+- **Answers:** 48 of 48 the same in every boot; the two running answers are the same as far as they ran.
+- **The parts:** not measured. `with` also has `602feeb9b19` and `840ec68f5be`, and no boot has only the first or the first two.
+
+### Why some answers are slower
+
+The drive reads 10 to 11% more during those answers. Replayed (`runs/ahead.txt`): the prompt now gives up experts of layers 0 to 19 that it used in less than 2% of its rows, 580 to 640 of those that the
+answer's next 20 steps want instead of 300 to 380. They count as needed if one of the next 60 rows uses them (`ANSWER_ROWS`), nearly all experts of the layers to come count as needed
+at 4,000 rows, and so they compete with the ones that are only a little less likely. A shorter look ahead is better for both: see "Parked".
+
+### A fault in both arms
+
+In all four boots the thread that reads experts while the engine is idle ended with `RuntimeError: io_uring_submit failed: File exists`, 5.1 to 5.4 minutes after the client's first answer, always in the pause
+after the last prompt of 3,000 tokens.
+
+- **Cause:** `5aff3c52cf7`. It lets that thread land the reads that an answer has left under way, and with them starts the queued ones. The ring is opened with `IORING_SETUP_SINGLE_ISSUER` and takes
+  reads only from the thread that made it. `_start_first_fill` says so and opens a ring of its own for that reason; this change did not. Its unit test has no real ring.
+- **Effect:** from then on nothing is read in idle times. The groups up to 3,000 tokens ran before it, with idle reads working in both arms, and have the largest gains. The groups after it had none in
+  either arm. No answer changed.
+- **Done:** `338894b2e36` (`exp/2026-12-29-idle-thread-off-the-ring`) takes `5aff3c52cf7` back; the merge for candidate-91 has the same. The state before it lets 3 of 56 idle times pass without a read.
+  `6b3af52e8ad` on that branch writes an error to the log when the thread ends.
+
+## The pair on the proven branch, written before its boots
+
+`pair.sh`, on dgx4 with 5,640 slots: `f56dd19caed` without, `2fe5b7949ad` with. The unit tests of the second passed on dgx1 (`runs/tests-merged/summary.txt`).
+
+- **Expected:** prompts of 1,500 to 3,000 tokens 13 to 17% sooner as here, since idle reads worked for them here too. From 4,000 tokens on idle reads now help both arms, so both read less before the first
+  token, and the gain is the same number of seconds or somewhat less: 10 to 13% at 4,000, 8 to 11% at 12,000, 5 to 8% at 30,000. Beside running answers there is no idle time: 11 to 18% as here.
+- **It is confirmed** if the first tokens at 1,500 to 4,000 tokens come at least 10% sooner and all answers of single requests are the same. One boot each has no repeat, so a difference in decode below 3% says nothing.
+- **It goes back** if an answer differs or a whole group takes more than 3% longer.
+- `io_uring_submit failed` must not be in either log.
+
+## Parked
+
+New work waits until the finished work is in the candidate.
+
+| what | where | figure | missing |
+| --- | --- | --- | --- |
+| the shares of the parts, `halved-1` and `weighted-1` | `602feeb9b19`, `840ec68f5be` | none | one boot each |
+| look 8 rows ahead instead of 60 | one constant, no branch | simulated: single prompts of 1,500 to 1,900 tokens 1% fewer misses in the prompt, 2% fewer in each later step; 5 and 4% at 4,000, put together from recorded prompts; all groups under 0.1%; one request that copies up to 0.4% more | code, tests, boots |
+| rows of copied text counted apart | `exp/2026-12-29-counts-of-copies`, `144b9460a3f` | simulated: four code requests after copying 7% fewer misses, all after it 3 to 4% | unit tests, boots |
+| length of a copy | `exp/2026-12-29-copy-length`, `23ceb0d4cad` | 27 December, 30 against 15: copying 4 to 6% faster, four code requests after it 7 to 11% slower | two hours on a node |
+| reads left under way by an answer, landed properly | `exp/2026-12-29-idle-thread-off-the-ring` | 3 of 56 idle times | a repair, and a test with a real ring |
+
 ## How to run
 
 `node.sh` does all of it on one dgx node whose hold names prompt-victims, with a checkout, a container and a file for saved conversations of its own; its head says
-how to start it. `arm.sh` is one boot, `tests.sh` the unit tests, `compare.py` the tables.
+how to start it. `arm.sh` is one boot, `tests.sh` the unit tests, `compare.py` the tables. `pair.sh` runs the pair on the proven branch.
 
 ## Files
 
+- `runs/without-1/`, `runs/with-1/`, `runs/with-2/`, `runs/without-2/`, `runs/compare.txt`: the four boots on dgx1
+- `runs/idle-thread.txt`: when the thread for idle times ended in each boot; `runs/tests-merged/`: the unit tests of the merge
+- `runs/ahead.txt`: the replays of the slower answers
 - `runs/killed-without-1/`, `runs/compiling-without-1/`: the two starts that do not count
 - `runs/two-sparks.txt`, `runs/chunks.txt`, `runs/two-rules.txt`: the replays named above
 - `../2026-12-28-pair-counts-by-row/runs/replays-prompt-victims.txt`: all other replays
