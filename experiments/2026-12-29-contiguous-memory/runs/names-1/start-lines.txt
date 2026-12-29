@@ -1,0 +1,17 @@
+08:05:15.700629 08:05:15 [direct_loader.py:490] Buddy hugepage sponge soaked 4352.0 MiB (34 chunks) in 0.11 s so 9053.7 MiB of weights draw >= 128.0 MiB contiguous physical blocks (14080.0 MiB available)
+08:05:15.989229 08:05:15 [base_loader.py:150] Initializing model took 5.678373 seconds
+08:05:20.096729 08:05:20 [direct_loader.py:1551] Loading weights took 4.11 seconds
+08:05:20.154429 08:05:20 [prepare.py:678] TileLang process compile: 4 of 4 kernels left, 9 worker(s)
+08:05:23.839129 08:05:23 [prepare.py:985] TileLang warm index: 0 fast-loaded, 4 compiled/missed (process) in 3.70 s (index=prepare-index-687bba12c25534a2.json)
+08:05:34.517129 08:05:34 [direct_loader.py:1423] Direct loader: weights loaded, 13.83 GB of checkpoint payload in 4.11 s (3.37 GB/s); 13.86 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in
+08:05:35.404229 08:05:35 [dspark.py:674] Configured DSpark 3 routed MoE layers to share GlobalExpertSlotPool (nowait_decode=True, dir=/cache/ds41_expert_slots/8108c1f477ea07125394e8be834696f6f9b13cfe/tp1-rank0)
+08:05:35.584029 08:05:35 [direct_loader.py:490] Buddy hugepage sponge soaked 3584.0 MiB (28 chunks) in 0.10 s so 617.3 MiB of weights draw >= 128.0 MiB contiguous physical blocks (10112.0 MiB available)
+08:05:35.686029 08:05:35 [base_loader.py:150] Initializing model took 0.348265 seconds
+08:05:36.067829 08:05:36 [direct_loader.py:1551] Loading weights took 0.38 seconds
+08:05:36.164429 08:05:36 [prepare.py:678] TileLang process compile: 4 of 4 kernels left, 9 worker(s)
+08:05:39.837029 08:05:39 [prepare.py:985] TileLang warm index: 0 fast-loaded, 4 compiled/missed (process) in 3.68 s (index=prepare-index-687bba12c25534a2.json)
+08:05:42.391829 08:05:42 [direct_loader.py:1423] Direct loader: weights loaded, 0.94 GB of checkpoint payload in 0.38 s (2.46 GB/s); 0.94 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in t
+08:05:42.544129 08:05:42 [display_carveout.py:1290] Display carve-out holds 1960.0 MiB of streamed weights in 3 buffers (3 pieces), loaded in place (language_model.model.embed_tokens.weight, language_model.lm_head.
+08:05:45.683229 08:05:45 [prepare.py:678] TileLang process compile: 391 of 391 kernels left, 4 worker(s)
+08:06:16.214329 08:06:16 [prepare.py:985] TileLang warm index: 0 fast-loaded, 391 compiled/missed (process) in 32.10 s (index=prepare-index-687bba12c25534a2.json)
+08:06:17.260229 08:06:17 [prepare.py:678] TileLang process compile: 237 of 237 kernels left, 4 worker(s)
