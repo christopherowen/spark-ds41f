@@ -1,6 +1,6 @@
 # Likely experts read beside each step
 
-Status: written on 2026-12-29, replayed; no engine has run it yet.
+Status: written on 2026-12-29 and replayed. The unit tests beside it passed on one node (199, df987c886f5); no engine has run it yet.
 
 Base: `exp/2026-12-28-prompt-victims` at 6a85d14204f. One variable: experts are named for the coming steps and read while nothing else waits for the drive.
 
@@ -48,6 +48,9 @@ has no idle reads after an answer (`exp/2026-12-28-idle-reads-after-an-answer`),
 **Limits tried:** without sparing what prompts use, the first token of one code request rose twice as much, to 948 experts, for 0.4 fewer misses a step. Asking for 2 or 4 times
 the worth of the expert that goes changes nothing: the names are worth far more than that.
 
+**How much room there is:** in a replay for the work on naming the next step's experts (68 short answers, one request, 5,640 slots) the drive stands still for 19 ms of a step of 144 ms
+with today's read-ahead. At 1.4 to 1.5 ms an expert that is room for about 13.
+
 **What it does not count:** the CPU's time for the reads, 12 us to start and about as much to copy each MiB, which falls into waits; the memory bandwidth of 16 experts a step, 285 MB read and
 written; and reads that are still on the way when a layer's own begin.
 
@@ -77,5 +80,6 @@ Unit tests: `tests/kernels/moe/test_reads_beside_steps.py`, in the part `fast` o
 - **Measured on:** no shape yet; the replay is of one Spark.
 - **To test on one Spark:** single prose and code, four at once, first tokens after a pause and without one, equal answers.
 - **To test on two Sparks:** only with a namer. How many names are asked for depends on which reads have landed, and that differs between the nodes, so the two may come to hold different
-  experts. Not checked: whether anything relies on both holding the same, and what a step loses when only one node misses an expert. To be answered before a boot there.
+  experts. For prompts this was found harmless from the source (`exp/2026-12-28-two-spark-prompt-plan`, "Can the two ranks take different paths?"). Not checked: the same for decode
+  steps, and what a step loses when only one node misses an expert.
 - **On three and four Sparks:** nothing to test, all experts are in memory.
