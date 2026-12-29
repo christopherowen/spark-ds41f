@@ -1,0 +1,279 @@
+reads-after-moves	19f27d2752d	Read new experts into a slot only after a move has filled it
+decode-gains	00551075fe3	Copy a decode layer's state before the step while the GPU computes the routes
+decode-gains	6f301d7ea5b	Test the marked wait
+decode-gains	9e6aa4fc667	Keep the experts of rejected drafts in memory
+decode-gains	c0cc62e8990	Start a decode layer's first read before its slots are chosen
+decode-gains	dddc9e78422	Keep the experts of rejected drafts
+prompt-victims	148876b9107	A prompt no longer evicts the experts of the layers it still has to run
+prompt-victims	8262b18c686	Prompt victims: weigh old uses in decode 0.002 instead of 0.012
+prompt-victims	9286f43aeb3	Prompt victims: take the layer's route counts instead of counting a single prompt's routes again
+pair-counts	437a4c190de	Count the rows that a step runs, not the drafts its budget left out
+pair-counts	51e9076626d	Hold the experts that most prompts use at a twelfth, not a thirty-second
+pair-counts	602feeb9b19	Let the pair counts remember 8,192 rows instead of 4,096
+pair-counts	6a06432fe29	Count expert pairs by row and request, not by step
+pair-counts	840ec68f5be	Hold the experts that most prompts use at 1/6 instead of 1/12
+pair-counts	dc98f094a37	Hold the experts that most prompts use at a sixteenth, not a thirty-second
+pair-counts	ea7685055b6	Count the last rows of prompt steps in the expert pairs
+pair-counts	f929ebe81e6	Keep some weight on the experts that most prompts use
+even-misses	4da4aff709d	Spread a long prompt's missing experts evenly over the layers
+freed-memory	0e4e0063bbb	Keep the driver's images of the GPU programs in the file too
+freed-memory	1ab537fdf12	Give back the bytes that packing the vocabulary tables frees
+freed-memory	27133b55299	One Spark: memory only for the rows of the position tables that are in use
+freed-memory	2c5da2c34a7	Find a program's driver image by the allocation it lies in
+freed-memory	2dadb30a48f	One Spark: lend the row readers' host memory to the experts between long prompts
+freed-memory	3877255dde8	Keep the host's copies of loaded GPU programs in a file on one Spark
+freed-memory	40f518de502	Capture one set of secondary graphs on one Spark
+freed-memory	4b2632b97a7	Lock and register ordinary memory that kernels read: one helper
+freed-memory	544d87934f6	Report how much memory moving the program copies frees
+freed-memory	5f0cf60cd6d	Unregister a dropped position table's memory before its addresses are used again
+freed-memory	6e637dc0ed7	Share the row readers' buffers for large steps
+freed-memory	70555ff6287	Keep the drafter's token table in the display memory whenever it has room
+freed-memory	885e56d5ffc	Lock and register the host memory that kernels read on one Spark
+freed-memory	8df9bb5c2ee	Lend the row readers' host memory to the experts between long prompts
+freed-memory	c0f577cb541	Stage a large step's cache rows in the early buffers of the row reader
+freed-memory	c7d6a12c4d0	Share the row reader's buffers between its rings
+freed-memory	c9f141b72dd	Give the capture tests' runners a configuration
+freed-memory	d1ca3a6c492	Move the program copies before the graphs are captured, and the rest after
+freed-memory	d745fdb0a51	Lock every row of the position tables before the step that uses it
+freed-memory	da2a8f45df5	Read at most 16 KiB of rows at once, for a quarter of the buffers
+freed-memory	f09eb9dab87	Allow for the unwritten pages of a program's image in the test
+shared-window-blocks	05bdbbdad5d	Tests of the admission limit of shared window blocks
+shared-window-blocks	1f8d8483a62	Test a save that is under way when its blocks go
+shared-window-blocks	7c5b8fb938d	Allow the rows a next turn computes again
+shared-window-blocks	8935bfc2422	Test, describe and simulate the shared window blocks on their own
+shared-window-blocks	a297fa10f55	Give the stand-in engine of the shared window blocks the real rule for continued turns
+shared-window-blocks	c85cd94e76f	Test saves that are under way when their blocks go
+shared-window-blocks	c91d1c24333	Keep the ends of finished conversations on the drive
+shared-window-blocks	ccae1396575	Give the stand-in engine of the shared window blocks the real rule for continued turns (tests of a297fa10f55)
+shared-window-blocks	e389757db99	Test a full context in the smallest pool with the chunks of one to four Sparks
+shared-window-blocks	ea1218474b7	Share the window blocks that only one layer at a time needs
+shared-window-blocks	ec5a6463ea2	Test the ends of four Sparks: nothing is read before the last one has saved
+shared-window-blocks	eca1c296bc8	Read an end from the drive that spares 16 rows
+memory-on-one-cpu	443f9e94ab8	Empty the lists also when all of them are long
+memory-on-one-cpu	f640a1befcc	Bring free memory on the CPUs' lists back during the start
+prompt-gaps	a65149c3195	Less time between a prompt layer's routes and its expert kernels
+prompt-gaps	c23221df0a2	Count a prompt layer's routes once, start with the experts in memory, and launch before reading a few
+locked-host-memory	0c647fdd1da	Judge host memory by who mapped it, not only by its lock
+locked-host-memory	ffb8c28fac5	Lock the host memory that kernels read: record, held change and package test
+start-token-rows	74562f30d7f	Do not compute the row of a start token again
+many-prompt-lengths	d63ddff56a0	Take the memory of prompt steps from one block, whatever their length
+display-reserve	5e13a3d8015	Wait for the GPU before a buffer in the display's reserve is unmapped
+display-reserve	60801177304	Record the display's reserve in pieces and the test with a screen
+display-reserve	75989dd1482	Keep one block of the display's reserve free for a picture
+display-reserve	a73fc663093	Place the vocabulary tables in several pieces of the display's reserve
+kernel-limits	0dccee8ac67	mhc_finalize reads its row before the first store
+kernel-limits	1a474afcd07	Free the weights' registers in the prefill finalize kernel; leave the engram gate as it was
+kernel-limits	1fcba30b209	Experts with a slot map: 32-row tiles from 256 rows and 64-row ones from 1,024; driver to time the starts
+kernel-limits	2f47a569938	Index scorer as timed and tested: without the longer chunks for many rows
+kernel-limits	34435844725	The norm with its cast and the route copy read before they store
+kernel-limits	3479150dcf1	Pass the split step's output through the slot cache for two Sparks
+kernel-limits	3dc2492f2d1	Two Sparks start the 32-row expert tiles at 512 rows, one Spark at 256
+kernel-limits	40fe06c6219	Index scorer: longer chunks with many rows, four blocks an SM; drivers for the dense scorer and the publishing layer
+kernel-limits	4771262a3ef	Attention: decode route up to 24 rows on four Sparks
+kernel-limits	4d7918870da	Split steps keep their expert kernels: the one-bit ones lose from 640 rows with real weights
+kernel-limits	50cfca14681	Attention: decode route up to 6, 12 and 24 rows on one, two and three Sparks; prefill finalize and the fused expert kernel's limit as they were
+kernel-limits	60c58ffc9f5	Second round of timings: head, dense scorer, publishing layer, projections
+kernel-limits	61a3d9bec5e	Fused expert kernel with more blocks and packed weights, up to 768 rows
+kernel-limits	7747a1cfaa7	The lookahead's top-k reduces inside a warp without barriers
+kernel-limits	77f2da648f5	Time the fused expert kernel at more rows, and other pipelines of the separate ones
+kernel-limits	7ccd30479d9	Take the fix for a Spark's own shared rows out again: nothing turns that mode on, and it meets other branches' changes
+kernel-limits	91f0e4eb492	Keep the split step's fix in Python and find a Spark's own shared rows before the column strips
+kernel-limits	a634d07a8a2	Drafter's context front reads all inputs up front instead of one after another; driver with chained launches
+kernel-limits	a6fe66b283d	Prefill finalize and the engram gate read their inputs before the first store or branch; driver for both
+kernel-limits	af1ac1a9a26	Constant tables of the router projection, the index query and the norm are read before the wait
+kernel-limits	b45d4d13718	Drafter's 256-row head: padding rows are zeros without a read, multiplies as they were
+kernel-limits	c8d9b82ad2d	8-bit projections as they were: zeros for padding rows and early rotations are slower
+kernel-limits	d4c894a7bed	Give steps that are split over the Sparks the one-bit expert kernels
+kernel-limits	d6beb8a1c92	Padding rows of the drafter's head and the 8-bit decode tiles are zeros without a read; drivers to time both
+kernel-limits	f6de2f2bbb6	Rotations of the index query are read before the multiply; a list of loops that read and store in turn
+kernel-limits	fc121cb62b2	Index scorers: padding rows no longer decide how a group reads its keys; chunks sized by the text; timing tools with a control
+expert-tiles-one-spark	87fd83fc3e1	Name the tile heights of the test's 64 experts
+expert-tiles-one-spark	a6308e22605	One Spark: taller expert tiles from 96, 192 and 1,280 rows
+expert-tiles-two-sparks	49d99f4af1c	Name the 568-row start in the other test of the tile heights
+expert-tiles-two-sparks	836b0f52369	Two Sparks: taller expert tiles from 205, 768 and 1,280 rows
+expert-tiles-two-sparks	ac31cf7ac55	Expert tiles for one and two Sparks: only the row limits of baec2492a8f
+expert-tiles-two-sparks	fe94509683c	Two Sparks: 64-row expert tiles from 568 rows
+attention-limits	16152797220	Attention on two Sparks: the splitting kernel up to 18 rows
+attention-limits	a386d625901	Attention: the splitting kernel up to 8, 16 and 32 rows on one, two and four Sparks
+attention-limits	e7657ca7cef	Take the split attention kernel up to 24 rows, with the profiles and script for the ring
+index-scorer	77e4e1ee75d	Record the survey, the timings and why restrict is not allowed on chained kernels; no source change
+index-scorer	97aca91a64e	Index scorers: dead rows no longer decide how a group reads, and the text sets the chunks
+index-scorer	b40975f301b	Index scorer: four blocks an SM for groups of four rows too
+draft-price	5c38cdf9a92	Give a drafted row a fixed price where the experts come from the drive
+draft-price	7b8794e3f0b	Time a step of the draft budget only when nothing came before the next
+draft-price	a63c35b9f47	Refuse the former fit's starting price on one Spark, and price "auto" slots too
+hold-last-step	7977e573cb9	Hold what running answers used last while a prompt runs beside them
+hold-last-step	c0c41aece75	Hold the experts of the step before, however many they are
+hold-last-step	c6dd16df650	Keep the newer half of the slots only while steps are narrow
+pair-eviction-two	8fadd7c299a	Evict by expert pairs wherever experts live in slots, without a setting
+prompt-plan-two	42804f6b4a7	Give a planned prompt's slots back layer by layer in its last chunk
+prompt-plan-two	79fbd19cd5a	Plan the slots of every long prompt, without a setting
+slots-in-gpu-memory	1fc90644672	Keep the expert slots in GPU memory on every shape
+slots-in-gpu-memory	4a164643dcb	Let the new test of moves make its pool without slot_memory, which is gone
+slots-in-gpu-memory	8ef009ec35a	Give the pool of a test the GPU, whose stream the pool now always asks for
+slots-in-gpu-memory	a1aa7372ee8	Test the layer method that is served, and name the variable's one reader
+slots-in-gpu-memory	b2f0913fb00	Size the expert slots by one key and drop the unused ways to size them
+slots-in-gpu-memory	f56dd19caed	Test a read without room only with staging, reads into slots are gone
+slot-count	b76f61c2829	Count the lent slots as without memory before it goes
+drop-buffers	b1d67e59724	Wait for the GPU before a dropped prompt buffer loses its memory
+tests-wait	4f74fddee2c	Wait for the GPU before a test lets go of memory that kernels read
+tests-wait	d9f20f03f4d	End the queues of the test, whose watchdog ended the whole test process 30 s later
+slots-before-scraps	43155a80aa5	Say at the start what the expert slots got
+slots-before-scraps	f19efef5793	Allocate the expert slots while the loader holds the small free pieces
+slots-before-scraps	f6c51fe52c4	Keep the slots' reserve beside its use, so that the branch merges with the other memory changes
+remove-sparse-pool	6c74dac48eb	Remove the pool of KV values shared by all conversations
+idle-reads	338894b2e36	Take back the landing of reads by the idle thread (5aff3c52cf7)
+idle-reads	5aff3c52cf7	Read the idle time's experts also after an answer that read ahead
+idle-reads	6b3af52e8ad	Log an error once when the thread that reads in idle times ends
+two-pass-head	2ef5d5e19ae	Hand the ratio of the halves to the decoder by address
+two-pass-head	43cc108a1cf	Compare one candidate with four on the captured steps and on replies whose rows collapse
+two-pass-head	52820df0c5d	Ask the head for one candidate a row where nothing reads more
+two-pass-head	94c676b5d11	Read steps of more than 64 rows in one pass; time wide steps with held-out directions
+two-pass-head	a2f46a34cb8	Certify the best four only as far down as relaxed acceptance looks
+two-pass-head	ade798ecaec	One pass over the merged halves for the best few of many rows, two passes for the rest
+two-pass-head	ba9d33ac5d8	Time the two-pass head alone: the drafter keeps its own 4-bit copy
+two-pass-head	d7bb5d70cd9	Test the drafter on the upper halves without a row no served head has
+two-pass-head	f889e1f5cdc	Two passes up to 32 rows, and for the best four when only what is near the best counts
+prefetch-pace	72b0786df80	Send the L2 prefetch's requests on one schedule for all blocks
+prefetch-pace	7d7e7764ec4	Test that a decode window's lines arrive in the L2
+prefetch-pace	b3203447970	Ask for prefetched weights at 220 GB/s
+prefetch-pace	e27c08b524f	Test of the arriving lines: empty the L2 with reads, not writes
+prefetch-pace	f673afb8e80	Ask for prefetched weights no faster than the memory gives them
+copy-kernel	a8d5d630029	Take the copy kernel out again: not measured, and slots that the drive writes may not need it
+copy-kernel	fc0faffed7c	Copy experts to their slots with a kernel instead of the copy engine
+middle-prompts	2cc93392d0c	Read the real lists in the test that replaces the engine's reading
+middle-prompts	47d55f1c274	Say that lent slots have no memory before it goes, and wait for a buffer's first fill in the tests
+middle-prompts	50313204a4b	Lend slots to prompt steps of 1,024 to 4,095 rows
+middle-prompts	5743d5a626d	Give the tests' stand-in pool the layout of the real one
+middle-prompts	b1944063d79	Use the new name of the list reading in the pool's test
+middle-prompts	f23d2c129ac	Give back as many expert slots as fit, and look again soon
+tiles-in-bands	84322d1cd59	Three and four Sparks: split steps up to 768 rows go in bands
+mma-throughput	101393b6d39	Sparse attention: the directive in the decode kernels' two entry functions too; the check looks for every winner
+mma-throughput	2b022d1574d	Turn the directive on for the 96-row strips of long prompts; cover the expert module in the checks
+mma-throughput	3751f3eaab4	The directive in split prefill's attention, the drafter's Markov partials and prefill's candidate scores; row sweep of the decode projections; start counters over between timed launches
+mma-throughput	45fc61b8ad8	Leave the directive off the two-Spark drafter's 32-row tiles, which lose cold; time the strips alone at long prompts
+mma-throughput	49228d18a18	One imported source a kernel: the directive's helper goes into the kernel's own header
+mma-throughput	65d83bcf2d9	Turn the directive on for eight sparse attention kernels without an index part
+mma-throughput	6c18cb4d7b3	Let single sparse attention kernels take the directive
+mma-throughput	8e9a5003b4e	Strips of long prompts: the directive on four and three Sparks only
+mma-throughput	9216799f7c5	Directive in the projection tiles that gained in both repeats (not compiled yet: waits for a node)
+mma-throughput	a75f7a3cb5a	Vocabulary kernels at the widths of one to four Sparks; candidates for the rule; compare boots
+index-request-groups	15e9a54fcab	Index scorer: a group of rows begins with each request
+index-request-groups	1f1e8e416d6	Index scorer: share blocks out right for short texts, and test them
+index-request-groups	2b24cad8c1a	Index scorer: a cheaper search for a block's rows
+index-request-groups	5fd2d8c50da	Index scorer: take the split between pages of keys out again
+index-request-groups	ee444fc36de	Index scorer: split a text between pages of keys
+index-request-groups	f483644369e	Join the scorer's two C++ parts, a kernel imports one
+index-request-groups	feeb1978e81	Index scorer: group size by the work, and an even split of a text
+index-six-rows	8026238ef36	Score the index over all positions for one request's six rows
+index-six-rows	cab67c5332f	Correct the record of the six-row index route: rows a request, not live rows, decide
+index-six-rows	cc29f6b46e5	Score all positions for whole requests up to 60 rows, and record the index timings
+index-six-rows	f09d2057f56	Score all positions only for one request's six rows
+eviction-rules	6c9a6a5e883	Keep the newer half of the slots below 30% instead of 25%, the same for two Sparks; record
+eviction-rules	cc15e2b1063	Average the pair weights of a step's requests by their rows
+eviction-rules	def5463e147	Let wide steps of answers evict by the answers' rule
+eviction-rules	f5f3920c39e	Prompt victims' test of the answers' latest step: name the route counts
+copies-apart	144b9460a3f	Count the rows of copied text apart from the rest
+reads-beside-steps	0c244dc7016	Read likely experts for the steps to come while nothing else waits for the drive
+reads-beside-steps	df987c886f5	Named experts do not push out what prompts use often
+reads-beside-steps	e377bf09193	Count the named experts that were read and used
+copied-text-ahead	1bfe5ebf7b7	Price drafts in steps with long copies by a fit of their own
+copied-text-ahead	4aa3d14f09b	Copied text: keep routes by slices
+copied-text-ahead	4e1dc16ef97	Copied text: read only the names that prove right
+copied-text-ahead	7716b217f37	Copied text: a test with names that are seldom right
+copied-text-ahead	933baa606a0	Move the reading ahead of copied text to a branch of its own
+copied-text-ahead	fb42429453e	Name the experts of copied text from where it was first, and read them ahead
+read-ahead	62e0600e4c9	Test of a planned prompt: waits and reads each have their limit
+read-ahead	71a67cec136	Read ahead with 96 MiB in flight, like a layer's own reads
+read-ahead	82992b43ad4	Reader: a layer takes over any number of queued reads
+read-ahead	c21e170eaec	Read a prompt's next layer's experts during its attention, and go on without the late ones
+read-ahead	cc6e192e166	While the drive is still reading ahead, a layer's kernels start before its other reads are asked for
+two-chunks	01d6fcc567e	Give a long last chunk's memory back to the experts after layer 20
+two-chunks	13fae9fdf88	Shrink the prompt buffers before the chunk that follows a long one
+two-chunks	17f6ca4d443	Test: wait for the GPU before memory goes
+two-chunks	6439a8f4827	Keep a buffer's first rows whatever the usual chunk; tests without another test's chunk sizes
+two-chunks	8f6a4e9bab5	Long prompt chunks for a prompt that is alone, with memory that comes and goes
+two-chunks	ff50a822383	Two prompt chunks read a layer's experts once, on the read-ahead during attention
+drive-slots	5ed93e390c1	Read further ahead in every prompt chunk, also in a prompt's last
+drive-slots	9163505bc2c	Slots that the drive writes, and two chunks a layer
+drive-slots	bb7c2395c2f	Drive slots in huge pages of the process, right before the GPU's memory
+drive-slots	c1c081abcf3	Drive slots: take CUDA's own address where the pages fit before it
+drive-slots	d87c48c33b6	Drive slots at addresses that CUDA grants; tests
+drive-slots	d9bf49b05b8	Share the slots evenly beside those for what is read ahead; arms for each change and for all
+drive-slots	dc083814103	Slots that the drive can write, for what a prompt reads ahead
+lend-kv-blocks	0a79360d88f	Count a ring as one block
+lend-kv-blocks	3244175cdb6	Lend the KV blocks that only a long context needs to the expert slots
+lend-kv-blocks	53102506ad3	Lend the KV blocks in parts, and take only the parts a request needs
+lend-kv-blocks	579db75a881	Correct the groups of the simulation and the pool of a test
+lend-kv-blocks	8a14f8996a0	Hand lent blocks to long requests first and to others last
+lend-kv-blocks	bfa1287b4c1	Correct what two tests of lent blocks expect
+compile-memory	471c2f45789	Count one GiB for a compile process, as measured
+two-pass-layer	5d9cc412feb	Import numpy in the expert slot tests
+two-pass-layer	9efb14c779b	Leave a batch of padding rows to the plain path, and test two passes with padding
+shared-expert-first	5e473454b79	Compute the shared expert while the host reads a decode layer's routes
+weights-in-l2	be5109df3e4	Load the next layer's weights into the L2 while a layer waits for the drive
+weights-in-l2	db0eb35acf2	Test when the next layer's weights are loaded
+head-middle-pass	0128d535d71	Read the head's screening copy in two halves where one rank holds the whole head
+head-middle-pass	302318ab216	Thread counts of the second pass that divide its byte slices
+head-middle-pass	448c4303e11	Score drafts from the upper halves (kernel and benchmark, not used yet)
+head-middle-pass	6265fcda949	Test the first pass's scores before the next kernel writes over them
+head-middle-pass	71b001ca403	Test limit of the second half from the real head
+head-middle-pass	72808f6bc9f	Score drafts from the head's upper halves on one Spark, without a second 4-bit copy
+head-middle-pass	7577fe590ac	Leave the cut column out of the score test
+head-middle-pass	78c3d97921c	Decode both halves without a macro; sweep the one-pass kernel's settings too
+head-middle-pass	9118bb5bd1a	Bound the halves' rest by groups of directions
+head-middle-pass	ba771c68513	Store the upper halves by tiles
+head-middle-pass	bf652a05363	One register buffer in the second pass
+head-middle-pass	d5afb8552b7	Test the two halves, with rows built at the bound
+head-middle-pass	da6c77b688d	Judge the tables' tightness by the mean
+head-middle-pass	dc0a229f609	Middle pass over 512 coded directions; results of the grouped bound, held out and shipped
+head-middle-pass	dd4cd81f26d	Decode 16 columns a load again, and test the first pass's scores themselves
+head-middle-pass	e1e52baa460	Read both halves at once for wide and best-four steps; study where the directions can come from
+head-middle-pass	ea85557d792	Test both ways of reading the halves
+attention-pair	3764fa45d8a	Pass the scanning kernel of an attention pair its own arguments when it is launched by name
+attention-pair	bd2cd67c129	Route index selection by whole requests, and let a decode attention block take several segments
+attention-pair	f44c0998005	Attention: let the live rows decide how the keys are scanned (not run yet)
+attention-pair	fbef59fc571	Launch a pair of attention kernels where the live rows decide which is faster, instead of several segments a block
+second-half-test	74b9fd73223	Test that no kernel reads the second half of a missing expert before its wait
+learned-draft-price	5bf38fdb312	Start the price of a copied row at its own measured value
+learned-draft-price	63408c3302a	Price of a copied row: keep the price only, without a boot
+learned-draft-price	74e492ddfc0	Price a verified draft by its row and the reads that are lost
+learned-draft-price	8d05cd6c8ca	Adapt the tests of the price, and let a pool without its constructor count reads
+learned-draft-price	c55785fab2b	Count every read in the step that a first token waits for
+learned-draft-price	c9770e5669b	Count that a wrong draft's reads are lost less often than others
+slots-by-half	169c1e70a54	Tests: count handles instead of free memory
+slots-by-half	4099ff18d1f	Lay the slots out by memory half, first draft, not run
+slots-by-half	42fd79d1e61	Sort the slots' memory after the dense weights have theirs, and leave the last slots' alone
+slots-by-half	6a78caa9dde	Lay the expert slots out by memory half, once, at the start
+slots-by-half	7025894fb9c	Test copies from the host across pieces
+slots-by-half	8acd0c80f52	Drop what the sort no longer needs
+slots-by-half	8eb3da120df	Prepare the boots for one node with 64 KiB pages and guard the node's memory in every script
+slots-by-half	90d46dc9553	Drop what the sort of the slots' memory no longer needs
+slots-by-half	99f61275e12	Take more memory for the last slots until both halves are covered
+slots-by-half	f6a164cc57a	Lay the expert slots out by memory half at the start; record the kernel timings and prepare the boots
+layer-in-one-half	86d2a971231	Place each block of layers' dense weights in front of its experts
+two-pass-layer-first	0b43d2d065e	Compute a decode layer in two passes: the experts in memory first, the others when they arrive
+two-pass-layer-first	f734f7318f0	Launch a decode layer's first expert kernels before its routes are known
+tables-in-files	00c59ddb5dd	Read one Spark's token rows from the checkpoint file
+tables-in-files	0108d586454	Do not ask for a token table in its file to be in the display memory
+tables-in-files	4eec5903043	Read the token rows ahead with the CPU's own loads
+tables-in-files	84e637e5e11	Take one Spark's token rows back into memory
+tables-in-files	a20a9c5180e	Refuse a token table the lookup cannot load
+tables-in-files	abb1830851f	Keep one Spark's rotary position tables in files
+staging-huge-pages	bf2cd6c9bce	Read experts into staging in huge pages
+cuda-staging	125755e1230	Let CUDA allocate the staging memory of the KV offload
+drafter-head-blocks	5e5118991e4	Take the drafter-head change back: no faster at the 160 rows we serve; context front at the served row counts
+drafter-head-blocks	eec45bc9806	Drafter context front: inputs marked as not overlapping; drafter head of 129 to 256 rows: two blocks an SM
+measurement-code	5e18c1cf4c5	Switch the old window and the old start-token rows on by a file, to compare them within one boot; not for merging
+measurement-code	bacefb7d53e	Log the position of every weight of a layer
+guesses	14a9b53b842	Start one guessed read a turn while the CPU waits
+guesses	7dd5052c561	Send guesses while the CPU waits for the GPU or for matrix 2
+guesses	8afb8847666	Say in the comment who sends the next guess
+guesses	a8cf4766220	Collect one read a turn as well while the CPU waits
+guesses	dd9c7094b68	Start only likely guesses shortly before the next routes
+memory-moves	1cd8007e488	The test of a moved thread runs on the old code too
+memory-moves	4919afb64c4	Count what waits for this CPU when the slots ask for their memory, and leave the thread where it is
+memory-moves	5c6445503f6	Hold the thread before the workspaces give their memory back
+memory-moves	7fcb27a88f2	Results from dgx2; the test waits for the kernel's counters and prints what it read
+memory-moves	8acaf0f7e5a	Keep the thread on one CPU while memory moves between slots and prompts
+memory-moves	b45bd65e9fc	Move the memory between slots and prompts on one CPU and count what waits there

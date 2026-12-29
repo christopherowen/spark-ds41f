@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Check that no own change is missing from queue.md. Prints one line for each fault and exits with 1; silent when all is well.
+
+    check_queue.py            fetch, then check
+    check_queue.py --write    also write the four counts at the top of queue.md
+    check_queue.py --no-fetch take the branches as they are in this clone
+
+Faults it names:
+- a commit under packages/ or patches/ since 27 December, on any branch origin/exp/*, that is not in the candidate (neither by hash nor
+  by patch) and belongs to no row. queue-commits.tsv says which commit belongs to which row; the same patch or the same title elsewhere
+  belongs to that row too;
+- a row "in the candidate" whose commit is not in it;
+- a row "next" whose branch does not merge with the candidate's tip, holds 569d197ceb2, `class MappedTable` or a commit of REPAIRS without its
+  repair, or that lacks a step, a person or a time, or whose time has passed;
+- a row "parked" without what it lacks, or "dropped" without a reason.
+Changes made only inside a merge commit are not seen. It reads Git and changes no branch.
+"""
+
+import concurrent.futures
+import datetime
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+CANDIDATE = "origin/exp/2026-12-27-candidate-91"
+SINCE = ["--no-merges", "--since-as-filter=2026-12-27T00:00:00Z"]
+CODE = ["--", "packages", "patches"]
+UNSAFE = "569d197ceb2"  # memory that kernels read without a lock; the clean branches have it written anew
+REPAIRS = {  # commits with a known fault, by title -> title of the commit that must come with it
+    "Read the idle time's experts also after an answer that read ahead": "Take back the landing of reads by the idle thread (5aff3c52cf7)",
+}
+HERE = Path(__file__).resolve().parent
+STATES = ("next", "parked", "dropped", "in the candidate")
+COLUMNS = ("order", "name", "state", "branch", "gives", "shapes", "lacks", "who", "when")
+
+
+def run(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], input=stdin, capture_output=True, text=True, errors="replace")
+
+
+def git(*args: str, stdin: str | None = None) -> str:
+    done = run(*args, stdin=stdin)
+    if done.returncode:
+        sys.exit(f"git {' '.join(args[:3])}: {done.stderr.strip()}")
+    return done.stdout
+
+
+def patches(*revisions: str) -> dict[str, str]:
+    """Commit -> id of its patch."""
+    log = git("log", "-p", *SINCE, "--format=commit %H", *revisions, *CODE)
+    return {commit: patch for patch, commit in (line.split() for line in git("patch-id", "--stable", stdin=log).splitlines())}
+
+
+def read_rows(text: str) -> list[dict]:
+    rows = []
+    for line in text.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+        if line.startswith("| ") and cells[0].isdigit():
+            if len(cells) != len(COLUMNS):
+                sys.exit(f"row {cells[0]} has {len(cells)} columns instead of {len(COLUMNS)}")
+            row: dict = dict(zip(COLUMNS, cells))
+            row["key"] = re.match(r"`([a-z0-9-]+)`", row["name"])[1]
+            row["branches"] = re.findall(r"`(20\d\d-\d\d-\d\d-[^`]+)`", row["branch"])
+            row["commits"] = re.findall(r"`([0-9a-f]{7,40})`", row["branch"])
+            rows.append(row)
+    return rows
+
+
+def late(when: str, build: int) -> str | None:
+    """What is wrong with a time: none, or passed. A time is `29 Dec 06:15` (UTC), or the build that takes the row, `r17`."""
+    if found := re.search(r"(\d+) Dec (\d\d):(\d\d)", when):
+        due = datetime.datetime(2026, 12, int(found[1]), int(found[2]), int(found[3]), tzinfo=datetime.timezone.utc)
+        return "its time has passed" if datetime.datetime.now(datetime.timezone.utc) > due else None
+    if found := re.search(r"\br(\d+)\b", when):
+        return f"r{build} is there without it" if build >= int(found[1]) else None
+    return "no time"
+
+
+def check_next(row: dict, build: int) -> list[str]:
+    faults = [f"no {what}" for column, what in (("lacks", "missing step"), ("who", "person")) if row[column] in ("", "-")]
+    if fault := late(row["when"], build):
+        faults.append(f"{fault}: {row['when']}")
+    if not row["branches"]:
+        faults.append("no clean branch")
+    for branch in row["branches"][:1]:
+        tip = f"origin/exp/{branch}"
+        if run("rev-parse", "-q", "--verify", tip).returncode:
+            faults.append(f"{branch} is not on origin")
+            continue
+        merged = run("merge-tree", "--write-tree", "--name-only", "--no-messages", CANDIDATE, tip)
+        if merged.returncode:
+            files = [file for file in merged.stdout.splitlines()[1:] if file]
+            faults.append(f"{branch} does not merge: {', '.join(files[:4])}{' ...' if len(files) > 4 else ''}")
+        if run("grep", "-q", "class MappedTable", tip, "--", "packages").returncode == 0:
+            faults.append(f"{branch} has class MappedTable")
+        if run("merge-base", "--is-ancestor", UNSAFE, tip).returncode == 0:
+            faults.append(f"{branch} holds {UNSAFE}")
+        held = set(git("log", *SINCE, "--format=%s", f"{CANDIDATE}..{tip}").splitlines())
+        faults += [f'{branch} has a known fault, "{bad}", without its repair' for bad, repair in REPAIRS.items() if bad in held and repair not in held]
+        faults += [f"{commit} is not on {branch}" for commit in row["commits"] if run("merge-base", "--is-ancestor", commit, tip).returncode]
+    return [f"next, {row['key']}: {fault}" for fault in faults]
+
+
+def main() -> int:
+    if "--no-fetch" not in sys.argv:
+        git("fetch", "-q", "--no-tags", "origin", "+refs/heads/exp/*:refs/remotes/origin/exp/*")
+    page = HERE / "queue.md"
+    text = page.read_text()
+    rows = read_rows(text)
+    keys = [row["key"] for row in rows]
+    faults = [f"two rows: {key}" for key in sorted({key for key in keys if keys.count(key) > 1})]
+    faults += [f"unknown state: {row['key']}: {row['state']}" for row in rows if row["state"] not in STATES]
+
+    inside, outside = patches(CANDIDATE), patches("--remotes=origin/exp", "--not", CANDIDATE)
+    titles = dict(line.split("\t", 1) for line in git("log", *SINCE, "--format=%H%x09%s", "--remotes=origin/exp", *CODE).splitlines())
+    known, known_titles = {}, {}
+    for line in (HERE / "queue-commits.tsv").read_text().splitlines():
+        key, commit, title = line.split("\t")
+        if key not in keys:
+            faults.append(f"queue-commits.tsv names a row that is not there: {key}")
+        known[commit], known_titles[title] = key, key
+    known_patches = {patch for commit, patch in outside.items() if commit[:11] in known}
+    in_candidate = set(inside.values())
+    for commit, patch in outside.items():
+        if patch not in in_candidate and patch not in known_patches and titles[commit] not in known_titles:
+            faults.append(f"no row: {commit[:11]} {titles[commit]}")
+
+    build = max(int(number) for number in re.findall(r"candidate-91 r(\d+)", git("log", "-30", "--format=%s", CANDIDATE)))
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        for found in pool.map(lambda row: check_next(row, build), [row for row in rows if row["state"] == "next"]):
+            faults += found
+    for row in rows:
+        if row["state"] == "in the candidate":
+            for commit in row["commits"]:
+                if run("merge-base", "--is-ancestor", commit, CANDIDATE).returncode and outside.get(git("rev-parse", commit).strip()) not in in_candidate:
+                    faults.append(f"not in the candidate: {row['key']} {commit}")
+            if not row["commits"]:
+                faults.append(f"in the candidate without a commit: {row['key']}")
+        if row["state"] in ("parked", "dropped") and row["lacks"] in ("", "-"):
+            faults.append(f"{row['state']} without {'what it lacks' if row['state'] == 'parked' else 'a reason'}: {row['key']}")
+
+    if "--write" in sys.argv:
+        tip = git("rev-parse", "--short=11", CANDIDATE).strip()
+        count = {state: sum(row["state"] == state for row in rows) for state in STATES}
+        head = (
+            f"<!-- counts -->\n**In the candidate {count['in the candidate']}, next {count['next']}, parked {count['parked']}, "
+            f"dropped {count['dropped']}.** Counted against candidate-91 r{build} (`{tip}`).\n<!-- /counts -->"
+        )
+        page.write_text(re.sub(r"<!-- counts -->.*?<!-- /counts -->", head, text, count=1, flags=re.S))
+    print("\n".join(faults), end="\n" if faults else "")
+    return bool(faults)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
