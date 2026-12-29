@@ -621,11 +621,12 @@ class DeepseekV41ModelState(DefaultModelState):
         if pool is None or pool.prefill_use is None:
             return
         layers = tokens_left = 0
+        pool.whole_layers = min((int(m.ced_decoder_start) for m in self.ced_models), default=0)
         if encoder_only and batch.num_reqs == 1:
             end = int(batch.num_computed_prefill_tokens_np[0]) + int(
                 batch.num_scheduled_tokens[0]
             )
-            layers = min(int(m.ced_decoder_start) for m in self.ced_models)
+            layers = pool.whole_layers
             tokens_left = int(batch.prefill_len_np[0]) - end
         pool.plan_prefill(
             batch.req_ids[0] if layers else None,
