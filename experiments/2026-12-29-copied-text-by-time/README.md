@@ -1,7 +1,7 @@
 # Copied text: read ahead only what pays, by the drive's time
 
 - **Date:** 2026-12-29
-- **Status:** replay done (simulated), unit tests and boots still to come. No measurement in the engine yet.
+- **Status:** replay done (simulated), unit tests run, boots still to come. No measurement in the engine yet.
 - **Change:** `expert_slots/copied_text.py` (`want`, `learn`), `expert_slots/cache.py` (`read_copied_ahead`, `COPY_LEAST`, `COPY_LEAST_WAITING`)
 - **Base commit:** `8705c124767` (`exp/2026-12-29-rounds-four-to-six`), which contains the reading ahead of copied text (`exp/2026-12-29-copied-text-ahead-on-prompt-plan`)
 - **One variable:** which of the missing experts that copied text names are read ahead, and when
@@ -89,4 +89,13 @@ The replay ran on a machine without a GPU. Python with numpy, in a folder with `
     python3 namesdump.py runs/rec-base 5869 names-rec-base.pkl    # the names of each copying step, and what was used and missing
     python3 names_time.py names-rec-base.pkl 32                   # free ms a step; a third number sets the cost of a wrong read
 
-Unit tests: `experiments/2026-12-29-proven-for-candidate-91/unit.sh OUTDIR COMMIT tests/kernels/moe/test_copied_text.py ...`. The boots: the head of `boots.sh`.
+The boots: the head of `boots.sh`.
+
+## Unit tests
+
+On a node that is free, or beside other tests:
+
+    experiments/2026-12-29-proven-for-candidate-91/unit.sh OUTDIR COMMIT $(cat experiments/2026-12-28-copied-text-ahead/tests.txt)
+
+On dgx2 on 29 December, 07:16 to 07:21 UTC, `1f291b6143a`, 14 files: 223 passed, 1 failed. The failed one, `test_steps_that_run_as_prompts_leave_the_weights_alone`, builds a pool without slots, and the new code looks at them. `b97718b390e` gives
+that test's pool slots; the engine's code is the same. Its file still has to run.
