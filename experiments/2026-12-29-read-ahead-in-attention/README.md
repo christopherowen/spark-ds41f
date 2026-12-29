@@ -30,8 +30,13 @@ Three things keep it at 14:
 - A prompt of one chunk does the same for the layers that run all of its rows, but only in slots of waves that are done. The later layers and prompts below 8,192 tokens stay as they are.
 - A layer of 16,384 rows or more starts with the experts it has if it misses more than 8. These lines are the same as in `2026-12-28-prompt-gaps`: without them, a layer that now misses 40 would wait for all 40.
 
-**A fault in the reader that this would have met:** taking over more than 64 queued reads at once dropped the others without a word and still reported their slots as ready. The kernels would have read
-the experts that were there before. It could not happen until now: `prefetch_async` queues at most 8 guesses a call, 12 for the drafter, and a layer is guessed once. Now there is room for the whole queue.
+**A fault in the reader that this would have met:** `submit_pool_reads` had room for 64 queued reads that a layer takes over at once, and for 256 slots taken over until the wait is done. From the 65th on, a queued read was
+taken out of the queue and saved nowhere: it never ran, no error was raised, and its slot was reported as ready, so the kernels would have read the expert that was there before. A slot past the 256th stayed marked as
+taken over, so a later read into it would have counted for a layer that does not wait for it. Neither can happen without this change: at most 64 guesses wait at a time over all layers (`MAX_BG_INFLIGHT`), and
+one call queues 8, 12 for the drafter. With 128 a layer both are real. Now there is no fixed number: the room follows the number asked for and the number of slots.
+
+The reader's other arrays of a fixed size were looked through for the same. A full queue, too many files, too many routes and a mark that is taken over twice raise an error; more than 128 victims take the path in
+Python; more than 64 pieces of a first half are not read early. None drops work without a word.
 
 ## Rule, written before any run
 
@@ -50,6 +55,9 @@ The runs without the change are `base-1` to `-3` and `even-1`, `-2` of `2026-12-
 
 ## Tests
 
+- `test_a_layer_takes_over_any_number_of_queued_reads`: the native reader alone, no GPU: 100 and 300 queued reads are taken over by one call and every byte of every slot is compared, twice in a row. It has to fail with
+  the reader from before (`READER=1ffdec0efaa unit.sh ...`), and to pass before any boot.
+- `test_reading_ahead_goes_on_until_the_mark`: the native reader alone: the likeliest expert first, each whole, all of them while the GPU is busy however little staging there is, and what has not started can be dropped.
 - `test_what_is_read_ahead_takes_no_slot_that_is_still_in_use`: the running wave's slots and the next layer's own are left alone, the likeliest comes first, and nothing counts as in memory before it has arrived.
 - `test_the_answers_do_not_depend_on_what_is_read_ahead`: 384 experts a layer, 0, 60 and 128 read ahead, with a plan and without one, both kinds of slots. The layer finds none, a part or all of them in its slots. Every
   answer is compared bit by bit with one computed from weights in memory.

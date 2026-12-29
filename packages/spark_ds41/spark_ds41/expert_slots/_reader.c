@@ -55,7 +55,6 @@
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
 #define MAX_BG_QUEUE 512u
-#define MAX_PROMOTED (2u * MAX_BG_QUEUE)
 /* Cap active demand bytes strictly below blk-mq nr_requests * max_hw_sectors_kb
  * (~128 MiB on Gen5 NVMe with nr_requests=1023, max_hw_sectors_kb=128 KiB) so
  * io_uring_submit() never blocks in blk_mq_get_tag() and role-major W13-before-W2
@@ -292,7 +291,7 @@ typedef struct {
     uint8_t *slot_aborted;
     int16_t *slot_bg_qidx;
     int32_t *aborted_done;
-    uint32_t promoted_active[MAX_PROMOTED];
+    uint32_t *promoted_active; /* room for every slot: one is in it once at most */
     unsigned promoted_active_cnt;
     bg_req_t bg_queue[MAX_BG_QUEUE];
     unsigned bg_queue_active;
@@ -1231,6 +1230,8 @@ static void reader_close(expert_slot_reader_t *r) {
     r->slot_bg_qidx = NULL;
     free(r->aborted_done);
     r->aborted_done = NULL;
+    free(r->promoted_active);
+    r->promoted_active = NULL;
     r->slot_ready = NULL;
     free(r->evict_lc_scratch);
     r->evict_lc_scratch = NULL;
@@ -1798,6 +1799,7 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         r->slot_aborted = (uint8_t *)calloc(total_slots, sizeof(uint8_t));
         r->slot_bg_qidx = (int16_t *)malloc((size_t)total_slots * sizeof(int16_t));
         r->aborted_done = (int32_t *)malloc((size_t)total_slots * sizeof(int32_t));
+        r->promoted_active = (uint32_t *)malloc((size_t)total_slots * sizeof(uint32_t));
         r->evict_lc_scratch = (int64_t *)malloc((size_t)total_slots * sizeof(int64_t));
         r->evict_prot_scratch = (uint8_t *)calloc(total_slots, sizeof(uint8_t));
         r->w13_meta_free = (uint32_t *)malloc((size_t)r->meta_staging_slots * sizeof(uint32_t));
@@ -1815,6 +1817,7 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
             r->slot_bg_w13_inf == NULL || r->slot_bg_w2_inf == NULL ||
             r->slot_promoted == NULL || r->slot_aborted == NULL ||
             r->slot_bg_qidx == NULL || r->aborted_done == NULL ||
+            r->promoted_active == NULL ||
             r->evict_lc_scratch == NULL || r->evict_prot_scratch == NULL ||
             r->w13_meta_free == NULL || r->w2_meta_free == NULL) {
             reader_close(r);
@@ -2667,8 +2670,12 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         }
     } else {
         /* Demand read + zero-duplicate promotion of any in-flight/queued bg slots. */
-        bg_req_t prom_saved[MAX_BG_QUEUE]; /* a slot is in the queue once at most */
+        bg_req_t *prom_saved = (bg_req_t *)malloc(((size_t)prom_count + 1u) * sizeof(bg_req_t));
         unsigned prom_saved_cnt = 0;
+        if (prom_saved == NULL) {
+            snprintf(err_buf, sizeof(err_buf), "out of memory taking over %u queued reads", prom_count);
+            err = -1;
+        }
 
         for (unsigned i = 0; i < count && r->unplaced.pieces > 0u; i++) {
             if ((unsigned)reqs[i].file_idx == r->unplaced.file_idx &&
@@ -2681,21 +2688,21 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             }
         }
 
-        for (unsigned i = 0; i < prom_count; i++) {
+        for (unsigned i = 0; i < prom_count && err == 0; i++) {
             unsigned d = (unsigned)prom_slots[i];
             if (r->slot_ready != NULL &&
                 __atomic_load_n(&r->slot_ready[d], __ATOMIC_ACQUIRE) != 0u) {
                 continue;
             }
             if (r->slot_promoted != NULL && r->slot_promoted[d] == 0u) {
-                r->slot_promoted[d] = 1u;
-                r->pending_w13 += r->slot_bg_w13_inf[d];
-                r->pending_w2 += r->slot_bg_w2_inf[d];
-                if (r->promoted_active_cnt == MAX_PROMOTED) {
-                    snprintf(err_buf, sizeof(err_buf), "more than %u experts promoted at once", MAX_PROMOTED);
+                if (r->promoted_active_cnt == r->dynamic_slots) {
+                    snprintf(err_buf, sizeof(err_buf), "slot %u is taken over twice", d);
                     err = -1;
                     break;
                 }
+                r->slot_promoted[d] = 1u;
+                r->pending_w13 += r->slot_bg_w13_inf[d];
+                r->pending_w2 += r->slot_bg_w2_inf[d];
                 r->promoted_active[r->promoted_active_cnt++] = d;
                 r->bg_promoted++;
             }
@@ -2883,6 +2890,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
                 }
             }
         }
+        free(prom_saved);
     }
     sync_expert_demand_flag(r);
     Py_END_ALLOW_THREADS
