@@ -30,7 +30,7 @@ The separate branches stay for review. Taken alone, 1 and 3 conflict with round 
 | 6 | rounds four to six `8705c124767` | `e5d5b9b216a` | nothing |
 | 7 | `exp/2026-12-29-output-projection-tiles` `cad4e6c7c46` | `5109a5996f5` | nothing |
 | 8 | `exp/2026-12-29-mma-throughput-for-candidate-91` `defe0a6e41c`, which is `exp/2026-12-28-mma-throughput` on line 3 | `70efc9dfbcc` | nothing. Which kernels of today have it, and which were timed again: its own record |
-| 9 | `exp/2026-12-29-split-steps-in-bands` `87ea78a4dab` | `4decf17b350` | one test file: both sides added a test. **The branch's test expected 64-row tiles at 409 and 511 rows; today's plan takes 32-row tiles there.** Its timing was made with the older tiles too, so it is repeated |
+| 9 | `exp/2026-12-29-split-steps-in-bands` `87ea78a4dab` | `4decf17b350` | one test file: both sides added a test. **I first changed the tile heights that the new test expects, wrongly:** its plan has 64 experts, so its 64-row tiles start at 256 rows, not at 1,536 as in the engine. Three cases failed at that check in `4decf17b350`; the heights are the branch's again |
 
 ## What git did not see
 

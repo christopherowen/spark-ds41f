@@ -1134,13 +1134,14 @@ def test_tall_tiles_give_the_same_bits_from_slots(monkeypatch):
 
 @pytest.mark.parametrize(
     "intermediate, world_size, rows, height",
-    [(768, 3, 205, 32), (768, 3, 511, 32), (768, 3, 512, 96), (576, 4, 409, 32), (576, 4, 511, 32), (576, 4, 768, 96)],
+    [(768, 3, 205, 32), (768, 3, 511, 64), (768, 3, 512, 96), (576, 4, 255, 32), (576, 4, 409, 64), (576, 4, 511, 64), (576, 4, 768, 96)],
 )
 def test_split_steps_give_the_same_bits_in_bands(
     intermediate: int, world_size: int, rows: int, height: int
 ):
     """A step whose output is split over three or four Sparks, from the first such row count:
-    the kernel that projects down and sums at once, band by band, against whole rows."""
+    the kernel that projects down and sums at once, band by band, against whole rows. With the
+    64 experts here the 64-row tiles start at 256 rows; with all 384 they start above the split."""
     _require_sm120()
     num_experts, topk, hidden = 64, 6, 5120
     w13_packed, w13_sf = _experts(num_experts, 2 * intermediate, hidden, 91)
