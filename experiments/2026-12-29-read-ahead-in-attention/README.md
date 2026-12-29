@@ -28,6 +28,9 @@ Three things keep it at 14:
   has not started is dropped, and its slot goes back to the expert that was there.
 - A chunk of 8,192 rows or more reads any missing expert, since it uses about nine of ten. So the first chunk of a prompt reads ahead as well. A smaller one asks for a chance of 0.6 from the chunks before, as today.
 - A prompt of one chunk does the same for the layers that run all of its rows, but only in slots of waves that are done. The later layers and prompts below 8,192 tokens stay as they are.
+
+Layers 20 to 39 of the last chunk are left out on purpose. A replay of one recording on one Spark (5,114 slots, the victims of `2026-12-28-prompt-victims`, made for that experiment) reads 128 ahead for them: with 4,000 rows 5,932 instead of 5,980
+waits, with 13,500 rows 6,367 instead of 6,445, for 2,560 more reads. On two Sparks, where layers 0 to 19 miss few experts, the same replay with 64 ahead gives 964 waits; reading ahead there belongs to `2026-12-28-two-spark-prompt-plan`.
 - A layer of 16,384 rows or more starts with the experts it has if it misses more than 8. These lines are the same as in `2026-12-28-prompt-gaps`: without them, a layer that now misses 40 would wait for all 40.
 
 **A fault in the reader that this would have met:** `submit_pool_reads` had room for 64 queued reads that a layer takes over at once, and for 256 slots taken over until the wait is done. From the 65th on, a queued read was
