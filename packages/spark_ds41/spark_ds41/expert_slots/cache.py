@@ -84,6 +84,12 @@ PAIR_ROWS_BACK = 12
 PAIR_HALVE_ROWS = 8192
 PAIR_HALVE_USES = 4096
 PAIR_TOPK_MAX = 16
+# While several requests run, an expert counts by each one's own uses of it: halved every 16 of its
+# rows, times that request's weights of the experts, times OWN_WEIGHT, and summed over the requests.
+# One count for all texts, times the mean of their weights, takes one text's uses with another
+# text's pairs.
+OWN_KEEP = 0.9576032806985737  # 2 ** (-1 / 16)
+OWN_WEIGHT = 0.5
 # An expert that at least this share of the recent prompt steps used has no smaller weight than
 # this in an answer: another text's experts go first, but the next prompt still finds most of its own.
 # An answer also pushes out what only another kind of prompt uses, and holding that as well costs
@@ -2501,6 +2507,9 @@ class GlobalExpertSlotPool:
     # ``pair_past``. ``None`` before the first step: all rows are one request's.
     pair_ends: np.ndarray | None = None
     pair_seats: np.ndarray | None = None
+    # [layer, expert] uses that a decode step of several requests goes by instead of the use
+    # count, -1 for a layer that has not run. See ``update_pair_gain``.
+    own_need: np.ndarray | None = None
     # [layer, expert] uses per chunk of a long prompt, or ``None`` without
     # ``prefill_next_use``. See ``plan_prefill``.
     prefill_use: np.ndarray | None = None
@@ -2628,6 +2637,7 @@ class GlobalExpertSlotPool:
             self.pair_gain = np.ones(
                 (self.layer_slot_count.size, pair_width), dtype=np.float32
             )
+            self.own_need = np.full_like(self.pair_gain, -1.0)
         self._pair_seat_of: dict[str, int] = {}  # by request, the latest used last
         # Long prompts (plan_prefill): how often each layer's experts were used per chunk,
         # and the layers that the prompt's remaining chunks run (0: no plan).
@@ -3228,6 +3238,9 @@ class GlobalExpertSlotPool:
             gain = np.ones((new_cap, self.pair_gain.shape[1]), dtype=np.float32)
             gain[: self.pair_gain.shape[0]] = self.pair_gain
             self.pair_gain = gain
+            need = np.full_like(gain, -1.0)
+            need[: self.own_need.shape[0]] = self.own_need
+            self.own_need = need
         if self.prefill_use is not None:
             use = np.zeros((new_cap, self.prefill_use.shape[1]), dtype=np.float32)
             use[: self.prefill_use.shape[0]] = self.prefill_use
@@ -4336,6 +4349,7 @@ class GlobalExpertSlotPool:
         seat_of = self._pair_seat_of
         if not any(req_id in seat_of for req_id in req_ids):
             self.pair_gain.fill(1.0)  # the weights of texts that have ended
+            self.own_need.fill(-1.0)
         seats = np.empty(len(req_ids), dtype=np.int32)
         for i, req_id in enumerate(req_ids):
             seat = seat_of.pop(req_id, None)
@@ -4347,6 +4361,7 @@ class GlobalExpertSlotPool:
                 for v in self.views:
                     if v.pair_past is not None:
                         v.pair_past[seat] = -1
+                        v.own_uses[seat] = 0.0
             seat_of[req_id] = seats[i] = seat
         self.pair_seats = seats
         self.pair_ends = np.cumsum(rows, dtype=np.int32)
@@ -4363,7 +4378,10 @@ class GlobalExpertSlotPool:
         weighed one by one. Rows of rejected drafts count too: the same text routed
         them. A prompt step only counts (``weigh`` false), at most the last
         PAIR_PROMPT_ROWS rows of each request: its victims are chosen by another rule,
-        but the answer that follows is of the same text."""
+        but the answer that follows is of the same text.
+
+        A decode step also counts each request's own uses (OWN_KEEP) and weighs them into
+        ``own_need``, with one request too, so that a second one finds the first one's."""
         if self.pair_gain is None:
             return
         v = self.views[view_id]
@@ -4375,8 +4393,9 @@ class GlobalExpertSlotPool:
             v.pair_counts = np.zeros((width, width), dtype=np.uint16)
             v.pair_uses = np.zeros(width, dtype=np.int32)
             v.pair_past = np.full((PAIR_SEATS, PAIR_ROWS_BACK, topk), -1, dtype=np.int16)
+            v.own_uses = np.zeros((PAIR_SEATS, width), dtype=np.float32)
             v.pair_ptrs = tuple(
-                int(a.ctypes.data) for a in (v.pair_counts, v.pair_uses, v.pair_past)
+                int(a.ctypes.data) for a in (v.pair_counts, v.pair_uses, v.pair_past, v.own_uses)
             )
         if self.pair_ends is None:
             ends, seats = np.array([n_rows], np.int32), np.zeros(1, np.int32)
@@ -4404,6 +4423,7 @@ class GlobalExpertSlotPool:
                 width,
                 *v.pair_ptrs,
                 int(gain.ctypes.data),
+                int(self.own_need[view_id].ctypes.data),
                 int(v.pair_steps),
                 weigh,
             )
@@ -4415,11 +4435,19 @@ class GlobalExpertSlotPool:
         ids = np.where((ids >= 0) & (ids < v.num_experts), ids, -1)
         lift = f32(16 * (v.pair_steps + 1)) / (v.pair_uses + 1).astype(f32)
         total, weighed, start = np.zeros(width, dtype=f32), 0, 0
-        for end in ends if weigh else ():
-            cur = np.unique(ids[start:end])
-            cur, start = cur[cur >= 0], end
+        need = np.zeros(width, dtype=f32)
+        for end, seat in zip(ends, seats) if weigh else ():
+            now, rows, start = ids[start:end], int(end) - start, int(end)
+            now = now[now >= 0]
+            cur = np.unique(now)
             if cur.size == 0:
                 continue
+            keep = f32(1)
+            for _ in range(rows):
+                keep *= f32(OWN_KEEP)
+            own = v.own_uses[seat]
+            own *= keep
+            own += np.bincount(now, minlength=width).astype(f32)
             weighed += 1
             seen = v.pair_counts[cur].astype(f32) * lift + f32(128)
             chance = f32(16 * (PAIR_ROWS_BACK + 1))
@@ -4428,11 +4456,14 @@ class GlobalExpertSlotPool:
             share = 12 * 1024 // max(cur.size, 12)
             log2_gain = (diff >> 10).sum(axis=0, dtype=np.int64) * share >> 12
             log2_gain = np.clip(log2_gain, -20 * 8192, 20 * 8192)
-            total += (0x3F800000 + log2_gain * 1024).astype(np.int32).view(f32)
+            weight = (0x3F800000 + log2_gain * 1024).astype(np.int32).view(f32)
+            total += weight
+            need += f32(OWN_WEIGHT) * own * weight
         if weigh:
             if weighed == 0:
                 return
             gain[:] = total * (f32(1) / f32(weighed))
+            self.own_need[view_id] = need
             self._hold_prompt_experts(view_id)
         start = 0
         for end, seat in zip(ends, seats):
@@ -4471,7 +4502,12 @@ class GlobalExpertSlotPool:
             int(self.slot_owner_expert.ctypes.data),
             int(self.pair_gain.ctypes.data),
             int(self.pair_gain.shape[1]),
+            int(self.own_need.ctypes.data) if self._goes_by_own_uses() else 0,
         )
+
+    def _goes_by_own_uses(self) -> bool:
+        """Whether the step has several requests: one alone goes by the use count."""
+        return self.pair_ends is not None and self.pair_ends.size > 1
 
     def touch_slots(self, slots: np.ndarray, *, is_prefill: bool, tick: int) -> None:
         if slots.size == 0:
@@ -4634,9 +4670,12 @@ class GlobalExpertSlotPool:
                     exps_ev = self.slot_owner_expert[cand_idx]
                     known = (owners >= 0) & (exps_ev >= 0)
                     known &= exps_ev < self.pair_gain.shape[1]
-                    s_vals[known] = (s_vals[known] + 0.05) * self.pair_gain[
-                        owners[known], exps_ev[known]
-                    ].astype(np.float64) - 0.05
+                    gains = self.pair_gain[owners[known], exps_ev[known]].astype(np.float64)
+                    shared = (s_vals[known] + 0.05) * gains - 0.05
+                    if self._goes_by_own_uses():
+                        need = self.own_need[owners[known], exps_ev[known]].astype(np.float64)
+                        shared = np.where(need >= 0.0, need + 0.05 * gains - 0.05, shared)
+                    s_vals[known] = shared
                 p_vals = np.minimum((s_vals + 0.05) / (ms_ev + 0.05), 1.0)
                 if n_target_ev > 1 and 0 <= int(view_id) < n_target_ev:
                     in_tgt = (owners >= 0) & (owners < n_target_ev)
@@ -4846,7 +4885,8 @@ class PooledLayerSlotView:
         self.pair_counts: np.ndarray | None = None
         self.pair_uses: np.ndarray | None = None
         self.pair_past: np.ndarray | None = None
-        self.pair_ptrs: tuple[int, ...] = ()  # the addresses of these three
+        self.own_uses: np.ndarray | None = None  # [seat, expert], halved as OWN_KEEP says
+        self.pair_ptrs: tuple[int, ...] = ()  # the addresses of these four
         self.pair_steps: int = 0
 
         self._prefill_masks_host, self._prefill_masks_gpu = alloc_pinned_aligned(

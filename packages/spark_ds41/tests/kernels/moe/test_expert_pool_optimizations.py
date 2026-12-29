@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import collections
+import copy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -474,6 +475,7 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
     pool.lru_window_frac = 0.5
     pool._n_target_views = 2
     pool.pair_gain = np.ones((2, 32), dtype=np.float32)
+    pool.own_need = np.full((2, 32), -1.0, dtype=np.float32)
     pool.views = [
         SimpleNamespace(
             num_experts=E,
@@ -483,6 +485,7 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
             pair_counts=None,
             pair_uses=None,
             pair_past=None,
+            own_uses=None,
             pair_ptrs=(),
             pair_steps=0,
         )
@@ -528,6 +531,19 @@ def _load_native():
         pytest.skip(str(exc))
 
 
+def _open_reader(pool) -> None:
+    """A reader for the 16 slots of ``_pair_pool``: the choice of victims in C asks for one."""
+    role = np.zeros((3, 16 * 4096), dtype=np.uint8)
+    piece = np.zeros(1 << 20, dtype=np.uint8)
+    tiles, codes, base = (int(row.ctypes.data) for row in role)
+    fields = (tiles, 4096, codes, 0, 0, 0, base, 4096, 4096)
+    pool._reader = pool._mod.open_pool_reader(
+        16, *fields, *fields, int(role.ctypes.data), int(pool.slot_ready_np.ctypes.data),
+        16, int(piece.ctypes.data), 1, 0,  # meta staging slots; tile staging, no copy stream
+    )
+    pool._reader_memory = role, piece
+
+
 @pytest.mark.parametrize("in_c", [False, True])
 def test_eviction_when_a_layer_is_wider_than_the_weights(in_c: bool):
     """Layer 0 has more experts than the table of weights is wide. The ones outside it go
@@ -542,14 +558,7 @@ def test_eviction_when_a_layer_is_wider_than_the_weights(in_c: bool):
     pool.slot_score[:8], pool.slot_score[8:] = 5.0, 1.0
     pool.pair_gain[1] = 100.0
     if in_c:
-        role = np.zeros((3, 16 * 4096), dtype=np.uint8)
-        piece = np.zeros(1 << 20, dtype=np.uint8)
-        tiles, codes, base = (int(row.ctypes.data) for row in role)
-        fields = (tiles, 4096, codes, 0, 0, 0, base, 4096, 4096)
-        pool._reader = pool._mod.open_pool_reader(
-            16, *fields, *fields, int(role.ctypes.data), int(pool.slot_ready_np.ctypes.data),
-            16, int(piece.ctypes.data), 1, 0,  # meta staging slots; tile staging, no copy stream
-        )
+        _open_reader(pool)
 
     pool.update_pair_gain(0, np.array([[30, 39]]))
     assert wide.pair_counts is None and (pool.pair_gain[0] == 1.0).all()
@@ -595,7 +604,9 @@ def test_pair_gain_is_the_same_in_c_and_python():
             pool.set_step_requests(names, rows)
             pool.update_pair_gain(0, ids.astype(dtype), weigh=step % 7 > 0)
         np.testing.assert_array_equal(c.pair_gain, py.pair_gain)
+        np.testing.assert_array_equal(c.own_need, py.own_need)
     a, b = c.views[0], py.views[0]
+    np.testing.assert_array_equal(a.own_uses, b.own_uses)
     assert a.pair_steps == b.pair_steps < counted
     np.testing.assert_array_equal(a.pair_counts, b.pair_counts)
     np.testing.assert_array_equal(a.pair_uses, b.pair_uses)
@@ -728,9 +739,77 @@ def test_a_request_that_takes_a_seat_starts_without_rows_before_it():
         pool.update_pair_gain(0, np.array([[1, 2]]))
     pool.set_step_requests(["r0", "new"], np.array([1, 1]))
     assert pool.pair_seats.tolist() == [0, 1]
-    past = pool.views[0].pair_past
+    past, own = pool.views[0].pair_past, pool.views[0].own_uses
     assert past[0, -1].tolist() == [1, 2] and (past[1] == -1).all()
     assert past[2, -1].tolist() == [1, 2]
+    assert own[0, 1] == own[2, 1] == 1.0 and not own[1].any()
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+def test_several_requests_go_by_their_own_uses(in_c: bool):
+    """Each request's uses, halved every 16 of its rows, times its own weights, summed. One
+    alone goes by the use count, but its uses are counted for the step that a second joins."""
+    rng = np.random.default_rng(6)
+    text = {"a": _routes(rng, 160) % 8, "b": 8 + _routes(rng, 160) % 8}
+    pool = _pair_pool(_load_native() if in_c else None)
+    past = {name: np.zeros(32) for name in text}
+    for step in range(40):
+        now = ["a", "b"] if step % 20 >= 10 else ["a"]
+        rows = [1 + (step + i) % 4 for i in range(len(now))]
+        ids = [text[name][step : step + n] for name, n in zip(now, rows)]
+        weights = []
+        for one, n, name in zip(ids, rows, now):  # what each would weigh alone, before it counts
+            alone = copy.deepcopy(pool.views[0]) if pool.views[0].pair_counts is not None else None
+            past[name] = past[name] * 0.5 ** (n / 16) + np.bincount(one.ravel(), minlength=32)
+            if alone is not None:
+                other = _pair_pool()
+                other.views[0], other.pair_ends = alone, np.array([n], np.int32)
+                other.pair_seats = np.zeros(1, np.int32)
+                other.update_pair_gain(0, one)
+                weights.append(other.pair_gain[0].astype(np.float64))
+        pool.set_step_requests(now, np.array(rows))
+        assert pool._goes_by_own_uses() == (len(now) == 2)
+        pool.update_pair_gain(0, np.concatenate(ids))
+        if weights:
+            want = sum(0.5 * past[name] * w for name, w in zip(now, weights))
+            np.testing.assert_allclose(pool.own_need[0], want, rtol=1e-4)
+    assert (pool.own_need[1] == -1.0).all()  # that layer has not run
+
+
+@pytest.mark.parametrize("requests", [1, 2])
+def test_victims_by_own_uses_are_the_same_in_c_and_python(requests: int):
+    """One request: the use count times the weights, whatever ``own_need`` holds. Two: their own
+    uses, but for the layer that has none (-1), which goes on by the use count."""
+    c, py = _pair_pool(_load_native()), _pair_pool()
+    _open_reader(c)
+    rng = np.random.default_rng(8)
+    differs = 0
+    for _ in range(200):
+        layer, score = rng.integers(0, 2, 16), rng.random(16) * 8
+        gain, need = rng.random((2, 32)) * 3, rng.random((2, 32)) * 8
+        need[1] = -1.0
+        for pool in (c, py):
+            pool.slot_owner_layer[:], pool.slot_score[:] = layer, score
+            pool.slot_last_call[:] = 1
+            pool.layer_slot_count[:] = 16
+            pool.lru_window_frac = 1.0  # no window: the values alone decide
+            pool.pair_gain[:], pool.own_need[:] = gain, need
+            pool.set_step_requests([f"r{i}" for i in range(requests)], np.ones(requests, np.int64))
+            pool.pair_gain[:], pool.own_need[:] = gain, need  # new requests have reset them
+        picked = [
+            sorted(pool.allocate_slots(1, range(5), stream_synced=True, tick=2)[1])
+            for pool in (c, py)
+        ]
+        assert picked[0] == picked[1]
+        experts = np.arange(16)
+        by_count = (score + 0.05) * gain[layer, experts]
+        by_own = np.where(layer == 0, need[layer, experts] + 0.05 * gain[layer, experts], by_count)
+        chance = np.minimum((by_own if requests == 2 else by_count) / 32.05, 1.0)
+        ahead = np.where(layer == 0, 0.5, 1.0)  # layer 1 runs, layer 0 is next
+        keep = 100 / (ahead + 1 / chance)
+        assert picked[0] == sorted(np.argsort(keep)[:5].tolist())
+        differs += sorted(np.argsort(by_count)[:5].tolist()) != picked[0]
+    assert differs > 20
 
 
 def test_a_step_counts_the_rows_that_run_not_the_drafts_its_budget_left_out(monkeypatch):
