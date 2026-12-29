@@ -32,6 +32,8 @@ not the price. It is likely the free memory that waits on the CPUs' own lists af
 on the lists. They were not read at the failed start. Both arms lack the repair of this (`a34616dabea`, in candidate-91 since r18). From then on `arm.sh` waits before each start until less than 0.5 GiB is left on them
 (`cpu_lists.py`, reads only) and notes it in `summary.txt`; the arms are unchanged. The boots went on with `BOOTS="with-1 with-2 without-2"`; the ended start is kept as `with-1-start-ended`.
 
+**04:27 UTC: all four boots are done.** Results: `2026-12-28-draft-price-boots`.
+
 ## Run
 
 One turn on dgx4 serves this record and `2026-12-28-draft-price-boots`: eight boots, `without-1 held-1 with-1 whole-1 whole-2 with-2 held-2 without-2`, the same read backwards. The two `held` boots are

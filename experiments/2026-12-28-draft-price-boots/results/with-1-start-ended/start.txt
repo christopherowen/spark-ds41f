@@ -1,0 +1,19 @@
+profile: experiments/2026-12-28-draft-price-boots/with.json on dgx4
+live:    no engine container on the head node
+plan:    1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r12
+shape:   new engine
+start plan (fail-closed startup memory guards):
+  every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)
+  dgx4: pre-arm startup memguard, launch rank 0
+  API key: none, any is accepted (set.server.api_key of config/site.json)
+  wait for API/JIT readiness, then switch every node to steady memguard
+  conversations saved on NVMe: kept if this image, model and settings wrote them
+dgx4: startup memguard active for spark-ds41f-draft-price (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
+dgx4: launched f5d4ec98e1b93c74040a98c6c98d3d2ec8d9322c354c9db729e2e244e1ca48bc (+2.8s)
+waiting up to 3600s for dgx4 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+still starting after 1m01s; dgx4 (MemAvailable 13.1 GiB): 2026-12-29 03:31:11  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, 
+ERROR: dgx4 rank=0: spark-ds41f-draft-price stopped before readiness after 113s (false exit=137 oom=false). Check the rank report and the spark-memguard journal.
+spark report {"exit": "137", "finished": "2026-12-29T03:32:06.729886279Z", "image_id": "sha256:dc420b38f3edf5bb448507660166c7d1f986542ede014048fdba48698798807e", "inspect_exit": 0, "logs_exit": 0, "oom": "false", "rank": 0, "signals": [], "state": "exited"}
+Private logs in results/private/failed-starts/20261229T033207Z-qex6b0vc. Share only the spark report lines and a redacted description.
+rolling back containers started by this command (Ctrl-C does not stop this)
+spark report {"commit": "3bce196573ca", "exit": 1, "mode": "apply", "operation": "cluster start", "profile": {"batch_tokens": 32816, "context": 1048576, "kv_bytes": 2751463424, "nodes": 1, "sequences": 8, "shape": "tp1", "spark_ds41_tree": "b5f4d98f1170", "tp": 1, "vllm_tree": "61694c53d044"}, "signal": "stopped before readiness", "stage": "readiness", "utc": "2026-12-29T03:32:09Z"}

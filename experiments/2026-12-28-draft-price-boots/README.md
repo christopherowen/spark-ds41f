@@ -1,6 +1,6 @@
 # One Spark: a fixed price for a drafted row, and the experts of the step before held
 
-Status: prepared, not booted. Nothing promoted.
+Status: booted on dgx4 on 29 December, 03:12 to 04:27 UTC, without `held`. **The fixed price is faster and goes on to candidate-91** (`exp/2026-12-29-draft-price-on-proven-next`); the hold waits for its repair. Nothing promoted.
 
 - **Base commit:** `acfd7e80c68` (`exp/2026-12-28-one-spark-safe-stack`: candidate-91 r14 with the day's gains), one Spark, 64 KiB pages.
 - **Image:** `spark-ds41f:exp-candidate-91-r12`; r14 was not built. It equals r14 here: from r12 to r14 the patches, the Docker files, the requirements and the lock are the
@@ -136,6 +136,30 @@ These replays, unlike those above, count pairs of experts by row, as the stack d
 
 **What the boots do not show.** After a long prompt beside running answers `held` also holds the prompt's last chunk. In replays of prompts of 30,000 and 120,000 tokens the
 next 24 decode steps then miss 3% more experts. Prompts alone are the same. The next branch, `exp/2026-12-29-one-eviction-rule`, ends the hold at a prompt's step.
+
+## Results
+
+Boots `without-1 with-1 with-2 without-2`, one after the other on dgx4 (`results/`). One more start, of `with-1`, was ended by the start's memory guard before it served; it is kept as `with-1-start-ended`, and the cause is in the record `2026-12-29-eviction-boots`.
+`held` did not run: one unit test of its package failed (same record).
+
+The whole set takes 884 s instead of 907, **2.5% less**, and all 64 answers are the same in all four boots. The two boots with the fixed price checked the same number of drafts in each of 22 single requests; those without it differ in 17.
+The table of all groups is in `experiments/2026-12-29-draft-price-for-candidate-91`.
+
+| Rule | |
+| --- | --- |
+| 1, same number of drafts | pass |
+| 2, one and four requests | pass: +1.4 and +1.1% with one, +3.1 and +1.4% with four |
+| 3, copies | **fails.** Four are 9.6% faster but check 12.7 drafts a step, not 13. Two are 1.1% slower: 34.78 in both boots against 35.29 and 35.01 tok/s. One passes, +0.5% |
+| 4, first token | one and four pass; **four copies fail**, 0.8% later |
+| 5, answers | pass |
+
+By rule 3 the price was to go in together with the hold. It goes in alone, decided after the boots: eleven of twelve groups gain, and the hold has a fault that needs its own boots.
+
+**Against the prediction.** Rows and tokens a step came as replayed (2.70 and 2.13 in prose, 4.45 and 3.76 in code), the gain is smaller: +1.4 and +1.1% against +1.9 and +2.0%. Four copies gained 9.6% where the replay had -1.1%, two lost 1.1% where it had
+-3.1%.
+
+**A correction to the section below.** "An added draft costs about 12 ms" was the replay's number for prose. In the boots an added draft misses 12 more experts in the step that checks it in prose and 15 in code, 14 and 17 ms. What makes it pay is the
+whole answer: there it reads only 5 more experts, 6 ms, and saves 0.28 of a step, 15 ms (`results/steps.txt`). The last draft was right in 0.46 (prose) and 0.60 (code) of the steps, less than the 0.53 and 0.68 below, so 0.15 gets no boot.
 
 ## Does one more draft pay? (written at 03:08 UTC on 29 December, before the first boot)
 

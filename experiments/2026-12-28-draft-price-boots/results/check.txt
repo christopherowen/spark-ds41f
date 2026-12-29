@@ -1,0 +1,16 @@
+     1. without: drafts of 22 single requests, differing between its boots: 17 [(169, 170), (222, 221), (206, 235), (212, 216), (179, 176), (208, 207), (168, 166), (203, 204), (207, 206), (211, 212), (190, 191), (212, 211), (200, 202), (201, 205), (165, 164), (228, 229), (1310, 1311)]
+PASS 1. with: drafts of 22 single requests, differing between its boots: 0 []
+PASS 2. one request, prose: with 20.11, 20.12 against the faster without 19.85 tok/s
+PASS 2. one request, code: with 24.42, 24.43 against the faster without 24.19 tok/s
+PASS 2. one request, both: with 22.06, 22.07 against the faster without 21.81 tok/s
+PASS 2. four-prose: with 31.57, 31.50 against without 30.45, 30.75 tok/s
+PASS 2. four-code: with 32.47, 32.48 against without 31.99, 32.10 tok/s
+FAIL 3. copy-four: with 32.10, 32.16 against without 29.27, 29.33 tok/s; drafts a request and step 12.7, 12.7, 8.3, 8.5
+FAIL 3. copy-two: with 34.78, 34.78 against without 35.29, 35.01 tok/s; drafts a request and step 13.5, 13.5, 12.6, 12.5
+PASS 3. copy-one: with 35.47, 35.49 against without 35.31, 35.28 tok/s; drafts a request and step 14.3, 14.3, 14.1, 14.1
+PASS 4. first token, one: with 1.531, 1.528, without 1.530, 1.535 s
+PASS 4. first token, four: with 3.180, 3.194, without 3.185, 3.235 s
+FAIL 4. first token, four copies: with 14.026, 14.010, without 13.901, 13.927 s
+PASS 5. without-2: 64 of 64 answers as in without-1
+PASS 5. with-1: 64 of 64 answers as in without-1
+PASS 5. with-2: 64 of 64 answers as in without-1

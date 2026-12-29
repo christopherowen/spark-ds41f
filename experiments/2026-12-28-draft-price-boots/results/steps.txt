@@ -1,0 +1,17 @@
+                  steps   rows  tokens      ms  missing  a row   tok/s  last right    of   (a step)
+prose without-1    1022   2.37   1.996   100.5     40.5   17.1   19.85        0.69    85
+prose without-2    1024   2.36   1.992   100.5     40.3   17.1   19.82        0.62    84
+prose without      2046   2.37   1.994   100.5     40.4   17.1   19.84        0.66   169
+prose with-1        959   2.70   2.127   105.8     44.4   16.5   20.11        0.42    96
+prose with-2        959   2.70   2.127   105.7     44.4   16.5   20.12        0.51    98
+prose with         1918   2.70   2.127   105.8     44.4   16.5   20.11        0.46   194
+prose: with against without: +0.33 rows, +0.133 tokens, +5.2 ms, +4.0 missing a step: 25.4 tokens for each second added, 19.8 on average
+prose: over the whole answers +231 drafts checked, +1244 experts read, -64 steps, -1.4 s: for each added draft 5.4 experts and 0.28 steps saved
+code without-1     592   3.88   3.446   142.5     76.2   19.6   24.19        0.76    59
+code without-2     587   3.91   3.475   144.0     76.8   19.6   24.14        0.77    71
+code without      1179   3.89   3.461   143.2     76.5   19.6   24.16        0.77   130
+code with-1        542   4.45   3.764   154.1     84.6   19.0   24.42        0.65    60
+code with-2        542   4.45   3.764   154.1     84.7   19.0   24.43        0.55    74
+code with         1084   4.45   3.764   154.1     84.6   19.0   24.43        0.60   134
+code: with against without: +0.56 rows, +0.303 tokens, +10.9 ms, +8.2 missing a step: 27.9 tokens for each second added, 24.2 on average
+code: over the whole answers +164 drafts checked, +790 experts read, -48 steps, -0.9 s: for each added draft 4.8 experts and 0.29 steps saved
