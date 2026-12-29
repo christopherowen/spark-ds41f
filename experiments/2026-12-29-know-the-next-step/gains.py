@@ -60,6 +60,10 @@ if __name__ == "__main__":
         def right_in(q, wrong=True): share = np.array([q ** (d_ + 1) for d_ in range(DEEP)], np.float32); e = np.where(luck > share[:, None, None, None, None], any_ if wrong else -1, x[None]); return e, np.where(e >= 0, share[:, None, None, None, None], 0).astype(np.float32)
         first = lambda a, n: tuple(v[:n] for v in a); exact = right_in(1.); pol = {"engine": Policy(c, .3, near=NEAR1)}; run_ = lambda a, n, **k: Policy(c, .3, near=NEAR1, ahead=first(a, n), ahead_low=.3, ahead_most=8, ahead_gpu=.1, **k)
         if part == "limits": pol |= {"no reads ahead": Policy(c, .3), "today's guess, two ahead": Policy(c, .3, near=two), "every expert in memory": Policy(c, .3, slots=L * E)} | {f"exact names at once, {n} ahead": Policy(c, .3, near=first(exact, n), near_most=m) for n, m in ((1, 8), (2, 8), (3, 8), (4, 16), (8, 32))}
+        if part == "oracle":  # true names, known one, two, three, eight layers or a whole step before their use, all as soon as the routes of that layer are known; today's choice of victims
+            true = (x, np.ones(x.shape, np.float32)); far = dict(far=true, far_low=.5, far_most=200)
+            pol |= {"no reads ahead": Policy(c, .3), "every expert in memory": Policy(c, .3, slots=L * E)} | {f"true names, {n} ahead": Policy(c, .3, near=first(exact, n), near_most=64) for n in (1, 2, 3, 8)}
+            pol |= {"true names of the whole step": Policy(c, .3, **far)} | {f"and of the next step, from layer {f_}": Policy(c, .3, known=True, next_low=.5, next_most=200, next_from=f_, **far) for f_ in (0, 20, 32)}
         if part == "chain":
             for q in (1., .98, .95, .9): a = right_in(q); pol |= {f"right {q}, {n} deep, {'goes on' if k else 'anew'}, holds up {h}": run_(a, n, ahead_hold=h, ahead_keep=k) for n in (1, 2, 3, 5, 8) for k, h in ((0, 0.), (1, 0.), (0, .6))}
         if part == "wrong": pol |= {f"right {q}, {n} deep, {'with' if w else 'without'} the wrong ones": run_(right_in(q, w), n) for q in (.98, .95, .9) for n in (1, 2, 3) for w in (True, False)}

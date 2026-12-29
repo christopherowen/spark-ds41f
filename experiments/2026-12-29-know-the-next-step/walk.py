@@ -20,7 +20,7 @@ for i in sorted(set(ask)):
     while m < len(x) and follows[x[m - 1]]: m += 1
     if m >= 48: ANSWERS.append((int(i), int(x[0]), m))
 ACC = right.cumsum(1).max(1)  # drafts that are right in a row
-SLOTS = 5640
+SLOTS = int(os.environ.get("SLOTS", 5640))
 WORTH, LOOK = PAR.index("worth"), np.ones((1, L)); ROWS_NEED, NONE = 6, np.zeros((1, L, E), np.uint8)
 sig = lambda x: 1 / (1 + np.exp(-x))
 
@@ -46,9 +46,10 @@ class Policy:
     need: [position, row, 40, 384] chances x 255 of every expert for every row; soon: [position, 40, 384] of its use in the next tokens; g_now, g_soon: how many past uses such a one is worth when a victim is chosen.
     sight: ((layer, [position, 7] log odds seen there), ...), with worth > 0: every layer weighs the rows anew (sim.weigh_rows).
     own: (g, half, share): each request's own uses, halved every so many rows, x its own pair weights x g count for the choice of victims; the pool's common score keeps this share (sim.weigh_pairs).
+    known: an oracle: the true experts of the step after this one, for the rows that it will have, are offered while this one runs (next_low, next_most, next_from).
     ahead: [distance, position, row, 40, K] names from running the next layer on a partial result while this one waits (sim.step, ahead_low)."""
-    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, own=(0., 32., 1.), **par):
-        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead, s.own = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead, own
+    def __init__(s, chance, cut=.3, most=5, stops=(), near=None, far=None, nexts=False, slots=SLOTS, K=24, need=None, soon=None, g_now=0., g_soon=0., sight=(), ahead=None, own=(0., 32., 1.), known=False, **par):
+        s.chance, s.cut, s.most, s.stops, s.near, s.far, s.nexts, s.slots, s.K, s.need, s.soon, s.g_now, s.g_soon, s.sight, s.ahead, s.own, s.known = chance, cut, most, stops, near, far, nexts, slots, K, need, soon, g_now, g_soon, sight, ahead, own, known
         s.par = dict(window=8, near_low=.2, near_most=2, far_low=9., far_most=0, next_low=9., next_most=0, next_from=0, gpu=0., extra=0., worth=0., per_miss=1., per_layer=.3, stop_from=0, rows_run=0, ahead_low=9., ahead_most=8, ahead_gpu=.6, ahead_early=0., ahead_hold=0., ahead_keep=0) | par
 def survival(lo, p, m): return np.cumprod(sig(lo[p, :m].astype(float)))
 
@@ -75,6 +76,9 @@ def walk(pol, off=0, each=None):
                 a = min(k + 1, pol.far[0].shape[1]); join(pol.far[0][p, :a], pol.far[1][p, :a], until[:a], np.ones(a), held, fe, fp)
                 if pol.nexts and a < pol.far[0].shape[1]:
                     b = min(pol.far[0].shape[1], int(n_rows[p])); w = np.ones(b - a); w[:] = survival(pol.chance, p, 7)[a - 1:b - 1]; join(pol.far[0][p, a:b], pol.far[1][p, a:b], np.full(b - a, L), w, held, xe, xp)
+            if pol.known:
+                p2 = p + 1 + min(keep, int(ACC[p])); xe[:] = -1; xp[:] = 0
+                if p2 < end: k2 = int((survival(pol.chance, p2, min(pol.most, end - p2, int(n_rows[p2]) - 1)) >= pol.cut).sum()); true = np.ascontiguousarray(R[p2][:, :k2 + 1, :6].transpose(1, 0, 2)).astype(np.int64); join(true, np.ones(true.shape), np.full(k2 + 1, L), np.ones(k2 + 1), held, xe, xp)
             if pol.g_now or pol.g_soon:
                 b = min(ROWS_NEED, int(n_rows[p])) if pol.need is not None else 1; ws = np.ones(b); ws[k + 1:] = survival(pol.chance, p, 7)[k:b - 1] if b > k + 1 else ws[k + 1:]; ul = np.full(b, L); ul[:min(b, k + 1)] = until[:min(b, k + 1)]
                 sim.expect(pool[13], NONE if pol.need is None else np.ascontiguousarray(pol.need[p, :b]), ws, ul, NONE[0] if pol.soon is None else np.ascontiguousarray(pol.soon[p]), pol.g_now, pol.g_soon)
