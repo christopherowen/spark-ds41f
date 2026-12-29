@@ -22,7 +22,7 @@ Two to four Sparks run a kernel of the same kind (`_l2_ticket_bands`). Details: 
 cd experiments/2026-12-29-room-in-prompt-kernels
 ssh dgx2 mkdir -p kernel-timings && scp slot.sh hold.sh dgx2:kernel-timings/
 ssh dgx2 'docker image inspect spark-ds41f:exp-candidate-91-r12 > /dev/null && echo image there; docker ps; df -h ~ | tail -1; uptime -s'
-ssh dgx2 'cd ~/kernel-timings && bash hold.sh set 2026-12-29T11:20:00Z && (setsid nohup bash hold.sh beat > /dev/null 2>&1 < /dev/null &) ; setsid nohup bash slot.sh 11:20 > slot.txt 2>&1 < /dev/null &'
+ssh dgx2 'cd ~/kernel-timings && bash hold.sh set 2026-12-29T11:20:00Z || exit 1; setsid nohup bash hold.sh beat > /dev/null 2>&1 < /dev/null & setsid nohup bash ~/kernel-timings/slot.sh 11:20 > ~/kernel-timings/slot.txt 2>&1 < /dev/null &'
 ssh dgx2 cat kernel-timings/slot.txt          # ends with SLOT ENDED; results in ~/kernel-timings/out
 ssh dgx2 'bash ~/kernel-timings/hold.sh drop' # after the small results are saved
 ```
@@ -56,7 +56,7 @@ The end time is an example: 45 minutes after the start. If r12 has been deleted,
 **Needed first:** the image that this branch's `experiments/2026-12-27-candidate-91/tp4.json` names (r19 today) on all four nodes; clean checkouts at `~/projects/spark-ds41f` on all four; 60 GB of free disk each; no container; on dgx1 `~/projects/two-spark-window/cache/two-spark-source`
 (texts for the short prompts, there at 08:28) and `config/nodes.json`; ssh from dgx1 to 10.0.1.71 to .74.
 
-**1. The holds,** from the Mac; stops at the first node that is not free:
+**1. The holds,** from the Mac; stops at the first node that is not free (then remove the ones already set):
 
 ```
 END=2026-12-29T18:40:00Z
