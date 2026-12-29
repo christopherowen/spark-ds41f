@@ -145,6 +145,7 @@ EARLY_PARAMETERS: dict[str, set[str]] = {
         "Order",
         "SFB1",
         "SFBase",
+        "NumTiles",
         "TileExpert",
     },
     "moe_w2_fused_combine_1bit_roce": {
@@ -154,6 +155,7 @@ EARLY_PARAMETERS: dict[str, set[str]] = {
         "Order",
         "SFB1",
         "SFBase",
+        "NumTiles",
         "TileExpert",
     },
     "rope": {"cos_sin", "positions"},
