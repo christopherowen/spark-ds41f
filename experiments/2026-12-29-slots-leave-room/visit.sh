@@ -5,6 +5,7 @@
 #   mkdir -p ~/slots-leave-room && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-29-slots-leave-room \
 #     && git show FETCH_HEAD:experiments/2026-12-29-slots-leave-room/visit.sh > ~/slots-leave-room/visit.sh \
 #     && setsid -f bash ~/slots-leave-room/visit.sh HOLDER END > ~/slots-leave-room/visit.txt 2>&1 < /dev/null
+# BRANCH: another branch that contains these scripts, such as exp/2026-12-29-room-and-cache-back (this change and the return of PyTorch's cache together).
 # SEED: a kernel cache of this node, which is copied and only read. Without it the start compiles everything (six minutes).
 set -uo pipefail
 holder=${1:?a word in the hold of this node} end=${2:?HHMM}; shift 2; parts=$*
@@ -15,7 +16,7 @@ left() { echo $(( $(date -u -d "${end:0:2}:${end:2:2}" +%s) - $(date +%s) )); }
 (( $(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) >= 40 )) || { echo "less than 40 GiB of free disk"; exit 1; }
 for layer in 1 14; do ls $main/cache/spark-ds41f/engram-*/engram-layer$layer-tp1-rank0-*.packed > /dev/null || { echo "no packed Engram file of layer $layer"; exit 1; }; done
 [[ -d $work/repo/.git ]] || { git clone -q --shared --no-checkout $main $work/repo && git -C $work/repo remote set-url origin "$(git -C $main remote get-url origin)"; } || exit 1
-cd $work/repo && git fetch -q origin exp/2026-12-29-slots-leave-room && git checkout -q --detach FETCH_HEAD || exit 1
+cd $work/repo && git fetch -q origin ${BRANCH:-exp/2026-12-29-slots-leave-room} && git checkout -q --detach FETCH_HEAD || exit 1
 printf '{\n  "schema_version": 1,\n  "ssh_user": "%s",\n  "nodes": [\n    {"name": "%s", "rank": 0, "management_ip": "127.0.0.1", "head": true}\n  ]\n}\n' "$USER" "$(hostname)" > config/nodes-tp1.local.json
 echo "$(date -u +%T) $(git log --oneline -1); screens: $(cat /sys/class/drm/card*-*/status | grep -cx connected) connected"
 if [[ -z $parts ]]; then
