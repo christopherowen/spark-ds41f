@@ -4,7 +4,9 @@ Every change keeps its own branch, also after it went into a combined one, so th
 This page says what each change needs, which shapes it acts on, where it was measured, and what is left to test on the others.
 
 - **Base:** candidate-91 r14 (`9f61dd05632`), unless a row says otherwise. Older branches start at r10, r12 or r13.
-- **Combined, for tests only:** `exp/2026-12-28-one-spark-safe-stack` (one Spark), `exp/2026-12-28-candidate-91-fixes` (fixes for candidate-91).
+- **Combined, for tests only:** `exp/2026-12-28-one-spark-safe-stack` (one Spark), `exp/2026-12-29-one-spark-test-build` (the same with everything still open), `exp/2026-12-28-candidate-91-fixes` (fixes for candidate-91).
+- **The way into the candidate:** `exp/2026-12-29-proven-for-candidate-91`. It sits on the candidate's tip and takes each change as soon as it is proven; its README has the rule and the list.
+- **Careful when merging:** these branches also carry the older freed-memory code (`569d197ceb2`), which is not safe with 64 KiB pages: `2026-12-29-expert-tiles-one-spark`, `2026-12-29-expert-tiles-two-sparks`, `2026-12-29-attention-limits`. Take only their own commits, for one Spark's tiles `47fc2b80e3b`.
 - **"Acts on"** comes from the code and the profiles, **"measured on"** from the records. A shape that is not named under "measured on" has no result.
 - Branch names below leave out `exp/`. "Code" is the last commit that changes the engine or its tests.
 
@@ -74,8 +76,10 @@ What decides whether a change can matter on a shape:
 | Freed memory for more slots, 11 parts | `2026-12-28-one-spark-gains-64k` | `dc0597a3b74` | the combined one-Spark branch | see below | one, boots under way | see below |
 | The same parts on their own, before the host memory was made safe | `2026-12-28-memory-for-experts-r12` | `569d197ceb2` | r12 | see below | one, 4 KiB pages | do not use with 64 KiB pages |
 | Window blocks shared by layers, ends of conversations on the drive | `2026-12-28-shared-kv-blocks-no-memory` | `7c5b8fb938d` | decode | all | one, 64 KiB pages, two boots each: decode +0.7 to 1.2% with one request, +1.8 to 2.6% with four, first token 1.6 to 2.0% sooner | four: `ring.sh four`; two and three have 0.6 to 0.7 GiB to gain |
-| As many lent slots return as fit | `2026-12-29-memory-of-middle-prompts` | `47d55f1c274` | candidate-91 fixes | one | not run yet | nothing while no other shape lends slots |
-| Free memory on CPU lists comes back during the start | `2026-12-29-memory-on-one-cpu` | `443f9e94ab8` | candidate-91 fixes | all | not run yet | two to four: lowest free memory of a start |
+| As many lent slots return as fit | `2026-12-29-memory-of-middle-prompts` | `d7755114d2d` | candidate-91 fixes | one | unit tests; boots open | nothing while no other shape lends slots |
+| The slot count is right again after a failed move | `2026-12-29-slot-count-of-a-failed-move` | `b76f61c2829` | candidate-91 fixes | one | unit tests | nothing while no other shape lends slots |
+| A dropped prompt buffer keeps its memory until the GPU is done | `2026-12-29-drop-buffers-when-idle` | `b1d67e59724` | candidate-91 fixes | one | unit tests, which reproduce the fault without it | nothing while no other shape lends slots |
+| Free memory on CPU lists comes back during the start | `2026-12-29-memory-on-one-cpu` | `fc2160b3216` | candidate-91 fixes | all | one, two boots with it, one without and two recorded ones: 0.55 to 1.0 GiB more free at the lowest point, a first start 62 s shorter, same answers | two to four: `start_memory.sh` before and after |
 
 Parts of the freed memory by shape, each in commits of its own:
 
