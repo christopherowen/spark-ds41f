@@ -92,7 +92,7 @@ Raw files in `runs/`; tables from `compare.py` (`runs/compare.txt`). One boot of
 | Third turn, 23 new tokens (2) | 935 | 934 | -0.1% +- 0.8 | 37% |
 
 - **Both readings are wrong.** Reading A expected 19.8 and 24.1 with one request, reading B 19.65 and 23.95. The mean gain over both texts is 0.2%. So the gap to the recorded stack (1.6 and 1.8%) is not these kernels.
-- **Prompts:** the expected 0.2 to 0.6 s needed the experts in memory. They are not there: 53 GB are read from the drive before the first token at 130 tokens, 81 GB at 500, 96 GB at 1,000 and 111 GB at 4,000.
+- **Prompts:** the expected 0.2 to 0.6 s needed the experts in memory. They are not there: 53 to 67 GB are read from the drive before the first token at 130 tokens, about 80 GB at 500, 96 GB at 1,000 and 111 GB at 4,000.
 - **Why decode does not show the 0.8 to 0.9 ms a step is not known.** A guess: part of a step waits for the drive, and a shorter kernel only makes that wait longer. A GPU trace of the same step from both builds would
   show it, with busy and idle time apart. If busy time falls by about 0.8 ms and idle time grows by as much, the guess is right. If busy time does not fall, the engine does not have the savings that the single kernels
   showed. On three and four Sparks nothing waits for a drive, so this boot says nothing about them.
