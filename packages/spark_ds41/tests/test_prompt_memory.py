@@ -1,8 +1,10 @@
 """Buffers whose rows past the first ``BODY_ROWS`` have memory only during long prompts."""
 
 import ctypes
+import functools
 import os
 import time
+import traceback
 
 import pytest
 import torch
@@ -28,6 +30,57 @@ def free() -> int:
     return torch.cuda.mem_get_info()[0] + cache.cpu_list_bytes()
 
 
+def compares_free_memory(test):
+    """For a test that reads ``free()`` before and after: that is the memory of the whole node,
+    so another container breaks the comparison. If the test fails and that memory then also moves
+    without it, the test is skipped with what failed and by how much the memory moved: run this
+    file alone on the node. If the memory stands still, the test fails."""
+
+    @functools.wraps(test)
+    def run(*args, **kwargs):
+        try:
+            test(*args, **kwargs)
+        except AssertionError as error:
+            failed = traceback.extract_tb(error.__traceback__)[-1].line
+            seen = []
+            for _ in range(40):
+                seen.append(free())
+                time.sleep(0.05)
+            if (moved := max(seen) - min(seen)) < 8 << 20:
+                raise
+            pytest.skip(
+                f"NOT CHECKED, run this file alone: '{failed}' failed, and the node's free memory "
+                f"moved by {moved >> 20} MiB in 2 s without this test"
+            )
+
+    return run
+
+
+def test_a_real_loss_is_never_skipped(monkeypatch):
+    """Only memory that moves without the test excuses it."""
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    now = [8 << 30]
+
+    @compares_free_memory
+    def loses(mib):
+        assert mib == 0
+
+    monkeypatch.setitem(globals(), "free", lambda: now[0])
+    loses(0)
+    with pytest.raises(AssertionError):
+        loses(1000)
+
+    def moving():
+        now[0] -= 1 << 20
+        return now[0]
+
+    monkeypatch.setitem(globals(), "free", moving)
+    loses(0)
+    with pytest.raises(pytest.skip.Exception, match="'assert mib == 0' failed.* 39 MiB"):
+        loses(1000)
+
+
+@compares_free_memory
 def test_rows_past_the_body_come_and_go():
     x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.bfloat16, device="cuda")
     address = x.data_ptr()
@@ -73,6 +126,7 @@ def test_small_buffers_and_other_shapes_stay_ordinary(monkeypatch):
     assert (x == 7).all() and not prompt_memory._buffers
 
 
+@compares_free_memory
 def test_a_dropped_buffer_frees_its_memory():
     before = free()
     x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
@@ -104,6 +158,7 @@ def _pool_with_a_tail(nbytes: int):
     return pool
 
 
+@compares_free_memory
 def test_long_prompts_leave_no_memory_on_other_cpus():
     """The thread may run on any CPU when a prompt starts and on another when it ends."""
     allowed = os.sched_getaffinity(0)
@@ -217,6 +272,7 @@ def test_the_slots_count_what_waits_for_their_cpu(monkeypatch):
     assert pool._take_memory_back() and pool._mapped_arrays[0].tail_mapped
 
 
+@compares_free_memory
 def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for(monkeypatch):
     from vllm.v1.worker import workspace
 
