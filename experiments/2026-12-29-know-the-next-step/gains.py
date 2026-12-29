@@ -43,6 +43,13 @@ if __name__ == "__main__":
         pol = {"engine, cut 0.3": Policy(c, .3, near=NEAR1)} | {f"{t}, from {lo}, {m} wait": Policy(c, .3, near=n_, near_low=lo, near_most=m) for t, n_ in (("as today", NEAR1), ("fitted", one), ("fitted and old", old), ("two ahead, not fitted", was2), ("two ahead, fitted", two)) for lo in (.1, .15, .2) for m in (1, 2)}
         t = compare(pol, "engine, cut 0.3")
         for h in ("as today", "fitted,", "fitted and old", "two ahead, not", "two ahead, fitted"): verdict(t, best(t, h), "engine, cut 0.3", h)
+    if what == "ahead":
+        n1, n2 = files(names_dir, "near1+fit"), files(names_dir, "near2+fit"); one = tuple(x[None] for x in n1); two = tuple(np.stack([a, b]) for a, b in zip(n1, n2)); x = R[:, :, :6].transpose(0, 2, 1, 3).astype(np.int16); rng = np.random.default_rng(0)
+        def right_in(q): lost = rng.random(x.shape) > q; other = rng.integers(0, E, x.shape).astype(np.int16); return np.where(lost, other, x), np.full(x.shape, q, np.float32)  # so many of the names are right, the others are wrong ones
+        A = {q: right_in(q) for q in (1., .95, .9, .8)}
+        pol = {"today's look-ahead": Policy(c, .3, near=NEAR1), "fitted": Policy(c, .3, near=one, near_low=.1), "fitted, two ahead": Policy(c, .3, near=two, near_low=.1, near_most=1), "exact names at once": Policy(c, .3, near=(x[None], np.ones((1, *x.shape), np.float32)), near_most=8)}
+        pol |= {f"run ahead, {q} right, {g_} ms, {m} wait": Policy(c, .3, near=one, near_low=.1, ahead=A[q], ahead_low=.5, ahead_most=m, ahead_gpu=g_) for q in A for g_ in (.6, 1.2) for m in (2, 8) if q == .9 or (g_ == .6 and m == 8)}
+        compare(pol, "today's look-ahead", off=(0, 5))
     if what == "names":
         pol = {"engine, cut 0.3": Policy(c, .3, near=NEAR1)}
         F_ = files(names_dir, "far+use"); N1 = tuple(x[None] for x in files(names_dir, "near1+far")); n2, n3 = files(names_dir, "near2+far"), files(names_dir, "near3+far"); N12 = tuple(np.stack([a[0], b]) for a, b in zip(N1, n2)); N123 = tuple(np.stack([a[0], b, d_]) for a, b, d_ in zip(N1, n2, n3))
