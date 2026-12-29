@@ -1,6 +1,6 @@
 # Count the pairs behind the launch
 
-**State: joined with round six (`exp/2026-12-29-pair-counts-on-round-six`), whose unit tests are open. The change alone: unit tests passed, parts timed. Open: two boots with it and two without on one Spark, on round six.**
+**State: joined with round six (`exp/2026-12-29-pair-counts-on-round-six`), unit tests passed, parts timed. Open: two boots with it and two without on one Spark (`exp/2026-12-29-pair-count-boots`).**
 
 With `pair_eviction`, a layer weighs its experts by how often they ran together with the step's experts, and then counts the step's rows into the table from which the next step's weights come. Both happened between the layer's
 routes and its reads and kernels. Only the weights are needed there. So the counting now runs when the layer's first read and first kernels are under way, together with the other counts that wait for that (`count_routes`).
@@ -53,6 +53,7 @@ One bound is new in a decode step with a missing expert: the count takes at most
 - With round six: the first test also checks where the copied text raises the weights, and `test_a_later_count_leaves_raised_weights_alone` that a later count keeps them.
 
 Run on dgx1 on 29 December at `d15a2567887` in the image of r12: `test_expert_pool_optimizations.py`, `test_expert_pool_fast_decode.py`, `test_expert_idle_reads.py` and `test_native_reader_failures.py`, 75 passed, none failed.
+Joined with round six, on dgx2 on 29 December at `9a99713388c`, 14 files: 156 passed, none failed.
 
 ## Timing of the parts
 
