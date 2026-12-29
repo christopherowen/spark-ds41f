@@ -146,7 +146,18 @@ The output projection's gain of 28 December (+1.1% cold, +3.2% warm) did not com
 So the strips are now the faster way at a full chunk, as calculated. On one Spark it brings nothing today: no layer of the traced prompt had all its experts in memory. Two Sparks and more never use the tickets this way.
 
 **Open, and more important than the time:** at 2,048 rows both kinds of strips wrote other bytes than the tickets, and at 8,192 and 32,816 rows the same. The engine takes tickets for a layer whose experts are all in memory and waves for one that has to read,
-so the two must agree, or an answer depends on what happened to be in memory. Whether this is the kernels or the harness is not known. Next: which rows differ, in one wave and in two, from 1,280 to 4,096 rows.
+so the two must agree, or an answer depends on what happened to be in memory. Whether this is the kernels or the harness is not known.
+
+What reading the code gives, no run yet:
+
+- Nothing in the choice of kernels changes between 2,048 and 8,192 rows: the same tiles of 96 rows, dispatch, gate and up kernel, ticket kernel (`tall_down_l2_ticket`) and join. Both ways add in the order of the experts, in FP32, with the shared
+  row last, and round once. So a difference that is there every time has no visible cause, and one that comes and goes would be a race.
+- One place can depend on time: the ticket kernel keeps a row's sum of 256 columns in one buffer for all 20 pieces of the 5,120 columns. The block that adds the last expert reads the sum, drops its cache lines with `discard.global.L2`, and passes the
+  ticket on; the first expert of the next piece then writes to the same lines. By the PTX manual `discard` counts as a weak write of an undefined value, so the fence before the ticket orders it and the kernel is right as written. With fewer rows the next
+  write follows sooner. If the hardware drops a line late, the sum is lost.
+
+`expert_kernels.py steady` decides it: every way 12 times against a sum that PyTorch computes from the experts' result rows, the tickets also without `discard`, and for a wrong value the orders of adding that would give it. `agree` then shows from
+which row count on, on this code, on rounds four to six and on r18.
 
 ## Cluster shapes
 
