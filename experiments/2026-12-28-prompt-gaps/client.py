@@ -141,7 +141,7 @@ if "code4" in GROUPS:  # the four code requests alone after the start, then afte
     [CODE4("code-c4-start") for _ in range(2)]
     for text in WARM:
         group("warm", [chat_job(text, 192)])
-    for i in range(2):
+    for i in range(int(os.environ.get("LONG_PROMPTS", 2))):
         group("prompt-110k", [prompt_job(110000, 140 + i)])
         [CODE4(f"code-c4-after-{i}") for _ in range(4 if i == 0 else 2)]
 if "pieces" in GROUPS:  # 2026-12-29-late-copies: each prompt with another variant

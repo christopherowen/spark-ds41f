@@ -29,6 +29,10 @@ for arm in "${arms[@]}"; do
             $here/unit.sh ahead "$ahead" $out/unit-ahead.txt ;;
         probe) experiments/2026-12-29-late-copies/probe.sh $out/chain-queue.txt ;;
         ahead-retest) $here/unit.sh ahead "$ahead" $out/unit-ahead-2.txt tests/kernels/moe/test_expert_pool_prefill_plan.py ;;
+        candidate-unit) git fetch -q origin exp/2026-12-29-prompt-gaps-for-candidate-91 && $here/unit.sh candidate FETCH_HEAD $out/unit-candidate.txt tests/kernels/moe/test_expert_pool_moves.py \
+            tests/kernels/moe/test_expert_idle_reads.py tests/test_native_reader_failures.py tests/test_expert_guess.py tests/kernels/moe/test_expert_pool_fast_decode.py \
+            tests/kernels/moe/test_expert_pool_optimizations.py tests/kernels/moe/test_expert_pool_prefill_plan.py tests/v1/core/test_prefill_layer_segments.py \
+            tests/test_cluster_features.py tests/models/test_deepseek_v4_1_layer_segments.py ;;
         pages) experiments/2026-12-29-late-copies/huge-pages.sh $out/huge-pages.txt ;;
         both-unit) $here/unit.sh both "$both" $out/unit-both.txt ;;
         ahead-*|both-*) kind=${arm%%-*}
