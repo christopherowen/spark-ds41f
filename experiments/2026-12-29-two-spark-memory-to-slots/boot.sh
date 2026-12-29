@@ -20,7 +20,7 @@ both "rm -rf cache/two-spark-engine && mkdir -p cache/two-spark-engine && git ar
 both 'for i in $(seq 300); do [ $(awk "/MemAvailable/{print \$2}" /proc/meminfo) -gt $((110 * 1048576)) ] && exit 0; sleep 2; done; exit 1' || stop "less than 110 GiB available"
 both 'sudo -n rm -f cache/two-spark-kv/kv_slots.bin' || stop "the list of saved conversations"
 bash -c "python3 $tools/cpu_lists.py" > "$out/lists.txt" 2>&1 & lists=$!; far "python3 $tools/cpu_lists.py" > "$out/peer-lists.txt" 2>&1; wait $lists
-{ date -u +%FT%TZ; echo "scripts $(git rev-parse HEAD), engine $commit, profile $profile"; cat "$out/lists.txt" "$out/peer-lists.txt"; } | tee "$out/summary.txt"
+{ date -u +%FT%TZ; echo "scripts $(git rev-parse HEAD), engine $commit, profile $profile"; echo "up since $(both "uptime -s" | tr '\n' ' ')"; cat "$out/lists.txt" "$out/peer-lists.txt"; } | tee "$out/summary.txt"
 python3 $tools/sample.py "$out/head.samples" & sampler=$!
 far "exec python3 $tools/sample.py /tmp/two-spark-slots.samples" & remote=$!
 # Ends the engine on a node below 2.2 GiB, before the node goes down. The other node's engine then fails, and with it this boot.

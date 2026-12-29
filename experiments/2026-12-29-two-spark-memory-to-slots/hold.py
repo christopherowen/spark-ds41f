@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """hold.py take END|beat|check|release, on each of dgx1 and dgx2: this window's ~/spark-hold.json.
 
-take: only if there is no hold and nobody else asks for this node.   beat: a new heartbeat.
-check: exit status 1 if the hold is not ours, 2 if somebody else asks for this node.   release: removes the hold if it is ours."""
+take: only if there is no hold and no request file of somebody else, whatever nodes it names.   beat: a new heartbeat.
+check: exit status 1 if the hold is not ours, 2 if somebody else asks for dgx1 or dgx2.   release: removes the hold if it is ours."""
 import json, os, socket, sys, time
 
 HOLDER = "two-spark-slots-and-pairs"
@@ -18,10 +18,11 @@ def read(path):
 
 
 hold, request = read(HOLD), read(REQUEST)
-wanted = bool(request) and request.get("who") != HOLDER and node in request.get("nodes", [node])
+others = bool(request) and request.get("who") != HOLDER
+wanted = others and bool({"dgx1", "dgx2"} & set(request.get("nodes") or ["dgx1"]))
 if what == "take":
-    if hold or wanted:
-        sys.exit(f"{node}: held by {hold['holder']}" if hold else f"{node}: {request.get('who')} asks for it")
+    if hold or others:
+        sys.exit(f"{node}: held by {hold['holder']}" if hold else f"{node}: {request.get('who')} asks for {request.get('nodes')}")
     with open(HOLD, "x") as f:
         json.dump(dict(holder=HOLDER, nodes=["dgx1", "dgx2"], since=now, expected_end=sys.argv[2], heartbeat=now,
                        rule="timed boots of two Sparks: no other GPU, container, copy or test on dgx1 and dgx2", at_the_end="remove this file and start nothing"), f, indent=2)
