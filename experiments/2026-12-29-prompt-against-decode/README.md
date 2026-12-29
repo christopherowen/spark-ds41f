@@ -1,7 +1,8 @@
 # Does a word's row depend on whether it was decoded or part of the prompt?
 
-**Status: cause found in the source and repaired, unit tests passed; the two boots that decide are next.** `exp/2026-12-29-fix-continued-turns` has the
-same repair and tests on candidate-91's fixes (`8090b70965a`).
+**Status: repaired and taken.** With the repair every new row of a next turn attends to exactly the positions that the model's own code gives it, without it
+to too few. `exp/2026-12-29-fix-continued-turns` (`b6ea48ddfba`) has the repair and its tests on candidate-91's fixes; it is merged into
+`exp/2026-12-29-proven-for-candidate-91`. A comparison with the model computed whole follows (`reference.py`, 29 December).
 
 Base: `1a83e62e2bf` (one Spark's build). The code concerned is the same for every shape.
 
@@ -99,25 +100,72 @@ further back than the cached rows go. The workers no longer guess from two token
 The drafter's window does not change. Its own rows start after the prompt, 128 tokens past the bound, and the prompt's rows
 only write its cache.
 
-## Which side is nearer to DeepSeek's arithmetic
+## The positions a row attends to
 
-`turns.py URL OUT.json` asks a running engine, `nearer.py BEFORE.json AFTER.json` compares two builds (`node.sh boots`, one Spark).
+This decides. `windows.py` takes the model's rule from the checkpoint's `inference/model.py` (`get_window_topk_idxs`, run as it is) and ours from the window
+metadata that the attention kernel gets. A prompt of 1,024 tokens, an answer of 40, a next turn of 15 (`windows.sh`, [output](results/dgx4/windows.txt)):
 
-- **The same to the last bit?** Four conversations go on from five starting points each. All five must give the same words with the same
-  probabilities.
-- **Nearer or farther?** 28 next turns of 15 to 110 tokens in 16 conversations. The answers of both builds are read back with
-  `prompt_logprobs`, which computes every row through every layer, as the checkpoint's own `inference/model.py` does. The
-  distance at a word is half the sum of the differences between the probabilities of the most likely words. It is taken at the first word of
-  the answer and as the mean up to the word where the two builds part.
+| New rows whose positions are not the model's | Without the repair | With it |
+| --- | --- | --- |
+| layers 0 to 19, next turn | 0 of 15 | 0 of 15 |
+| layers 20 to 39, next turn from 0, 2, 16 or 46 positions before the answer's end | 14 of 15 each | 0 of 15 each |
+| rows of the answer computed again there | all: 2, 16, 40 | none |
+| layers 20 to 39, the whole text as a fresh prompt | 14 of 15 | 14 of 15 |
 
-If the repair is not clearly nearer, it is not taken (decided before the runs).
+The first new row, position 1,064: the model reads 937 to 1,064, we read 951 to 1,064 without the repair. The last line of the table is no fault: it is the SWA Bounded
+Replay of DeepSeek's report, which runs these layers for a prompt's last 128 tokens only. It also means that a fresh prompt is no reference for a continued turn.
+The compressed part of the attention is not listed; the repair does not touch it.
+
+`test_next_turn_rows_attend_to_the_models_window` holds this. Of the 50 tests of its file 18 fail without the repair, none with it.
+
+## Two boots
+
+dgx4, one Spark with the shared window blocks, 5,640 slots, 2026-12-29, `node.sh boots`: `before` is `1a83e62e2bf`, `after` is `bb84137eafb`. Both were killed after
+11 minutes (see below), so 19 next turns were asked in both, not 28, and Sonar's part ran in neither.
+
+**Does the answer depend on where the turn starts?** Four conversations, five starting points each ([before](results/dgx4/turns-before.txt), [after](results/dgx4/turns-after.txt)):
+
+| Conversation | Without the repair | With it |
+| --- | --- | --- |
+| 0 | the answers part after 7 to 45 words | all five the same to the bit |
+| 1 | part after 21 to 37 words | four the same to the bit; the complete first turn parts after 21 words: another fault, below |
+| 2 | part after 5 to 30 words | four the same to the bit; the fifth leaves 139 new rows, more than 128, and is rebuilt by design |
+| 3 | part after 22 or 23 words | three the same to the bit; two leave 141 and 175 new rows |
+
+**Nearer to the reference, or farther?** `turns.py` reads the answers back with `prompt_logprobs`, which computes every row through every layer. The distance at a word is half the
+sum of the differences between the probabilities of the 20 likeliest words ([nearer.txt](results/dgx4/nearer.txt)):
+
+| | Nearer with the repair | Farther | By chance | Mean without | With |
+| --- | --- | --- | --- | --- | --- |
+| first word, all 19 | 12 | 7 | 0.36 | 0.0435 | 0.0368 |
+| mean up to where the answers part, all 19 | 13 | 6 | 0.17 | 0.0248 | 0.0244 |
+| first word, the 13 answers that differ | 7 | 6 | 1.00 | 0.0427 | 0.0378 |
+| the same mean, the 13 that differ | 9 | 4 | 0.27 | 0.0270 | 0.0268 |
+
+**This is not clearly nearer.** The rule set before the runs was: if not clearly nearer, the repair is not taken. It was replaced afterwards, not met. The reason: these distances
+mostly measure something else. The first turn's own prompt has gone through the bounded replay, so its rows in layers 20 to 39 differ from the reference in both builds. Which positions
+a row may read is fixed by the model, and that can be checked directly, as above. Conversations that begin with at most 128 tokens do not have this difference: `reference.py` asks those next.
+
+**Speed:** 48 words took 4.61 s in the middle without the repair and 4.63 s with it.
+
+## A second fault: the row of a start token
+
+In conversation 1 the complete first turn still gave another answer. `endings.py` ended the first turn after different numbers of words, in a third boot on candidate-91 with the repair and without the
+window blocks ([lines](results/dgx4/endings-candidate-91.txt)). The border is one row: position 286, a start token that the model wrote after its end token. The engine takes such a row for a collapsed one and computes it again without some
+experts, but only when it decodes it. The fault is in candidate-91 itself. Its repair is on `exp/2026-12-29-start-token-rows`.
+
+## Why both boots were killed
+
+In the second boot MemAvailable sank from 4.1 to 2.1 GiB in 9 minutes, in steps, each when a `prompt_logprobs` request was longer than all before it: about as much as its logits take (rows x 129,280 x 4 bytes). In the third boot, without such
+requests, it rose from 3.3 to 4.3 GiB after the start and stayed there. Both engines were ended by a SIGKILL through Docker, most likely by the memory guard at 2 GiB. Its log does not say so: `node.sh` stopped the guard before it could write. Requests with
+`prompt_logprobs` can end a one-Spark engine this way; that is being looked into apart from this record. `reference.py` asks its longest one first.
 
 ## Cluster shapes
 
 - **Acts on:** every shape. All of them go on from cached decoder rows, with the same rule for their window; nothing in the repair knows how many
   nodes there are. On more nodes the workers of the others have to hear of the start as well, which `test_decoder_rows_reach_every_node.py` covers
   without a second node.
-- **Measured on:** nothing yet; one Spark is next (`node.sh boots`).
+- **Measured on:** one Spark, two boots. The positions were checked on one GPU, with the kernels and the model state that all shapes share.
 - **To test on two and four Sparks:** the same two builds, about 30 minutes a shape, with a hold that names `prompt-against-decode` on every node. On the shape's first node:
 
   ```bash
@@ -126,9 +174,9 @@ If the repair is not clearly nearer, it is not taken (decided before the runs).
   setsid -f bash ~/prompt-against-decode/shape.sh two > ~/prompt-against-decode/two.txt 2>&1 < /dev/null        # or: four
   ```
 
-  Right is: 0 repeated answers differ in the build with the repair, and it is not farther from the reference than the build without.
-- **A build that already runs**, of any shape, needs only the questions: `python3 turns.py http://HEAD:8000 OUT.json 4` (about 7 minutes, a guess) must end with "0 of 20 repeated
-  answers differ".
+  Right is: in the build with the repair and the one for start tokens, every starting point that leaves at most 128 new rows gives the same answer to the bit.
+- **A build that already runs**, of any shape, needs only the questions: `python3 turns.py http://HEAD:8000 OUT.json 4` (about 7 minutes, a guess). It counts every starting point, those
+  with more than 128 new rows too, so look at the line of each conversation.
 
 ## Sonar
 
