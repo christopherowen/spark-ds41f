@@ -73,6 +73,6 @@ Unit tests: `tests/kernels/moe/test_reads_beside_steps.py`, in the part `fast` o
 - **Acts on:** the shapes with expert slots and `pair_eviction`, today one Spark only. Two Sparks have no pair counts and so no namer; `offer_names` works there too.
 - **Measured on:** no shape yet; the replay is of one Spark.
 - **To test on one Spark:** single prose and code, four at once, first tokens after a pause and without one, equal answers.
-- **To test on two Sparks:** only with a namer. Both nodes have to hold the same experts, so the names must be the same on both, and so must the time at which they are asked for; the reads'
-  progress differs between nodes, and today it decides how many are asked for. That has to be solved first.
+- **To test on two Sparks:** only with a namer. How many names are asked for depends on which reads have landed, and that differs between the nodes, so the two may come to hold different
+  experts. Not checked: whether anything relies on both holding the same, and what a step loses when only one node misses an expert. To be answered before a boot there.
 - **On three and four Sparks:** nothing to test, all experts are in memory.
