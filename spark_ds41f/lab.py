@@ -2355,10 +2355,10 @@ def checkout_commit() -> str:
 
 
 def loaded_commit() -> str:
-    """The commit this code was loaded from; empty where git is missing, as in the image, which runs no queue."""
+    """The commit this code was loaded from; empty where git is missing or unavailable, as in the image, which runs no queue."""
     try:
         return checkout_commit()
-    except FileNotFoundError:
+    except (FileNotFoundError, subprocess.CalledProcessError):
         return ""
 
 
