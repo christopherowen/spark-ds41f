@@ -107,7 +107,7 @@ hold-last-step	c6dd16df650	-	Keep the newer half of the slots only while steps a
 hold-last-step	d62773ca095	-	Hold of the step before: a layer's first run holds what this step has used
 pair-eviction-two	8fadd7c299a	-	Evict by expert pairs wherever experts live in slots, without a setting
 prompt-plan-two	263b46c2805	-	Plan the slots of every long prompt, without a setting (79fbd19cd5a on round four)
-prompt-plan-two	79fbd19cd5a	-	Plan the slots of every long prompt, without a setting
+prompt-plan-two	79fbd19cd5a	older	Plan the slots of every long prompt, without a setting
 slots-before-scraps	43155a80aa5	-	Say at the start what the expert slots got
 slots-before-scraps	f19efef5793	-	Allocate the expert slots while the loader holds the small free pieces
 slots-before-scraps	f6c51fe52c4	-	Keep the slots' reserve beside its use, so that the branch merges with the other memory changes
@@ -150,6 +150,7 @@ prefetch-pace	e27c08b524f	-	Test of the arriving lines: empty the L2 with reads,
 prefetch-pace	f673afb8e80	-	Ask for prefetched weights no faster than the memory gives them
 copy-kernel	a8d5d630029	-	Take the copy kernel out again: not measured, and slots that the drive writes may not need it
 copy-kernel	fc0faffed7c	-	Copy experts to their slots with a kernel instead of the copy engine
+middle-prompts	09e8e744291	-	The planned prompt's test takes monkeypatch, as the base has no request fixture there
 middle-prompts	2cc93392d0c	-	Read the real lists in the test that replaces the engine's reading
 middle-prompts	47d55f1c274	-	Say that lent slots have no memory before it goes, and wait for a buffer's first fill in the tests
 middle-prompts	50313204a4b	-	Lend slots to prompt steps of 1,024 to 4,095 rows
