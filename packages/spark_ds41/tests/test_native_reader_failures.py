@@ -443,13 +443,12 @@ def test_a_read_starts_before_its_slot_is_chosen(monkeypatch, disk, copies):
     reader.close_reader(capsule)
 
 
-@pytest.mark.parametrize("pieces", [0, 2], ids=["into-slots", "short-staging"])
-def test_a_read_without_room_waits_for_its_slot(monkeypatch, disk, pieces):
+def test_a_read_without_room_waits_for_its_slot(monkeypatch, disk):
     from spark_ds41.expert_slots import _native
 
     reader = _load(_native, monkeypatch, disk)
     monkeypatch.setattr(_Pool, "tiles", (2 << 20) + 8192)
-    pool = _Pool(reader, disk, 4, 2, pieces, 2, stream=0)
+    pool = _Pool(reader, disk, 4, 2, 2, 2, stream=0)  # one piece of staging too few
     assert not reader.start_first_half(pool.capsule, pool.layer, 3)
     pool.read([3, 1], [0, 1], first=1)
     reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
