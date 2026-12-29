@@ -29,7 +29,8 @@
 >    | two over a switch | **nothing since r18** |
 >    | three and four | **nothing since r18.** What acts there: the locked host memory, the index over all positions, prompt scores in pieces, the window blocks |
 >
->    Also not shown: a first start with an empty cache on a node with a connected screen.
+>    **No boot has run an image built from this code.** All of them ran an older image (r12 on one Spark, r15 with the locked SparkNet on two) with this package mounted over it and, since r18's vLLM patch 0061, its two tokenizer files. So the first start of
+>    the new image is itself a test, on every shape. Also not shown: a first start with an empty cache on a node with a connected screen.
 
 This branch is the way from the experiments into the candidate. It starts at the candidate's tip and takes a change as soon as it is proven, one merge
 each, so that proven work does not wait for the rest. Every change also keeps its own branch and record (`exp/2026-12-29-changes-by-shape`).
