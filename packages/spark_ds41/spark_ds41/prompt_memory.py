@@ -5,6 +5,8 @@ A decode step uses the first few rows of such a buffer. On one Spark the rest is
 expert slots, so with ``expert_offload.prefill_memory_slots`` only the first ``BODY_ROWS`` rows
 keep their memory between long prompts. ``GlobalExpertSlotPool.prepare_memory`` gives the other
 rows memory before a prompt step of that many rows, and takes it back for the slots afterwards.
+Where some chunks are longer than the usual ones (``cluster_features.ChunkSizes``), the rows past
+a usual chunk's have memory only for those.
 The buffer's address stays the same, so captured graphs that use its first rows stay valid.
 """
 
@@ -31,28 +33,41 @@ _buffers: list[_ChunkBuffer] = []
 class _ChunkBuffer:
     """The memory behind one ``chunk_buffer`` or workspace; the tensor owns it."""
 
-    def __init__(self, array: Any, dtype: torch.dtype, fill: float | None) -> None:
+    def __init__(
+        self, array: Any, dtype: torch.dtype, fill: float | None, row_bytes: float
+    ) -> None:
         self.array = weakref.ref(array)
         self.dtype = dtype
         self.fill = fill
+        self.row_bytes = row_bytes
         self.body = array.body  # what ``unmap_tail`` leaves
 
-    def map_tail(self) -> None:
+    def map_tail(self, rows: int | None = None) -> None:
+        """Give the first ``rows`` rows memory, or all of them."""
         array = self.array()
-        if array is None or array.tail_mapped:
+        start = 0 if array is None else array.end
+        target = 0 if array is None else self._end_for(array, rows)
+        if target <= start:
             return
-        array.map_tail()
+        array.map_to(target)
         if self.fill is not None:
-            torch.as_tensor(array, device=f"cuda:{array.device_id}")[array.body :].view(
+            torch.as_tensor(array, device=f"cuda:{array.device_id}")[start:target].view(
                 self.dtype
             ).fill_(self.fill)
 
-
-    def unmap_tail(self) -> None:
+    def unmap_tail(self, rows: int = 0) -> None:
+        """Take the memory of the rows past the first ``rows``, but for the body."""
         array = self.array()
-        if array is not None:
-            array.unmap_tail()
+        if array is None:
+            return
+        target = self._end_for(array, rows)
+        if target < array.end:
+            array.map_to(target)
+        if array.end == array.body:
             array.grow_body(self.body)
+
+    def _end_for(self, array: Any, rows: int | None) -> int:
+        return array.size if rows is None else array.end_for(math.ceil(rows * self.row_bytes))
 
     def keep(self, nbytes: int) -> None:
         """A small step uses the first ``nbytes``: keep their memory between long prompts."""
@@ -60,8 +75,14 @@ class _ChunkBuffer:
             logger.info("[prompt_memory] small steps use %.1f MiB of a workspace", nbytes / 2**20)
             self.body = nbytes
             array = self.array()
-            if array is not None and not array.tail_mapped:
+            if array is not None and array.end == array.body:
                 array.grow_body(nbytes)
+
+    def need(self, nbytes: int) -> None:
+        """A large step uses the first ``nbytes``, which may be more than its share."""
+        array = self.array()
+        if array is not None and nbytes > array.end:
+            array.map_to(nbytes)
 
 
 def enabled() -> bool:
@@ -92,15 +113,18 @@ def chunk_buffer(
         if fill is None:
             return torch.empty((rows, *row_shape), dtype=dtype, device=dev)
         return torch.full((rows, *row_shape), fill, dtype=dtype, device=dev)
+    from spark_ds41.cluster_features import get_chunk_sizes
     from spark_ds41.expert_slots.cache import _MappedDeviceArray
 
     index = torch.cuda.current_device() if dev.index is None else dev.index
-    array = _MappedDeviceArray(rows * row_bytes, BODY_ROWS * row_bytes, index)
-    array.map_tail()
+    usual_rows = max(BODY_ROWS, get_chunk_sizes().usual_rows or rows)
+    marks = [BODY_ROWS * row_bytes, usual_rows * row_bytes]
+    array = _MappedDeviceArray(rows * row_bytes, marks, index)
+    array.map_to(array.size)
     out = torch.as_tensor(array, device=f"cuda:{index}").view(dtype).view(rows, *row_shape)
     if fill is not None:
         out.fill_(fill)
-    _buffers.append(_ChunkBuffer(array, dtype, fill))
+    _buffers.append(_ChunkBuffer(array, dtype, fill, row_bytes))
     return out
 
 
@@ -109,7 +133,8 @@ def back_workspaces() -> None:
     any graph uses them: when the slots first take their memory, or else before the capture.
 
     What a small step takes of a workspace does not go by its rows. So each keeps what the
-    captured graphs and the small steps have asked for.
+    captured graphs and the small steps have asked for, and gets more when a chunk asks for more
+    than its rows' share.
     """
     from vllm.v1.worker.workspace import current_workspace_manager, is_workspace_manager_initialized
 
@@ -118,8 +143,11 @@ def back_workspaces() -> None:
     manager = current_workspace_manager()
     if getattr(manager, "_prompt_memory", None) is not None:
         return
+    from spark_ds41.cluster_features import get_chunk_sizes
     from spark_ds41.expert_slots.cache import _MappedDeviceArray
 
+    sizes = get_chunk_sizes()
+    usual, most = sizes.usual_rows or 1, sizes.most_rows or 1
     backed: dict[int, tuple[torch.Tensor, _ChunkBuffer]] = {}
     for i, workspace in enumerate(manager._current_workspaces):
         if workspace is None or workspace.device.type != "cuda":
@@ -130,11 +158,11 @@ def back_workspaces() -> None:
         torch.cuda.synchronize(index)
         manager._current_workspaces[i] = workspace = None
         torch.cuda.empty_cache()
-        array = _MappedDeviceArray(nbytes, 1, index)
-        array.map_tail()
+        array = _MappedDeviceArray(nbytes, [1, nbytes * usual // most], index)
+        array.map_to(array.size)
         out = torch.as_tensor(array, device=f"cuda:{index}")
         manager._current_workspaces[i] = out
-        buffer = _ChunkBuffer(array, torch.uint8, None)
+        buffer = _ChunkBuffer(array, torch.uint8, None, nbytes / most)
         _buffers.append(buffer)
         backed[i] = (out, buffer)
     logger.info(
@@ -150,9 +178,10 @@ def back_workspaces() -> None:
             if out is workspace:
                 array = buffer.array()
                 if array is not None and (
-                    not array.tail_mapped or torch.cuda.is_current_stream_capturing()
+                    array.end == array.body or torch.cuda.is_current_stream_capturing()
                 ):
                     buffer.keep(required_bytes)
+                buffer.need(required_bytes)
         return workspace
 
     manager._ensure_workspace_size = ensure_and_keep
@@ -162,17 +191,18 @@ def back_workspaces() -> None:
 def mapped_tail_bytes() -> int:
     """The memory that ``unmap_tails`` would free."""
     arrays = [(b.array(), b.body) for b in _buffers]
-    return sum(a.size - max(a.body, body) for a, body in arrays if a and a.tail_mapped)
+    return sum(max(0, a.end - max(a.body, body)) for a, body in arrays if a)
 
 
-def map_tails() -> None:
-    """Give every buffer all of its rows."""
+def map_tails(rows: int | None = None) -> None:
+    """Give every buffer at least its first ``rows`` rows, or all of them."""
     _buffers[:] = [b for b in _buffers if b.array() is not None]
     for buffer in _buffers:
-        buffer.map_tail()
+        buffer.map_tail(rows)
 
 
-def unmap_tails() -> None:
-    """Leave every buffer its first ``BODY_ROWS`` rows. The GPU must be idle."""
+def unmap_tails(rows: int = 0) -> None:
+    """Leave every buffer its first ``rows`` rows, and never fewer than ``BODY_ROWS``. The GPU
+    must be idle."""
     for buffer in _buffers:
-        buffer.unmap_tail()
+        buffer.unmap_tail(rows)

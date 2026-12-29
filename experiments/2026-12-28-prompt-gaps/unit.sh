@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # unit.sh NAME COMMIT OUTFILE [PYTEST ARGUMENTS]: the unit tests of a commit's spark_ds41 in the image. No engine may run.
+# READER=COMMIT takes the native reader of another commit, to see a test fail without its fix.
 set -uo pipefail
 name=$1 version=$2 out=$(realpath -m "$3"); shift 3
 cd "$(git rev-parse --show-toplevel)"; mkdir -p "$(dirname "$out")" cache/unit-jit
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node"; exit 1; }
 tree=$PWD/cache/unit-$name; rm -rf "$tree"; mkdir -p "$tree"; git archive "$version" packages/spark_ds41 | tar -x -C "$tree" || exit 1
+reader=packages/spark_ds41/spark_ds41/expert_slots/_reader.c
+[[ -z ${READER:-} ]] || git show "$READER:$reader" > "$tree/$reader" || exit 1
 (( $# )) || set -- tests/test_native_reader_failures.py tests/test_expert_guess.py tests/kernels/moe/test_expert_pool_fast_decode.py \
     tests/kernels/moe/test_expert_pool_optimizations.py tests/kernels/moe/test_expert_pool_prefill_plan.py tests/v1/core/test_prefill_layer_segments.py \
     tests/test_cluster_features.py tests/models/test_deepseek_v4_1_layer_segments.py
