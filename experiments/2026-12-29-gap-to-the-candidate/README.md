@@ -141,8 +141,8 @@ $W/venv/bin/python3 compare.py $W/out CHECKPOINT/tokenizer.json best line2
 python3 steps.py $W/out best line2
 ```
 
-**The last check of a candidate:** `HOLD=... END=2026-12-29T10:30:00Z ./closing.sh COMMIT` on a free node, about 100 minutes: the best test build and COMMIT, two starts each, the table, the steps, and
-`accept.py`, which accepts only if no group is slower than best beyond the scatter of the starts and all 79 answers are the same. It needs one Spark's packed Engram files, r12's image (or COMMIT's own), 60 GiB of
+**The last check of a candidate:** `HOLD=... END=2026-12-29T10:30:00Z ./closing.sh CANDIDATE BEST` on a free node, about 105 minutes: our best build and the candidate, two starts each (`closing-plan.md` holds the first one's sides and limits), the table, the steps, and
+`accept.py`, which accepts only if no group is slower than best beyond the scatter of the starts and all 79 answers are the same. It needs one Spark's packed Engram files, the candidate's own image, 60 GiB of
 disk and `prompts.json` (`db943119...`) in `$W`, by default `~/gap-closing`.
 
 **To tell which change does it:** arms named `NAME-p1` run only one, eight and copying requests (`client.py ... parts`, about 8 minutes), with the same history in every build. With `ln -s $PWD/steps_trace.sh $W/after-NAME-p1.sh`
