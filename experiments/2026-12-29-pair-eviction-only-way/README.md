@@ -17,7 +17,8 @@ removes the setting, and with it the order by use counts alone.
 | More than 1,024 experts a layer, more than 16 experts a row, a layer with more experts than the pool's others | an error. Before, the first turned the weights off without a word, and the other two left the layer out |
 | Steps that run a prompt | their own order, as before; they never used the weights |
 
-Profiles of earlier experiments that name the setting can be read only at their own commit.
+Profiles of earlier experiments that name the setting can be read only at their own commit. The other way round, `tp1.json` without the line needs an image with this change: an earlier one would run without
+the weights and say nothing. So the merge and the new image belong together.
 
 ## Rule, set before the window
 
