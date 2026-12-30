@@ -9,6 +9,11 @@ records the exact heads. No performance result from a component qualifies this b
 
 ## Revision 6
 
+[Build and verification](receipts/verification-r6.md) on dgx4 at
+`752b1febd52238f863577521bdfd3164bfc6b02d`. The [packaged image](receipts/image-r6.json)
+passed 659 focused tests. One test requires two CUDA devices. All
+[14 TP1 smoke answers](receipts/tp1-smoke-r6.json) matched revision 5.
+
 This revision changes one function in the wide draft vocabulary head on
 top of revision 5. The package matches the isolated branch at
 `c9e64bc9706763da630ce1b6cebf65f9600ffe33`. Paired measurements are in
