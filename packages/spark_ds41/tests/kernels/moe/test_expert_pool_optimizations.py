@@ -602,6 +602,26 @@ def test_completed_guess_cannot_relabel_reused_slot(background):
     assert not pool.bg_demand_set and slot not in pool._bg_prev_owner
 
 
+@pytest.mark.parametrize("pending", [False, True])
+def test_slot_claim_rejects_an_invalid_free_list_entry(pending):
+    """Fail closed if a pending read or a different claim owns a proposed slot."""
+    pool = _pair_pool()
+    slot, key = 4, (1, 16)
+    pool._clear_owner(slot)
+    pool._free_slots = [slot]  # force an inconsistent allocator input
+    pool.bg_inflight_map[key] = slot if pending else 5
+    pool.bg_slot_to_key = {slot: key}
+    pool.bg_demand_set = {key}
+    pool.slot_ready_np[slot] = int(not pending)
+    with pytest.raises(RuntimeError, match="Cannot reuse pending expert slot 4"):
+        pool.allocate_slots(0, [17], probationary=False, tick=2, stream_synced=True)
+    assert pool.views[0].expert_to_slot_np[17] < 0
+    assert pool.slot_owner_layer[slot] == -1
+    assert pool.bg_slot_to_key == {slot: key}
+    assert pool.bg_inflight_map[key] == (slot if pending else 5)
+    assert pool.bg_demand_set == {key}
+
+
 def test_pair_gain_is_the_same_in_c_and_python():
     """Same weights and counts to the bit, for int32 and int64 routes, one to four
     requests, dead rows, padding, a step or a request without a live row, an unknown
