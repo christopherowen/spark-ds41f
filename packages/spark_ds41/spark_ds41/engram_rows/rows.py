@@ -426,9 +426,17 @@ class EngramDiskRows:
                 f"the GPU waited {int(self._control[n.CTRL_WAITED_US])} us for the rows of "
                 f"Engram step {failed} and stopped"
             )
-        phase = PHASES.get(int(self._control[n.CTRL_PHASE]), "unknown")
-        parts.append(f"the reader is {phase} on step {int(self._control[n.CTRL_PHASE_SEQ])}, "
-                     f"last published {int(self._control[n.CTRL_ROWS_SEQ])}")
+        phase_code = int(self._control[n.CTRL_PHASE])
+        last_published = int(self._control[n.CTRL_ROWS_SEQ])
+        phase = PHASES.get(phase_code, "unknown")
+        msg = f"the reader is {phase} on step {int(self._control[n.CTRL_PHASE_SEQ])}, last published {last_published}"
+        if (
+            failed
+            and phase_code == 0
+            and ((last_published - failed) & 0xFFFFFFFF) < 0x80000000
+        ):
+            msg += " (lost mapped-host wake-up: reader already published target step)"
+        parts.append(msg)
         if status["failure"] is not None:
             parts.append(status["failure"])
         return "; ".join(parts)
