@@ -311,6 +311,14 @@ class DSparkSpeculator(DFlashSpeculator):
 
     def reset_state(self) -> None:
         super().reset_state()
+        # The synthetic decode steps were graded in the same tensors as
+        # real requests. The engine calls this hook at the end of warmup.
+        estimator = getattr(self, "acceptance_estimator", None)
+        if estimator is not None:
+            estimator.reset_after_warmup(
+                confidence_head=self.use_confidence_head,
+                with_margin=getattr(self, "_confidence_margin", False),
+            )
         if hasattr(self, "_lite_slot_mask"):
             self._lite_slot_mask.fill(False)
 

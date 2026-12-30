@@ -10014,11 +10014,21 @@ class MoeExpertsV41Plan:
         wait_w2=None,
     ):
         """Run one wave of a column-stripped slot-mapped prefill, streaming
-        ``down`` across ``self.num_strips`` strips and scattering valid routes
-        into ``y_strips[strip_idx]`` (shape ``(rows * topk, strip_cols)`` BF16)
+        ``down`` across ``self.num_strips`` strips, with valid routes at their route
+        number in ``y_strips[strip_idx]`` (shape ``(rows * topk, strip_cols)`` BF16)
         so a final ``combine(..., col_offset=...)`` reduces routes in exact
         ``k=0..topk-1`` slot order (strict 0-ULP bit-identical across arbitrary
-        cache residency and wave splits)."""
+        cache residency and wave splits).
+
+        The 96-row tiles store every row at its route number (``route_output``) and
+        leave all other rows alone, so ``down`` writes into ``y_strips`` itself. The
+        rows of other tiles lie in the layout's order, and ``scatter_fn`` moves them.
+
+        In place, a strip's ``down`` starts beside the last strip's, and the join beside
+        the last ``down``. A strip is complete before the join reads it because every
+        ``down`` waits for the launch before it. Only its blocks with rows do that: the
+        wave needs a route. (Without one it would write nothing.)
+        """
         rows = topk_ids.shape[0]
         if not self._uses_column_strips(rows):
             raise ValueError(
@@ -10058,7 +10068,8 @@ class MoeExpertsV41Plan:
         hq, h_sf, y_buf = buffers[count:]
         layout_rows = hq.shape[0]
         h_words = h_sf.view(torch.uint32)
-        y_rows = rows * self.topk if dispatch.route_output else layout_rows
+        in_place = dispatch.route_output
+        y_rows = rows * self.topk if in_place else layout_rows
         if swiglu_kernel is None:
             gate_up_kernel(
                 x.values,
@@ -10083,9 +10094,7 @@ class MoeExpertsV41Plan:
             swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
         if wait_w2 is not None:
             wait_w2()
-        down_block_N = (
-            self._tall_down_block_N if dispatch.route_output else self.block_N
-        )
+        down_block_N = self._tall_down_block_N if in_place else self.block_N
         strip_n_blocks = self.strip_cols // down_block_N
         route_pos = layout["route_pos"]
         for strip_idx in range(self.num_strips):
@@ -10096,10 +10105,11 @@ class MoeExpertsV41Plan:
                 *dn_args,
                 order,
                 tile_expert,
-                y,
+                y_strips[strip_idx] if in_place else y,
                 n_block_offset,
             )
-            scatter_fn(y, route_pos, y_strips[strip_idx], self.strip_cols)
+            if not in_place:
+                scatter_fn(y, route_pos, y_strips[strip_idx], self.strip_cols)
         return dispatch, layout
 
     def run_routed(

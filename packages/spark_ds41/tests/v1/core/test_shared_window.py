@@ -510,3 +510,67 @@ def test_ends_keep_the_rows_below_them():
             ])
         assert starts[0] == starts[1]
         assert min(starts[1][:3]) >= [length - 4]
+
+
+@pytest.mark.parametrize("rest", [100, 4096, CHUNK - 1])
+def test_a_longer_last_chunk_takes_no_more_than_was_counted(rest):
+    """The pool is sized for usual chunks, so the scheduler asks first whether one fits."""
+    from spark_ds41.scheduler.long_chunks import LongChunks
+
+    engine = SerialEngine(num_blocks=4000)
+    engine.next_chunk = lambda left: left if left < 2 * CHUNK else CHUNK
+    allocate, free, taken = engine.manager.allocate_slots, engine.pool.get_num_free_blocks, []
+
+    def allocating(request, rows, *args, **kwargs):
+        before = free()
+        result = allocate(request, rows, *args, **kwargs)
+        if rows > CHUNK:
+            taken.append((rows, before - free()))
+        return result
+
+    engine.manager.allocate_slots = allocating
+    engine.run(engine.request(words(3 * CHUNK + rest)))
+    ((rows, blocks),) = taken
+    assert rows == CHUNK + rest
+    assert 0 < blocks <= LongChunks.blocks_for(engine.manager, rows)
+
+
+@pytest.mark.parametrize("tokens", [1, CHUNK, 40481, 60941, 61440])
+def test_long_chunk_reserves_one_block_per_compressor_ring(tokens):
+    from spark_ds41.scheduler.long_chunks import LongChunks
+
+    manager = make_manager(4096)
+    groups = manager.coordinator.single_type_managers
+    ring = next(g for g in groups if isinstance(g, CircularBufferManager))
+    rings = NS(
+        coordinator=NS(single_type_managers=[ring]),
+        max_model_len=manager.max_model_len,
+    )
+    needed = LongChunks.blocks_for(rings, tokens)
+    assert needed == 1
+    assert ring.get_num_blocks_to_allocate("long", tokens, [], 0, 0, tokens) == needed
+    assert len(ring.allocate_new_blocks("long", tokens, tokens)) == needed
+    assert ring.get_num_blocks_to_allocate("long", tokens + 1, [], 0, 0, tokens + 1) == 0
+    assert ring.allocate_new_blocks("long", tokens + 1, tokens + 1) == []
+
+
+def test_a_mixed_pool_fits_a_long_chunk_without_releasing_the_decode_reserve():
+    from spark_ds41.cluster_features import ChunkSizes
+    from spark_ds41.scheduler.long_chunks import LongChunks, _SPARE_BLOCKS
+
+    manager = make_manager(4096)
+    chunks = LongChunks(ChunkSizes(32768, 61440, 32826, 61498))
+    groups = manager.coordinator.single_type_managers
+    regular = [g for g in groups if not isinstance(g, CircularBufferManager)]
+    without = NS(coordinator=NS(single_type_managers=regular), max_model_len=manager.max_model_len)
+    blocks = chunks.blocks_for(without, 61440) + len(groups) - len(regular)
+    assert chunks.blocks_for(manager, 61440) == blocks
+    available = blocks + _SPARE_BLOCKS
+    probe = NS(
+        coordinator=manager.coordinator, max_model_len=manager.max_model_len,
+        block_pool=NS(get_num_free_blocks=lambda: available),
+    )
+    scheduler = NS(kv_cache_manager=probe)
+    assert chunks._room(scheduler, 61440) == 61440
+    available -= 1
+    assert chunks._room(scheduler, 61440) < 61440

@@ -17,6 +17,7 @@ from spark_ds41.scheduler.draft_depth import (
     DraftDepth,
     decode_rows,
 )
+from spark_ds41.scheduler.long_chunks import LongChunks
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -65,9 +66,24 @@ def concat_logprobs(first: "LogprobsLists", second: "LogprobsLists") -> "Logprob
 class SparkSchedulerMixin:
     # The rule for the drafter's depth, where it has more than one (Scheduler.__init__).
     _draft_depth: DraftDepth | None = None
+    # When a chunk is longer than the usual ones, where the step budget has room for that.
+    _long_chunks: LongChunks | None = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
+        orig_schedule = cls.__dict__.get("schedule")
+        if callable(orig_schedule) and not getattr(
+            orig_schedule, "_spark_long_chunks_wrapped", False
+        ):
+
+            def _wrapped_schedule(self, *args: Any, **kwargs: Any) -> "SchedulerOutput":
+                if self._long_chunks is not None:
+                    self.max_num_scheduled_tokens = self._long_chunks.begin_step(self)
+                return orig_schedule(self, *args, **kwargs)
+
+            _wrapped_schedule._spark_long_chunks_wrapped = True  # type: ignore[attr-defined]
+            cls.schedule = _wrapped_schedule  # type: ignore[assignment]
+
         orig_update = cls.__dict__.get("update_from_output")
         if callable(orig_update) and not getattr(
             orig_update, "_spark_corrupt_wrapped", False
@@ -207,6 +223,11 @@ class SparkSchedulerMixin:
         )
         self._paused_prefill: _PausedPrefill | None = None
         self._prefill_segment_defer_steps: int = 0
+        self._long_chunks = (
+            LongChunks.for_engine(self.vllm_config)
+            if self._prefill_segments_enabled()
+            else None
+        )
         from spark_ds41.scheduler.runaway_guard import RunawayGuard
 
         self._runaway_guard = RunawayGuard()
@@ -349,7 +370,9 @@ class SparkSchedulerMixin:
         seven pauses a chunk cost the queue more time than they give the streams.
         """
         limit = self._PREFILL_BACKLOG_BUDGETS * int(
-            self.scheduler_config.max_num_batched_tokens
+            self._long_chunks.sizes.usual_rows
+            if self._long_chunks is not None
+            else self.scheduler_config.max_num_batched_tokens
         )
         backlog = 0
         for other in self._spark_waiting_to_prefill():
@@ -402,6 +425,8 @@ class SparkSchedulerMixin:
         ``paused`` stays parked on GPU."""
         cfg = self._prefill_segments_cfg
         min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
+        # A long chunk pauses for every prompt that may pass the one it belongs to.
+        passing = self._spark_is_long_chunk(paused.chunk_tokens)
         for req in self.running:
             if req.request_id == paused.req_id:
                 continue
@@ -416,7 +441,10 @@ class SparkSchedulerMixin:
             if not req.is_prefill_chunk:
                 return True
             remaining = req.num_tokens - req.num_computed_tokens
-            if 0 < remaining < min_tokens:
+            if 0 < remaining < min_tokens or (
+                passing
+                and self._prefill_finishes_in_chunk(req.num_computed_tokens, req.num_tokens)
+            ):
                 return True
 
         unpaused = getattr(self._pause_state, "name", "UNPAUSED") == "UNPAUSED"
@@ -427,7 +455,9 @@ class SparkSchedulerMixin:
         if not unpaused or num_active >= max_active:
             return False
 
-        return self._spark_has_queued_short_prefill(min_tokens)
+        return self._spark_has_queued_short_prefill(min_tokens) or (
+            passing and self._short_prefill_waiting(time.monotonic())
+        )
 
     def _spark_has_queued_short_prefill(self, min_tokens: int) -> bool:
         """Whether a waiting request has fewer than ``min_tokens`` left to prefill."""
@@ -605,16 +635,26 @@ class SparkSchedulerMixin:
         """The layers ``paused`` runs next, and whether they finish its chunk.
 
         When no other request could use the pauses that are left, the rest of the
-        chunk runs in one piece.
+        chunk runs in one piece. A long chunk keeps them for requests that arrive, and
+        while there is one it pauses after every layer: one of its layers takes about as
+        long as the three between two pauses of a chunk that runs beside others.
         """
+        index = paused.next_segment_idx
         last = len(paused.segments) - 1
-        start, end = paused.segments[paused.next_segment_idx]
-        if (
-            paused.next_segment_idx < last
-            and not self._spark_has_concurrent_work_for_segments(request)
-        ):
-            paused.next_segment_idx = last
-            end = paused.segments[last][1]
+        start, end = paused.segments[index]
+        if index == last:
+            return (start, end), True
+        others = self._spark_has_concurrent_work_for_segments(request)
+        if not self._spark_is_long_chunk(paused.chunk_tokens):
+            if not others:
+                paused.next_segment_idx = last
+                end = paused.segments[last][1]
+        elif others and end - start > 1:
+            pieces = ((start, start + 1), (start + 1, end))
+            paused.segments = (
+                *paused.segments[:index], *pieces, *paused.segments[index + 1 :]
+            )
+            end = start + 1
         return (start, end), paused.next_segment_idx == last
 
     def _spark_plan_prefill_segment(
@@ -641,6 +681,21 @@ class SparkSchedulerMixin:
         min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
         if num_new_tokens < min_tokens:
             return "normal", False, ()
+        if self._spark_is_long_chunk(num_new_tokens):
+            is_encoder_only, segments = self._compute_prefill_segments(
+                request, num_computed_tokens, num_new_tokens
+            )
+            return "start" if len(segments) > 1 else "normal", is_encoder_only, segments
+        paused = self._paused_prefill
+        if (
+            seg_mode == "interleave"
+            and paused is not None
+            and self._spark_is_long_chunk(paused.chunk_tokens)
+        ):  # a whole chunk of a prompt that passes the paused one, or none
+            passes = self._prefill_finishes_in_chunk(
+                num_computed_tokens, request.num_tokens, num_runnable_decodes
+            )
+            return "normal" if passes else "defer", False, ()
         # Longer chunks start only without decodes: a prompt that arrives waits for one.
         if 0 < self._max_paused_tokens() < num_new_tokens:
             return "normal", False, ()
@@ -685,6 +740,8 @@ class SparkSchedulerMixin:
         )
         self._prefill_segment_defer_steps = 0
         self._spark_gave_way = False
+        if self._long_chunks is not None and self._spark_is_long_chunk(chunk_tokens):
+            self._long_chunks.running = request
         request.is_prefill_chunk = True
         self._inflight_prefills.add(request)
         return segments[0]
@@ -907,6 +964,9 @@ class SparkSchedulerMixin:
             num_runnable_decodes,
         )
 
+    def _spark_is_long_chunk(self, chunk_tokens: int) -> bool:
+        return self._long_chunks is not None and self._long_chunks.is_long(chunk_tokens)
+
     def _max_paused_tokens(self) -> int:
         """The longest chunk that may pause between layers, or 0 for no limit."""
         return int(getattr(getattr(self, "_prefill_segments_cfg", None), "max_tokens", 0) or 0)
@@ -926,6 +986,9 @@ class SparkSchedulerMixin:
         ``prefill_layer_segments.max_tokens`` limits the chunks beside decodes: a paused
         chunk holds its hidden states in GPU memory.
         """
+        long_chunks = getattr(self, "_long_chunks", None)
+        if long_chunks is not None and long_chunks.longest:
+            return long_chunks.threshold
         if num_runnable_decodes > 0 and base_threshold > 0:
             cap = SparkSchedulerMixin._max_paused_tokens(self)
             if 0 < cap < base_threshold:
@@ -968,6 +1031,11 @@ class SparkSchedulerMixin:
         threshold = SparkSchedulerMixin._context_aware_chunk_threshold(
             self, num_computed_tokens, num_runnable_decodes
         )
+        long_chunks = getattr(self, "_long_chunks", None)
+        if long_chunks is not None:
+            chunk = long_chunks.chunk(num_computed_tokens, num_new_tokens, threshold)
+            if chunk is not None:
+                return chunk
         if threshold <= 0:
             return num_new_tokens
         return min(num_new_tokens, threshold - num_computed_tokens % threshold)

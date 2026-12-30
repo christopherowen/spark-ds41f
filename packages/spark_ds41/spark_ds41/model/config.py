@@ -8,7 +8,10 @@ from typing import TYPE_CHECKING, Any
 from vllm.logger import init_logger
 from vllm.utils.math_utils import round_up
 
-from spark_ds41.cluster_features import configure_cluster_features
+from spark_ds41.cluster_features import (
+    configure_cluster_features,
+    make_room_for_long_chunks,
+)
 
 if TYPE_CHECKING:
     from vllm.config import ModelConfig, ParallelConfig, VllmConfig
@@ -209,6 +212,7 @@ def update_deepseek_v41_vllm_config(
     # Prefill chunks end at absolute multiples of long_prefill_token_threshold
     # (temperature-0 determinism), whatever else the step holds.
     vllm_config.scheduler_config.align_prefill_chunks = True
+    make_room_for_long_chunks(vllm_config)
 
     parallel_config = getattr(vllm_config, "parallel_config", None)
     # vLLM's class for this model declares pipeline support; this one has none.

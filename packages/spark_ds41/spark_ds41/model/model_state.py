@@ -8,7 +8,7 @@ import torch
 import torch.nn as nn
 
 from spark_ds41 import lite, prompt_memory
-from spark_ds41.cluster_features import get_expert_offload_config
+from spark_ds41.cluster_features import get_chunk_sizes, get_expert_offload_config
 from spark_ds41.direct_io import lora_endpoint, weightless
 from spark_ds41.direct_io.position_table import PositionLock
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
@@ -325,6 +325,22 @@ class DeepseekV41ModelState(DefaultModelState):
             )
         return self._host_engram_hash
 
+    def _long_chunk_rows(self, done: int, left: int) -> int | None:
+        """The rows of a prompt's next chunk where the last one may be longer than the usual
+        ones, else None. ``done`` tokens are done, and ``left`` to go."""
+        sizes = get_chunk_sizes(getattr(self, "vllm_config", None))
+        if not sizes.long:
+            return None
+        return sizes.next_chunk(done, left, alone=len(self.__dict__.get("_live_requests", ())) == 1)
+
+    def _long_chunk_follows(self, done: int, left: int) -> bool:
+        """Whether the Engram rows of a chunk that is longer than the usual ones are read ahead
+        now. ``done`` tokens of its prompt are done after this step, and ``left`` to go."""
+        if left <= 0 or not self.disk_engram_models:
+            return False
+        rows = self._long_chunk_rows(done, left)
+        return rows is not None and rows > get_chunk_sizes(getattr(self, "vllm_config", None)).usual
+
     def _prefetch_chunk0_engram(
         self, tokens: np.ndarray, num_computed_tokens: int
     ) -> None:
@@ -353,6 +369,8 @@ class DeepseekV41ModelState(DefaultModelState):
                 continue
             max_tokens = getattr(self, "max_num_tokens", layout.caps[0].max_tokens)
             chunk_rows = min(remaining, layout.caps[0].max_tokens, max_tokens)
+            if (long := self._long_chunk_rows(start, remaining)) is not None:
+                chunk_rows = min(chunk_rows, long)
             if chunk_rows <= 0:
                 continue
             positions = np.arange(start, start + chunk_rows, dtype=np.int64)
@@ -648,11 +666,15 @@ class DeepseekV41ModelState(DefaultModelState):
             )
         if pool.memory_slots == 0:
             return
-        paused = getattr(self.model, "has_paused_prefill", None)
+        paused = getattr(self.model, "paused_prefill_rows", None)
+        paused_rows = int(paused()) if callable(paused) else 0
         pool.prepare_memory(
             int(rows.sum()),
             prompt_under_way=bool((ends < np.asarray(batch.prefill_len_np[:n])).any())
-            or bool(callable(paused) and paused()),
+            or paused_rows > 0,
+            paused_rows=paused_rows,
+            long_chunk_next=n == 1
+            and self._long_chunk_follows(int(ends[0]), int(batch.prefill_len_np[0]) - int(ends[0])),
             prompt=bool(in_prompt.any()),
         )
 
@@ -1285,6 +1307,8 @@ class DeepseekV41ModelState(DefaultModelState):
                     chunk_cap = max(rows, base_threshold)
             else:
                 chunk_cap = rows
+            if (long := self._long_chunk_rows(next_start, len(tokens) - next_start)) is not None:
+                chunk_cap = long
             next_rows = min(chunk_cap, len(tokens) - next_start, budget)
             next_positions = np.arange(
                 next_start, next_start + next_rows, dtype=np.int64

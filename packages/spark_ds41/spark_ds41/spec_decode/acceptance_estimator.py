@@ -135,6 +135,8 @@ class OnlineAcceptanceEstimator:
         self.num_speculative_steps = num_speculative_steps
         self._slope_steps = num_speculative_steps
         self.device = device
+        self._initial_slope = init_slope
+        self._initial_bias = init_bias
         self._steps_since_refit = 0
         self._refits = 0
         self._warm_started = False
@@ -242,6 +244,23 @@ class OnlineAcceptanceEstimator:
             needs_logits=needs_logits,
             logits_dtypes=logits_dtypes,
         )
+
+    def reset_after_warmup(self, *, confidence_head: bool, with_margin: bool) -> None:
+        """Restore DSpark's initial fit without replacing graph-bound buffers."""
+        self._steps_since_refit = 0
+        self._refits = 0
+        self.features.zero_()
+        self.predictions.zero_()
+        if confidence_head:
+            self.reset_for_confidence_head(warm_start=True, with_margin=with_margin)
+        else:
+            self._warm_started = False
+            self._slope_steps = self.num_speculative_steps
+            self.slope.fill_(self._initial_slope)
+            self.intercepts.fill_(self._initial_bias)
+            self.info.zero_()
+            self.grad.zero_()
+            self.counts.zero_()
 
     def reset_for_confidence_head(
         self,

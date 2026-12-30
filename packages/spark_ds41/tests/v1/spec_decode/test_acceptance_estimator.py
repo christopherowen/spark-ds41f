@@ -658,3 +658,48 @@ def test_extended_draft_tail_does_not_skew_trained_block_slope_or_intercepts(
         est7.intercepts[:5], est5.intercepts, atol=1e-6, rtol=1e-6
     )
     assert float(est7.intercepts[5].item()) > b5_start
+
+
+@pytest.mark.parametrize("head,margin", [(False, False), (True, False), (True, True)])
+def test_dspark_forgets_synthetic_grades_in_place(head, margin):
+    from spark_ds41.spec_decode.dspark import DSparkSpeculator
+
+    def initial():
+        est = OnlineAcceptanceEstimator(8, 7, torch.device("cuda"))
+        if head:
+            est.reset_for_confidence_head(warm_start=True, with_margin=margin)
+        return est
+
+    spec = object.__new__(DSparkSpeculator)
+    spec.use_confidence_head = head
+    spec._confidence_margin = margin
+    model = spec.acceptance_estimator = initial()
+    wanted = initial()
+    names = ("_param_buf", "slope", "intercepts", "features", "predictions",
+             "counts", "info", "grad")
+    ptrs = {k: getattr(model, k).data_ptr() for k in names}
+    model.features.fill_(0.25)
+    model.predictions.fill_(0.75)
+    slots = torch.arange(8, device="cuda", dtype=torch.int32)
+    sampled = torch.full((8,), 2, device="cuda", dtype=torch.int32)
+    rejected = torch.full_like(sampled, 1)
+    # Exercise both a partial window and a completed fit. The same object
+    # supplies tensors to CUDA graphs captured between the warmup passes.
+    for n in (16, model.REFIT_INTERVAL + 1):
+        for _ in range(n):
+            model.step(slots, sampled, rejected)
+        assert not torch.equal(model.counts, wanted.counts)
+        spec.reset_state()
+        assert spec.acceptance_estimator is model
+        assert model._steps_since_refit == model._refits == 0
+        assert model.is_calibrated == wanted.is_calibrated
+        for key in names:
+            actual = getattr(model, key)
+            assert actual.data_ptr() == ptrs[key]
+            torch.testing.assert_close(actual, getattr(wanted, key), rtol=0, atol=0)
+        model.features.fill_(0.25)
+        model.predictions.fill_(0.75)
+
+    # Disabled estimators and a second cleanup must also be safe.
+    spec.acceptance_estimator = None
+    spec.reset_state()

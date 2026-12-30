@@ -48,7 +48,7 @@
 #include "_guess.h"
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 14
+#define ABI_VERSION 15
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -195,6 +195,7 @@ typedef struct {
     size_t knee_bytes;
     size_t pred_cap_bytes;
     size_t low_bg_cap_bytes;
+    bool group_expert_reads; /* Small, fresh decode bursts only. */
     size_t demand_cap_bytes;  /* demand reads in flight before the rest wait in the queue */
     size_t inflight_bytes;
     size_t bg_inflight_bytes;
@@ -2362,6 +2363,25 @@ static int pump_demand_queues(
             ) < 0) {
             return -1;
         }
+        /* Row 92. Read the matching down projection before the next gate/up
+         * only where the whole range fits. No extra wait or staging allocation.
+         * A partial or differently ordered queue keeps the original schedule. */
+        if (r->group_expert_reads && allow_w2 && r->demand_w2_head < r->demand_w2_tail &&
+            r->inflight_bytes < r->demand_cap_bytes) {
+            unsigned j = r->demand_w2_head;
+            unsigned n = calc_range_sqes(r->w2_tiles_slot_bytes, 0u, step_sz, true);
+            if (r->demand_w2_q[j].dyn_slot == d && r->demand_w2_q[j].file_idx == f &&
+                r->demand_w2_q[j].expert == e && r->demand_w2_q[j].start_off == 0 &&
+                r->demand_w2_q[j].need_meta && io_uring_sq_space_left(&r->ring) >= n &&
+                r->pending_w13 + r->pending_w2 + r->pending_bg + n < RING_DEPTH &&
+                staging_ready(r, &r->w2_meta_free_top, 1u, false) &&
+                n - 1u <= r->tile_pieces && tiles_ready(r, n - 1u, false)) {
+                if (submit_pool_w2_range(r, f, e, d, 0u, true, &sqes_added, err_buf, err_cap) < 0) {
+                    return -1;
+                }
+                r->demand_w2_head++;
+            }
+        }
     }
     if (r->demand_w13_head == r->demand_w13_tail) {
         r->demand_w13_head = 0;
@@ -2716,6 +2736,9 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
              tiles_ready(r, total_sqes - need_w13_meta - need_w2_meta, false) &&
              io_uring_sq_space_left(&r->ring) >= total_sqes);
 
+        r->group_expert_reads =
+            !fast_single_submit && cap_bytes > 0 && count >= 2 && count <= 5 && prom_count == 0 &&
+            demand_w13_queued(r) == 0 && demand_w2_queued(r) == 0;
         if (fast_single_submit) {
             unsigned sqes_added = 0;
             /* Phase 1: remaining W13 of promoted slots + full W13 of new misses. */
@@ -3585,9 +3608,10 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
  * mean over the step's requests. log2 is read from the float's bits (linear between
  * powers of two) and summed as integers. The Python fallback gives the same bits if the
  * compiler does not fuse a product and a sum (checked: GCC 13.3 on aarch64 with the
- * flags of _native.py). Called once per layer and step, after routing and before the
- * eviction; a prompt step (weigh = 0) only counts, at most the last PAIR_PROMPT_ROWS rows
- * of each request, because it picks its victims by another rule. The arrays' length is a multiple of PAIR_BLOCK, so that -O2 vectorizes
+ * flags of _native.py). A layer of a decode step weighs after routing and before the
+ * eviction (weigh) and counts when its reads and kernels are under way (count); without
+ * a miss it does both then. A prompt step (weigh = 0) only counts, at most the last
+ * PAIR_PROMPT_ROWS rows of each request, because it picks its victims by another rule. The arrays' length is a multiple of PAIR_BLOCK, so that -O2 vectorizes
  * the inner loops.
  *
  * All counts are halved after PAIR_HALVE_ROWS rows, so that old texts fade, but not while
@@ -3621,11 +3645,11 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     unsigned long long ids_ptr = 0, ends_ptr = 0, seats_ptr = 0;
     unsigned long long counts_ptr = 0, uses_ptr = 0, past_ptr = 0, gain_ptr = 0;
     int n_rows = 0, topk = 0, is_int64 = 0, n_reqs = 0, n_seats = 0;
-    int n_experts = 0, width = 0, steps = 0, weigh = 0;
+    int n_experts = 0, width = 0, steps = 0, weigh = 0, count = 0;
     if (!PyArg_ParseTuple(
-            args, "KiiiKKiiiiKKKKip", &ids_ptr, &n_rows, &topk, &is_int64, &ends_ptr,
+            args, "KiiiKKiiiiKKKKipp", &ids_ptr, &n_rows, &topk, &is_int64, &ends_ptr,
             &seats_ptr, &n_reqs, &n_seats, &n_experts, &width, &counts_ptr, &uses_ptr,
-            &past_ptr, &gain_ptr, &steps, &weigh
+            &past_ptr, &gain_ptr, &steps, &weigh, &count
         )) {
         return NULL;
     }
@@ -3702,7 +3726,7 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     }
 
     int request = 0;
-    const int counted = n_reqs > 0 ? ends[n_reqs - 1] : 0;
+    const int counted = count && n_reqs > 0 ? ends[n_reqs - 1] : 0;
     for (int i = 0; i < counted; i++) {
         while (i >= ends[request]) request++;
         if (!weigh && i < ends[request] - PAIR_PROMPT_ROWS) {

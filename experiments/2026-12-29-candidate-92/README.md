@@ -7,6 +7,39 @@ It tests the interaction of the 17 reviewed changes below. The base, original
 profiles, and promoted recipe remain unchanged. The [selection](receipts/selection.json)
 records the exact heads. No performance result from a component qualifies this build.
 
+## Revision 5
+
+This is a TP1 integration check on top of revision 3. The packaged
+source under packages/spark_ds41 matches the measured experiment at
+`fc147e54ff3f1c0408cab644728c9e3f348feb17`. The timing experiment used the r2
+image with this package mounted. Keep its two boots distinct from the
+packaged smoke. Other topologies have no new runtime qualification.
+
+The runtime counts expert pairs after launch, starts the shared expert
+while the host obtains its routes and writes eligible prompt down
+projections directly into their output. A prompt alone can take chunks
+of up to 61,440 tokens when it has room. The scheduler accounts for the
+whole chunk and can pause it for other work. Early dispatch and the
+native copy substitution remain off.
+
+The TP1 configuration keeps the 30-copy ceiling. It reserves 5,903
+expert slots instead of 5,927 to recover about 0.4 GiB of headroom after
+startup. The 563 slots available to lend during prefill and the memory
+guards stay unchanged. The separate TP1 4K override remains at 5,560.
+
+For two to five eligible misses the reader places the two parts of an
+expert together in its request order. This changes neither the weights
+nor the number of bytes. The native expert reader uses ABI 15.
+
+After synthetic startup steps, restore the acceptance estimator's initial
+state in place so the first user request starts with the intended prior.
+The scheduler still learns from real answers.
+
+Revision 4 is a separate check branch. It gave more proposals to
+the live cutoff and passed its correctness checks. On the full
+sequence it lost time on the eight-request code group. Revision 5
+starts at revision 3 and omits that change.
+
 ## Revision 3
 
 [Built and verified on dgx4](receipts/verification-r3.md) from
@@ -60,7 +93,7 @@ test changed in the package. Its new digest requires a new image.
 ## Scope and checks
 
 Use the 14 shape overlays here and their matching development overlays.
-All resolve to `spark-ds41f:exp-candidate-92-r3` with prebuilt native readers.
+All resolve to `spark-ds41f:exp-candidate-92-r5` with prebuilt native readers.
 The [lock](upstreams.lock.json) and [manifest](source-manifest.json) select
 vLLM v0.36.0 plus 62 patches. [The series](vllm/series) includes r20's first
 61 and adds the long-request middleware. TileLang and SparkNet keep r20's pins.

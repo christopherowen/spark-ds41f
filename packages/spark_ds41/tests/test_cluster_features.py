@@ -175,6 +175,9 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
     assert eo_tp1.offload_dspark is True
     assert eo_tp1.dspark_slots == 96
     assert eo_tp1.prefill_memory_slots == 200
+    sizes = cluster_features.ChunkSizes(32768, 61440, 32816, 61488)
+    assert eo_tp1.long_chunk_memory_slots(sizes, 17_500_000) == 200 + 680
+    assert eo_tp1.long_chunk_memory_slots(cluster_features.ChunkSizes(32768), 17_500_000) == 200
     assert eo_tp1.pair_eviction is True
     assert eo_tp1.prefill_scratch_in_slots is True
 

@@ -310,6 +310,27 @@ def test_a_call_starts_the_first_reads_and_the_waits_the_rest(monkeypatch, disk)
     reader.close_reader(pool.capsule)
 
 
+@pytest.mark.parametrize("count", [1, 2, 3, 5, 6])
+def test_grouped_demand_issues_only_matching_complete_halves(monkeypatch, disk, count):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT)
+    pool = _Pool(reader, disk, 12, 12, 64, 32, stream=0)
+    recorded = _Submits.of(reader)
+    ids = np.arange(count)
+    # One half occupies 12288 bytes. The cap allows the first whole expert,
+    # then postpones the next submission until the wait.
+    pool.read(ids, ids, first=20000)
+    reader.wait_role(pool.capsule, reader.ROLE_W13, 0)
+    pool.check(ids, ids, ["w13"])
+    reader.wait_role(pool.capsule, reader.ROLE_W2, 0)
+    pool.check(ids, ids)
+    kinds = list(recorded.kind[:recorded.count])
+    reader.close_reader(pool.capsule)
+    want = [1, 2, 3, 4] * count if 2 <= count <= 5 else [1, 2] * count + [3, 4] * count
+    assert kinds == want
+
+
 def test_collecting_what_has_arrived_starts_no_guess_unless_told_to(monkeypatch, disk):
     """A layer looks at what is there, asks for what it needs, and only then sends guesses."""
     from spark_ds41.expert_slots import _native
