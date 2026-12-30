@@ -11,8 +11,10 @@ from pathlib import Path
 from collect import collect
 
 ENGINE = "spark-ds41f-storage-92"
-IMAGE = "sha256:3c41a5b84a0aa38e394ff3f538b2e4d30f52f9bcac7b8dc86f4388a629553e32"
 ROOT = Path(__file__).resolve().parents[2]
+CANDIDATE = ROOT / "experiments/2026-12-29-candidate-92"
+RECEIPT = json.loads((CANDIDATE / "receipts/image-r7.json").read_text())
+IMAGE = RECEIPT["image_id"]
 PROFILE = Path(__file__).with_name("tp1.json")
 PACKAGE = "packages/spark_ds41/spark_ds41"
 
@@ -22,8 +24,14 @@ def run(*args):
 
 
 def identify(revision):
-    if run("git", "rev-parse", "HEAD") != revision or run("git", "status", "--porcelain"):
+    if (run("git", "rev-parse", "HEAD") != revision or run("git", "status", "--porcelain")
+            or run("git", "branch", "--show-current")):
         raise ValueError("use the exact clean detached revision")
+    profile = json.loads(PROFILE.read_text())
+    parent = ROOT / profile["extends"]["config"]
+    tag = json.loads(parent.read_text())["set"]["container"]["image"]
+    if tag != RECEIPT["tag"] or "image" in profile["set"]["container"]:
+        raise ValueError("TP1 profile and recorded image disagree")
     info, = json.loads(run("docker", "inspect", ENGINE))
     if (info["Image"] != IMAGE or not info["State"]["Running"]
             or run("docker", "ps", "-q", "--no-trunc") != info["Id"]):

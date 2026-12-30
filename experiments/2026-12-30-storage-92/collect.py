@@ -30,9 +30,11 @@ def collect(prompts: Path, output: Path):
     if hashlib.sha256(raw).hexdigest() != DIGEST:
         raise ValueError("unexpected workload")
     schedule = list(workload(json.loads(raw)))
-    assert [len(texts) for name, texts in schedule] == [1] * 22
+    if [len(texts) for name, texts in schedule] != [1] * 22:
+        raise ValueError("expected 22 single-request prompts")
     pin = sonar.revision()
-    assert pin["pinned"] and not pin["dirty"]
+    if not pin["pinned"] or pin["dirty"]:
+        raise ValueError("expected a clean pinned Sonar checkout")
     matrix = sonar.module("matrix")
     model = sonar.module("streams").model_id(URL)
     sampler = matrix.Sampler(URL)
@@ -49,15 +51,23 @@ def collect(prompts: Path, output: Path):
         time.sleep(2.5)  # Sampler.wait_idle adds a further half second.
         sample = sampler.run(f"{name}-{i}", payloads, keep_content=True, retries=0)
         results = sample.pop("requests")
-        assert len(results) == len(texts)
+        errors = []
+        if len(results) != len(texts):
+            errors.append("unexpected response count")
         for result in results:
             answer = result.pop("content", "")
             result.update(group=name, batch=i, text_sha256=hashlib.sha256(answer.encode()).hexdigest())
             records.append(result)
             if (not result["ok"] or result["completion_tokens"] != 256 or result["reasoning_chars"]
                     or not answer or not result["first_s"] or result["last_s"] <= result["first_s"]):
-                raise RuntimeError(f"request {len(records)} failed in {name}")
-        assert not sampler.foreign and not sampler.discarded
+                errors.append(f"request {len(records)} failed in {name}")
+        if sampler.foreign or sampler.discarded:
+            errors.append("foreign or discarded requests")
+        if errors:
+            sample.update(group=name, batch=i, failures=errors)
+            groups.append(sample)
+            output.with_suffix(".failed.json").write_text(json.dumps(report, indent=2) + "\n")
+            raise RuntimeError(f"batch {i}: {errors}")
         sample.update(group=name, batch=i, last_s=max(r["last_s"] for r in results),
                       initial_s=min(r["first_s"] for r in results),
                       decode_tps=matrix.decode_window_tps(results))
@@ -66,7 +76,8 @@ def collect(prompts: Path, output: Path):
         tmp.write_text(json.dumps(report, indent=2) + "\n")
         tmp.replace(output)
         print(i, name, sample["last_s"], sample["decode_tps"], flush=True)
-    assert len(records) == 22
+    if len(records) != 22:
+        raise RuntimeError("incomplete prompt set")
     print("ok", flush=True)
 
 

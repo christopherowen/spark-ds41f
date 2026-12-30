@@ -1,6 +1,6 @@
 # Storage experiments for candidate 92
 
-Base `180101ae333ce509baf7d058a40641c393ccdbad`. This common control adds a measurement harness only. All arms use the same r2 image with the read-only, revision-specific package, 5,903 slots and a 30-token copy limit. This deliberately matches the previous timing cohort. It differs from the general TP1 profile. No build, test, service or benchmark has run for this experiment.
+Base `180101ae333ce509baf7d058a40641c393ccdbad`. This common control adds a measurement harness only. All arms use the same [r7 image](../2026-12-29-candidate-92/receipts/image-r7.json) with the read-only, revision-specific package, 5,903 slots and a 30-token copy limit. The slot and copy limits match the previous timing cohort. The parent TP1 profile now includes both limits. Earlier measurements used r2 with a different package. Keep them out of the new comparison. The default and TP1 offline configuration checks passed with the repository example node maps. No build, test suite, service or benchmark has run for this experiment.
 
 | Independent arm | Comparison |
 |---|---|
@@ -8,6 +8,8 @@ Base `180101ae333ce509baf7d058a40641c393ccdbad`. This common control adds a meas
 | read-timing | Trace early read acceptance, host submission, completion handling and stream ordering. Use only for attribution. |
 | reader-worker | Advance storage while the caller works. Measure service and worker activity separately. |
 | direct-slots | Test direct reads into pinned tile memory. Check slot lending, long prompts and output identity. |
+
+The read and slot fixes have independent branches. The guarded control combines only those two fixes. The worker and direct-slot arms use this control and the same image receipt. The two shared timing arms use identical route writes and additional diagnostic events. Each arm's own note describes its specific checks. Initial development revisions referenced there predate the r7 collector correction. Use the reviewed branch tips.
 
 ## Later measurements
 
