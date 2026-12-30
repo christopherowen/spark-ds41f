@@ -9,6 +9,13 @@ records the exact heads. No performance result from a component qualifies this b
 
 ## Revision 7 integration trial
 
+[Packaged verification](receipts/verification-r7.md) on dgx4 at
+`9f75204c22f707a0e2df1b33eb28807c8a42dbde`. The [installed image](receipts/image-r7.json)
+passed 668 focused tests. One test requires two CUDA devices.
+The two hardware-only host checks passed in the image. All
+[14 answers](receipts/tp1-smoke-r7.json) matched the reference
+and revision 6. These checks cover one Spark.
+
 Only large unplanned prefill continuations with resident experts and a
 following whole layer get the existing eight-expert split threshold.
 The next layer can use slots held earlier in the current layer. The
