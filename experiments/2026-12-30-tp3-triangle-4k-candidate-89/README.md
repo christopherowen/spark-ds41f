@@ -4,7 +4,8 @@
 
 Site bench of `candidate-89` on a 3-node switchless triangle at `tp3-triangle-4k`
 (4 KiB pages, kernel `7.0.0-1027-nvidia`, driver 580.196.07). Every gate passed and
-`bin/spark bench --full` ran to completion on two cleanly rebooted boots (`b1`, `b2`).
+`bin/spark bench --full` ran to completion on two boots (`b1`, `b2`); the ring was
+rebooted between them (guarded `cluster reboot --stop --apply`), not before `b1`.
 
 This is a site report, not a request to promote: `manifests/frozen/candidate-89.json`
 still lists `tp3-triangle-4k` as configuration only (`verified: false`).
@@ -22,7 +23,7 @@ under "Not covered". `candidate-89` is the frozen base candidate-90 was built on
 | candidate | `candidate-89` (`8c6383c8e56912f92f6d2fe11446123b8e3ac1ad`) |
 | image | `spark-ds41f:exp-candidate-88-performance-r9e` |
 | profile | `experiments/2026-12-22-candidate-88-performance/tp3-triangle-4k.json` |
-| site overlay | `config/cluster-c89-4k.local.json` (sets the kernel to `7.0.0-1027-nvidia`, 4096-byte pages) |
+| site overlay | `config/cluster-c89-4k.local.json` — copy of [cluster-c89-4k.json](cluster-c89-4k.json) here (`*.local.json` is gitignored); sets the kernel to `7.0.0-1027-nvidia`, 4096-byte pages |
 | shape | `tp3-triangle-4k`: 3 nodes, TP=3, 262,144 context, 8 sequences, `max_num_batched_tokens` 4144, KV 2,362,232,012 B per rank, drafts 7 |
 | model | `deepseek-v4.1-flash` |
 
@@ -33,11 +34,13 @@ under "Not covered". `candidate-89` is the frozen base candidate-90 was built on
   pair is `7.0.0-1019-nvidia` / 4096-byte pages / driver 580.178.04; `doctor --live`
   reports 83 warnings, rc 0.
 - No fan-control service. GPU max 71 °C, board max 82.0 °C, thermal slowdown 0 ms.
-- The lane was already running (started earlier that morning for an admission re-check),
-  so JIT caches were warm at `b1` and were not cleared. Between `b1` and `b2` the ring
-  went through `cluster reboot --stop --apply` (stop serving, cool below 49 °C, ≥120 s
-  dwell, fans in the low automatic state); the warm start after the reboot had the API
-  ready at +101.2 s.
+- The lane was already running at `b1`: the three containers started 2026-12-29 16:49 UTC
+  (`identity.nodes.*.container_started_at` in `bench-b1.json`), the day before, after an
+  admission re-check, so JIT caches were warm at `b1` and were not cleared. There was no
+  reboot before `b1`. Between `b1` and `b2` the ring went through
+  `cluster reboot --stop --apply --cool-timeout 1800` (stop serving, cool below 49 °C,
+  ≥120 s dwell, fans in the low automatic state); the warm start after the reboot had the
+  API ready at +101.2 s.
 
 ## Commands
 
@@ -56,17 +59,24 @@ reboot --stop --apply`, `cluster start --apply --replace --change-shape`, boot 2
 
 ```bash
 bin/spark --cluster-config config/cluster-c89-4k.local.json bench --full \
-  --output results/private/bench/c89-4k-b1 \
+  --output results/private/bench/c89-4k-b1 --cool-for-reboot --cool-timeout 1800 \
   --admission-tokens 65536 --admission-output-tokens 4096 --admission-force-length
 bin/spark --cluster-config config/cluster-c89-4k.local.json bench --full \
   --output results/private/bench/c89-4k-b2 \
   --admission-tokens 65536 --admission-output-tokens 4096 --admission-force-length
 ```
 
-The admission flags are needed at this shape: at the CLI default of 256 output tokens the
-four 64K admission contexts finish inside one 1 s `/metrics` poll, so `PeakWatch` never
-observes four running requests and the gate fails (`peak_running 3`, `FAIL: admission
-failed`) on a healthy build. With 4096 output tokens it passes at peak_running 4.
+`b1` ran with `--cool-for-reboot`: `bench-b1.json` records the post-run `reboot_cooling`
+phase (252.3 s on 192.168.0.169, 79.8 → 47.0 °C); `b2`, the last boot, has no such phase.
+
+The admission flags are needed at this shape. At the CLI default of 256 output tokens the
+gate fails on a healthy build: [bench-admission-256.json](bench-admission-256.json) is that
+run (`output_tokens` 256, all four requests `ok`, `peak_running` 3, wall 42.4 s, ttft
+6.1 / 16.9 / 27.9 / 38.7 s), and the earlier aborted `b1` attempt (2026-12-30 04:41 UTC)
+hit the same `FAIL: admission failed`. The cause — the four 256-token responses finish in
+a few seconds, so the 1 s `/metrics` poll `PeakWatch` uses can miss the window with four
+requests running — is inferred from those timings, not measured. With 4096 output tokens
+the gate passes at `peak_running` 4.
 
 Comparison against the shape's recorded reference (an arm carries no `benchmark_reference`,
 so `bench --full` itself compared with nothing):
@@ -108,7 +118,8 @@ Decode (aggregate tok/s, and mean step ms):
 | code-c4 | 353.7 | 361.2 | 38.73 | 36.93 | 3.518 | 3.447 |
 | code-c8 | 629.5 | 634.9 | 42.24 | 41.91 | 3.440 | 3.440 |
 
-The two boots agree within about 1%.
+The two boots agree within about 1.5%, except `code-c4`: step time 38.73 → 36.93 ms
+(−4.7%) and aggregate 353.7 → 361.2 tok/s (+2.1%).
 
 | Suite | b1 | b2 |
 | --- | --- | --- |
@@ -136,24 +147,32 @@ The shape's `benchmark_reference` is
 | code-c4 | +7.6 % slower | +12.9 % slower |
 | code-c8 | +8.0 % slower | +8.9 % slower |
 
+Both `bench --report --compare` runs exited 1 on step-time regressions: `b1` five FAILs
+(`prose-c1` +3.7 %, `code-c1` +9.4 %, `code-c2` +11.2 %, `code-c4` +12.9 %, `code-c8`
++8.9 %), `b2` four (`code-c1` +8.1 %, `code-c2` +9.7 %, `code-c4` +7.6 %, `code-c8`
++8.0 %).
+
 Prefill is faster than the record: 32768 tokens +22.2 % (b2) / +23.1 % (b1), 131072 tokens
 +23.1 % (b2) / +23.9 % (b1).
 
-Aggregate tok/s reads +17 to +20 % (prose) and +31 to +36 % (code) faster, but that is
-acceptance, not step time: candidate-89 accepts 2.37 / 3.94 tokens per step at
-prose-c1 / code-c1 against the record's 2.05 / 2.93, and the tool warns the two runs
-generated other text, so step time is the comparable figure.
+Aggregate tok/s reads +15 to +20 % (prose) and +29 to +36 % (code) faster across both
+boots, but that is acceptance, not step time: candidate-89 accepts 2.37 / 3.94 tokens per
+step at prose-c1 / code-c1 against the record's 2.05 / 2.93, and the tool warns the two
+runs generated other text, so step time is the comparable figure.
 
 ## Conclusion
 
-`candidate-89` on this 4 KiB-page triangle runs clean: gates green, both boots within
-~1 %, prefill +22 to +24 % over the 1209 record. Per decode step it is slower than the
-record on code (+8 to +10 % on b2) and within ~3 % on prose. The record itself was
-measured on 64 KiB pages, so the step-time gap is not attributable to the candidate
-alone.
+`candidate-89` on this 4 KiB-page triangle: gates green, both boots agree within ~1.5 %
+(`code-c4` 4.7 % apart), prefill +22 to +24 % over the 1209 record. Per decode step it is
+slower than the record on code (+8 to +10 % on b2) and within ~3 % on prose; both
+`bench --report --compare` runs exited 1 (five step-time regressions on `b1`, including
+`prose-c1` +3.7 %, four on `b2`, all on code). The record itself was measured on 64 KiB
+pages, so the step-time gap is not attributable to the candidate alone.
 
 ## Receipts
 
 - [bench-b1.json](bench-b1.json), [bench-b2.json](bench-b2.json) — the two `bench --full` reports
+- [bench-admission-256.json](bench-admission-256.json) — the failed 256-output-token admission run (`peak_running` 3)
+- [cluster-c89-4k.json](cluster-c89-4k.json) — the site overlay (`config/cluster-c89-4k.local.json`)
 - [compare-b1.txt](compare-b1.txt), [compare-b2.txt](compare-b2.txt) — `bench --report --compare` output
 - [gates.txt](gates.txt) — `doctor --live`, determinism, distinct-streams and batch-invariance output
