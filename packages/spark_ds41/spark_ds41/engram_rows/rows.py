@@ -435,7 +435,7 @@ class EngramDiskRows:
             and phase_code == 0
             and ((last_published - failed) & 0xFFFFFFFF) < 0x80000000
         ):
-            msg += " (lost mapped-host wake-up: reader already published target step)"
+            msg += " (reader already published target step: possible lost mapped-host wake-up or late publish after timeout)"
         parts.append(msg)
         if status["failure"] is not None:
             parts.append(status["failure"])
