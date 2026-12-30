@@ -23,8 +23,10 @@ configuration OK; live cluster matches with 83 warnings
 --- doctor rc=0
 === doctor --live --verbose re-run 2026-12-30T17:49:17Z
 The gate-time invocation printed the summarized warning form below; this re-run lists all 83
-warnings on the same ring (kernel 7.0.0-1027-nvidia, driver 580.196.07, containers from
-2026-12-29T16:49Z). 76 of the 83 are watchlist references with no URL in docs/inspiration.md.
+warnings on the same ring (kernel 7.0.0-1027-nvidia, driver 580.196.07, the b2 containers
+from 2026-12-30T12:52Z). 12 of the 83 are watchlist references with no URL in
+docs/inspiration.md; the other 71 are host kernel, driver, package, boot, module and
+weight-fragmentation warnings.
 kernel: 7.0.0-1027-nvidia, 4096-byte pages on all 3 nodes (the qualified kernel)
 WARN: mia_sglang_ds41f_sparks: reference URL is absent from the watchlist
 WARN: mia_exl3_ds41f_2x: reference URL is absent from the watchlist

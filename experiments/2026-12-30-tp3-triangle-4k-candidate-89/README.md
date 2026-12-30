@@ -24,8 +24,14 @@ under "Not covered". `candidate-89` is the frozen base candidate-90 was built on
 | image | `spark-ds41f:exp-candidate-88-performance-r9e` |
 | profile | `experiments/2026-12-22-candidate-88-performance/tp3-triangle-4k.json` |
 | site overlay | `config/cluster-c89-4k.local.json` — copy of [cluster-c89-4k.json](cluster-c89-4k.json) here (`*.local.json` is gitignored); sets the kernel to `7.0.0-1027-nvidia`, 4096-byte pages |
-| shape | `tp3-triangle-4k`: 3 nodes, TP=3, 262,144 context, 8 sequences, `max_num_batched_tokens` 4144, KV 2,362,232,012 B per rank, drafts 7 |
+| shape | `tp3-triangle-4k`: 3 nodes, TP=3, 262,144 context, 8 sequences, `max_num_batched_tokens` 4144, KV 2,362,232,012 B per rank, drafts 5 |
 | model | `deepseek-v4.1-flash` |
+
+The overlay's `notes` text says "drafts 7" — an error in the notes only: the resolved
+profile carries `num_speculative_tokens: 5` (the release's top-level `drafts: 5`; the
+shape note also says `drafts=5`). `cluster-c89-4k.json` is left byte-identical because its
+sha256 is the `cluster_config_sha256` recorded in both bench reports
+(`8d7bd37d…001e03`).
 
 ## Environment (deviations from the promoted profile)
 
