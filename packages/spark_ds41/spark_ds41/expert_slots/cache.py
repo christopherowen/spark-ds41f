@@ -5105,6 +5105,17 @@ class GlobalExpertSlotPool:
 
         v = self.views[view_id]
         for exp, s in zip(exps_final, chosen):
+            # The reader marks a completed guess ready before the next host poll
+            # publishes its owner. Both selectors may reuse that slot in between.
+            # Retire the old claim so a later poll cannot relabel the new weights.
+            if self.bg_inflight_map and s in self.bg_slot_to_key:
+                old_key = self.bg_slot_to_key[s]
+                if not self.slot_ready_np[s] or self.bg_inflight_map.get(old_key) != s:
+                    raise RuntimeError(f"Cannot reuse pending expert slot {s}")
+                del self.bg_slot_to_key[s]
+                del self.bg_inflight_map[old_key]
+                self.bg_demand_set.discard(old_key)
+                self._bg_prev_owner.pop(s, None)
             self.slot_probationary[s] = probationary
             if probationary:
                 self.slot_last_call[s] = 0

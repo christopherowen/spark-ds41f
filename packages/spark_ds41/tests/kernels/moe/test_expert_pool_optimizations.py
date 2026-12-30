@@ -572,6 +572,36 @@ def _routes(rng, rows: int) -> np.ndarray:
     return np.stack([rng.choice(20, 6, p=likely / likely.sum()) for _ in range(rows)])
 
 
+@pytest.mark.parametrize("background", [False, True])
+def test_completed_guess_cannot_relabel_reused_slot(background):
+    """Reuse the only free victim after its read completes and before publication."""
+    pool = _pair_pool()
+    pool.bg_slot_to_key = {}
+    pool.bg_demand_set = set()
+    old, new = (1, 16), (0, 17)
+    slot = 4
+    pool._clear_owner(slot)
+    pool.slot_probationary[slot] = True
+    pool.bg_inflight_map[old] = slot
+    pool.bg_slot_to_key[slot] = old
+    pool.bg_demand_set.add(old)
+    pool._bg_prev_owner[slot] = (0, 4, 0.0, 1)
+    pool.call_counter = 2
+    experts, slots = pool.allocate_slots(
+        new[0], [new[1]], probationary=background, tick=2, stream_synced=True
+    )
+    assert (experts, slots) == ([new[1]], [slot])
+    if background:
+        pool.bg_inflight_map[new] = slot
+        pool.bg_slot_to_key[slot] = new
+    assert pool._land_ready_bg_slots() == int(background)
+    assert pool.views[0].expert_to_slot_np[new[1]] == slot
+    assert pool.views[1].expert_to_slot_np[old[1]] == -1
+    assert (pool.slot_owner_layer[slot], pool.slot_owner_expert[slot]) == new
+    assert not pool.bg_inflight_map and not pool.bg_slot_to_key
+    assert not pool.bg_demand_set and slot not in pool._bg_prev_owner
+
+
 def test_pair_gain_is_the_same_in_c_and_python():
     """Same weights and counts to the bit, for int32 and int64 routes, one to four
     requests, dead rows, padding, a step or a request without a live row, an unknown
