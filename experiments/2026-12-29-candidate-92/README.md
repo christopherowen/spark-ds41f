@@ -9,6 +9,12 @@ records the exact heads. No performance result from a component qualifies this b
 
 ## Revision 3
 
+[Built and verified on dgx4](receipts/verification-r3.md) from
+`e1ff9d85a095a53aa0808f5f491e40f50dfb46af`. The [packaged image](receipts/image-r3.json)
+passed all 164 targeted tests. [All 14 smoke answers](receipts/tp1-smoke-r3.json)
+matched the reference through 138,574 input tokens. The lowest observed
+available memory was 3.36 GiB. This checks TP1 integration only.
+
 Two ownership fixes and their regression tests follow r2 at
 `2ca30ce13f1`. A completed speculative read can still have an outstanding
 owner record. Reusing the slot now retires that record first, so a later
