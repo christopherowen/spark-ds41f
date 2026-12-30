@@ -7,12 +7,27 @@ It tests the interaction of the 17 reviewed changes below. The base, original
 profiles, and promoted recipe remain unchanged. The [selection](receipts/selection.json)
 records the exact heads. No performance result from a component qualifies this build.
 
+## Revision 3
+
+Two ownership fixes and their regression tests follow r2 at
+`2ca30ce13f1`. A completed speculative read can still have an outstanding
+owner record. Reusing the slot now retires that record first, so a later
+poll cannot publish the old expert over the replacement. A pending read
+or an inconsistent claim stops the allocation. In fallback decode the
+current layer claims its requested expert before the next layer chooses
+victims. The consumer still waits for the read before using the weights.
+
+These changes add no device wait, table scan or new per-slot
+storage. The native reader remains at ABI 14. Early dispatch and
+the separately timed speed changes stay out of this revision. The
+[r2 receipts](receipts/verification.md) describe r2 only.
+
 ## Revision 2
 
 **Passed the integration checks and one isolated TP1 start on dgx4.**
 The [image](receipts/image.json) was built from
-`7cb4bc77cc066cc72ee216ddfced18d67bc8d3df`. The branch adds only this
-record and the receipts after that commit. Performance and multi-node
+`7cb4bc77cc066cc72ee216ddfced18d67bc8d3df`. The r2 record and receipts
+are at `2ca30ce13f1`. Performance and multi-node
 qualification remain open.
 
 | Check | Result |
@@ -33,7 +48,7 @@ test changed in the package. Its new digest requires a new image.
 ## Scope and checks
 
 Use the 14 shape overlays here and their matching development overlays.
-All resolve to `spark-ds41f:exp-candidate-92-r2` with prebuilt native readers.
+All resolve to `spark-ds41f:exp-candidate-92-r3` with prebuilt native readers.
 The [lock](upstreams.lock.json) and [manifest](source-manifest.json) select
 vLLM v0.36.0 plus 62 patches. [The series](vllm/series) includes r20's first
 61 and adds the long-request middleware. TileLang and SparkNet keep r20's pins.
