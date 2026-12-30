@@ -52,16 +52,44 @@ zero extra VRAM and zero extra CUDA graphs.
    - When GLP steering is disabled (`WEIGHTLESS_STEER_MODEL` unset), both return
      `False` for any `*-weightless-lite` name.
 
-## Production Verification (`4x DGX Spark GB10`, `tp4-ring`, `spark-ds41f:1221`)
+## Activation & Patch `0045` Prerequisite
 
-- **Mixed-batch & KV isolation check:** Co-scheduled 4-way batch
-  (`weightless-lite` greedy + stochastic + `weightless` + `lite`) on 4× GB10
-  with physical block-hash verification: turn 2 achieves 100% cache hit inside
-  each namespace and 0% cross-namespace leakage across `weightless`, `lite`, and
-  `weightless-lite`.
-- **Sustained production run (`1,549` multi-agent coding requests, `117.9M` prompt
-  tokens, `98.8%` mean KV cache hit, `0` errors, `77,077` 1-Hz telemetry samples
-  across `2026-12-29..30`):**
+Because `0045-Allow-combined-weightless-lite-model-marking.patch` is staged here
+(leaving the immutable `experiments/2026-12-18-tilelang-prefill/vllm/series`
+ending at `0044` untouched), `scripts/recipe.py` intentionally does **not**
+auto-append `deepseek-v4.1-flash-weightless-lite` to `--served-model-name` yet:
+without patch `0045`, patch `0042`'s `is_steered = not is_lora and not is_lite ...`
+would mark the combined alias lite-only without GLP steering.
+
+To serve the combined alias:
+1. Apply `0045-Allow-combined-weightless-lite-model-marking.patch` on top of the
+   `0001..0044` vLLM patch stack (or promote it into the next candidate series
+   and rebuild the image).
+2. Add `f"{WEIGHTLESS_STEER_MODEL}-lite"` (e.g.
+   `deepseek-v4.1-flash-weightless-lite`) to `--served-model-name` alongside
+   `deepseek-v4.1-flash`, `deepseek-v4.1-flash-weightless`, and
+   `deepseek-v4.1-flash-lite` (once `0045` is promoted into the default series,
+   `scripts/recipe.py` can emit and strip the combined name automatically when
+   both `glp` and `lite` are configured).
+
+## Verification Commands & Field Evidence (`4x DGX Spark GB10`, `tp4-ring`, `spark-ds41f:1221`)
+
+- **Host & container verification commands:**
+  - `python3 -m unittest -v tests/test_weightless_lite.py` (`3/3` OK)
+  - `python3 -m unittest tests/test_source_locks.py tests/test_vllm_canonical_seams.py tests/test_recipe.py` (`67/67` OK)
+  - `patch --dry-run -p1 -d <vllm-source> < experiments/2026-12-30-weightless-lite/0045-Allow-combined-weightless-lite-model-marking.patch` (clean against tree `93a72cf82b90`)
+  - `pytest -v packages/spark_ds41/tests/test_weightless.py` inside the patched `spark-ds41f:1221` container (`13/13` passed)
+- **Mixed-batch & KV isolation check (2 boots on 4× GB10 `tp4-ring`):**
+  Co-scheduled 4-way batch (`weightless-lite` greedy + stochastic + `weightless`
+  + `lite`) with physical block-hash verification: turn 2 achieves 100% cache
+  hit inside each namespace and 0% cross-namespace leakage across `weightless`,
+  `lite`, and `weightless-lite`.
+- **Field production soak (live multi-agent coding workload, `1,549` requests,
+  `117.9M` prompt tokens, `98.8%` mean KV cache hit, `0` errors, `77,077` 1-Hz
+  samples across `2026-12-29..30` vs pre-change `spark-ds41f:1221` baseline):**
+  *(Note: field production soak telemetry, not a formal controlled 2-boot
+  `bench-client` qualification sweep — formal candidate qualification should
+  re-run the standard 2-boot harness after promoting `0045`.)*
   - Pure decode (`prefill_steps_s == 0`, `waiting == 0`):
     - `c = 4`: `193.5 -> 230.5 tok/s` (`+19.1%`), ITL `71 -> 56 ms` (`-20%`)
     - `c = 5`: `212.4 -> 254.9 tok/s` (`+20.0%`), ITL `80 -> 62 ms` (`-22%`)
