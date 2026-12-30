@@ -194,3 +194,63 @@ def test_default_steered_model_applies_sampling_defaults_and_guards_on_omitted_m
     assert beam_refused is not None and beam_refused.error.param == "model"
     assert STEERED in beam_refused.error.message
     assert asyncio.run(server._check_model(_request(STOCK, use_beam_search=True))) is None
+
+
+def test_combined_weightless_lite_predicate_and_disabled_lite_guard(monkeypatch):
+    from spark_ds41 import lite
+
+    def _vcfg(raw):
+        return SimpleNamespace(additional_config={} if raw is None else {"lite": raw})
+
+    combined = f"{STEERED}-lite"
+    assert weightless.combined_lite_model() == combined
+
+    # When lite is disabled, the combined alias is neither steered nor lite.
+    lite.configure_from_vllm_config(_vcfg(None))
+    assert not weightless.is_steered_model(combined)
+    assert not lite.is_lite_model(combined)
+
+    # When both GLP steering and lite are enabled, the combined alias selects both
+    # while leaving pure weightless, pure lite, and stock untouched.
+    lite.configure_from_vllm_config(
+        _vcfg({"enabled": True, "served_model_name": "model-lite"})
+    )
+    try:
+        assert weightless.is_steered_model(combined)
+        assert lite.is_lite_model(combined)
+        assert weightless.is_steered_model(STEERED)
+        assert not lite.is_lite_model(STEERED)
+        assert not weightless.is_steered_model("model-lite")
+        assert lite.is_lite_model("model-lite")
+        assert not weightless.is_steered_model(STOCK)
+        assert not lite.is_lite_model(STOCK)
+
+        # Combined KV block-hash extra keys stay disjoint from stock, weightless, and lite.
+        comb_req = _cached_request(
+            SamplingParams(
+                extra_args={
+                    weightless.EXTRA_ARGS_KEY: True,
+                    lite.EXTRA_ARGS_KEY: True,
+                }
+            )
+        )
+        steered_req = _cached_request(
+            SamplingParams(extra_args={weightless.EXTRA_ARGS_KEY: True})
+        )
+        lite_req = _cached_request(
+            SamplingParams(extra_args={lite.EXTRA_ARGS_KEY: True})
+        )
+        comb_keys, _ = generate_block_hash_extra_keys(comb_req, 0, 16, 0)
+        steered_keys, _ = generate_block_hash_extra_keys(steered_req, 0, 16, 0)
+        lite_keys, _ = generate_block_hash_extra_keys(lite_req, 0, 16, 0)
+        assert comb_keys == (weightless.BLOCK_HASH_KEY, lite.BLOCK_HASH_KEY)
+        assert len({comb_keys, steered_keys, lite_keys, None}) == 4
+        assert generate_block_hash_extra_keys(comb_req, 16, 32, 0) == (None, 0)
+
+        # Unsetting WEIGHTLESS_STEER_MODEL disables the combined alias on both predicates.
+        monkeypatch.delenv("WEIGHTLESS_STEER_MODEL")
+        assert weightless.combined_lite_model() is None
+        assert not weightless.is_steered_model(combined)
+        assert not lite.is_lite_model(combined)
+    finally:
+        lite.configure_from_vllm_config(_vcfg(None))
