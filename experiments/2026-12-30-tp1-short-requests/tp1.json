@@ -1,0 +1,11 @@
+{
+  "notes": "Candidate 92 r7 on 64 KiB TP1. Suppress output weight and compressor prefetch on five- and six-row steps. Preserve the existing budget for 17 to 32 rows.",
+  "extends": {
+    "config": "experiments/2026-12-29-candidate-92/tp1.json"
+  },
+  "set": {
+    "l2_prefetch": {
+      "wo_bands": "5-6=0,17-32=12"
+    }
+  }
+}
