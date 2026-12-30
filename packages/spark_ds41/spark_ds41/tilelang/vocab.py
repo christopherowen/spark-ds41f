@@ -7331,25 +7331,135 @@ def drafter_mxfp4_lm_head_pp256_kernel(
     M = T.dynamic("M")
     N_out = T.dynamic("N_out")
 
-    @T.macro
-    def load_a(A, SFA, A_sh, SFA_sh, row0, ko, buf, tx):
-        for c in T.unroll(a_copies):
-            e = c * threads + tx
-            if e < a_segments:
-                r = e // (block_K // 16)
-                g = e % (block_K // 16)
+    def loader(check: bool):
+        """Loads 64 rows. With ``check``, those past M are zeros without a read, as in
+        drafter_mxfp4_lm_head_kernel."""
+
+        @T.macro
+        def load(A, SFA, A_sh, SFA_sh, row0, ko, buf, tx):
+            for c in T.unroll(a_copies):
+                e = c * threads + tx
+                if e < a_segments:
+                    r = e // (block_K // 16)
+                    g = e % (block_K // 16)
+                    row = T.min(row0 + r, M - 1) if check else row0 + r
+                    T.ptx_cp_async(
+                        T.access_ptr(A_sh[buf, r, g * 16], "w", 16),
+                        T.access_ptr(A[row, ko * block_K + g * 16], "r", 16),
+                        16,
+                        predicate=(row0 + r < M) if check else None,
+                    )
+            if tx < sub_M:
                 T.ptx_cp_async(
-                    T.access_ptr(A_sh[buf, r, g * 16], "w", 16),
-                    T.access_ptr(A[T.min(row0 + r, M - 1), ko * block_K + g * 16], "r", 16),
-                    16,
+                    T.access_ptr(SFA_sh[buf, tx, 0], "w", 1),
+                    T.access_ptr(
+                        SFA[T.min(row0 + tx, M - 1) if check else row0 + tx, ko], "r", 1
+                    ),
+                    1,
+                    predicate=(row0 + tx < M) if check else None,
                 )
-        if tx < sub_M:
-            T.ptx_cp_async(
-                T.access_ptr(SFA_sh[buf, tx, 0], "w", 1),
-                T.access_ptr(SFA[T.min(row0 + tx, M - 1), ko], "r", 1),
-                1,
-            )
-        T.ptx_commit_group()
+            T.ptx_commit_group()
+
+        return load
+
+    load_a, load_present = loader(True), loader(False)
+
+    @T.macro
+    def product(A_sh, B_sh, SFA_sh, SFB_sh, C, buf, bs):
+        T.mma_gemm_blockscaled(
+            A_sh[buf, :, :], B_sh[bs, :, :], C,
+            SFA_sh[buf, :, :], SFB_sh[bs, :, :],
+            transpose_B=True, k_start=0,
+            sf_a_granularity_k=_DRAFTER_SF_BLOCK,
+            sf_b_granularity_k=_DRAFTER_SF_BLOCK,
+        )
+
+    def products(full: bool):
+        """All products of a block. A quarter of its rows is loaded while the one before is
+        multiplied. A block whose last quarter has rows is ``full``: the rows of the other three
+        exist. Any other block leaves out the quarters without rows."""
+        load_first = load_present if full else load_a
+
+        def of_quarter(q: int):
+            load_q = load_present if full and q < 3 else load_a
+
+            @T.macro
+            def load(A, SFA, A_sh, SFA_sh, base_r, ko, tx):
+                if full:
+                    load_q(A, SFA, A_sh, SFA_sh, base_r + q * sub_M, ko, q & 1, tx)
+                else:
+                    if base_r + q * sub_M < M:
+                        load_q(A, SFA, A_sh, SFA_sh, base_r + q * sub_M, ko, q & 1, tx)
+
+            @T.macro
+            def multiply(A_sh, B_sh, SFA_sh, SFB_sh, C, base_r, bs):
+                if full:
+                    product(A_sh, B_sh, SFA_sh, SFB_sh, C, q & 1, bs)
+                else:
+                    if base_r + q * sub_M < M:
+                        product(A_sh, B_sh, SFA_sh, SFB_sh, C, q & 1, bs)
+
+            return load, multiply
+
+        (load_1, multiply_1), (load_2, multiply_2), (load_3, multiply_3) = (
+            of_quarter(q) for q in (1, 2, 3)
+        )
+
+        @T.macro
+        def run(A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3, loaded, bx, base_r, tx):
+            for ko in T.serial(k_blocks):
+                bs = ko & 1
+                bphase = (ko >> 1) & 1
+                nbs = bs ^ 1
+                if ko + 1 < k_blocks:
+                    T.tma_copy(
+                        B[
+                            bx * block_N : (bx + 1) * block_N,
+                            (ko + 1) * block_K : (ko + 2) * block_K,
+                        ],
+                        B_sh[nbs, :, :],
+                        barrier=loaded[nbs],
+                        eviction_policy="evict_first",
+                    )
+                    if tx < 32:
+                        T.barrier_arrive(loaded[nbs])
+                    if tx < sfb_vec4:
+                        T.ptx_cp_async(
+                            T.access_ptr(SFB_sh[nbs, tx * 4, 0], "w", 4),
+                            T.access_ptr(SFB[bx, ko + 1, tx * 4], "r", 4),
+                            4,
+                        )
+                    T.ptx_commit_group()
+                    T.barrier_wait(loaded[bs], bphase)
+                    T.ptx_wait_group(1)
+                else:
+                    T.barrier_wait(loaded[bs], bphase)
+                    T.ptx_wait_group(0)
+                T.sync_threads()
+
+                load_1(A, SFA, A_sh, SFA_sh, base_r, ko, tx)
+                product(A_sh, B_sh, SFA_sh, SFB_sh, C0, 0, bs)
+                T.ptx_wait_group(0)
+                T.sync_threads()
+
+                load_2(A, SFA, A_sh, SFA_sh, base_r, ko, tx)
+                multiply_1(A_sh, B_sh, SFA_sh, SFB_sh, C1, base_r, bs)
+                T.ptx_wait_group(0)
+                T.sync_threads()
+
+                load_3(A, SFA, A_sh, SFA_sh, base_r, ko, tx)
+                multiply_2(A_sh, B_sh, SFA_sh, SFB_sh, C2, base_r, bs)
+                T.ptx_wait_group(0)
+                T.sync_threads()
+
+                if ko + 1 < k_blocks:
+                    load_first(A, SFA, A_sh, SFA_sh, base_r, ko + 1, 0, tx)
+                multiply_3(A_sh, B_sh, SFA_sh, SFB_sh, C3, base_r, bs)
+                T.sync_threads()
+
+        return run
+
+    multiply_full, multiply_partial = products(True), products(False)
 
     @T.prim_func
     def vocab_drafter_mxfp4_lm_pp256(
@@ -7359,7 +7469,10 @@ def drafter_mxfp4_lm_head_pp256_kernel(
         SFB: T.Tensor((num_tiles, sf_words, block_N), T.uint32),
         C: T.Tensor((M, N_out), T.bfloat16),
     ):
-        with T.Kernel(num_tiles, T.ceildiv(M, block_M), threads=threads) as (bx, by):
+        # The blocks of one weight tile start next to each other: the second finds it in the L2.
+        with T.Kernel(T.ceildiv(M, block_M), num_tiles, threads=threads) as (by, bx):
+            # Shared memory has room for two; without the limit the compiler takes registers for one.
+            T.annotate_min_blocks_per_sm(2)
             pdl.chain()
             tx = T.get_thread_binding()
             A_sh = T.alloc_shared((2, sub_M, block_K), T.float8_e4m3fn)
@@ -7394,79 +7507,17 @@ def drafter_mxfp4_lm_head_pp256_kernel(
             T.ptx_commit_group()
             load_a(A, SFA, A_sh, SFA_sh, base_r, 0, 0, tx)
 
-            for ko in T.serial(k_blocks):
-                bs = ko & 1
-                bphase = (ko >> 1) & 1
-                nbs = bs ^ 1
-                if ko + 1 < k_blocks:
-                    T.tma_copy(
-                        B[
-                            bx * block_N : (bx + 1) * block_N,
-                            (ko + 1) * block_K : (ko + 2) * block_K,
-                        ],
-                        B_sh[nbs, :, :],
-                        barrier=loaded[nbs],
-                        eviction_policy="evict_first",
-                    )
-                    if tx < 32:
-                        T.barrier_arrive(loaded[nbs])
-                    if tx < sfb_vec4:
-                        T.ptx_cp_async(
-                            T.access_ptr(SFB_sh[nbs, tx * 4, 0], "w", 4),
-                            T.access_ptr(SFB[bx, ko + 1, tx * 4], "r", 4),
-                            4,
-                        )
-                    T.ptx_commit_group()
-                    T.barrier_wait(loaded[bs], bphase)
-                    T.ptx_wait_group(1)
-                else:
-                    T.barrier_wait(loaded[bs], bphase)
-                    T.ptx_wait_group(0)
-                T.sync_threads()
-
-                load_a(A, SFA, A_sh, SFA_sh, base_r + sub_M, ko, 1, tx)
-                T.mma_gemm_blockscaled(
-                    A_sh[0, :, :], B_sh[bs, :, :], C0,
-                    SFA_sh[0, :, :], SFB_sh[bs, :, :],
-                    transpose_B=True, k_start=0,
-                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
-                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
+            # Decided once, not in the loop, where it costs a full block 1%.
+            if base_r + 3 * sub_M < M:
+                multiply_full(
+                    A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3,
+                    loaded, bx, base_r, tx,
                 )
-                T.ptx_wait_group(0)
-                T.sync_threads()
-
-                load_a(A, SFA, A_sh, SFA_sh, base_r + 2 * sub_M, ko, 0, tx)
-                T.mma_gemm_blockscaled(
-                    A_sh[1, :, :], B_sh[bs, :, :], C1,
-                    SFA_sh[1, :, :], SFB_sh[bs, :, :],
-                    transpose_B=True, k_start=0,
-                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
-                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
+            else:
+                multiply_partial(
+                    A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, C0, C1, C2, C3,
+                    loaded, bx, base_r, tx,
                 )
-                T.ptx_wait_group(0)
-                T.sync_threads()
-
-                load_a(A, SFA, A_sh, SFA_sh, base_r + 3 * sub_M, ko, 1, tx)
-                T.mma_gemm_blockscaled(
-                    A_sh[0, :, :], B_sh[bs, :, :], C2,
-                    SFA_sh[0, :, :], SFB_sh[bs, :, :],
-                    transpose_B=True, k_start=0,
-                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
-                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
-                )
-                T.ptx_wait_group(0)
-                T.sync_threads()
-
-                if ko + 1 < k_blocks:
-                    load_a(A, SFA, A_sh, SFA_sh, base_r, ko + 1, 0, tx)
-                T.mma_gemm_blockscaled(
-                    A_sh[1, :, :], B_sh[bs, :, :], C3,
-                    SFA_sh[1, :, :], SFB_sh[bs, :, :],
-                    transpose_B=True, k_start=0,
-                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
-                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
-                )
-                T.sync_threads()
 
             for i, j in T.Parallel(sub_M, block_N):
                 c = bx * block_N + j

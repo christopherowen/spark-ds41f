@@ -1257,3 +1257,39 @@ def test_drafter_accelerated_heads_dual_exact_and_cudagraph(head_dtype, halves):
     g.replay()
     torch.cuda.synchronize()
     assert torch.equal(pairs_graph, pairs_eager)
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [129, 130, 160, 192, 193, 240, 255, 256, 257, 260, 300, 320, 321, 384, 400,
+     480, 511, 512, 513, 520, 576, 577, 635, 640],
+)
+def test_drafter_head_of_many_rows_matches_the_narrow_tiles(rows, n=1024, k=1024):
+    """The 256-row tile gives the 64-row tile's bits, and requests two blocks per SM."""
+    from spark_ds41.tilelang.vocab import (
+        drafter_mxfp4_lm_head_kernel,
+        drafter_mxfp4_lm_head_pp256_kernel,
+    )
+
+    generator = torch.Generator(device=DEVICE).manual_seed(rows)
+
+    def random_bytes(*shape, low=0, high=256):
+        return torch.randint(
+            low, high, shape, generator=generator, device=DEVICE, dtype=torch.uint8
+        )
+
+    x = random_bytes(rows, k, high=0x7F).view(torch.float8_e4m3fn)
+    x_scales = random_bytes(rows, k // 128 * 4, low=112, high=119).view(torch.uint32)
+    weight = random_bytes(n, k // 2)
+    scales = random_bytes(n // 64, k // 128, 64 * 4, low=124, high=131).view(torch.uint32)
+    wide = drafter_mxfp4_lm_head_pp256_kernel(n, k, block_N=64, block_K=128, threads=256)
+    narrow = drafter_mxfp4_lm_head_kernel(
+        n, k, block_M=64, block_N=64, block_K=128, stages=4, threads=128
+    )
+    assert "__launch_bounds__(256, 2)" in wide.kernel_source
+    expected = torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE)
+    narrow(x, x_scales, weight, scales, expected)
+    assert expected.isfinite().all()
+    got = torch.full_like(expected, float("nan"))
+    wide(x, x_scales, weight, scales, got)
+    assert torch.equal(got.view(torch.int16), expected.view(torch.int16))

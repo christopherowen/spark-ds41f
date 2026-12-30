@@ -7,6 +7,24 @@ It tests the interaction of the 17 reviewed changes below. The base, original
 profiles, and promoted recipe remain unchanged. The [selection](receipts/selection.json)
 records the exact heads. No performance result from a component qualifies this build.
 
+## Revision 6
+
+This revision changes one function in the wide draft vocabulary head on
+top of revision 5. The package matches the isolated branch at
+`c9e64bc9706763da630ce1b6cebf65f9600ffe33`. Paired measurements are in
+`experiments/2026-12-30-draft-head-widths-92/` at `7524eebb5f2aabed75e8081e8c23d20b9170b70c`.
+The 256-row kernel now loads padding as zeros without rereading the last
+real row, requests two blocks per SM, skips empty quarters and puts
+blocks for the same vocabulary tile next to one another. The checks
+include the 256/257 and 512/513 transitions and go through 640 rows.
+
+The function runs above 128 projected rows in the sharded accelerated
+head. Single-stream TP1 does not use it. The per-kernel measurements
+cover both machines, with each output compared bitwise to a distinct
+64-row kernel. No TP4 service throughput follows from that test.
+The maximum number of active sequences, draft policy, weights and
+all other runtime settings remain those of revision 5.
+
 ## Revision 5
 
 [Build and verification](receipts/verification-r5.md) on dgx4 at
@@ -98,7 +116,7 @@ test changed in the package. Its new digest requires a new image.
 ## Scope and checks
 
 Use the 14 shape overlays here and their matching development overlays.
-All resolve to `spark-ds41f:exp-candidate-92-r5` with prebuilt native readers.
+All resolve to `spark-ds41f:exp-candidate-92-r6` with prebuilt native readers.
 The [lock](upstreams.lock.json) and [manifest](source-manifest.json) select
 vLLM v0.36.0 plus 62 patches. [The series](vllm/series) includes r20's first
 61 and adds the long-request middleware. TileLang and SparkNet keep r20's pins.
