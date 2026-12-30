@@ -9,6 +9,11 @@ records the exact heads. No performance result from a component qualifies this b
 
 ## Revision 5
 
+[Build and verification](receipts/verification-r5.md) on dgx4 at
+`009da687ea0fb2ce760dfcb6751b7553e191f719`. The [packaged image](receipts/image-r5.json)
+passed 635 focused tests. One test requires two CUDA devices. All
+[14 TP1 smoke answers](receipts/tp1-smoke-r5.json) matched revision 3.
+
 This is a TP1 integration check on top of revision 3. The packaged
 source under packages/spark_ds41 matches the measured experiment at
 `fc147e54ff3f1c0408cab644728c9e3f348feb17`. The timing experiment used the r2
