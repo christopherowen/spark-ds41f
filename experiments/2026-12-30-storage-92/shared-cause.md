@@ -56,6 +56,30 @@ Use only the four prose and three code requests with identical answer hashes, pr
 * The [projection](../../packages/spark_ds41/spark_ds41/model/attention.py#L4726) submits the FFN prefetch after WO. The [side stream](../../packages/spark_ds41/spark_ds41/tilelang/l2_prefetch_base.py#L261) waits on the main stream first. Therefore stores from this layer's attention partials cannot directly evict newly prefetched FFN lines from this same issue. Cache state left behind, outstanding memory traffic and the timing of independent slot transfers are still possible factors. The [budget](../../packages/spark_ds41/spark_ds41/model/model.py#L322) goes to mixing, normalization, router and then gate/up before down. TP1 gate/up alone has 23,592,960 MXFP8 weight bytes. With that segment present, a 12 MB window cannot reach down.
 * The deferred call [submits the same projections](../../packages/spark_ds41/spark_ds41/model/moe.py#L356) to the same stream. The reader can enqueue H2D copies [while waiting](../../packages/spark_ds41/spark_ds41/expert_slots/_reader.c#L1340) and [after it returns](../../packages/spark_ds41/spark_ds41/expert_slots/cache.py#L7200). A sample with no outstanding pieces at the mark and no issues through route readiness can still have later transfers during shared. The device event around a Python call includes any gap until its last operation reaches the GPU.
 
+### Which prompt lost the saving?
+
+The mapped-ID comparison has an important distinction. On every matched prompt the sum of layer starts through the shared return is shorter with parallel attention. The rest of the layer is much more variable. These are the changed columns under each group's `by_request` in `mapped_ids`, averaged over the two assignments. All times are changes in µs per step. The shared interval is included in the next column. The third and fourth numeric columns add to the fifth before rounding. Wall is an independent host measurement.
+
+| Request | To gate | Shared | Through shared | Remaining layer work | All layer spans | Wall |
+|---|---:|---:|---:|---:|---:|---:|
+| Prose 7 | −491 | +178 | −218 | −5 | −223 | −428 |
+| Prose 9 | −454 | +184 | −179 | +276 | +97 | +288 |
+| Prose 13 | −538 | +186 | −246 | +86 | −160 | +7 |
+| Prose 15 | −473 | +177 | −200 | +72 | −128 | −20 |
+| Code 10 | −447 | +204 | −136 | +225 | +89 | +16 |
+| Code 12 | −323 | +194 | −23 | +355 | +332 | +131 |
+| Code 22 | −491 | +196 | −203 | −344 | −547 | −717 |
+
+On prose 9 the saving disappears in the work after shared, which includes the waits before routed work, the routed work itself, combination and return. Its reader wait rises 83 µs, the smallest increase of the four prose prompts. On prose 13 the sum of layer spans still improves by 160 µs even though step wall grows by 7 µs. The host clock spans work outside the layers and can overlap GPU execution. Do not label their difference as a device stall. Across the four prompts, the mean time saved to gate is 489 µs. Routing, the prefetch join and handoff give back 97 µs, shared gives back 181 µs, and the remaining work gives back 107 µs. The layer spans retain 103 µs. The mean wall change is −38 µs. These equal-prompt means differ from the earlier step-weighted means.
+
+### What can actually block what
+
+The [TP1 slot-cache installation](../../packages/spark_ds41/spark_ds41/model/model.py#L3246) clears the auxiliary shared stream and defers the layer. The [slot-cache path](../../packages/spark_ds41/spark_ds41/expert_slots/cache.py#L7177) enqueues shared before the first routed launch. The overlap between the routed and shared kernels discussed in [the general launch policy](../../packages/spark_ds41/spark_ds41/tilelang/pdl.py#L29) is a different execution path.
+
+In both timing probes the shared **end marker is submitted before** `poll_completed_bg(send=False)`. The [native poll](../../packages/spark_ds41/spark_ds41/expert_slots/_reader.c#L3126) can still process completions and [order the consumer stream](../../packages/spark_ds41/spark_ds41/expert_slots/_reader.c#L445) after slot copies. This wait is queued behind the shared end marker. It can extend the measured gap. It cannot reach back and stall an earlier shared projection via that dependency. Slot transfers on their separate stream can still compete with the projection for bandwidth. This is a reason to retain the fence and record actual overlap.
+
+The [new pair](branches.md) uses one launch event per layer plus snapshots of the reader's existing cumulative issue counter through the following route wait. It separates changes in expert IDs and crosses request depth with the layer groups. For the strict comparison, the reader must first see the route mark pending after all shared operations have been submitted. No previous slot pieces may remain unretired at the mark and no new ones can be issued through the following wait on the same stream. A later copy can conservatively exclude a sample even if shared completed first. Layer 39 has no following mark. Report coverage before interpreting this cut.
+
 ### Reproduce offline
 
 Use a local checkout of the records commit as RECORDS. The reducer reads JSON only. The data underlying the tables are the per-host paired results, the six rotated crossover summaries and their host records. No extra copy of the full ID round B is counted. The workload is the original pinned Sonar run with six warmups and eight alternating pairs of greedy, 256-token responses. Warmups are excluded.

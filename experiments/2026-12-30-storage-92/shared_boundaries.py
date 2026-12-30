@@ -36,7 +36,7 @@ def groups(root):
 def crossover(arms, requests):
     if any(row["coverage"] != {"True": row["n"]} for row in arms):
         raise ValueError("incomplete device coverage")
-    metrics = ["shared", "through_shared", "wait", "wall"]
+    metrics = ["to_gate", "shared", "through_shared", "remaining", "layers", "wait", "wall"]
     if all("copy" in row["means"][0] for row in arms):
         metrics.extend(("copy", "predict"))
     by_request = {}
@@ -52,7 +52,7 @@ def crossover(arms, requests):
         by_request[req] = changes
     return {
         "requests": requests,
-        "shared_by_request": [by_request[i]["shared"] for i in requests],
+        "by_request": by_request,
         "equal_prompt_mean": {
             k: [fmean(by_request[i][k][j] for i in requests) for j in range(3)]
             for k in metrics
