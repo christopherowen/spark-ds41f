@@ -855,3 +855,22 @@ def test_the_ranks_need_not_hold_the_same_experts(tmp_path: Path, kept: int):
     finally:
         kernels._AB_FFN_STATE.reset(state)
         pool.close()
+
+
+@pytest.mark.parametrize(
+    "rows,resident,planned,later,layer,wave,limit",
+    [
+        (16383, 8, True, False, 0, 48, 48),
+        (16384, 8, True, False, 0, 48, 8),
+        (32768, 8, False, True, 0, 48, 48),
+        (32769, 8, False, False, 0, 48, 48),
+        (58543, 0, False, True, 0, 48, 48),
+        (58543, 8, False, True, 18, 48, 8),
+        (58543, 8, False, True, 19, 48, 48),
+        (58543, 8, False, True, 25, 48, 48),
+        (58543, 8, False, True, 10, 4, 4),
+    ],
+)
+def test_large_continuation_wave_limit(rows, resident, planned, later, layer, wave, limit):
+    pool = SimpleNamespace(whole_layers=20, later_chunk=later)
+    assert cache._wave_limit(wave, rows, resident, planned, pool, layer) == limit

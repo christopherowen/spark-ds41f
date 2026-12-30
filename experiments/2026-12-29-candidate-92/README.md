@@ -7,6 +7,24 @@ It tests the interaction of the 17 reviewed changes below. The base, original
 profiles, and promoted recipe remain unchanged. The [selection](receipts/selection.json)
 records the exact heads. No performance result from a component qualifies this build.
 
+## Revision 7 integration trial
+
+Only large unplanned prefill continuations with resident experts and a
+following whole layer get the existing eight-expert split threshold.
+The next layer can use slots held earlier in the current layer. The
+read-ahead cap stays at 128. Neither copy length, draft pricing,
+admission nor the promoted recipe changes.
+
+The [revision 6 package](receipts/verification-r6.md) is the base. The
+measured scheduling change is the two-file difference between
+`54d9be322ead817c131e79b66d02381e80e1c393` and
+`df90ecfdd6a73e1c4623851a26c1d73baeb3b9cd` in `packages/spark_ds41`.
+The measurement records are in `experiments/2026-12-30-solo-92/`
+on `exp/2026-12-30-solo-92-records`. The trials include
+the short-prompt controls, failed higher read-ahead budget, isolated
+continuation probe and following requests. A prefill improvement
+alone does not qualify a throughput claim about the full workload.
+
 ## Revision 6
 
 [Build and verification](receipts/verification-r6.md) on dgx4 at

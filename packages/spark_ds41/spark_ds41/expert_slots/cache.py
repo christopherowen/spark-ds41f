@@ -2505,6 +2505,19 @@ READ_AHEAD_MIN_CHANCE = 0.6
 # starts with the experts it has. One read takes 0.9 ms until the first kernel can use it.
 SPLIT_MIN_ROWS = 16384
 WAIT_FOR_EXPERTS = 8
+
+
+def _wave_limit(wave, rows, resident, planned, pool, view_id):
+    """Split a large continuation when another full layer can use the spare slots."""
+    if rows < SPLIT_MIN_ROWS or not resident:
+        return wave
+    if planned or (
+        rows > 32768 and pool.later_chunk and view_id + 1 < pool.whole_layers
+    ):
+        return min(wave, WAIT_FOR_EXPERTS)
+    return wave
+
+
 # With this many missing experts or fewer, the kernels of the others start before the reads.
 KERNELS_BEFORE_READS = 64
 # A prompt gets a plan if at least this much of it follows the chunk: fewer tokens use too
@@ -6522,9 +6535,9 @@ class PooledLayerSlotView:
             p._mod.set_prefill_demand_depth(int(p._prefill_demand_depth))
         try:
             # Launching a layer in two parts costs less than a wait for more than a few experts.
-            at_once = prefill_wave
-            if planned and rows >= SPLIT_MIN_ROWS and resident_exps.size > 0:
-                at_once = min(prefill_wave, WAIT_FOR_EXPERTS)
+            at_once = _wave_limit(
+                prefill_wave, rows, resident_exps.size, planned, p, self.view_id
+            )
             if int(cold_exps.size) <= at_once and int(uniq.size) <= open_slots:
                 init_score = 0.50 if rows <= 128 else 0.20
 
