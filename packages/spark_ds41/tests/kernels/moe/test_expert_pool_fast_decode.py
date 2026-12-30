@@ -1021,3 +1021,74 @@ def test_prefill_tail64_retention_lookahead_24rows_and_page_cache_drop(
                 mm.close()
     finally:
         pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("predict", [False, True])
+def test_fallback_holds_a_promoted_slot_during_lookahead(tmp_path: Path, monkeypatch, predict):
+    """The first half of a mixed decode can finish a guess needed by the second half."""
+    hidden, intermediate, topk = 256, 128, 2
+    weights = _make_random_weights(12, hidden, intermediate, seed=6161)
+    plan = dict(swiglu_limit=7.0, out_dtype=torch.bfloat16)
+    ref = MoeExpertsV41Plan(12, topk, hidden, intermediate, **plan)
+    cached = MoeExpertsV41Plan(
+        12, topk, hidden, intermediate, num_slots=8, narrow_codes=False, slot_map=True, **plan
+    )
+    ref.declare_kernels()
+    cached.declare_kernels()
+    meta = ExpertPackMeta.from_plan(cached)
+    pack = pack_layer_experts(tmp_path / "layer.bin", meta, *cached.prepare_weights(*weights))
+    pool = GlobalExpertSlotPool(meta, total_slots=8, prefill_protect_rows=8)
+    try:
+        view = pool.register_layer(meta=meta, pack_path=pack)
+        other = pool.register_layer(meta=meta, pack_path=pack)
+        view.preload_experts_from_disk(range(6))
+        other.preload_experts_from_disk([0])
+        assert view.prefetch_async([8], allow_behind_demand=True, stream_synced=True) == 1
+        key = (view.view_id, 8)
+        slot = pool.bg_inflight_map[key]
+        poll = pool.poll_completed_bg
+        ready = []
+
+        def poll_after_hit_pass(*, send=True):
+            return poll(send=send) if ready else 0
+
+        def shared():
+            # Once the mixed route has claimed its guess, let it complete before
+            # lookahead chooses a victim. There is also one legal victim in other.
+            assert key not in pool.bg_inflight_map
+            pool.wait_slot_ready(slot)
+            ready.append(slot)
+            return shared_out
+
+        class Predict:
+            def predict_experts(self, hidden_states):
+                assert ready == [slot]
+                return [9]
+
+        x = linear.cast_mxfp8(torch.randn(2, hidden, dtype=torch.bfloat16, device="cuda"))
+        ids = torch.tensor([[0, 8], [1, 2]], dtype=torch.int32, device="cuda")
+        share = torch.full((2, topk), 0.5, device="cuda")
+        shared_out = torch.zeros(2, hidden, dtype=torch.bfloat16, device="cuda")
+        got, want = torch.empty_like(shared_out), torch.empty_like(shared_out)
+        ref.run(x, ids, share, ref.prepare_weights(*weights), want, shared=shared_out)
+        with monkeypatch.context() as patch:
+            patch.setattr(pool, "fast_host_route", False)
+            patch.setattr(pool, "poll_completed_bg", poll_after_hit_pass)
+            view.run(
+                cached, x, ids, share, got, shared=shared,
+                next_lookahead=(Predict(), other) if predict else None, lookahead_hidden=shared_out,
+            )
+        torch.cuda.synchronize()
+        assert ready == [slot]
+        if predict:
+            assert pool.bg_inflight_map[(other.view_id, 9)] != slot
+        assert slot not in pool.bg_slot_to_key and slot not in pool._bg_prev_owner
+        for pending in list(pool.bg_inflight_map.values()):
+            pool.wait_slot_ready(pending)
+        pool.poll_completed_bg()
+        assert view.expert_to_slot_np[8] == slot
+        assert (pool.slot_owner_layer[slot], pool.slot_owner_expert[slot]) == key
+        assert torch.equal(got, want)
+    finally:
+        pool.close()

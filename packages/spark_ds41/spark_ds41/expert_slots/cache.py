@@ -7712,7 +7712,14 @@ class PooledLayerSlotView:
         for ei in miss_exps.tolist():
             bg_key = (self.view_id, int(ei))
             if bg_key in p.bg_inflight_map:
-                bg_wait_slots.append((int(ei), p.bg_inflight_map.pop(bg_key)))
+                bg_slot = p.bg_inflight_map.pop(bg_key)
+                p.bg_slot_to_key.pop(bg_slot, None)
+                p._bg_prev_owner.pop(bg_slot, None)
+                # The next layer's lookahead excludes this view. Reserve the
+                # slot now so a completion during the hit pass cannot make it a
+                # victim. The miss pass still waits for the read before use.
+                p._set_owner(bg_slot, self.view_id, int(ei))
+                bg_wait_slots.append((int(ei), bg_slot))
                 p.bg_demand_set.discard(bg_key)
                 self.lookahead_hits += 1
                 self.hits += 1
@@ -7823,7 +7830,6 @@ class PooledLayerSlotView:
             tw0 = time.perf_counter_ns()
             p.wait_slot_ready(bg_slot)
             io_wait_ns += time.perf_counter_ns() - tw0
-            p._set_owner(bg_slot, self.view_id, ei)
             p.slot_probationary[bg_slot] = False
             p.slot_alloc_tick[bg_slot] = tick
             self.expert_scores[ei] = min(
