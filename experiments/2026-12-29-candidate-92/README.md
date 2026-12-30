@@ -7,7 +7,7 @@ It tests the interaction of the 17 reviewed changes below. The base, original
 profiles, and promoted recipe remain unchanged. The [selection](receipts/selection.json)
 records the exact heads. No performance result from a component qualifies this build.
 
-## Revision 7 integration trial
+## Revision 7
 
 [Packaged verification](receipts/verification-r7.md) on dgx4 at
 `9f75204c22f707a0e2df1b33eb28807c8a42dbde`. The [installed image](receipts/image-r7.json)
@@ -29,8 +29,16 @@ measured scheduling change is the two-file difference between
 The measurement records are in `experiments/2026-12-30-solo-92/`
 on `exp/2026-12-30-solo-92-records`. The trials include
 the short-prompt controls, failed higher read-ahead budget, isolated
-continuation probe and following requests. A prefill improvement
-alone does not qualify a throughput claim about the full workload.
+continuation probe and following requests. The record at
+`be648437ac3` includes the second machine. On dgx1 and dgx4
+each timed launch completed a 640-expert fill before each long
+document. The second 120K prompt reached first text 0.51–0.78 s
+sooner across the four comparisons. The first prompt moved in both
+directions. Across the two documents the mean saving per pair was
+0.71 s on dgx1 and 0.60 s on dgx4. The 22-request control on dgx2
+moved by +0.014% ±0.512 percentage points. Carry the change for
+long-prompt latency. The full workload has no established additional
+rate gain from this change.
 
 ## Revision 6
 
