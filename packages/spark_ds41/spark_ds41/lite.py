@@ -65,6 +65,7 @@ _MOE_KEYS = frozenset(
         "min_weight_share",
         "preserve_first_layers",
         "preserve_last_layers",
+        "adaptive_batch_pruning",
     }
 )
 _EXPLICIT_TEMPLATE_REASONING_KEYS = frozenset(
@@ -109,6 +110,8 @@ class LiteMoEConfig:
     min_weight_share: float = 0.08
     preserve_first_layers: int = 3
     preserve_last_layers: int = 1
+    # Opt-in batch-size-adaptive caps (off by default to preserve T=0 batch invariance).
+    adaptive_batch_pruning: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +330,14 @@ def _parse_moe(raw: Any) -> LiteMoEConfig:
         raise ValueError(
             "lite.moe preserve_first_layers + preserve_last_layers must be <= 40"
         )
+    adaptive_batch_pruning = raw.get(
+        "adaptive_batch_pruning", defaults.adaptive_batch_pruning
+    )
+    if not isinstance(adaptive_batch_pruning, bool):
+        raise ValueError(
+            "lite.moe.adaptive_batch_pruning must be a boolean, "
+            f"got {adaptive_batch_pruning!r}"
+        )
     return LiteMoEConfig(
         anchor_top_k=int(anchor_top_k),
         draft_top_k=int(draft_top_k),
@@ -334,6 +345,7 @@ def _parse_moe(raw: Any) -> LiteMoEConfig:
         min_weight_share=float(min_weight_share),
         preserve_first_layers=int(preserve_first),
         preserve_last_layers=int(preserve_last),
+        adaptive_batch_pruning=bool(adaptive_batch_pruning),
     )
 
 
