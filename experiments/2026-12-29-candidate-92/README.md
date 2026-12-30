@@ -18,9 +18,15 @@ current layer claims its requested expert before the next layer chooses
 victims. The consumer still waits for the read before using the weights.
 
 These changes add no device wait, table scan or new per-slot
-storage. The native reader remains at ABI 14. Early dispatch and
-the separately timed speed changes stay out of this revision. The
-[r2 receipts](receipts/verification.md) describe r2 only.
+storage. The native reader remains at ABI 14. Early dispatch stays off.
+The [r2 receipts](receipts/verification.md) describe r2 only.
+
+TP1 now permits up to 30 copy drafts per step, up from 15. This setting
+applies to the TP1 profiles that inherit from [tp1.json](tp1.json),
+including the isolated smoke profile. Ordinary drafting still starts
+with five. The higher limit shortened the copy and edit workload on
+both machines. Some ordinary requests took longer. Keep the 15-draft
+control when testing that effect separately from the ownership changes.
 
 ## Revision 2
 
