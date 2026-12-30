@@ -9,6 +9,11 @@ records the exact heads. No performance result from a component qualifies this b
 
 ## Revision 7
 
+An [optional short-request profile](../2026-12-30-tp1-short-requests/README.md)
+disables output weight and compressor prefetch at five and six rows on
+64 KiB TP1. It improved the 22-request screen slightly. The 79-request
+check showed no clear gain, so the existing shape profiles are unchanged.
+
 [Packaged verification](receipts/verification-r7.md) on dgx4 at
 `9f75204c22f707a0e2df1b33eb28807c8a42dbde`. The [installed image](receipts/image-r7.json)
 passed 668 focused tests. One test requires two CUDA devices.

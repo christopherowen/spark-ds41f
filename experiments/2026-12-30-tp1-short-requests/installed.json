@@ -1,0 +1,124 @@
+{
+  "commit": "710dc614a423cfd4524c51a721ed5f468976e3b0",
+  "image": "sha256:e9f585aea35ccd1ac8805b4a3ff3a33bf20e29fe27a390d26e513564847a5b1b",
+  "profile": "experiments/2026-12-29-candidate-92/smoke/tp1.json",
+  "utc": {
+    "start": "2026-12-30T15:56:26Z",
+    "ready": "2026-12-30T15:58:13Z",
+    "stop": "2026-12-30T16:02:59Z"
+  },
+  "memory": {
+    "start": {
+      "samples": 421,
+      "min_available_kib": 4215936,
+      "max_used_swap_kib": 415936
+    },
+    "live": {
+      "samples": 1098,
+      "min_available_kib": 3979136,
+      "max_used_swap_kib": 415936
+    }
+  },
+  "errors": {
+    " ERROR ": 0,
+    "Traceback": 0,
+    "io_uring_submit failed": 0,
+    "stay without memory": 0,
+    "EngineDeadError": 0,
+    "CUDA error:": 0,
+    "partial slot returns": 0
+  },
+  "client": "experiments/2026-12-28-memory-for-experts/client.py",
+  "reference": "experiments/2026-12-28-one-spark-gains/results/stack/base-2/client.json",
+  "reference_sha256": "ffcf7e70f03a452c9ee25c2101eedda1adce14db3c9c7e6703437193fdee6ee9",
+  "matched": 14,
+  "answers": [
+    {
+      "group": "warm",
+      "prompt": 11,
+      "out": 256,
+      "sha": "59efbf830b1b"
+    },
+    {
+      "group": "warm",
+      "prompt": 15,
+      "out": 256,
+      "sha": "064db38a0f83"
+    },
+    {
+      "group": "warm",
+      "prompt": 11,
+      "out": 256,
+      "sha": "2b9ebe5479f5"
+    },
+    {
+      "group": "warm",
+      "prompt": 15,
+      "out": 256,
+      "sha": "68e2783d8c88"
+    },
+    {
+      "group": "mid",
+      "prompt": 366,
+      "out": 64,
+      "sha": "6efbad2e9cb3"
+    },
+    {
+      "group": "mid",
+      "prompt": 1023,
+      "out": 64,
+      "sha": "cc1ffd7818ef"
+    },
+    {
+      "group": "mid",
+      "prompt": 1360,
+      "out": 64,
+      "sha": "dd2e3b4101e1"
+    },
+    {
+      "group": "mid",
+      "prompt": 1961,
+      "out": 64,
+      "sha": "dca7a2e8b992"
+    },
+    {
+      "group": "mid",
+      "prompt": 2810,
+      "out": 64,
+      "sha": "fe5cc13d8066"
+    },
+    {
+      "group": "mid",
+      "prompt": 2955,
+      "out": 64,
+      "sha": "a12663105d23"
+    },
+    {
+      "group": "long",
+      "prompt": 41434,
+      "out": 128,
+      "sha": "db6d577b2e05"
+    },
+    {
+      "group": "long",
+      "prompt": 41373,
+      "out": 128,
+      "sha": "70d34bde23e0"
+    },
+    {
+      "group": "longer",
+      "prompt": 138574,
+      "out": 128,
+      "sha": "1962757892f9"
+    },
+    {
+      "group": "longer",
+      "prompt": 138289,
+      "out": 128,
+      "sha": "abf7d40d4b9e"
+    }
+  ],
+  "client_min_available_gib": 3.6,
+  "client_sha256": "d5688a7721727389195119a980b617c0dc692cd2c15671470a8d6f15b66ae080",
+  "wo_bands": "5-6=0,17-32=12"
+}
