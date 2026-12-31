@@ -1,16 +1,9 @@
 {
-  "notes": "Candidate-92 ring, math embedding mix.",
+  "notes": "Candidate-92 ring, text only with the math embedding mix.",
   "extends": {
-    "config": "experiments/2026-12-29-candidate-92/tp4.json"
+    "config": "experiments/2026-12-31-embedding-mix/tp4-text.json"
   },
   "set": {
-    "upstreams_config": "experiments/2026-12-31-embedding-mix/upstreams.lock.json",
-    "container": {
-      "image": "spark-ds41f:exp-candidate-92-embedding",
-      "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "d7344e2240a6c8203d76682044e4f5f417a3ec4dbd2fe4a6a220f753c0dec365"
-      }
-    },
     "embedding_mix": "math"
   }
 }

@@ -52,8 +52,12 @@ def main():
     )
     op = mhc.TileLangMHC(cfg)
     broadcast = fn.view(24, 4, 5120).sum(1)
-    with open(sys.argv[3]) as f:
-        ids = [t for seq in json.load(f) for t in seq["prompt_ids"] + seq["output_ids"]]
+    whole = sys.argv[3] == "--vocabulary"
+    if whole:
+        ids = list(range(len(rows)))
+    else:
+        with open(sys.argv[3]) as f:
+            ids = [t for seq in json.load(f) for t in seq["prompt_ids"] + seq["output_ids"]]
     unique = torch.tensor(list(dict.fromkeys(ids)), device=device, dtype=torch.int32)
     tables = {
         "math": build_table(lambda i: rows[i], len(rows), fn, scale, base),
@@ -84,6 +88,11 @@ def main():
         result["mae"] = result.pop("absolute") / (24 * len(unique))
     print(json.dumps(dict(metrics=metrics, tokens=len(ids), unique=len(unique))), flush=True)
     assert metrics["math_vs_math"]["unequal"] == metrics["math_vs_math"]["bf16"] == 0
+
+    if whole:
+        assert metrics["reference_vs_reference"]["unequal"] == 0
+        assert metrics["reference_vs_reference"]["bf16"] == 0
+        return
 
     # ABBA order. Record monotonic timestamps to pair with external GPU power samples.
     n = 512

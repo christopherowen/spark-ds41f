@@ -2012,6 +2012,19 @@ def _with_additional_config(
         mode = cluster["embedding_mix"]
         if mode not in ("math", "reference"):
             raise SystemExit('embedding_mix must be "math" or "reference"')
+        # The multimodal runner supplies inputs_embeds even for plain text.
+        # It would build the table and silently bypass every lookup.
+        args = cluster["serve_args"]
+        try:
+            limits = json.loads(_argument(args, "--limit-mm-per-prompt") or "{}")
+        except ValueError as exc:
+            raise SystemExit("invalid --limit-mm-per-prompt for embedding_mix") from exc
+        image = limits.get("image") if isinstance(limits, dict) else None
+        if isinstance(image, dict):
+            image = image.get("count")
+        if (("--language-model-only" not in args and image != 0)
+                or "--enable-mm-embeds" in args or "--enable-prompt-embeds" in args):
+            raise SystemExit("embedding_mix needs text-only serving with token IDs")
         additional["embedding_mix"] = mode
     if "direct_roce" in cluster:
         mode = cluster["direct_roce"]
