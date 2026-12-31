@@ -1,0 +1,55 @@
+{
+  "name": "mid-stall",
+  "version": 1,
+  "description": "Streams beside one cold prompt of 6K, 8K and 16K tokens. The other stall suites start at 131K, so they do not see a prompt of less than one chunk. For shapes with chunks of 16K tokens and more and at least 32 sequences.",
+  "steps": [
+    {
+      "id": "mid-stall-3",
+      "command": "stall",
+      "args": {
+        "sizes": [
+          6144,
+          8192,
+          16384
+        ],
+        "streams": 3,
+        "max_tokens": 16384,
+        "warmup": 20,
+        "tail": 2,
+        "repeats": 5
+      }
+    },
+    {
+      "id": "mid-stall-15",
+      "command": "stall",
+      "args": {
+        "sizes": [
+          6144,
+          8192,
+          16384
+        ],
+        "streams": 15,
+        "max_tokens": 16384,
+        "warmup": 20,
+        "tail": 2,
+        "repeats": 5
+      }
+    },
+    {
+      "id": "mid-stall-31",
+      "command": "stall",
+      "args": {
+        "sizes": [
+          6144,
+          8192,
+          16384
+        ],
+        "streams": 31,
+        "max_tokens": 16384,
+        "warmup": 20,
+        "tail": 2,
+        "repeats": 5
+      }
+    }
+  ]
+}

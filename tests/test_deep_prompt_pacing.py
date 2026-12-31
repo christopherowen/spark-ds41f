@@ -78,6 +78,7 @@ def _scheduler(mixin, deep, streams: int, *, chunk: int = CHUNK, pipeline: int =
         align_prefill_chunks=True, async_scheduling=True,
     )
     s.parallel_config = SimpleNamespace(pipeline_parallel_size=pipeline)
+    s.vllm_config = SimpleNamespace(additional_config={})  # every expert in memory
     s._prefill_segments_cfg = SimpleNamespace(
         enabled=pipeline == 1,
         min_tokens=MIN_TOKENS,
