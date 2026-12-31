@@ -166,6 +166,7 @@ typedef struct {
 
 typedef struct {
     bool o_direct;
+    bool read_failed; /* No further publication or reuse. Close still drains every accepted read. */
     bool ring_ready;
     bool buffers_registered;
     bool files_registered;
@@ -660,15 +661,21 @@ static int consume_cqe(
         }
     }
 
-    if (res < 0) {
-        snprintf(
-            err_buf,
-            err_cap,
-            "io_uring read failed (kind=%u, slot=%u): %s",
-            kind,
-            d,
-            strerror(-res)
-        );
+    /* A short metadata record can still have old bytes in its staging slot.
+     * Reject it before copying or making any background slot visible. A later
+     * CQE drained by close must not complete an earlier failed slot either. */
+    if (res < 0 || (size_t)res != expected || r->read_failed) {
+        if (res < 0) {
+            snprintf(err_buf, err_cap, "io_uring read failed (kind=%u, slot=%u): %s",
+                     kind, d, strerror(-res));
+        } else if ((size_t)res != expected) {
+            snprintf(err_buf, err_cap,
+                     "short io_uring read (kind=%u, slot=%u): got %d bytes, expected %zu",
+                     kind, d, res, expected);
+        } else {
+            snprintf(err_buf, err_cap, "expert slot reader failed on an earlier read");
+        }
+        r->read_failed = true;
         free_staging(r, what, mslot);
         if (kind == KIND_W13_TILES || kind == KIND_W13_META) {
             if (r->pending_w13 > 0) r->pending_w13--;
@@ -754,18 +761,6 @@ static int consume_cqe(
     }
 
     r->total_bytes_read += (uint64_t)res;
-    if ((size_t)res != expected) {
-        snprintf(
-            err_buf,
-            err_cap,
-            "short io_uring read (kind=%u, slot=%u): got %d bytes, expected %zu",
-            kind,
-            d,
-            res,
-            expected
-        );
-        return -1;
-    }
     return 0;
 }
 
@@ -1252,6 +1247,10 @@ static expert_slot_reader_t *get_reader(PyObject *capsule) {
     }
     if (!r->ring_ready) {
         PyErr_SetString(PyExc_RuntimeError, "expert slot reader is closed");
+        return NULL;
+    }
+    if (r->read_failed) {
+        PyErr_SetString(PyExc_RuntimeError, "expert slot reader failed on an earlier read");
         return NULL;
     }
     return r;

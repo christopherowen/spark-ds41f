@@ -583,6 +583,31 @@ def test_refused_reads_are_an_error_and_never_run_later(monkeypatch, disk, first
     reader.close_reader(again.capsule)
 
 
+@pytest.mark.parametrize("missing", ["w2_meta", "whole_expert"])
+@pytest.mark.parametrize("copies", ["", LATE_COPIES], ids=["host", "late-copies"])
+def test_truncated_background_expert_is_never_published(monkeypatch, disk, missing, copies):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, copies)
+    pool = _Pool(reader, disk, 2, 2, 8, 8, KERNEL_STREAM if copies else 0)
+    absent = pool.meta if missing == "w2_meta" else pool.pack.shape[1]
+    os.truncate(disk / "layer.pack", 4096 + pool.pack.nbytes - absent)
+    pool.held["w2_codes"].fill(0x5A)
+    pool.held["w2_base"].fill(0x5A)
+    try:
+        pool.read([1], [0], background=True)
+        with pytest.raises(RuntimeError, match="short io_uring read"):
+            reader.wait_slot_ready(pool.capsule, 0, pool.stream)
+        assert not pool.ready[0]
+        with pytest.raises(RuntimeError, match="failed on an earlier read"):
+            reader.wait_slot_ready(pool.capsule, 0, pool.stream)
+    finally:
+        reader.close_reader(pool.capsule)  # may consume other CQEs for the same slot
+    assert not pool.ready[0]
+    assert np.all(pool.held["w2_codes"][0] == 0x5A)
+    assert np.all(pool.held["w2_base"][0] == 0x5A)
+
+
 @pytest.mark.parametrize("background", [False, True], ids=["needed", "guessed"])
 def test_a_read_the_drive_cannot_serve_is_an_error_of_the_wait(monkeypatch, disk, background):
     from spark_ds41.expert_slots import _native
