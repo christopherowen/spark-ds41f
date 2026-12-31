@@ -4077,8 +4077,13 @@ class GlobalExpertSlotPool:
         """Take the experts out of slots ``first`` to ``end`` (exclusive), the last ones that
         may hold any. The slots are then neither free nor a victim."""
         self.wait_all_pending()
-        for slot in list(self.bg_inflight_map.values()):
-            self.wait_slot_ready(slot)
+        # Cancelling an in-flight guess removes it from bg_inflight_map. Its
+        # slot remains busy until the last native completion. Both the tail and
+        # possible move destinations must be safe. Ignore previously lent or
+        # unmapped slots at and above end, whose ready bits stay clear by design.
+        for slot in np.flatnonzero(self.slot_ready_np[:end] == 0).tolist():
+            if not self.slot_ready_np[slot]:  # an earlier wait can reap several
+                self.wait_slot_ready(slot)
         self.poll_completed_bg()
         # The experts there that are worth more than the least valuable ones elsewhere take
         # their slots.

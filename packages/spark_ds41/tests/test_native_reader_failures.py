@@ -680,3 +680,47 @@ def test_failed_engram_prefetch_is_a_miss_and_a_failed_step_is_an_error(monkeypa
     assert control[native.CTRL_ROWS_SEQ] == 1
     with pytest.raises(RuntimeError, match="short Engram row read"):
         native.prefetch(reader, others, 5.0)
+
+
+@pytest.mark.parametrize("slot", [1, 5], ids=["move-destination", "lent-tail"])
+def test_cancelled_read_retires_before_a_slot_loan(monkeypatch, disk, slot):
+    from spark_ds41.expert_slots import _native
+    from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+    reader = _load(_native, monkeypatch, disk)
+    pool = _Pool(reader, disk, 4, 8, 8, 8, stream=0)
+    cap = pool.capsule
+    reader.set_queue_limits(cap, 4096, 8192, 8192)
+    try:
+        # Submit part of one background expert. Leave native completions unseen
+        # until an explicit wait, even if a fast drive has already finished.
+        pool.read([2], [slot], background=True)
+        p = object.__new__(GlobalExpertSlotPool)
+        p._mod, p._reader, p.slot_ready_np = reader, cap, pool.ready
+        p.bg_inflight_map = {(0, 2): slot}
+        p.bg_slot_to_key = {slot: (0, 2)}
+        p._bg_prev_owner, p.bg_demand_set = {}, set()
+        p.slot_owner_layer = np.full(8, -1)
+        p.slot_owner_expert = np.full(8, -1)
+        p.slot_score, p.slot_last_call = np.zeros(8), np.zeros(8)
+        p.slot_probationary = np.zeros(8, dtype=np.bool_)
+        p._slot_writes, p._free_slots = {"w13": [], "w2": []}, []
+        assert p.cancel_stale_bg_for_view(pool.layer, 1 << 40) == 1
+        assert not p.bg_inflight_map and not pool.ready[slot]
+        assert reader.stats(cap)["pending_bg"] > 0
+        pool.ready[6:] = 0  # already unavailable, must stay so
+        p.wait_all_pending = lambda: None
+        p.poll_completed_bg = lambda: 0
+        p._consumer_stream = lambda: 0
+
+        def before_moves(candidates):
+            assert reader.stats(cap)["pending_bg"] == 0
+            assert pool.ready[:6].all() and not pool.ready[6:].any()
+            return np.arange(candidates.size, dtype=float)
+
+        p._next_use_order = before_moves
+        p._empty_slots(4, 6)
+        reader.drain_ready_cqes(cap, 0)
+        assert pool.ready[:4].all() and not pool.ready[4:].any()
+    finally:
+        reader.close_reader(cap)
