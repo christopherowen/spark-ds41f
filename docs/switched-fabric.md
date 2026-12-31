@@ -47,11 +47,9 @@ fields the switchless maps do not use:
 | `roce_hcas` | The node's rails in order: both device paths of its switch port |
 | `roce_subnets` | One IPv4 `/24` per rail, the same rail subnet on every node |
 
-One optional field says how the hosts mark RoCE packets for the switch:
-
-| Field | Meaning |
-|---|---|
-| `roce_traffic_class` | The IP traffic class byte of every RoCE packet, `(DSCP << 2) \| ECN`, the same on every node; left out, both backends send 0 ([marking the lossless class](#marking-the-lossless-class)) |
+With sparknet 0.6.0 and later, leave `roce_traffic_class` out of the node map.
+The [traffic class](#marking-the-lossless-class) follows the transport.
+`bin/spark doctor` rejects the old field.
 
 `management_ip` may sit on any reachable network. It is not required to be on a
 fabric lane: an API head on a management network is normal, and the bootstrap
@@ -69,11 +67,9 @@ path is qualified at run time, not statically.
 - `SPARK_DEPLOYMENT_TRANSPORT` names the deployment's transport. The collective
   probe reads it to keep a physical switched fabric distinct from sparknet's
   `direct` kernel mode, which is the same mode on both fabrics.
-- The traffic class is sparknet's: at sparknet 0.5.0 the map's
-  `roce_traffic_class` becomes `NCCL_IB_TC` (and `SPARKNET_ROCE_TRAFFIC_CLASS`
-  under `oneshot-switched`); from the release after it, every switched fabric
-  marks DSCP 26 with ECN, byte 106 ([fabric conventions](fabric-conventions.md)),
-  and the field is retired.
+- Since sparknet 0.6.0, both switched transports set `NCCL_IB_TC=106`.
+  `oneshot-switched` also sets `SPARKNET_ROCE_TRAFFIC_CLASS=106`. If your
+  lock still pins 0.5.0, set `"roce_traffic_class": 106` on each node instead.
 
 ## Validation
 
@@ -118,28 +114,28 @@ defaults, record that — "worked without PFC at four nodes" is itself useful.
 
 ### Marking the lossless class
 
-A switch sorts RoCE packets into its classes by the DSCP in their IP header, and
-the sender chooses that DSCP: every queue pair carries one traffic class byte,
-DSCP in the upper six bits and ECN in the lower two. NCCL takes it from
-`NCCL_IB_TC`, sparknet from `SPARKNET_ROCE_TRAFFIC_CLASS` (falling back to
-`NCCL_IB_TC`), and both default to 0, the best-effort class. A lossless class on
-the switch therefore protects nothing until the hosts mark their packets with its
-DSCP. Unmarked, the collectives ride the default class, which drops under incast,
-and an all-reduce is incast by construction: every peer sends to one port at once.
+The IP traffic class byte carries the DSCP in its upper six bits and ECN in
+its lower two. The switched renderer marks DSCP 26 with ECN-capable transport,
+ECT(0): `(26 << 2) | 2 = 106` ([fabric conventions](fabric-conventions.md)).
+NCCL reads `NCCL_IB_TC`. Since 0.6.0, sparknet reads only
+`SPARKNET_ROCE_TRAFFIC_CLASS` and sends 0 if it is unset. Setting the NCCL
+variable alone does not mark sparknet traffic.
 
-The hosts mark DSCP 26 with ECN-capable transport, ECT(0), `(26 << 2) | 2 = 106`
-([fabric conventions](fabric-conventions.md)); at sparknet 0.5.0, set
-`roce_traffic_class` to 106 on every node. The host has to
-agree as well: the NIC maps that DSCP to a priority with PFC on it, on both
-interfaces of the pair, for example
+The renderer does not configure the NICs or the switch. On a fabric that maps
+DSCP 26 to priority 3, check **both interfaces of the connected port** on
+every node. For example, for port 0 with `mlnx_qos` installed:
 
 ```sh
-sudo dcb app add dev enp1s0f1np1 dscp-prio 26:3
-sudo dcb pfc set dev enp1s0f1np1 prio-pfc 3:on
+for iface in enp1s0f0np0 enP2p1s0f0np0; do
+    mlnx_qos -i "$iface"
+done
 ```
 
-and the switch maps the same DSCP to its lossless queue. `dcb` state does not
-survive a reboot by itself; apply it from a boot-time unit.
+On each interface, look for DSCP trust, DSCP 26 mapped to priority 3 and PFC
+enabled on priority 3. PFC can be enabled on both even when one trusts VLAN
+priority (PCP) instead of DSCP. Check that the switch maps DSCP 26 to its
+lossless queue too. Host settings need to survive a reboot; see the
+[CRS812 site's host and switch example](../experiments/2026-11-11-site-crs812-pfc-ecn/README.md#configuration).
 
 Losses in the wrong class need not show on the switch, so check the hosts. While
 the collective probe runs, `roce_adp_retrans` and `out_of_sequence` under
