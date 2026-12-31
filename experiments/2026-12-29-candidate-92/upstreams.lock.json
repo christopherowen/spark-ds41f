@@ -67,12 +67,12 @@
       "revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
       "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
       "version": "0.9.4",
-      "role": "sparknet 0.9.4 + 17 patches (DirectMesh variable-split alltoallv across direct/switched/chain3/ring4, 3-slot pipelined RoCE collectives, sparknet.distributed PyTorch ProcessGroup backend, NCCL-free topology rendering, capture-invariant direct RDMA handle, sliced two-step exchange, and chain3 middle rank-0 head relay; then: DirectMesh releases its region when its setup fails, locks the host memory that kernels read, and its test counts the checks of idle relays)",
-      "patch_series": "experiments/2026-12-27-candidate-91/sparknet-locked-host-memory/series",
-      "expected_tree": "1a74aef1ff113c746332d0c2a9833f4f11a7f36d",
-      "patch_head": "7af4d9de99a33fc96bdf4b67aa248285ef304969",
-      "patch_count": 17,
-      "patchset_sha256": "3e4b53d0b757d3e2b6de2772f1af834f27614d3bb48c6c734b67378567448fea"
+      "role": "sparknet 0.9.4 + 19 patches (DirectMesh variable-split alltoallv across direct/switched/chain3/ring4, 3-slot pipelined RoCE collectives, sparknet.distributed PyTorch ProcessGroup backend, NCCL-free topology rendering, capture-invariant direct RDMA handle, sliced two-step exchange, and chain3 middle rank-0 head relay; then: DirectMesh releases its region when its setup fails, locks the host memory that kernels read, its test counts the checks of idle relays, its ring4 all-gather takes two hops instead of three, and one failed rank ends it on all of them)",
+      "patch_series": "experiments/2026-12-29-candidate-92/sparknet/series",
+      "expected_tree": "cf3b3aa4d3fbb5fc67bb6c3a2687707cee96f828",
+      "patch_head": "25ef6cc0310bfbc9aacba9d2e2548dae6f0e6041",
+      "patch_count": 19,
+      "patchset_sha256": "6401856c2636c125b8e52fbbb29b4fea9aa961596b7b0f2913deb117f44887e4"
     }
   },
   "references": {

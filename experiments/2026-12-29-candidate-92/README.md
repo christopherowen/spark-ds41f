@@ -170,7 +170,8 @@ Use the 14 shape overlays here and their matching development overlays.
 All resolve to `spark-ds41f:exp-candidate-92-r6` with prebuilt native readers.
 The [lock](upstreams.lock.json) and [manifest](source-manifest.json) select
 vLLM v0.36.0 plus 62 patches. [The series](vllm/series) includes r20's first
-61 and adds the long-request middleware. TileLang and SparkNet keep r20's pins.
+61 and adds the long-request middleware. TileLang keeps r20's pin. SparkNet has 19 patches:
+r20's 17 and the [two-hop gather](../2026-12-31-two-hop-gather/README.md), which no image has yet.
 
 | Change | Check |
 | --- | --- |
