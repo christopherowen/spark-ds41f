@@ -516,6 +516,14 @@ class DeepseekV4DecoderLayer(nn.Module):
                 first_mix[0], residual, first_mix[1], self.attn_norm.weight,
                 sp=sp_rows, write_bf16=pre_kwargs.get("write_bf16", True),
             )
+        if layer_idx == 0:
+            logger.info_once(
+                "[entry-check] layer table=%s engram=%s previous=%s pre=%s aux=%s ndim=%s contiguous=%s sp=%s hit=%s capturing=%s",
+                first_mix is not None, apply_engram, previous_output is not None,
+                pre_mix is not None, aux_out is not None, residual.ndim,
+                residual.is_contiguous(), sp_rows is not None, initial is not None,
+                torch.cuda.is_current_stream_capturing(),
+            )
         if initial is None:
             residual, post_mix, res_mix, x, attn_pre, x_q = self.mhc.pre(
                 residual,
@@ -2444,6 +2452,14 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         lora_rt._active_rows = gather_rows(
                             full_lora_rows, boundary_indices
                         )
+                    if idx == 0:
+                        logger.info_once(
+                            "[entry-check] outer mode=%s built=%s resume=%s supplied=%s ids=%s lora=%s contiguous=%s sp=%s capturing=%s",
+                            self._embedding_mix_mode, self._first_mix_table is not None,
+                            is_resume, inputs_embeds is not None, input_ids is not None,
+                            lora_step_active, input_ids is not None and input_ids.is_contiguous(),
+                            sp is not None, torch.cuda.is_current_stream_capturing(),
+                        )
                     carry_list = [residual, res_mix, post_mix, pre_mix, hidden_states]
                     hidden_states = pre_mix = post_mix = res_mix = residual = None
                     _nxt_engram = (
@@ -3629,6 +3645,7 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
             from spark_ds41.tilelang.embedding_mix import prepare
 
             self.model._first_mix_table = prepare(self.model, mode)
+            logger.info("[entry-check] built mode=%s entries=%d", mode, self.model._first_mix_table.size(0))
         for module in self.modules():
             if isinstance(module, DeepseekV4Attention):
                 module.setup_wo_projection()
