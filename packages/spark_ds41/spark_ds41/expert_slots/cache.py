@@ -3823,6 +3823,12 @@ class GlobalExpertSlotPool:
         for key in list(self.bg_inflight_map):
             slot = self.bg_inflight_map[key]
             if self.slot_ready_np[slot] != 0:
+                # The draft graph reads a mapped host table. A copy fence
+                # enqueued after replay cannot protect that replay from a
+                # new host entry. Drain the draft slots at the existing
+                # synchronized route boundary, before the next proposal.
+                if self._pending_nowait_live_rows and self.views[key[0]].nowait_decode:
+                    continue
                 del self.bg_inflight_map[key]
                 self.bg_slot_to_key.pop(slot, None)
                 self._bg_prev_owner.pop(slot, None)

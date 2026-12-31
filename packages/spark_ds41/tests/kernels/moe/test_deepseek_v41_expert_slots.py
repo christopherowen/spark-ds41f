@@ -1107,6 +1107,38 @@ def test_global_expert_slot_pool_lfu_resists_outlier_thrashing_and_nowait_cudagr
         pool.close()
 
 
+def test_mapped_draft_slots_are_stable_until_synchronized_drain():
+    # The target can publish normally. The draft's table is sampled by a
+    # graph that has been launched but has not been drained on the host.
+    pool = object.__new__(GlobalExpertSlotPool)
+    pool.has_nowait_views = True
+    pool.views = [SimpleNamespace(nowait_decode=False),
+                  SimpleNamespace(nowait_decode=True, _captured_topk=0)]
+    pool.bg_inflight_map = {(0, 7): 0, (1, 8): 1}
+    pool.bg_slot_to_key = {0: (0, 7), 1: (1, 8)}
+    pool._bg_prev_owner = {1: None}
+    pool.bg_demand_set = set()
+    pool.slot_ready_np = [1, 1]
+    published = []
+    pool._set_owner = lambda slot, vid, exp: published.append((slot, vid, exp))
+    pool.poll_completed_bg = pool._land_ready_bg_slots
+
+    pool.notify_nowait_graph_replay(2)
+    assert pool.poll_completed_bg() == 1
+    assert pool.poll_completed_bg() == 0
+    assert published == [(0, 0, 7)]
+    assert pool.bg_inflight_map == {(1, 8): 1}
+    assert pool.bg_slot_to_key == {1: (1, 8)}
+    assert 1 in pool._bg_prev_owner
+
+    pool.drain_captured_nowait_views(stream_synced=True, tick=42)
+    assert published == [(0, 0, 7), (1, 1, 8)]
+    assert not pool.bg_inflight_map
+    assert not pool.bg_slot_to_key
+    assert not pool._bg_prev_owner
+    assert pool.poll_completed_bg() == 0
+
+
 def test_global_pool_lru_window_and_captured_nowait_bg_warming(tmp_path: Path):
     from spark_ds41.expert_slots import GlobalExpertSlotPool, RouterLookaheadPredictor
     from spark_ds41.tilelang import linear
