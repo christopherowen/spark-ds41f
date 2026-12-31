@@ -1399,6 +1399,8 @@ class SparkWorkerMixin:
         with set_current_vllm_config(self.vllm_config):
             from spark_ds41.tilelang import prepare
 
+            if self._startup_heartbeat is not None:
+                prepare.share_compiles(self._startup_heartbeat.store)
             speculator = getattr(self.model_runner, "speculator", None)
             with registry.activate():
                 prepare.declare_modules(
@@ -1474,6 +1476,9 @@ class SparkWorkerMixin:
             logger.info,
         )
         self._set_startup_phase(phase)
+        from spark_ds41.tilelang.prepare import stop_sharing
+
+        stop_sharing()
         if waited >= 1.0:
             logger.info("Waited %.1f s for every rank before %s.", waited, phase)
 

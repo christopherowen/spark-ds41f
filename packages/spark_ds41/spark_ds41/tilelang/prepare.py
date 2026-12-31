@@ -557,10 +557,34 @@ _PROCESS_PREPARE_MISSES = 4
 # Free memory is read again, and the pool resized to it, every so many kernels.
 _POOL_CHECK_KERNELS = 16
 
+# The exchange of compiled kernels with the other ranks, while the worker prepares.
+_SHARE: Any = None
+
+
+def share_compiles(store: Any) -> None:
+    """Compile each missing kernel on one rank only, over ``store`` (``kernel_share``).
+    ``TILELANG_SHARE_COMPILES=0`` leaves every rank to compile them all."""
+    import os
+
+    from spark_ds41.tilelang.kernel_share import KernelShare
+
+    global _SHARE
+    if os.environ.get("TILELANG_SHARE_COMPILES", "").strip() != "0":
+        _SHARE = KernelShare(store)
+
+
+def stop_sharing() -> None:
+    """Free what this rank published. Every rank must have prepared its kernels."""
+    global _SHARE
+    if _SHARE is not None:
+        _SHARE.delete_published()
+        _SHARE = None
+
 
 def _prepare_misses_in_processes(
     miss_calls: list[TileLangCall],
     progress: Callable[[int, int], None] | None,
+    share: Any = None,
 ) -> list[Any] | None:
     """Trace and compile the calls no cache holds in one ``spawn`` process pool.
 
@@ -569,12 +593,16 @@ def _prepare_misses_in_processes(
     That also keeps TVM's, LLVM's and glibc's compiler heaps out of the worker that will
     serve, on GPUs that share its memory.
 
+    With ``share`` (a ``KernelShare`` begun on these calls) a call another rank has
+    claimed is submitted once that rank's files are in this rank's cache.
+
     Returns the ``JITKernel`` of each call, or ``None`` if a call cannot be made by
     another process, so the caller falls back to threads.
     """
     import concurrent.futures
     import multiprocessing
     import os
+    from collections import deque
     from tilelang import env as tl_env
     from vllm.logger import init_logger
 
@@ -600,7 +628,7 @@ def _prepare_misses_in_processes(
     pool: Any = None
     pool_workers = 0
     running: dict[Any, int] = {}
-    left = iter(range(total))
+    left = deque(range(total))
 
     def workers() -> tuple[int, bool]:
         """Processes that free memory allows, counting what the pool already holds."""
@@ -651,6 +679,8 @@ def _prepare_misses_in_processes(
             done += 1
             if progress is not None:
                 progress(done, total)
+            if share is not None:
+                share.finished(index, key)
 
     # MultiprocExecutor spawns node_rank=0 WorkerProc with daemon=True, which
     # Python's BaseProcess.start() blocks from spawning children unless cleared
@@ -684,17 +714,23 @@ def _prepare_misses_in_processes(
             check_at = min(total, done + _POOL_CHECK_KERNELS)
             while done < check_at:
                 # One job a process beyond those it runs, so none waits for this one.
-                while len(running) < 2 * pool_workers:
-                    index = next(left, None)
-                    if index is None:
-                        break
-                    running[pool.submit(_compile_in_process, jobs[index])] = index
+                while left and len(running) < 2 * pool_workers:
+                    index = left.popleft()
+                    if share is None or share.claim(index):
+                        running[pool.submit(_compile_in_process, jobs[index])] = index
+                if share is not None and (ready := share.arrived(idle=not running)):
+                    left.extend(ready)
+                    continue
                 finish(
                     concurrent.futures.wait(
-                        running, return_when=concurrent.futures.FIRST_COMPLETED
+                        running,
+                        timeout=0.5 if share is not None and share.awaited else None,
+                        return_when=concurrent.futures.FIRST_COMPLETED,
                     ).done
                 )
     finally:
+        if share is not None:
+            share.end()
         if pool is not None:
             pool.shutdown(wait=True, cancel_futures=True)
         if was_daemon:
@@ -735,6 +771,7 @@ def _prepare_index_provenance(cache_namespace: str) -> str:
                 "TILELANG_COMPILE_WORKERS",
                 "TILELANG_COMPILE_RESERVE_GIB",
                 "TILELANG_COMPILE_MEM_PER_WORKER_GIB",
+                "TILELANG_SHARE_COMPILES",
                 "SPARK_DS41F_ENGRAM_CACHE_ROWS",
             ):
                 continue
@@ -939,9 +976,22 @@ def _prepare_with_warm_index(calls: list[TileLangCall]) -> None:
         compile_backend = "thread"
         if len(miss_calls) >= _PROCESS_PREPARE_MISSES:
             try:
-                compiled = _prepare_misses_in_processes(miss_calls, _miss_progress)
+                if _SHARE is not None:
+                    _SHARE.begin(prov, [sig for _, sig in miss_items], get_cache_path)
+                compiled = _prepare_misses_in_processes(
+                    miss_calls, _miss_progress, _SHARE
+                )
                 if compiled is not None:
                     compile_backend = "process"
+                    if _SHARE is not None:
+                        logger.info(
+                            "TileLang process compile: %d of %d kernels came from other "
+                            "ranks, %d differed here, %.1f MiB published so far",
+                            _SHARE.received,
+                            len(miss_calls),
+                            _SHARE.differed,
+                            _SHARE.published_bytes / 2**20,
+                        )
             except Exception as exc:
                 logger.warning(
                     "TileLang process-based prepare fell back to threads: %s", exc
