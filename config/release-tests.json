@@ -282,6 +282,7 @@
     "packages/spark_ds41/tests/v1/core/test_ends_on_drive.py": "conversations that continue from an end the drive kept, on the real KV cache manager and a late drive",
     "packages/spark_ds41/tests/v1/core/test_idle_burst_coalesce.py": "EngineCore idle-burst arrival coalescing and stamped idle_burst_size drain completion",
     "packages/spark_ds41/tests/v1/core/test_kv_cache_ds41_seams.py": "DS4.1 KV cache seams: mixed target/draft page layout, SWA unified groups and async capacity, CED bounded replay, compressor rings, null-block reservation, and weightless hashes",
+    "packages/spark_ds41/tests/v1/core/test_kv_offload_poisoned_slots.py": "a KV save that meets a faulted request's block takes no drive slots for the blocks after it",
     "packages/spark_ds41/tests/v1/core/test_kv_offload_prefill_segments.py": "KV saves of a prefill piece that is not the prompt's last are queued, and its lookup result is kept",
     "packages/spark_ds41/tests/v1/core/test_kv_offload_replay_alignment.py": "External KV offload scheduler block-alignment floor across prefix replay and SWA bounds (#1524)",
     "packages/spark_ds41/tests/v1/core/test_long_chunks.py": "One long prompt chunk in flight, pauses, block limits and cached starts",
