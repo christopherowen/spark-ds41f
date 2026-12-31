@@ -969,7 +969,11 @@ def _prepare_with_warm_index(calls: list[TileLangCall]) -> None:
 
         compiled = None
         compile_backend = "thread"
-        if len(miss_calls) >= _PROCESS_PREPARE_MISSES:
+        # The four vocabulary packing kernels run before the startup store is
+        # attached. Starting a fresh process pool for each small batch is costly.
+        if len(miss_calls) >= _PROCESS_PREPARE_MISSES and (
+            _SHARE is not None or len(miss_calls) > 4
+        ):
             try:
                 if _SHARE is not None:
                     _SHARE.begin(prov, [sig for _, sig in miss_items], get_cache_path)
