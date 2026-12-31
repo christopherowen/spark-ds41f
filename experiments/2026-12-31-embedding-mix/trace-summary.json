@@ -1,0 +1,178 @@
+{
+  "kernels": {
+    "math": [
+      {
+        "embedding_mix": 4,
+        "mhc_project": 501,
+        "mhc_finalize": 452,
+        "packed_embedding": 7
+      },
+      {
+        "embedding_mix": 4,
+        "mhc_project": 501,
+        "mhc_finalize": 452,
+        "packed_embedding": 7
+      },
+      {
+        "embedding_mix": 4,
+        "mhc_project": 501,
+        "mhc_finalize": 452,
+        "packed_embedding": 7
+      },
+      {
+        "embedding_mix": 4,
+        "mhc_project": 501,
+        "mhc_finalize": 452,
+        "packed_embedding": 7
+      }
+    ],
+    "stock": [
+      {
+        "embedding_mix": 0,
+        "mhc_project": 505,
+        "mhc_finalize": 459,
+        "packed_embedding": 7
+      },
+      {
+        "embedding_mix": 0,
+        "mhc_project": 505,
+        "mhc_finalize": 459,
+        "packed_embedding": 7
+      },
+      {
+        "embedding_mix": 0,
+        "mhc_project": 505,
+        "mhc_finalize": 459,
+        "packed_embedding": 7
+      },
+      {
+        "embedding_mix": 0,
+        "mhc_project": 505,
+        "mhc_finalize": 459,
+        "packed_embedding": 7
+      }
+    ],
+    "reference": [
+      {
+        "embedding_mix": 4,
+        "mhc_project": 501,
+        "mhc_finalize": 452,
+        "packed_embedding": 7
+      },
+      {
+        "embedding_mix": 4,
+        "mhc_project": 501,
+        "mhc_finalize": 452,
+        "packed_embedding": 7
+      },
+      {
+        "embedding_mix": 4,
+        "mhc_project": 501,
+        "mhc_finalize": 452,
+        "packed_embedding": 7
+      },
+      {
+        "embedding_mix": 4,
+        "mhc_project": 501,
+        "mhc_finalize": 452,
+        "packed_embedding": 7
+      }
+    ]
+  },
+  "stock vs math": {
+    "stress": {
+      "count": 4096,
+      "changed": 4096,
+      "mae": 0.14375200415707604,
+      "p50": 0.011325351893901825,
+      "p99": 1.452570915222168,
+      "maximum": 8.074813842773438,
+      "mean_signed": -0.018290912025448355,
+      "ppl_ratio": 1.0184592153311378,
+      "gt_point1": 1335,
+      "ranked": 4096,
+      "flips": 404,
+      "top_rows": 3295,
+      "top_lps": 4096
+    },
+    "observed": {
+      "count": 256,
+      "changed": 256,
+      "mae": 0.06919364333639814,
+      "p50": 0.01374080777168274,
+      "p99": 0.6463592052459717,
+      "maximum": 0.883719265460968,
+      "mean_signed": -0.030247349891375327,
+      "ppl_ratio": 1.0307094482957753,
+      "gt_point1": 57,
+      "ranked": 256,
+      "flips": 17,
+      "top_rows": 152,
+      "top_lps": 256
+    }
+  },
+  "stock vs reference": {
+    "stress": {
+      "count": 4096,
+      "changed": 4096,
+      "mae": 0.14363549525461763,
+      "p50": 0.012335332110524178,
+      "p99": 1.571150779724121,
+      "maximum": 4.646241633276418,
+      "mean_signed": -0.010978378519462774,
+      "ppl_ratio": 1.011038862051315,
+      "gt_point1": 1346,
+      "ranked": 4096,
+      "flips": 366,
+      "top_rows": 3360,
+      "top_lps": 4096
+    },
+    "observed": {
+      "count": 256,
+      "changed": 256,
+      "mae": 0.05923382381821008,
+      "p50": 0.011531217955052853,
+      "p99": 0.5010998249053955,
+      "maximum": 0.8443896770477295,
+      "mean_signed": -0.009199642429028636,
+      "ppl_ratio": 1.0092420892046419,
+      "gt_point1": 53,
+      "ranked": 256,
+      "flips": 10,
+      "top_rows": 156,
+      "top_lps": 256
+    }
+  },
+  "reference vs math": {
+    "stress": {
+      "count": 4096,
+      "changed": 4096,
+      "mae": 0.14766750912787746,
+      "p50": 0.011255607008934021,
+      "p99": 1.405294418334961,
+      "maximum": 6.30335807800293,
+      "mean_signed": -0.00731253350598558,
+      "ppl_ratio": 1.0073393353691344,
+      "gt_point1": 1371,
+      "ranked": 4096,
+      "flips": 386,
+      "top_rows": 3270,
+      "top_lps": 4096
+    },
+    "observed": {
+      "count": 256,
+      "changed": 256,
+      "mae": 0.06420313066080198,
+      "p50": 0.014491442823782563,
+      "p99": 0.6083190441131592,
+      "maximum": 0.9859399795532227,
+      "mean_signed": -0.02104770746234669,
+      "ppl_ratio": 1.021270772712275,
+      "gt_point1": 56,
+      "ranked": 256,
+      "flips": 17,
+      "top_rows": 152,
+      "top_lps": 256
+    }
+  }
+}

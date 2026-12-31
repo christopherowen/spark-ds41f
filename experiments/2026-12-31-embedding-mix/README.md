@@ -8,9 +8,10 @@ routing, BOS handling, cache policy and sampling stay as configured.
 ## Profiles
 
 * [Text control](tp4-text.json) keeps the usual runtime projection.
-  All three profiles set the image limit to zero. On the regular vision
-  profile the runner supplies embeddings for text too, which makes the
-  guarded optimization fall back even on plain text.
+  All three profiles pass `--language-model-only` and set the image
+  limit to zero. A zero limit alone leaves the KV consumer able to
+  accept precomputed image embeddings. That runner passes embeddings
+  even for text, which safely bypasses the lookup.
 * [Math](tp4-math.json) folds the four identical streams in FP64, computes
   the coefficients and 20 balancing iterations during loading, then stores
   24 FP32 values and the high and low parts of the inverse RMS. The hot
@@ -43,7 +44,13 @@ scales and FP8 codes separately.
 | Math | 3.7086e-9 | 0 | 0 | 1.6086e-8 |
 | Reference | 1.6632e-8 | 168,268 | 473 | 7.7056e-13 |
 
-The FP32 control differed from the FP32 calculation at 15 coefficients
+The [full vocabulary check](vocabulary.json) also evaluated all
+3,102,720 coefficients. The math table matched FP64 rounded to FP32
+for each one. The fixed-size control matched the FP32 program for all
+of them, including all normalized BF16 values.
+
+On the distinct corpus IDs the FP32 control differed from the FP32
+calculation at 15 coefficients
 (maximum 5.96e-8). The last token of the distinct-ID run was a one-row
 batch. All normalized BF16 values matched that control. Across all
 129,280 vocabulary rows, each math screen had zero differences in
@@ -114,3 +121,235 @@ test passed the host suite (1,400 total, two skips). Release selection
 accounted for all 358 files, 258 in the gate and 100 excluded. The installed
 image passed all 380 selected tests with 12 warnings. The first two screens
 preceded the fixture clone change. The last used the checked revision.
+
+## Four-rank serving
+
+The variable for the final three-way comparison was just the first text
+entry. The standard, math and FP32 control profiles all used the same
+image, checkpoint, TP4 ring, context of 1,048,576, KV budget of 16.5 GiB
+and text-only input path. Each ordinary start ran the following checks.
+
+* Sonar `d430736ed3af6821bf131b711add441b155a8d68` scored the
+  same 24 sequences before timing and all 256 afterwards. These
+  continuations were greedy outputs from a previous build on this stack.
+  The control already ranks the target first everywhere. A lower
+  likelihood on these targets measures a change in behavior. It cannot
+  settle general accuracy or reproduce a separate DeepSeek server.
+* At lengths 64, 65, 255, 256, 257, 511, 512, 513, 1,025 and 2,049, use
+  a cold prompt, a repeat with the same cache salt and another with
+  a new salt. Compare twelve generated tokens, text, top-five log
+  probabilities, finish reason and counts. Compare eight more prompts
+  serially and concurrently in reverse order. Include two capability
+  probes. After timing, use four fresh prompts each at 4,097 and 8,193
+  tokens and repeat one at each size with the same salt.
+* Run the default prompts at concurrency 1 and 8, fixed output length
+  64, seed 41, closed loop, five seconds of warmup and five four-second
+  measurement windows. The per-start intervals use the five windows.
+  The intervals across starts use the paired differences and a Student
+  multiplier of 12.706 for one degree of freedom. With only two starts
+  per setting there is very little power to resolve a small change.
+* The energy estimate divides the sum of the four mean GPU power
+  readings by output tokens per second. Samples fall inside each
+  measurement window and are spaced about 250 ms apart. This omits
+  host power, power conversion losses, startup and table construction.
+  Streaming timestamps are approximate.
+
+### Fallback runs and dispatch checks
+
+[Ten earlier starts](serving.json) all used the normal entry. At
+`d4a96313857`, the vision runner supplied embeddings even for text.
+At `ebd4074096d`, a zero image limit still allowed the KV consumer
+to accept embeddings. All ten scored outputs shared digest
+`1b0fb102725d3a1152f3f9e48ef18f334baed20474db096469b8ccb3d3d4ae11`
+across 65,536 positions including the top five. Do not count these
+timings as measurements of either lookup.
+
+With CUDA profiling enabled, both the zero-limit control and its math
+counterpart recorded 505 projection launches, 459 finalizations and
+no embedding mix on each rank. All 4,096 scores on a deliberately
+sensitive sequence set matched. The first attempt to collect those
+IDs used a nested read-only bind, the second lacked the workspace
+manager, and the third succeeded. Logging at `616ae4a5d30` confirmed
+the table was present but the model received supplied embeddings.
+A stricter buffer-origin experiment at `46760462f72` failed startup.
+The runner reported that precomputed image inputs were enabled.
+Neither diagnostic patch is part of the candidate.
+
+The [matched profiles](trace-summary.json) at `6333dca6a3d` require
+`--language-model-only`. The control still had 505 projections and
+459 finalizations per rank. Both active profiles had four lookup
+launches, 501 projections and 452 finalizations on **each** rank.
+These counts come from a six-token generation and the first real
+continuation, in separate profiling runs. On the deliberately sensitive
+set, math changed 404 of 4,096 top choices relative to the control,
+and the FP32 table changed 366. The stress set repeats IDs selected for
+cast changes. It is intentionally unrepresentative.
+
+### Active comparison
+
+[Six independent starts](serving-active.json) ran math, standard,
+standard, math, FP32 and FP32 in that order. The first two pairs reverse
+their order. The FP32 starts are consecutive. The last two columns give
+medians for cold prompts of each length through the first generated token.
+
+| Setting | Output tok/s at 1 | At 8 | GPU J/token at 1 | At 8 | 4,097 ms | 8,193 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Standard | 85.80 / 85.25 | 213.25 / 215.95 | 1.629 / 1.641 | 0.694 / 0.686 | 416 / 414 | 654 / 656 |
+| Math | 86.65 / 86.35 | 215.20 / 215.10 | 1.609 / 1.619 | 0.688 / 0.691 | 412 / 413 | 651 / 657 |
+| FP32 control | 84.20 / 84.20 | 214.75 / 213.80 | 1.656 / 1.657 | 0.690 / 0.693 | 416 / 421 | 661 / 659 |
+
+At concurrency 1, math averaged 0.975 more output tokens/s, with
+a paired 95% interval of [−0.613, +2.563]. At concurrency 8 it averaged
+0.55 more [−17.24, +18.34]. Energy differences were −0.0213 J/token
+[−0.0324, −0.0103] and −0.0012 [−0.0704, +0.0679]. These two pairs
+do not establish a throughput gain or rule out a regression. The FP32
+control trailed standard at concurrency 1 on both starts.
+
+Each profile reproduced every generated identity and every scored row
+including the top five across its two starts. Each start reproduced the
+6,144 positions scored before timing in the later full pass. No differences
+appeared on the same-salt, fresh-salt or concurrent comparisons. Every
+warm prefix length hit, including 4,096 and 8,192 reported tokens on
+the longer prompts. No cold prefix reported a hit. All 753 streaming
+requests completed without failure. Available memory stayed at or above
+12.42 GiB per rank, with no swap growth. Peak GPU temperature was 68 °C.
+Thermal and power-limit counters did not increase. Workers printed nanobind
+cleanup warnings at shutdown. These short runs do not establish
+long-running memory stability.
+
+| On 65,536 scores | Selected log probabilities changed | Mean absolute shift | 99th percentile | Largest shift | Top choice changed | Top-five ID rows changed | Greedy texts changed of 48 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Standard vs Math | 65,536 | 0.06306 | 0.5871 | 2.3839 | 3,232 | 38,726 | 26 |
+| Standard vs FP32 control | 65,536 | 0.06374 | 0.5992 | 3.1479 | 3,279 | 38,789 | 32 |
+| Math vs FP32 control | 65,536 | 0.06305 | 0.5948 | 2.9241 | 3,209 | 38,930 | 27 |
+
+All 256 first target scores moved with math. Of the 3,232 changes of
+top choice, 2,582 occurred where the standard top two were separated
+by less than 0.5 natural log units. The median original gap was 0.225
+for changes and 3.464 for agreements. There were also 150 changes with
+a gap above 1. Differences reach beyond close calls.
+
+Against the fixed FP32 first entry, math reduced mean absolute score
+distance by 0.000688, winning on 129 sequences and losing on 127.
+The [paired interval](fp32-distance.json) for math minus standard was
+[−0.001598, +0.000222] using the 256 per-sequence means. Math had 70
+fewer top-choice disagreements and 141 more top-five disagreements.
+Both intervals also include zero. The first operator has a clear
+accuracy result. These measurements do not establish which path gives
+better full-model answers.
+
+Perplexity was 1.28049 for the original path, 1.30554 for math and
+1.30613 for the FP32 control. The latter two agree closely in average
+loss but disagree on 3,209 top choices. Never use a similar average
+to claim identical score vectors. None of these measurements compares
+the full model to a separate DeepSeek server.
+
+### Which calculation moved the scores
+
+[Component checks](components.json) used a separate diagnostic commit
+`65054124a32`, with its committed model file mounted read-only over
+the installed file on all four ranks. Each step ran both producers on
+the same residual. We selected either the new coefficients, the new
+normalized tensor together with its MXFP8 view, or neither. No timing
+from these three starts is used. Each rank logged its selection. The
+diagnostic code stays off the candidate branch.
+
+| Output used in the ordinary forward pass | Selected scores changed vs standard | Mean absolute shift | Top choice changed |
+|---|---:|---:|---:|
+| Original coefficients and normalization | 0 | 0 | 0 |
+| New coefficients alone | 65,536 | 0.06290 | 3,218 |
+| New normalization alone | 13,028 | 0.01088 | 572 |
+| Both new | 65,536 | 0.06306 | 3,232 |
+
+The coefficient calculation alone changed the first target score of
+all 256 sequences. The initial selector still picks the first stream.
+The change enters through the weights combining the streams after
+attention. The normalization change instead affects the input of the
+first attention projection. Only 24 corpus IDs changed the FP8 codes
+or scales. In 85 sequences the first such ID lay before a scored
+position. Exactly 13,028 scores were downstream, including the first
+prediction that consumed that ID. They were exactly the scores changed
+by swapping normalization alone. No earlier score changed. The coefficients alone reproduced all
+52,508 unaffected rows of the full math result, including the top five. The two
+effects interact through later layers, so the counts cannot be added.
+
+Each diagnostic start used the same text overlay with
+`SPARK_ENTRY_COMPONENT` set to `coefficients`, `normalization` or
+`neither`, and the same commands as below with
+`python3 -B "$R/client_comp.py" http://127.0.0.1:8000 "$T" "$D"`.
+The full pass used the same `behaviour.score` call as the serving runs.
+
+### Validation record
+
+The final three profiles and the deployment recipe passed `bin/spark doctor`. The unqualified profile warning is expected for an experiment.
+The prepared build passed `build check`. Host discovery ran 1,401
+tests with two skips. The release selector still accounted for 358 files.
+The companion sparse-attention check passed 32 tests. It reported a
+compiler warning about reading the accumulator before a write in a
+separate sparse kernel. The primary kernel suite is listed above. No
+diagnostic mount, profiler, GPU counter or custom-input exception is
+present in the final profiles.
+
+### Serving commands
+
+The private controller supplied the four-node map, loopback listener,
+reservation and isolated checkout and cache directories. The checked
+profiles were the base of each local overlay. After distributing the
+same image and synchronizing the published revision on all four ranks,
+each start used the following commands. `P` names the local overlay for
+the chosen profile, `T` the start ID, `R` the controller directory and
+`D` a new, empty results directory. The private controller also sampled
+temperature and free memory and stopped each group on failure.
+
+```sh
+bin/spark --cluster-config "$P" cluster sync
+bin/spark --cluster-config "$P" cluster sync --apply
+bin/spark --cluster-config "$P" cluster start
+bin/spark --cluster-config "$P" cluster start --apply
+python3 -B "$R/e2e.py" http://127.0.0.1:8000 "$T" "$D"
+bin/spark --cluster-config "$P" cluster stop --remove
+bin/spark --cluster-config "$P" cluster stop --remove --apply
+```
+
+For the trace, enable the CUDA activity profiler and substitute
+`python3 -B "$R/trace_client.py" http://127.0.0.1:8000 "$T" "$D"`.
+Record only the last generation and scoring request between the start
+and stop profiling endpoints. The ordinary runs used no profiler.
+The checks used the following Sonar calls with the pinned client.
+Use the full corpus above in `seq.json` and the model ID returned
+by the server.
+
+```python
+import json
+from sonar import behaviour, load, prompts, report
+
+url = "http://127.0.0.1:8000"
+model = "deepseek-v4.1-flash"
+with open("seq.json") as source:
+    seq = json.load(source)
+assert behaviour.corpus_digest(seq) == (
+    "edcd1f66a2b7303ab4ca1431f0e34aaedd6ceda9b5acf835b377f86a49b7dc30"
+)
+for length in (1, 24):
+    sample = behaviour.score(url, model, seq[:length], top=5, concurrency=4)
+    assert not any(s.get("error") for s in sample)
+for n in (1, 8):
+    spec = load.Load(mode="closed", concurrency=n, warmup_s=5, duration_s=20,
+                     batches=5, max_tokens=64, fixed_length=True, seed=41)
+    raw = load.run(url, model, prompts.load("default"), spec, vllm=False, extra_body={})
+    print(report.summarize(raw))
+full = behaviour.score(url, model, seq, top=5, concurrency=4)
+assert not any(s.get("error") for s in full)
+assert sum(len(s["logprob"]) for s in full) == 65536
+```
+
+### Decision
+
+Retain math and the FP32 control as explicit experiments for TP4
+text. Prefer math for agreement with high-precision first-entry
+arithmetic. Use the fixed FP32 path to reproduce that reduction order.
+Keep the standard candidate profiles unchanged in behavior. Switching
+them would remove multimodal serving, change generated output and
+require a new quality reference. An independent teacher or held-out
+continuations plus a longer performance test would be needed before
+considering such a change.

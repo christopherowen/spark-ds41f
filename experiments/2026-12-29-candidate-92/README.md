@@ -12,12 +12,13 @@ records the exact heads. No performance result from a component qualifies this b
 The [embedding mix experiment](../2026-12-31-embedding-mix/README.md)
 adds two opt-in text-only TP4 ring profiles and a
 [matched text control](../2026-12-31-embedding-mix/tp4-text.json).
-The
-[math profile](../2026-12-31-embedding-mix/tp4-math.json) trades a small
+The [math profile](../2026-12-31-embedding-mix/tp4-math.json) trades a small
 load-time table for greater precision in the first attention entry.
 The [FP32 control](../2026-12-31-embedding-mix/tp4-reference.json)
 tracks the four-stream program. The standard profiles keep the existing
-arithmetic and image support. The image tag is `spark-ds41f:exp-candidate-92-embedding`.
+arithmetic and image support. Both opt-in profiles changed generated text
+in the [four-rank checks](../2026-12-31-embedding-mix/README.md#active-comparison).
+The image tag is `spark-ds41f:exp-candidate-92-embedding`.
 
 ## Revision 7
 
