@@ -157,7 +157,6 @@ def embedding_mix_kernel(id_dtype: str, width: int, write_bf16: bool, threads: i
                 for v in T.vectorized(8):
                     R[row, stream, col + v] = x[v]
             if width == 26:
-                T.import_source(_ROUND_HEADER)
                 tail = T.alloc_var(T.float32, init=table[idx, 25])
                 for v in T.unroll(8):
                     y[v] = T.cast(T.call_extern(
@@ -173,7 +172,7 @@ def embedding_mix_kernel(id_dtype: str, width: int, write_bf16: bool, threads: i
             if write_bf16:
                 for v in T.vectorized(8):
                     Y[row, col + v] = y[v]
-            cast_block_mxfp8(y, q, 8, Q, S, row, col)
+            cast_block_mxfp8(y, q, 8, Q, S, row, col, _ROUND_HEADER)
 
     return embedding_mix
 
