@@ -281,7 +281,11 @@ def install_prefix_restore(scheduler) -> None:
             # Saved ends recognize a continued turn from its tail. A whole
             # block alone proves only that the prefix matches. Taking an
             # earlier replay here can undo the new question's own start.
-            if saved_ends is not None and donor_floor != floor:
+            if (
+                saved_ends is not None
+                and donor_floor != floor
+                and not saved_ends.continues(request, donor_floor, target_end)
+            ):
                 return None
             if encoder_hit is None:
                 blocks, hit, gap = coord.find_longest_cache_hit(

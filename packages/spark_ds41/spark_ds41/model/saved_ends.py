@@ -586,6 +586,28 @@ class SavedEnds:
 
     # -- finding --------------------------------------------------------------
 
+    def continues(self, request: Any, floor: int, end: int) -> bool:
+        """Does an end on this replay show that the request continues the turn?
+
+        A whole block may reach further than a tail hit, or spare a drive read.
+        Even an end whose blocks have left memory still identifies its tokens.
+        """
+        for saved in reversed(self._ends.values()):
+            if saved.floor != floor or saved.length < end:
+                continue
+            through = max(end, saved.base, saved.length - END_SLACK)
+            if through > request.num_prompt_tokens:
+                continue
+            blocks, key = saved.key
+            if self._key(request, blocks) != key:
+                continue
+            tokens = list(request.all_token_ids[saved.base:through])
+            if tokens != saved.tokens[: through - saved.base]:
+                continue
+            if _first_other_image(_images(request, saved.base), saved.images) >= through:
+                return True
+        return False
+
     def find(self, request: Any, bound: int | None = None) -> tuple | None:
         """The furthest position ``request`` can continue from: its blocks for every
         group, that position, the floor its decoder rows were rebuilt from (None where
