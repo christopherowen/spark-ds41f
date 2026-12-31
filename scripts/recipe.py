@@ -2012,17 +2012,10 @@ def _with_additional_config(
         mode = cluster["embedding_mix"]
         if mode not in ("math", "reference"):
             raise SystemExit('embedding_mix must be "math" or "reference"')
-        # The multimodal runner supplies inputs_embeds even for plain text.
-        # It would build the table and silently bypass every lookup.
+        # A KV consumer may re-enable embedding inputs even with a zero
+        # image limit. Only the language-only runner guarantees token IDs.
         args = cluster["serve_args"]
-        try:
-            limits = json.loads(_argument(args, "--limit-mm-per-prompt") or "{}")
-        except ValueError as exc:
-            raise SystemExit("invalid --limit-mm-per-prompt for embedding_mix") from exc
-        image = limits.get("image") if isinstance(limits, dict) else None
-        if isinstance(image, dict):
-            image = image.get("count")
-        if (("--language-model-only" not in args and image != 0)
+        if ("--language-model-only" not in args or "--no-language-model-only" in args
                 or "--enable-mm-embeds" in args or "--enable-prompt-embeds" in args):
             raise SystemExit("embedding_mix needs text-only serving with token IDs")
         additional["embedding_mix"] = mode
@@ -2434,7 +2427,8 @@ def overlay(arm: dict, base: dict) -> dict:
 
     ``serve_options`` maps a flag that ``serve_args`` passes once, with a value, to the
     arm's value, so an arm that changes one serving option still follows every other
-    argument of its base (``set`` replaces a list whole).
+    argument of its base (``set`` replaces a list whole). ``add_serve_options``
+    adds new options, with null for a flag that takes no value.
 
     An arm is not production: it carries neither the recipe's shape nor its
     qualifying benchmark, so starting it needs no qualification and a bench names
@@ -2470,8 +2464,11 @@ def overlay(arm: dict, base: dict) -> dict:
             raise SystemExit(f"the arm adds {flag!r}: add_serve_options keys must be --flags")
         if flag in args:
             raise SystemExit(f"the arm adds {flag}, which its base's serve_args already pass (use serve_options)")
+        if value is None:
+            args.append(flag)
+            continue
         if not isinstance(value, str):
-            raise SystemExit(f"the arm adds {flag} to {value!r}: serve_args values are strings")
+            raise SystemExit(f"the arm adds {flag} to {value!r}: expected a string or null")
         args.extend([flag, value])
     serve_options = arm.get("serve_options", {})
     refresh_capture_drafts: int | None = None

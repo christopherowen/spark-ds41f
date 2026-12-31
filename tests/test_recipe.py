@@ -1051,8 +1051,13 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         trial = {"extends": {}, "set": {"embedding_mix": "math"}}
         with self.assertRaisesRegex(SystemExit, "text-only"):
             recipe.overlay(trial, base)
-        text = recipe.overlay({"extends": {}, "serve_options": {
+        zero = recipe.overlay({"extends": {}, "serve_options": {
             "--limit-mm-per-prompt": '{"image":0}'}}, base)
+        with self.assertRaisesRegex(SystemExit, "text-only"):
+            recipe.overlay(trial, zero)
+        text = recipe.overlay({"extends": {}, "add_serve_options": {
+            "--language-model-only": None}}, zero)
+        self.assertEqual(text["serve_args"], [*zero["serve_args"], "--language-model-only"])
         expected = self._additional(text)
         self.assertNotIn("embedding_mix", expected)
         for mode in ("math", "reference"):
@@ -1060,7 +1065,7 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             self.assertEqual(self._additional(arm), {**expected, "embedding_mix": mode})
         with self.assertRaisesRegex(SystemExit, "embedding_mix"):
             recipe.overlay({"extends": {}, "set": {"embedding_mix": "unknown"}}, text)
-        for flag in ("--enable-mm-embeds", "--enable-prompt-embeds"):
+        for flag in ("--enable-mm-embeds", "--enable-prompt-embeds", "--no-language-model-only"):
             supplied = {**text, "serve_args": [*text["serve_args"], flag]}
             with self.assertRaisesRegex(SystemExit, "text-only"):
                 recipe.overlay(trial, supplied)
