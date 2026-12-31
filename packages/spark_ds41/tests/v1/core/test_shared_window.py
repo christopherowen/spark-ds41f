@@ -506,10 +506,32 @@ def test_ends_keep_the_rows_below_them():
             engine.run(engine.request(prompt))
             starts.append([
                 engine.run(engine.request(prompt[:-cut] + words(400, 30 + cut)))
-                for cut in range(1, END_SLACK + 1)
+                for cut in (*range(1, END_SLACK + 1), 64, REPLAY)
             ])
         assert starts[0] == starts[1]
         assert min(starts[1][:3]) >= [length - 4]
+        # Another question than the prompt's last one.
+        assert starts[1][4:] == [[(length - cut) // 2 * 2] for cut in (64, REPLAY)]
+
+
+@pytest.mark.parametrize("chunk", [512, CHUNK])
+def test_another_question_of_the_same_length(chunk):
+    """It computes the question and nothing of the text, from the decoder rows that a
+    prompt computed from nothing would have.
+
+    With the served model's groups, whose drafter windows are ``CEDWindowManager``'s. The
+    ``DFlashSlidingWindowManager`` of ``test_saved_ends`` can lack a block that such a
+    start needs: there a text of 300 tokens with questions of 120 starts further back."""
+    for length in (100, 300, 700, 767, 768, 769, 895, 1000, 1023, 1025, 1279):
+        for asks in (5, 30, 120, REPLAY):
+            engine, text = SerialEngine(chunk=chunk), words(length)
+            engine.run(engine.request(text + words(asks, 2)))
+            for seed in (3, 4):
+                request = engine.request(text + words(asks, seed))
+                assert engine.run(request) == [length // 2 * 2], (length, asks)
+                own = max(0, length + asks - REPLAY)
+                began = engine.cached_from[request.request_id]
+                assert began == (own if length // 2 * 2 > own else None)
 
 
 @pytest.mark.parametrize("rest", [100, 4096, CHUNK - 1])

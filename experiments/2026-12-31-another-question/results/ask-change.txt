@@ -1,0 +1,69 @@
+length  kind        question  first token ms (median, worst)  tokens computed  cold ms
+  2048  same 40            1       310.2      321.9             2191       297
+  2048  same 40            2        90.4      109.0               41       296
+  2048  same 40            3       104.2      109.9               41       305
+  2048  same 40            4       107.7      110.6               41       306
+  2048  same 40            5       103.7      112.5               41       303
+  2048  same 100           1       315.0      335.4             2251       292
+  2048  same 100           2       140.3      151.0              101       298
+  2048  same 100           3       134.4      155.9              101       295
+  2048  same 100           4       144.2      155.4              101       310
+  2048  longer             1       315.1      317.9             2171       303
+  2048  longer             2       160.7      168.4              112       301
+  2048  longer             3       171.0      173.8              122       312
+  2048  longer             4       147.6      161.3              101       306
+  2048  any 10-120         1       315.6      322.1             2203       305
+  2048  any 10-120         2       183.6      292.2              668       301
+  2048  any 10-120         3       164.5      167.1              124       312
+  2048  any 10-120         4       165.8      178.7              144       303
+  2048  any 10-120         5       138.6      170.0               86       301
+  2048  any 10-120         6       171.5      202.8              167       305
+  8192  same 40            1       676.0      700.2             8335       656
+  8192  same 40            2        95.3      106.1               41       642
+  8192  same 40            3        92.7       99.3               41       651
+  8192  same 40            4       105.1      109.9               41       655
+  8192  same 40            5       102.2      107.0               41       657
+  8192  same 100           1       671.9      681.0             8395       661
+  8192  same 100           2       154.4      156.4              101       659
+  8192  same 100           3       155.6      158.0              101       659
+  8192  same 100           4       155.4      157.5              101       659
+  8192  longer             1       672.3      679.8             8315       646
+  8192  longer             2       163.2      170.7              112       656
+  8192  longer             3       157.1      162.1              122       655
+  8192  longer             4       153.8      162.6              101       657
+  8192  any 10-120         1       669.1      681.7             8356       647
+  8192  any 10-120         2       162.6      202.5              154       658
+  8192  any 10-120         3       169.6      173.2              128       659
+  8192  any 10-120         4       162.7      218.9              186       651
+  8192  any 10-120         5       165.5      170.3              118       655
+  8192  any 10-120         6       168.9      202.9              166       651
+ 32768  same 40            1      2120.3     2126.5            32911      2067
+ 32768  same 40            2       104.7      110.8               41      2067
+ 32768  same 40            3        99.9      114.0               41      2070
+ 32768  same 40            4       101.2      112.4               41      2075
+ 32768  same 40            5       103.7      106.7               41      2072
+ 32768  same 100           1      2117.4     2123.8            32971      2079
+ 32768  same 100           2       158.5      161.6              101      2081
+ 32768  same 100           3       150.8      160.2              101      2072
+ 32768  same 100           4       154.9      161.4              101      2076
+ 32768  longer             1      2111.1     2145.8            32891      2072
+ 32768  longer             2       163.2      166.8              112      2069
+ 32768  longer             3       164.7      173.7              122      2079
+ 32768  longer             4       157.6      180.8              101      2080
+ 32768  any 10-120         1      2122.5     2160.7            32936      2075
+ 32768  any 10-120         2       166.2      168.6              124      2079
+ 32768  any 10-120         3       173.1      211.6              178      2078
+ 32768  any 10-120         4       173.0      654.0             2167      2084
+ 32768  any 10-120         5       173.8      198.8              164      2074
+ 32768  any 10-120         6       169.8      177.6              135      2078
+228 questions, 10 with another answer than cold
+   {'length': 2049, 'kind': 'longer', 'question': 3, 'asks': 100, 'equal': False, 'equal_beside': False}
+   {'length': 2049, 'kind': 'longer', 'question': 4, 'asks': 100, 'equal': False, 'equal_beside': False}
+   {'length': 2049, 'kind': 'any 10-120', 'question': 2, 'asks': 101, 'equal': False, 'equal_beside': False}
+   {'length': 2049, 'kind': 'any 10-120', 'question': 4, 'asks': 103, 'equal': False, 'equal_beside': False}
+   {'length': 2125, 'kind': 'any 10-120', 'question': 5, 'asks': 44, 'equal': False, 'equal_beside': False}
+   {'length': 8193, 'kind': 'longer', 'question': 2, 'asks': 60, 'equal': False, 'equal_beside': False}
+   {'length': 8193, 'kind': 'longer', 'question': 4, 'asks': 100, 'equal': False, 'equal_beside': False}
+   {'length': 8193, 'kind': 'any 10-120', 'question': 2, 'asks': 102, 'equal': False, 'equal_beside': False}
+   {'length': 32769, 'kind': 'longer', 'question': 2, 'asks': 60, 'equal': False, 'equal_beside': False}
+   {'length': 32769, 'kind': 'longer', 'question': 3, 'asks': 100, 'equal': False, 'equal_beside': False}
