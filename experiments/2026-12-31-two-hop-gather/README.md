@@ -78,6 +78,17 @@ On the GPU, two runs each in turn (the logs in `runs/` are of the second):
 - **Fails with and without the patches:** the GPU test's last check, that an idle relay wakes at most twice. It counted 525 and 548 without
   them, 515 and 530 with them, and 512 in a first run. The cause was not looked for.
 
+**Changed after these runs.** The review of the pull request found two mistakes, and both patches are corrected (SparkNet tree `e967324542a8`;
+the runs above are of `cf3b3aa4d3fb`):
+
+- 0018: a rank that is held up can find its neighbours in the next gather already, with its own flags overwritten. It then waited until the
+  timeout. A later gather's flag now counts as "all of this one has landed", as in the old schedule. The worker gives gathers in a row
+  flags of their own, so DirectMesh in the engine did not come near this; direct callers of `roce_mesh_allgather_ring` could.
+- 0019: when the card itself reported the write that got no answer, the neighbours were told of the surviving rank instead of the dead one.
+
+The simulator has a check for each. Both fail on the pull request's code before the correction and pass after it, and all of the simulator and
+`make test-c` pass on the new tree (x86-64). The ring runs were not repeated with it; the corrected lines cost one comparison per look at a flag.
+
 **One stall without an explanation.** The first attempt at the table hung: all four processes of the *unpatched* build were alive after two
 minutes with nothing printed, and so were the three runs that were started beside them. A transfer that hangs ends with an error after 10 s, so
 it was probably at the start or at the end of the program. It did not come back in 7 runs of the same command (3 unpatched,

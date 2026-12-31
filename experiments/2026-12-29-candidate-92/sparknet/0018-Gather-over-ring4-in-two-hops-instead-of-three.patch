@@ -1,4 +1,4 @@
-From 40f604b7e24c023d6b2aa7819b56b02c1c7fd101 Mon Sep 17 00:00:00 2001
+From 055d06611546ad6ea62ca1ee8cb2194ac0651d62 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Thu, 31 Dec 2026 21:57:04 +0100
 Subject: [PATCH 18/19] Gather over ring4 in two hops instead of three
@@ -20,26 +20,27 @@ and the wire in random order; three broken schedules fail it. Numbers from four 
 are in experiments/2026-12-31-two-hop-gather.
 Upstream status: christopherowen/dgx-spark-networking#19.
 ---
- Makefile                       |   3 +-
+ Makefile                       |   4 +-
  include/sparknet_roce_mesh.h   |   4 +-
- sparknet/oneshot/_roce_proxy.c | 321 +++++++++++++++++----------------
+ sparknet/oneshot/_roce_proxy.c | 324 +++++++++++++++++----------------
  sparknet/oneshot/mesh.py       |   2 +-
- tests/oneshot_sim/simulate.c   | 148 +++++++++++----
+ tests/oneshot_sim/simulate.c   | 176 ++++++++++++++----
  tests/test_c_api.cpp           |   2 +-
  tests/test_direct_mesh.py      |   2 +-
- 7 files changed, 280 insertions(+), 202 deletions(-)
+ 7 files changed, 312 insertions(+), 202 deletions(-)
 
 diff --git a/Makefile b/Makefile
-index b177a8a..292f6da 100644
+index b177a8a..ebb969c 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -22,7 +22,8 @@ check: lint test test-c
+@@ -22,7 +22,9 @@ check: lint test test-c
  
  simulate:
  	mkdir -p build && $(CC) -O1 -g -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
 -	  -Iinclude -Itests/oneshot_sim tests/oneshot_sim/simulate.c sparknet/oneshot/_roce_config.c -o build/simulate && build/simulate
 +	  -Iinclude -Itests/oneshot_sim tests/oneshot_sim/simulate.c sparknet/oneshot/_roce_config.c -o build/simulate
-+	build/simulate mesh & mesh=$$!; build/simulate oneshot && wait $$mesh
++	build/simulate mesh & mesh=$$!; \
++	  build/simulate oneshot || { failed=$$?; kill $$mesh; wait $$mesh; exit $$failed; }; wait $$mesh
  
  lib:
  	mkdir -p build
@@ -66,7 +67,7 @@ index d1966ec..00487cd 100644
   * flag_off must point to >= 1024 bytes of reserved scratch inside slab_ptr.
   * Returns 0 on success, -1 on error (timeout or verb failure).
 diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
-index 9d31c32..add0572 100644
+index 9d31c32..babb673 100644
 --- a/sparknet/oneshot/_roce_proxy.c
 +++ b/sparknet/oneshot/_roce_proxy.c
 @@ -3753,7 +3753,7 @@ void roce_p2p_destroy(roce_p2p_ctx_t *c) {
@@ -359,15 +360,18 @@ index 9d31c32..add0572 100644
      }
      return 0;
  }
-@@ -5917,6 +5941,25 @@ static inline int mesh_flags_ge(roce_mesh_t *m, size_t f0, size_t f1, int n_rail
+@@ -5917,6 +5941,28 @@ static inline int mesh_flags_ge(roce_mesh_t *m, size_t f0, size_t f1, int n_rail
      return 1;
  }
  
-+/* Waves of a run that have landed here. `dir` is the direction they travel in. */
++/* Waves of a run that have landed here. `dir` is the direction they travel in. A flag of a
++ * later gather says that all of this one had landed before: the neighbour can be done with
++ * this one and begin the next while this rank still looks. */
 +static inline size_t mesh_ag_landed(roce_mesh_t *m, size_t flag_off, int run, int dir, int lane, uint64_t seq) {
 +    _Atomic uint64_t *flag = (_Atomic uint64_t *)((uint8_t *)m->slab_ptr +
 +                                                  mesh_ag_flag_off(flag_off, run, dir, lane));
 +    uint64_t v = atomic_load_explicit(flag, memory_order_acquire);
++    if ((v >> 16) > seq) return SIZE_MAX;
 +    return (v >> 16) == seq ? (size_t)(v & 0xffffu) : 0u;
 +}
 +
@@ -385,7 +389,7 @@ index 9d31c32..add0572 100644
  static inline int mesh_post_ag_chain3_wave(
      roce_mesh_t *m,
      int dir,
-@@ -5990,115 +6033,81 @@ int roce_mesh_allgather_ring(
+@@ -5990,115 +6036,81 @@ int roce_mesh_allgather_ring(
  
      if (m->ring4 == 1) {
          mesh_wake(m);
@@ -506,7 +510,7 @@ index 9d31c32..add0572 100644
 -                            (int)s, w, wave_bytes, fb, fval) != 0) {
 -                        return -1;
 +                    if (!here[dir][l] && posted[dir][l] == to_post &&
-+                        mesh_ag_landed(m, flag_off, ROCE_MESH_AG_RUNS - 1, dir, l, seq) == n_waves) {
++                        mesh_ag_landed(m, flag_off, ROCE_MESH_AG_RUNS - 1, dir, l, seq) >= n_waves) {
 +                        here[dir][l] = 1;
 +                        open_lanes--;
 +                        progressed = 1;
@@ -543,7 +547,7 @@ index 9d31c32..add0572 100644
                  }
              }
          }
-@@ -6644,7 +6653,7 @@ void roce_mesh_destroy(roce_mesh_t *m) {
+@@ -6644,7 +6656,7 @@ void roce_mesh_destroy(roce_mesh_t *m) {
      release_claimed_fast_cpu(m->claimed_fast_cpu_plus1);
      m->claimed_fast_cpu_plus1 = 0;
      for (int dir = 0; dir < 2; dir++) {
@@ -566,7 +570,7 @@ index 5bf312c..c62dc18 100644
          Each segment is ``(send_off, recv_off, nbytes, stride)``.
          Returns ``wait(wait_stream=None)`` which blocks ``wait_stream`` in
 diff --git a/tests/oneshot_sim/simulate.c b/tests/oneshot_sim/simulate.c
-index 950d3c6..7c75f90 100644
+index 950d3c6..8b6ee7d 100644
 --- a/tests/oneshot_sim/simulate.c
 +++ b/tests/oneshot_sim/simulate.c
 @@ -1066,11 +1066,10 @@ static void mesh_progress(int mode) {
@@ -585,7 +589,7 @@ index 950d3c6..7c75f90 100644
              else deliver(m->dir_ctrl_qp[dir]);
          } else {
              int p = random_u32() % nw;
-@@ -1095,9 +1094,70 @@ static void *mesh_progress_thread(void *arg) {
+@@ -1095,9 +1094,97 @@ static void *mesh_progress_thread(void *arg) {
      return NULL;
  }
  
@@ -650,6 +654,33 @@ index 950d3c6..7c75f90 100644
 +    pthread_join(wire, NULL);
 +}
 +
++/* A rank that was held up finds the flags of the next gather: its neighbours are done with
++ * this one and use the same flags again. It must end like any other. */
++static void mesh_overtaken_test(int is_ring4, uint8_t **slabs, size_t slab_bytes) {
++    static const uint32_t sizes[] = {64u, 1200000u, 6300000u}; /* free, in step, in waves */
++    const size_t flags = slab_bytes - 65536u;
++    pthread_t wire;
++    if (!is_ring4) return;
++    mesh_prog_ring4 = is_ring4;
++    atomic_store_explicit(&mesh_prog_stop, 0, memory_order_release);
++    assert(pthread_create(&wire, NULL, mesh_progress_thread, NULL) == 0);
++    for (int k = 0; k < 3; k++) {
++        uint64_t seq = 2000u + 2u * (uint64_t)k;
++        roce_mesh_seg_t seg = {0u, 0u, sizes[k], sizes[k]};
++        for (int run = 0; run < ROCE_MESH_AG_RUNS; run++) {
++            for (int dir = 0; dir < 2; dir++) {
++                for (int lane = 0; lane < ROCE_MESH_LANES; lane++) {
++                    __atomic_store_n((uint64_t *)(slabs[0] + mesh_ag_flag_off(flags, run, dir, lane)),
++                                     ((seq + 1u) << 16) | 1u, __ATOMIC_RELEASE);
++                }
++            }
++        }
++        assert(roce_mesh_allgather_ring(mesh_ranks[0], &seg, 1, flags, seq, 5000) == 0);
++    }
++    atomic_store_explicit(&mesh_prog_stop, 1, memory_order_release);
++    pthread_join(wire, NULL);
++}
++
  static void mesh_run_test(int is_ring4) {
      mesh_mode = 1;
 -    const size_t slab_sz = 16u * 1024u * 1024u;
@@ -657,7 +688,7 @@ index 950d3c6..7c75f90 100644
      uint8_t *slabs[4];
      roce_mesh_blob_t blobs[4];
      for (int r = 0; r < 4; r++) {
-@@ -1155,10 +1215,10 @@ static void mesh_run_test(int is_ring4) {
+@@ -1155,10 +1242,10 @@ static void mesh_run_test(int is_ring4) {
          if (is_ring4) {
              for (int dir = 0; dir < 2; dir++) {
                  int nb = m->dir_peer[dir];
@@ -672,16 +703,17 @@ index 950d3c6..7c75f90 100644
                      m->dir_direct_cq[dir][rl] = calloc(1, sizeof(struct ibv_cq));
                      struct ibv_qp *q = m->dir_direct_qp[dir][rl] = calloc(1, sizeof(*q));
                      q->source = r; q->dest = nb; q->hca = h; q->cq = m->dir_direct_cq[dir][rl]; q->qp_num = qpn++;
-@@ -1204,6 +1264,8 @@ static void mesh_run_test(int is_ring4) {
+@@ -1204,6 +1291,9 @@ static void mesh_run_test(int is_ring4) {
          assert(roce_mesh_start(mesh_ranks[r]) == 0);
      }
  
 +    mesh_gather_test(is_ring4, slabs, slab_sz);
++    mesh_overtaken_test(is_ring4, slabs, slab_sz);
 +
      /* 1. Exercise direct + 2-hop relay across 0 B, 64 B, 256 B, 64 KiB, and 2.5 MiB (multi-chunk credit wrap). */
      const size_t test_sizes[] = {0u, 64u, 256u, 65536u, 2560u * 1024u};
      const size_t flag_base = 15u * 1024u * 1024u;
-@@ -1463,10 +1525,10 @@ static void mesh_idle_relay_checks_test(int host_wake) {
+@@ -1463,10 +1553,10 @@ static void mesh_idle_relay_checks_test(int host_wake) {
          uint32_t qpn = (uint32_t)(1000 + r * 64);
          for (int dir = 0; dir < 2; dir++) {
              int nb = m->dir_peer[dir];
@@ -696,7 +728,7 @@ index 950d3c6..7c75f90 100644
                  m->dir_direct_cq[dir][rl] = calloc(1, sizeof(struct ibv_cq));
                  struct ibv_qp *q = m->dir_direct_qp[dir][rl] = calloc(1, sizeof(*q));
                  q->source = r; q->dest = nb; q->hca = h; q->cq = m->dir_direct_cq[dir][rl]; q->qp_num = qpn++;
-@@ -1592,10 +1654,10 @@ static void mesh_late_rank_relay_test(int late_rank, int late_ms, int host_wake)
+@@ -1592,10 +1682,10 @@ static void mesh_late_rank_relay_test(int late_rank, int late_ms, int host_wake)
          uint32_t qpn = (uint32_t)(1000 + r * 64);
          for (int dir = 0; dir < 2; dir++) {
              int nb = m->dir_peer[dir];
@@ -711,7 +743,7 @@ index 950d3c6..7c75f90 100644
                  m->dir_direct_cq[dir][rl] = calloc(1, sizeof(struct ibv_cq));
                  struct ibv_qp *q = m->dir_direct_qp[dir][rl] = calloc(1, sizeof(*q));
                  q->source = r; q->dest = nb; q->hca = h; q->cq = m->dir_direct_cq[dir][rl]; q->qp_num = qpn++;
-@@ -1821,10 +1883,10 @@ static void mesh_chain3_test(void) {
+@@ -1821,10 +1911,10 @@ static void mesh_chain3_test(void) {
          for (int dir = 0; dir < 2; dir++) {
              int nb = m->dir_peer[dir];
              if (nb < 0) continue;
@@ -726,7 +758,7 @@ index 950d3c6..7c75f90 100644
                  m->dir_direct_cq[dir][rl] = calloc(1, sizeof(struct ibv_cq));
                  struct ibv_qp *q = m->dir_direct_qp[dir][rl] = calloc(1, sizeof(*q));
                  q->source = r; q->dest = nb; q->hca = h; q->cq = m->dir_direct_cq[dir][rl]; q->qp_num = qpn++;
-@@ -2087,10 +2149,10 @@ static void mesh_alltoallv_test(int mode) {
+@@ -2087,10 +2177,10 @@ static void mesh_alltoallv_test(int mode) {
              for (int dir = 0; dir < 2; dir++) {
                  int nb = m->dir_peer[dir];
                  if (nb < 0) continue;
@@ -741,7 +773,7 @@ index 950d3c6..7c75f90 100644
                      m->dir_direct_cq[dir][rl] = calloc(1, sizeof(struct ibv_cq));
                      struct ibv_qp *q = m->dir_direct_qp[dir][rl] = calloc(1, sizeof(*q));
                      q->source = r; q->dest = nb; q->hca = h; q->cq = m->dir_direct_cq[dir][rl]; q->qp_num = qpn++;
-@@ -2207,7 +2269,26 @@ static void mesh_alltoallv_test(int mode) {
+@@ -2207,7 +2297,26 @@ static void mesh_alltoallv_test(int mode) {
      mesh_mode = 0;
  }
  
@@ -769,7 +801,7 @@ index 950d3c6..7c75f90 100644
      for(stripes=1;stripes<=2;stripes++) {
          world=3;ring4=0;run(1000,0);
          exchange_mode=1;run(500,0);exchange_mode=0;
-@@ -2236,19 +2317,6 @@ int main(void) {
+@@ -2236,19 +2345,6 @@ int main(void) {
      host_op_chain3_test();
      cutthrough_ring4_test(0);
      cutthrough_ring4_test(UINT32_MAX - 4u);
@@ -816,5 +848,5 @@ index eb68531..14aab22 100644
              "roce_mesh_exchange_alltoall",
              "roce_mesh_allgather_ring",
 -- 
-2.43.0
+2.53.0
 
