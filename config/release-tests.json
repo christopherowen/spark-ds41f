@@ -203,6 +203,7 @@
     "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_constant_reads.py": "no kernel reads as constant memory what the one launched before it may still write",
     "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_dspark_context.py": "DSpark's context-graph inputs in one launch; the norm writes the context buffer",
     "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_embedding.py": "DSpark and Markov embeddings in TileLang, bit for bit",
+    "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_embedding_mix.py": "first text mix against unfolded four-stream projections and across batch sizes",
     "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_engram.py": "TileLang Engram gate against DeepSeek's formula in FP64",
     "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_engram_hash.py": "TileLang Engram hash against DeepSeek's integer reference",
     "packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_front.py": "the attention front in one launch: every output byte against the five kernels it replaces at 1-65 rows (changed by the series)",

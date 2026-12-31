@@ -15,10 +15,10 @@ def main():
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.set_grad_enabled(False)
     with safe_open(sys.argv[1], framework="pt", device="cpu") as f:
-        rows = f.get_tensor("embed.weight").cuda()
+        rows = f.get_tensor("embed.weight").clone().cuda()
     with safe_open(sys.argv[2], framework="pt", device="cpu") as f:
         def read(name):
-            return f.get_tensor("layers.0." + name).cuda()
+            return f.get_tensor("layers.0." + name).clone().cuda()
 
         fn = read("hc_attn_fn")
         base = read("hc_attn_base")

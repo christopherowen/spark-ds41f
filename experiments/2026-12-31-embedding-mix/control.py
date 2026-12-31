@@ -38,10 +38,10 @@ def main():
     torch.backends.cuda.matmul.allow_tf32 = False
     init_workspace_manager(device)
     with safe_open(sys.argv[1], framework="pt", device="cpu") as f:
-        rows = f.get_tensor("embed.weight").to(device)
+        rows = f.get_tensor("embed.weight").clone().to(device)
     with safe_open(sys.argv[2], framework="pt", device="cpu") as f:
         def read(name):
-            return f.get_tensor("layers.0." + name).to(device)
+            return f.get_tensor("layers.0." + name).clone().to(device)
 
         fn, base, scale, norm = map(read, (
             "hc_attn_fn", "hc_attn_base", "hc_attn_scale", "attn_norm.weight"
