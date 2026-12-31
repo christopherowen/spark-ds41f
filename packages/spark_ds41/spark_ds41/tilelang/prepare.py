@@ -562,15 +562,11 @@ _SHARE: Any = None
 
 
 def share_compiles(store: Any) -> None:
-    """Compile each missing kernel on one rank only, over ``store`` (``kernel_share``).
-    ``TILELANG_SHARE_COMPILES=0`` leaves every rank to compile them all."""
-    import os
-
+    """Share missing kernels over the worker group's startup store."""
     from spark_ds41.tilelang.kernel_share import KernelShare
 
     global _SHARE
-    if os.environ.get("TILELANG_SHARE_COMPILES", "").strip() != "0":
-        _SHARE = KernelShare(store)
+    _SHARE = KernelShare(store)
 
 
 def stop_sharing() -> None:
@@ -771,7 +767,6 @@ def _prepare_index_provenance(cache_namespace: str) -> str:
                 "TILELANG_COMPILE_WORKERS",
                 "TILELANG_COMPILE_RESERVE_GIB",
                 "TILELANG_COMPILE_MEM_PER_WORKER_GIB",
-                "TILELANG_SHARE_COMPILES",
                 "SPARK_DS41F_ENGRAM_CACHE_ROWS",
             ):
                 continue

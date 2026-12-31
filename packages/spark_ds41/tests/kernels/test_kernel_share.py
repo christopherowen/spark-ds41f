@@ -46,6 +46,24 @@ class _Store:
             return self.data.pop(key, None) is not None
 
 
+def test_every_startup_store_shares_compiles(monkeypatch):
+    monkeypatch.setenv("TILELANG_SHARE_COMPILES", "0")
+    monkeypatch.setattr(prepare, "_SHARE", None)
+    store = _Store()
+    prepare.share_compiles(store)
+    try:
+        share = prepare._SHARE
+        assert share is not None
+        share.begin("p", ["same"], str)
+        assert share.claim(0)
+        share.end()
+        assert any(key.endswith("/entry") for key in store.data)
+    finally:
+        prepare.stop_sharing()
+    assert prepare._SHARE is None
+    assert not any(key.endswith("/entry") for key in store.data)
+
+
 class _Pool(ThreadPoolExecutor):
     def __init__(self, workers, *, mp_context=None, max_tasks_per_child=None):
         super().__init__(workers)
