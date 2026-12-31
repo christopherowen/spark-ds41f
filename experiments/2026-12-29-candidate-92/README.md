@@ -7,18 +7,13 @@ It tests the interaction of the 17 reviewed changes below. The base, original
 profiles, and promoted recipe remain unchanged. The [selection](receipts/selection.json)
 records the exact heads. No performance result from a component qualifies this build.
 
-## Optional first text entry
+## First attention entry
 
-The [embedding mix experiment](../2026-12-31-embedding-mix/README.md)
-adds two opt-in text-only TP4 ring profiles and a
-[matched text control](../2026-12-31-embedding-mix/tp4-text.json).
-The [math profile](../2026-12-31-embedding-mix/tp4-math.json) trades a small
-load-time table for greater precision in the first attention entry.
-The [FP32 control](../2026-12-31-embedding-mix/tp4-reference.json)
-tracks the four-stream program. The standard profiles keep the existing
-arithmetic and image support. Both opt-in profiles changed generated text
-in the [four-rank checks](../2026-12-31-embedding-mix/README.md#active-comparison).
-The image tag is `spark-ds41f:exp-candidate-92-embedding`.
+All shapes use the standard projection from revision 7. The
+[embedding table experiment](../2026-12-31-embedding-mix/README.md#decision)
+improved the precision of the first coefficients. The end-to-end checks
+did not establish a consistent gain in log probability accuracy or speed.
+The candidate retains image and adapter support with one implementation.
 
 ## Revision 7
 

@@ -1,23 +1,28 @@
 # First text entry from the embedding table
 
+**Closed on 31 December 2026.** Candidate 92 keeps the standard
+projection. The [decision](#decision) records why. To reproduce the
+comparisons below, use the [measured experiment](https://github.com/christopherowen/spark-ds41f/tree/41c4bf16a2758b3dbcd05d6984fcbd8df3e0a5ea/experiments/2026-12-31-embedding-mix)
+at `41c4bf16a27`, which includes the runner, profiles and tests.
+
 Candidate 92 at `180101ae333ce509baf7d058a40641c393ccdbad`, Flash-1214
 `8108c1f477ea07125394e8be834696f6f9b13cfe`. Vary only the computation of
 the first attention entry for unmodified token embeddings. Later layers,
 routing, BOS handling, cache policy and sampling stay as configured.
 
-## Profiles
+## Measured profiles
 
-* [Text control](tp4-text.json) keeps the usual runtime projection.
+* [Text control](https://github.com/christopherowen/spark-ds41f/blob/41c4bf16a2758b3dbcd05d6984fcbd8df3e0a5ea/experiments/2026-12-31-embedding-mix/tp4-text.json) keeps the usual runtime projection.
   All three profiles pass `--language-model-only` and set the image
   limit to zero. A zero limit alone leaves the KV consumer able to
   accept precomputed image embeddings. That runner passes embeddings
   even for text, which safely bypasses the lookup.
-* [Math](tp4-math.json) folds the four identical streams in FP64, computes
+* [Math](https://github.com/christopherowen/spark-ds41f/blob/41c4bf16a2758b3dbcd05d6984fcbd8df3e0a5ea/experiments/2026-12-31-embedding-mix/tp4-math.json) folds the four identical streams in FP64, computes
   the coefficients and 20 balancing iterations during loading, then stores
   24 FP32 values and the high and low parts of the inverse RMS. The hot
   path looks them up and uses the existing block-32 cast. It keeps the
   rounding residual around BF16 midpoints.
-* [Reference](tp4-reference.json) uses the full four-stream FP32 projection
+* [Reference](https://github.com/christopherowen/spark-ds41f/blob/41c4bf16a2758b3dbcd05d6984fcbd8df3e0a5ea/experiments/2026-12-31-embedding-mix/tp4-reference.json) uses the full four-stream FP32 projection
   with TF32 disabled and fixed groups of 256 vocabulary rows. Changing the
   reduction shape can change the last bits of the FP32 program.
 
@@ -78,8 +83,8 @@ The verified package tree was
 The four ranks used image
 `sha256:ee1818bb94fb284f9d7d289c7525f03af2c623a31187bfe299ca7f9dd5876d0c`,
 built from `d4a963138572e1cfec17c9f56fdf0eb20b8d0019`.
-The experiment initially pinned that image in its overlay. The candidate
-now owns the same package and image pins. The model inputs below are
+The experiment initially pinned that image in its overlay. The measured
+revision used the same package and image pins. The model inputs below are
 read-only checkpoint shards 2 and 3. The corpus JSON contains the
 `id`, `prompt_ids` and `output_ids` for each sequence.
 
@@ -345,11 +350,15 @@ assert sum(len(s["logprob"]) for s in full) == 65536
 
 ### Decision
 
-Retain math and the FP32 control as explicit experiments for TP4
-text. Prefer math for agreement with high-precision first-entry
-arithmetic. Use the fixed FP32 path to reproduce that reduction order.
-Keep the standard candidate profiles unchanged in behavior. Switching
-them would remove multimodal serving, change generated output and
-require a new quality reference. An independent teacher or held-out
-continuations plus a longer performance test would be needed before
-considering such a change.
+Keep the standard first projection. Math matched the rounded FP64
+coefficient calculation across the vocabulary. That gain did not
+consistently improve end-to-end log probabilities on independent
+continuations. The [matched starts](#active-comparison) also left the
+speed difference unresolved. The lookup changed 26 of 48 greedy
+responses and required an unmodified text embedding on every row.
+
+Remove both lookup implementations, their serving controls and the
+text-only comparison profiles. The candidate package, runtime tests,
+recipe and image pins return to the exact trees used before the
+experiment at `180101ae333`. The measurements above remain tied to the
+original builds.

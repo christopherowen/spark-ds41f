@@ -1628,13 +1628,13 @@ __device__ __forceinline__ unsigned char vllm_cast_block_mxfp8_8(
 
 
 @T.macro
-def cast_block_mxfp8(values, quantized, count, Q, S, row, col, header=""):
+def cast_block_mxfp8(values, quantized, count, Q, S, row, col):
     """One thread's 8-element share of a 32-value BF16 block in registers through
     ``_reference_cast``'s arithmetic: ``values[0:count]`` (BF16) are columns ``col``
     on of output row ``row``. Their E4M3 bytes go through ``quantized`` (local,
     ``count`` long) to ``Q`` and, from the thread whose columns start the block,
     the UE8M0 byte to ``S``: the bytes ``per_token_cast`` writes."""
-    T.import_source(header + _CAST_BLOCK_MXFP8_HEADER)
+    T.import_source(_CAST_BLOCK_MXFP8_HEADER)
     ue8m0 = T.alloc_var(
         T.uint8,
         init=T.call_extern(

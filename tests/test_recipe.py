@@ -1046,30 +1046,6 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "pp2-tp2-ring runs pipeline stages"):
             recipe.resolve(c82, "pp2-tp2-ring")
 
-    def test_embedding_mix_requires_token_ids_and_preserves_the_control(self):
-        base = recipe.resolve(load("releases/spark-ds41f-1221/cluster.json"), "tp4-ring")
-        trial = {"extends": {}, "set": {"embedding_mix": "math"}}
-        with self.assertRaisesRegex(SystemExit, "text-only"):
-            recipe.overlay(trial, base)
-        zero = recipe.overlay({"extends": {}, "serve_options": {
-            "--limit-mm-per-prompt": '{"image":0}'}}, base)
-        with self.assertRaisesRegex(SystemExit, "text-only"):
-            recipe.overlay(trial, zero)
-        text = recipe.overlay({"extends": {}, "add_serve_options": {
-            "--language-model-only": None}}, zero)
-        self.assertEqual(text["serve_args"], [*zero["serve_args"], "--language-model-only"])
-        expected = self._additional(text)
-        self.assertNotIn("embedding_mix", expected)
-        for mode in ("math", "reference"):
-            arm = recipe.overlay({"extends": {}, "set": {"embedding_mix": mode}}, text)
-            self.assertEqual(self._additional(arm), {**expected, "embedding_mix": mode})
-        with self.assertRaisesRegex(SystemExit, "embedding_mix"):
-            recipe.overlay({"extends": {}, "set": {"embedding_mix": "unknown"}}, text)
-        for flag in ("--enable-mm-embeds", "--enable-prompt-embeds", "--no-language-model-only"):
-            supplied = {**text, "serve_args": [*text["serve_args"], flag]}
-            with self.assertRaisesRegex(SystemExit, "text-only"):
-                recipe.overlay(trial, supplied)
-
     def test_stabilization_controls_preserve_unrelated_settings(self):
         base = recipe.resolve(load("releases/spark-ds41f-1221/cluster.json"), "tp4-ring")
         overrides = {"l2_prefetch": {"max_tokens": 256}, "c1_dinkelbach": True,

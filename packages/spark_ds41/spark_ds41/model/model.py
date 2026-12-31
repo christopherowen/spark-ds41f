@@ -414,7 +414,6 @@ class DeepseekV4DecoderLayer(nn.Module):
         steer_rows: torch.Tensor | None = None,
         encoder_only: bool = False,
         direct_roce_ffn: bool = False,
-        first_mix: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         if isinstance(x, list):
             # Pop the caller's carry list in place so nn.Module.__call__'s *args
@@ -501,37 +500,18 @@ class DeepseekV4DecoderLayer(nn.Module):
         ):
             pre_kwargs["write_bf16"] = False
         # x_q: x's MXFP8 cast for the sublayer's projections.
-        initial = None
-        if (
-            first_mix is not None
-            and layer_idx == 0
-            and not apply_engram
-            and previous_output is None
-            and pre_mix is None
-            and aux_out is None
-        ):
-            from spark_ds41.tilelang.embedding_mix import maybe_entry
-
-            initial = maybe_entry(
-                first_mix[0], residual, first_mix[1], self.attn_norm.weight,
-                sp=sp_rows, write_bf16=pre_kwargs.get("write_bf16", True),
-            )
-        if initial is None:
-            residual, post_mix, res_mix, x, attn_pre, x_q = self.mhc.pre(
-                residual,
-                fn,
-                self.hc_attn_scale,
-                self.hc_attn_base,
-                self.attn_norm.weight,
-                pre_mix,
-                previous_output=previous_output,
-                previous_post=post_mix if previous_output is not None else None,
-                previous_comb=res_mix if previous_output is not None else None,
-                **pre_kwargs,
-            )
-        else:
-            residual, post_mix, res_mix, x, attn_pre, x_q = initial
-            del initial
+        residual, post_mix, res_mix, x, attn_pre, x_q = self.mhc.pre(
+            residual,
+            fn,
+            self.hc_attn_scale,
+            self.hc_attn_base,
+            self.attn_norm.weight,
+            pre_mix,
+            previous_output=previous_output,
+            previous_post=post_mix if previous_output is not None else None,
+            previous_comb=res_mix if previous_output is not None else None,
+            **pre_kwargs,
+        )
         del previous_output, pre_mix
         if ced_indices is not None:
             # Decoder global KV needs every encoder row, but decoder queries,
@@ -1015,14 +995,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
 
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = ""):
         super().__init__()
-        from spark_ds41.cluster_features import (
-            configure_cluster_features,
-            get_additional_config,
-        )
+        from spark_ds41.cluster_features import configure_cluster_features
 
         self._vllm_config = vllm_config
-        self._embedding_mix_mode = get_additional_config(vllm_config).get("embedding_mix")
-        self._first_mix_table = None
         configure_cluster_features(vllm_config)
         l2_prefetch.configure_from_vllm_config(vllm_config)
 
@@ -1705,11 +1680,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         collapse's sink-column variant."""
         from spark_ds41.tilelang import collectives, columns, prepare
         from spark_ds41.tilelang.mhc import TileLangMHC
-
-        if self._embedding_mix_mode:
-            from spark_ds41.tilelang import embedding_mix
-
-            embedding_mix.declare(self._embedding_mix_mode)
 
         # The last collapse with the sink detector's column (forward).
         collapse = (
@@ -2531,18 +2501,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             steer_rows=steer_rows,
                             encoder_only=boundary_encoder_only,
                             direct_roce_ffn=_direct_roce_ffn,
-                            # The router may see a redo sentinel. Index the table
-                            # with the IDs that actually produced these embeddings.
-                            first_mix=(
-                                (input_ids, self._first_mix_table)
-                                if idx == 0
-                                and not is_resume
-                                and inputs_embeds is None
-                                and input_ids is not None
-                                and not lora_step_active
-                                and getattr(self, "_first_mix_table", None) is not None
-                                else None
-                            ),
                         )
                     finally:
                         if _nxt_engram is not None:
@@ -3623,12 +3581,6 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
         if getattr(self, "_already_called_process_weights_after_loading", False):
             return
         self.model.finalize_mhc_broadcast_weights()
-        mode = getattr(self.model, "_embedding_mix_mode", None)
-        self.model._first_mix_table = None
-        if mode:
-            from spark_ds41.tilelang.embedding_mix import prepare
-
-            self.model._first_mix_table = prepare(self.model, mode)
         for module in self.modules():
             if isinstance(module, DeepseekV4Attention):
                 module.setup_wo_projection()
