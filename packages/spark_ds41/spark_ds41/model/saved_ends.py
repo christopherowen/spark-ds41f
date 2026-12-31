@@ -60,7 +60,8 @@ logger = init_logger(__name__)
 
 # A request may still continue from END_SLACK rows below an end. A repeated prompt
 # computes its last rows again (MIN_ROWS), and a chat's next turn often differs from
-# the last one only in the token or two that opened the answer.
+# the last one only in the token or two that opened the answer. Below a prompt's end it is
+# a replay more: the same text with another question goes on where the questions part.
 # Rows a hit leaves to compute. The last one gives the logits. With only one left the
 # scheduler would take the request for a decode and pad it with placeholder drafts.
 MIN_ROWS = 2
@@ -215,8 +216,16 @@ class SavedEnds:
         hashes = request.block_hashes
         return hashes[index] if index < len(hashes) else None
 
-    def _lowest_start(self, request_id: str, end: int) -> int | None:
-        """The first position from ``end - END_SLACK`` on whose window every group
+    def _first_row(self, gid: int, start: int, floor: int) -> int:
+        """The first row of a window group that a request reads which continues from
+        ``start``. No decoder row lies below ``floor``."""
+        first = max(0, start - self.windows[gid].num_retained_tokens)
+        return max(first, floor) if gid in self.decoder else first
+
+    def _lowest_start(
+        self, request_id: str, end: int, slack: int, floor: int
+    ) -> int | None:
+        """The first position from ``end - slack`` on whose window every group
         still holds, or None when even the end's is gone."""
         spans = []
         for gid, manager in (*self.dense.items(), *self.windows.items()):
@@ -227,20 +236,26 @@ class SavedEnds:
             first = stop
             while first > 0 and not blocks[first - 1].is_null:
                 first -= 1
-            reach = manager.num_retained_tokens if gid in self.windows else end
-            spans.append((first * manager.block_size, reach, manager.block_size))
-        for start in range(max(1, end - END_SLACK), end + 1):
+            spans.append((gid, first * manager.block_size, manager.block_size))
+        for start in range(max(1, end - slack), end + 1):
             if all(
-                max(0, start - reach) // size * size >= held
-                for held, reach, size in spans
+                (self._first_row(gid, start, floor) if gid in self.windows else 0)
+                // size * size >= held
+                for gid, held, size in spans
             ):
                 return start
         return None
 
-    def save(self, request: Any, end: int) -> SavedEnd | None:
+    def save(self, request: Any, end: int, slack: int = END_SLACK) -> SavedEnd | None:
         """Remember that ``request``'s first ``end`` tokens are in its blocks."""
         request_id = request.request_id
-        low = self._lowest_start(request_id, end)
+        inherited = self.decoder_groups[0]._restored_floor.get(request_id)
+        floor = (
+            inherited
+            if inherited is not None
+            else max(0, request.num_prompt_tokens - self.replay_tokens)
+        )
+        low = self._lowest_start(request_id, end, slack, floor)
         if low is None:
             return None
         hashed = min(
@@ -263,17 +278,11 @@ class SavedEnds:
                 # The request came from this end, or computed the same one again.
                 self._ends.move_to_end(id(known))
                 return known
-        inherited = self.decoder_groups[0]._restored_floor.get(request_id)
-        floor = (
-            inherited
-            if inherited is not None
-            else max(0, request.num_prompt_tokens - self.replay_tokens)
-        )
         tails = {}
         for gid, manager in (*self.dense.items(), *self.windows.items()):
             size = manager.block_size
             first = (
-                max(0, low - manager.num_retained_tokens) // size
+                self._first_row(gid, low, floor) // size
                 if gid in self.windows
                 else base // size
             )
@@ -310,7 +319,8 @@ class SavedEnds:
                         self.pool._reuse_watchers.pop(block.block_id, None)
 
     def _save_prompt(self, request: Any) -> None:
-        saved = self.save(request, request.num_prompt_tokens)
+        slack = END_SLACK + self.replay_tokens
+        saved = self.save(request, request.num_prompt_tokens, slack)
         if saved is not None and saved.slot is None:
             saved.slot = self._slots.pop(request.request_id, None)
         self._release_slot(request.request_id)
@@ -589,13 +599,11 @@ class SavedEnds:
         if not self._ends or cap <= 0:
             return None
         rebuilt_from = self.replay_floor(request)
+        usable: list[tuple] = []
         for blocks in range(cap // self.unit, -1, -1):
-            known = self._by_key.get((blocks, self._key(request, blocks)))
-            if known is None:
-                continue
-            usable = []
+            known = self._by_key.get((blocks, self._key(request, blocks)), ())
             tokens: list[int] = []
-            images = _images(request, blocks * self.unit)
+            images = _images(request, blocks * self.unit) if known else ()
             for saved in known:
                 if len(tokens) < len(saved.tokens):
                     tokens = list(
@@ -608,17 +616,27 @@ class SavedEnds:
                     _first_other_image(images, saved.images),
                 )
                 start = min(shared, cap)
-                if start > rebuilt_from and saved.floor > rebuilt_from:
-                    # The donor's decoder rows began later than this request's would.
-                    start = rebuilt_from
                 start -= start % ROW_PAIR
+                if start > rebuilt_from and (
+                    saved.floor > rebuilt_from
+                    or saved.floor < rebuilt_from
+                    and start < saved.length - END_SLACK
+                ):
+                    # The donor's decoder rows began later than this request's would. Or
+                    # earlier, and this is no next turn but another question, whose
+                    # answer must not depend on which one came before it.
+                    start = rebuilt_from - rebuilt_from % ROW_PAIR
                 # Of two equally far, the one whose last row the workers keep.
                 same = saved.slot is not None and shared == length == saved.length
                 rank = (start, same)
                 if start >= max(saved.low, 1):
                     usable.append((*rank, not saved.away, saved))
-            usable.sort(key=lambda end: end[:3], reverse=True)
-            for start, same, _, saved in usable:
+            # An end kept under one whole block less may reach further than these.
+            above = (blocks + 1) * self.unit if blocks else 0
+            ready = [end for end in usable if end[0] >= above]
+            usable = [end for end in usable if end[0] < above]
+            ready.sort(key=lambda end: end[:3], reverse=True)
+            for start, same, _, saved in ready:
                 found = None
                 if not saved.away:
                     found = self._hit_blocks(

@@ -541,9 +541,35 @@ def test_a_turn_that_reopens_the_answer_differently():
     for changed in (1, 2):
         follow = prompt[: 1000 - changed] + words(50, 20 + changed)
         assert engine.run(engine.request(follow)) == [(1000 - changed) // 2 * 2]
-    follow = prompt[: 1000 - END_SLACK - 1] + words(50, 30)
-    (start,) = engine.run(engine.request(follow))
-    assert start % BLOCK == 0
+    # Further back it is another question, and it rebuilds its own decoder rows.
+    follow = engine.request(prompt[: 1000 - END_SLACK - 1] + words(50, 30))
+    assert engine.run(follow) == [(1045 - REPLAY) // 2 * 2]
+    assert engine.cached_from[follow.request_id] is None
+    # The end keeps a replay and END_SLACK rows below it, and no more.
+    follow = prompt[: 1000 - REPLAY - END_SLACK - 1] + words(300, 31)
+    assert engine.run(engine.request(follow)) == [768]
+
+
+def test_another_question_of_another_length():
+    """No answer may depend on which question came first, so it rebuilds its own decoder
+    rows. The next question of its length goes on where the two part."""
+    for asks, start in ((90, 1090 - REPLAY), (300, 1000), (57, 1057 - REPLAY - 1), (20, 768)):
+        engine, text = Engine(), words(1000)
+        engine.run(engine.request(text + words(60, 2)))
+        first, second = (engine.request(text + words(asks, seed)) for seed in (3, 4))
+        assert engine.run(first) == [start], asks
+        assert engine.cached_from[first.request_id] is None
+        assert engine.run(second) == [1000], asks
+
+
+def test_the_end_that_reaches_furthest_is_taken():
+    """An end is kept under the whole blocks below its lowest start, so of two ends the
+    one under fewer blocks may reach further."""
+    engine, text = Engine(), words(1150)
+    engine.run(engine.request(text[:1060] + words(110, 2)))
+    engine.run(engine.request(text))
+    assert {saved.base for saved in engine.ends._ends.values()} >= {768, 1024}
+    assert engine.run(engine.request(text + words(40, 3))) == [1150]
 
 
 def test_a_shorter_prompt_does_not_borrow_later_decoder_rows():
