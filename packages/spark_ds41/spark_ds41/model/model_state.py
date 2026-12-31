@@ -165,6 +165,22 @@ class DeepseekV41ModelState(DefaultModelState):
             )
         from .model import DeepseekV4Model
 
+        # The runner can stage even plain text in a persistent embeddings
+        # buffer. Trust that buffer only when no other input can populate it.
+        for module in model.modules():
+            if isinstance(module, DeepseekV4Model) and module._embedding_mix_mode:
+                mm = self.model_config.multimodal_config
+                logger.info("[entry-check] runner=%s state=%s prompt=%s mm=%s image=%s",
+                            runner is not None, hasattr(self, "inputs_embeds"),
+                            self.model_config.enable_prompt_embeds, mm and mm.enable_mm_embeds,
+                            mm and mm.get_limit_per_prompt("image"))
+                if self.model_config.enable_prompt_embeds or (
+                    mm is not None
+                    and (mm.enable_mm_embeds or mm.get_limit_per_prompt("image") != 0)
+                ):
+                    raise ValueError("The embedding mix requires unmodified text inputs")
+                module._text_embedding_buffer = getattr(runner, "inputs_embeds", None)
+
         # Position tables in host memory: the rows of long requests are locked first.
         tables = {
             id(table): table

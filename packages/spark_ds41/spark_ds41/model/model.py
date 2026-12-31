@@ -1031,6 +1031,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         self._vllm_config = vllm_config
         self._embedding_mix_mode = get_additional_config(vllm_config).get("embedding_mix")
         self._first_mix_table = None
+        self._text_embedding_buffer = None
         configure_cluster_features(vllm_config)
         l2_prefetch.configure_from_vllm_config(vllm_config)
 
@@ -2553,7 +2554,14 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                 (input_ids, self._first_mix_table)
                                 if idx == 0
                                 and not is_resume
-                                and inputs_embeds is None
+                                and (
+                                    inputs_embeds is None
+                                    or (
+                                        self._text_embedding_buffer is not None
+                                        and inputs_embeds.data_ptr()
+                                        == self._text_embedding_buffer.data_ptr()
+                                    )
+                                )
                                 and input_ids is not None
                                 and not lora_step_active
                                 and getattr(self, "_first_mix_table", None) is not None
