@@ -185,6 +185,7 @@ ADDITIONAL_FEATURE_KEYS = (
     "sp_prefill",
     "c1_dinkelbach",
     "direct_roce",
+    "embedding_mix",
     "expert_offload",
     "sink",
     "lite",
@@ -2007,6 +2008,11 @@ def _with_additional_config(
         if not isinstance(cluster["c1_dinkelbach"], bool):
             raise SystemExit("c1_dinkelbach must be true or false")
         additional["c1_dinkelbach"] = cluster["c1_dinkelbach"]
+    if "embedding_mix" in cluster:
+        mode = cluster["embedding_mix"]
+        if mode not in ("math", "reference"):
+            raise SystemExit('embedding_mix must be "math" or "reference"')
+        additional["embedding_mix"] = mode
     if "direct_roce" in cluster:
         mode = cluster["direct_roce"]
         # The strings hold part of the path back, for measuring one lever at a time.
