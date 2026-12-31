@@ -5,6 +5,7 @@ import copy
 from dataclasses import dataclass, field
 import inspect
 import json
+import os
 import typing
 from collections.abc import Callable, Iterable
 from itertools import islice
@@ -530,8 +531,23 @@ class DeepseekV4DecoderLayer(nn.Module):
                 **pre_kwargs,
             )
         else:
-            residual, post_mix, res_mix, x, attn_pre, x_q = initial
-            del initial
+            # Untimed diagnostic. Keep Y and its matching MXFP8 view together.
+            # Both producers run on exactly the same residual and weights.
+            component = os.environ["SPARK_ENTRY_COMPONENT"]
+            standard = self.mhc.pre(
+                residual, fn, self.hc_attn_scale, self.hc_attn_base,
+                self.attn_norm.weight, None, **pre_kwargs,
+            )
+            kernels.wait_sinkhorn(residual.device)
+            if component not in ("coefficients", "normalization", "neither"):
+                raise ValueError(component)
+            logger.info_once("First-entry component selected %s", component)
+            coeff = initial if component == "coefficients" else standard
+            norm = initial if component == "normalization" else standard
+            residual = initial[0]
+            post_mix, res_mix, attn_pre = coeff[1], coeff[2], coeff[4]
+            x, x_q = norm[3], norm[5]
+            del initial, standard, coeff, norm
         del previous_output, pre_mix
         if ced_indices is not None:
             # Decoder global KV needs every encoder row, but decoder queries,
