@@ -1,0 +1,25 @@
+== BASE, NEW TEST (must fail)
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+___________________ test_a_poisoned_block_costs_no_slots[1] ____________________
+tests/v1/core/test_kv_offload_poisoned_slots.py:61: in test_a_poisoned_block_costs_no_slots
+    assert not plan.evicted_keys
+           ^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError
+___________________ test_a_poisoned_block_costs_no_slots[3] ____________________
+tests/v1/core/test_kv_offload_poisoned_slots.py:61: in test_a_poisoned_block_costs_no_slots
+    assert not plan.evicted_keys
+           ^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError
+=========================== short test summary info ============================
+FAILED tests/v1/core/test_kv_offload_poisoned_slots.py::test_a_poisoned_block_costs_no_slots[1]
+FAILED tests/v1/core/test_kv_offload_poisoned_slots.py::test_a_poisoned_block_costs_no_slots[3]
+2 failed in 0.65s
+== CHANGED, NEW TEST AND OLD ONES (must pass)
+........................................................................ [ 57%]
+......................................................                   [100%]
+126 passed, 15 warnings in 20.55s
+== BASE, OLD ONES
+........................................................................ [ 58%]
+....................................................                     [100%]
+124 passed, 15 warnings in 17.35s

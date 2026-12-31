@@ -438,6 +438,7 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         keys_to_retry: list[OffloadKey] = []
 
         exhausted_groups: set[int] = set()
+        cut_groups: set[int] = set()
         seen_in_batch: set[OffloadKey] = set()
         candidates_by_group: OrderedDict[int, list[OffloadKey]] = OrderedDict()
         ordered_events: list[tuple[bool, int, OffloadKey]] = []
@@ -455,10 +456,14 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                         existing_slot,
                         floor_tick=floor_tick,
                     )
+                elif existing_slot >= 0:
+                    # The group's store ends here, so its later keys take no slots.
+                    cut_groups.add(gid)
                 ordered_events.append((True, gid, key))
                 continue
             seen_in_batch.add(key)
-            candidates_by_group.setdefault(gid, []).append(key)
+            if gid not in cut_groups:
+                candidates_by_group.setdefault(gid, []).append(key)
             ordered_events.append((False, gid, key))
 
         for gid in candidates_by_group:
