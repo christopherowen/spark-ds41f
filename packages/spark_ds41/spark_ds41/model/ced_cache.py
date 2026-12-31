@@ -278,6 +278,11 @@ def install_prefix_restore(scheduler) -> None:
             if not first:
                 return None
             donor_floor = groups[0]._sealed[first[-1].block_id][1]
+            # Saved ends recognize a continued turn from its tail. A whole
+            # block alone proves only that the prefix matches. Taking an
+            # earlier replay here can undo the new question's own start.
+            if saved_ends is not None and donor_floor != floor:
+                return None
             if encoder_hit is None:
                 blocks, hit, gap = coord.find_longest_cache_hit(
                     request.block_hashes, target_end, length
@@ -353,10 +358,11 @@ def install_prefix_restore(scheduler) -> None:
     manager.get_computed_blocks = lookup
     manager.get_num_cached_tokens = count
     # Past the last whole block, a hit goes on to where the cached sequence ended.
-    scheduler._saved_ends = install_saved_ends(
+    saved_ends = install_saved_ends(
         manager,
         groups,
         _eligible,
         keep_rows=_model_pass_can_be_skipped(scheduler),
         connector=connector,
     )
+    scheduler._saved_ends = saved_ends

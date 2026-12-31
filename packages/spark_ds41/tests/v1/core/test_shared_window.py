@@ -534,6 +534,33 @@ def test_another_question_of_the_same_length(chunk):
                 assert began == (own if length // 2 * 2 > own else None)
 
 
+@pytest.mark.parametrize("length", [2048, 2049, 2050, 8193])
+def test_a_whole_block_cannot_extend_another_questions_replay(length):
+    engine, text = SerialEngine(), words(length)
+    engine.run(engine.request(text + words(20, 2)))
+    questions = [engine.request(text + words(n, n)) for n in (60, 100)]
+    starts = [(length + n - REPLAY) // 2 * 2 for n in (60, 100)]
+    assert [engine.manager.get_num_cached_tokens(q) for q in questions] == starts
+    assert engine.run(*questions) == starts
+    assert all(engine.cached_from[q.request_id] is None for q in questions)
+    # Another question of the same length can take its decoder rows.
+    same = engine.request(text + words(100, 4))
+    assert engine.run(same) == [length // 2 * 2]
+    assert engine.cached_from[same.request_id] == length + 100 - REPLAY
+
+
+def test_a_whole_block_alone_cannot_borrow_an_earlier_replay():
+    engine, text = SerialEngine(), words(2125)
+    engine.run(engine.request(text + words(42, 2)))
+    for saved in list(engine.ends._ends.values()):
+        engine.ends.forget(saved)
+    other = engine.request(text + words(44, 3))
+    counted = engine.manager.get_num_cached_tokens(other)
+    assert counted <= other.num_prompt_tokens - REPLAY
+    assert engine.run(other) == [counted]
+    assert engine.cached_from[other.request_id] is None
+
+
 @pytest.mark.parametrize("rest", [100, 4096, CHUNK - 1])
 def test_a_longer_last_chunk_takes_no_more_than_was_counted(rest):
     """The pool is sized for usual chunks, so the scheduler asks first whether one fits."""
