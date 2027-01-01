@@ -43,10 +43,10 @@ Profile `../2027-01-01-rust-api-server/tp2-r11-lend-11700.json`. During a long p
 - Then `varied.py` with revision 11, as the base.
 - Then the drafter's experts in the same slots (`tp2-r11-lend-draft`): 384 half experts, 3.2 GiB, which two Sparks keep in memory all the time and one Spark does not.
 
+**It goes in if** the answers are those of revision 11, the lowest point is 2.6 GiB or more on both nodes, and neither decode nor first tokens lose beyond the spread.
+
 ## One Spark: two of six groups of eight still start late
 
 `tp1-r11` with the final image, dgx3, 2027-01-01 (`speed.py`, 8 × about 1,200 tokens at an idle engine): first token after 12.6, **19.3**, 12.5, **22.6**, 12.6 and 12.7 s. All eight requests of each group reached the server within 1 ms. In the two slow groups the first tokens lie 0.2 s apart, in the others 0.002 s, so the group did not run as one.
 
 The server already tells the engine how many requests belong together (patch 0077), but the engine waited at most 10 ms for them. **Likely cause, not proven:** the thread that receives requests gets its turn later than that, because it shares the interpreter with the thread that reads experts at an idle engine. The engine now waits for all announced requests, at most 250 ms, and logs each wait over 5 ms and each group that stayed incomplete. The next start (`tp1-r11-5963`, `speed.py`) shows whether the wait was the cause.
-
-**It goes in if** the answers are those of revision 11, the lowest point is 2.6 GiB or more on both nodes, and neither decode nor first tokens lose beyond the spread.
