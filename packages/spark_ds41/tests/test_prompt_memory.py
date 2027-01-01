@@ -585,9 +585,17 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
     torch.cuda.synchronize()  # its first fill
     prompt_memory.unmap_tails()
 
-    room = {"available": 0}
+    def held() -> int:
+        return prompt_memory.mapped_tail_bytes() + sum(a.end for a in pool._mapped_arrays)
+
+    room = {"available": 0, "held": 0}
+
+    def leave(nbytes: int) -> None:  # what the slots and the buffers take from now on counts
+        room.update(available=nbytes, held=held())
+
     monkeypatch.setattr(
-        cache, "_mem_available_bytes", lambda: pool.memory_to_leave + room["available"]
+        cache, "_mem_available_bytes",
+        lambda: pool.memory_to_leave + room["available"] + room["held"] - held(),
     )
     monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
     before = free()
@@ -597,16 +605,16 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
         lends = prompt_memory.mapped_tail_bytes()
         assert lends > 500 << 20 and free() - before < lent * slot
         # All but 5 slots fit, with what the prompt's buffers give back.
-        room["available"] = (lent - 5) * slot + (4 << 20) - lends
+        leave((lent - 5) * slot + (4 << 20) - lends)
         _small_steps(pool, cache.MEMORY_BACK_STEPS)
         back = pool.mapped_slots
         assert slots - 6 <= back <= slots - 5 and opened[-1] == (first, back)
         assert prompt_memory.mapped_tail_bytes() == 0
-        for array, held in zip(pool._mapped_arrays, memory):
-            held[: array.nbytes // slots * back].fill_(1)  # an address without memory fails here
+        for array, slot_rows in zip(pool._mapped_arrays, memory):
+            slot_rows[: array.nbytes // slots * back].fill_(1)  # an address without memory fails here
         torch.cuda.synchronize()
         # Nothing moves, and the GPU does not stop, until enough of the others fit.
-        room["available"] = 2 << 20
+        leave(2 << 20)
         with monkeypatch.context() as patch:
             patch.setattr(torch.cuda, "synchronize", lambda *a: pytest.fail("stopped the GPU"))
             _small_steps(pool, 3 * cache.MEMORY_BACK_RETRY_STEPS)
@@ -616,7 +624,7 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
     assert emptied == [(first, back)]  # the slots after these hold nothing
     _small_steps(pool, cache.MEMORY_BACK_STEPS)
     assert pool.mapped_slots > first
-    room["available"] = lent * slot
+    leave(lent * slot)
     _small_steps(pool, cache.MEMORY_BACK_RETRY_STEPS)
     assert pool.mapped_slots == slots and opened[-1][1] == slots
     assert all(array.missing_bytes(array.size) == 0 for array in pool._mapped_arrays)

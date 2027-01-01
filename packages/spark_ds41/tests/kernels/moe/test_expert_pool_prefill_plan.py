@@ -593,11 +593,13 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                     a.missing_bytes(a.nbytes // slots * (slots - away // 2))
                     for a in pool._mapped_arrays
                 )
+                ends = sum(a.end for a in pool._mapped_arrays)
                 with monkeypatch.context() as patch:
                     patch.setattr(pool, "_processes_grow_to", 0)
                     patch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
                     patch.setattr(
                         cache, "_mem_available_bytes", lambda: pool.memory_to_leave + half
+                        + ends - sum(a.end for a in pool._mapped_arrays)
                     )
                     patch.setattr(cache.prompt_memory, "mapped_tail_bytes", lambda: 0)
                     _small_steps(pool, cache.MEMORY_BACK_STEPS)
