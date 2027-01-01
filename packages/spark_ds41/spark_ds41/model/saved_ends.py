@@ -639,8 +639,23 @@ class SavedEnds:
             known = self._by_key.get((blocks, self._key(request, blocks)))
             tokens: tuple[int, ...] = ()
             images = _images(request, blocks * self.unit) if known else ()
+            candidates = known.values() if known else ()
+            if known and length <= self.unit:
+                # With no block prefix there is only one bucket. A resident
+                # exact hit with its last row and the right floor wins even
+                # a tie at the highest possible start.
+                tokens = tuple(request.all_token_ids[:length])
+                exact = known.get((tokens, images))
+                if (
+                    exact is not None
+                    and exact.slot is not None
+                    and not exact.away
+                    and exact.floor == rebuilt_from
+                    and cap - cap % ROW_PAIR >= max(exact.low, 1)
+                ):
+                    candidates = (exact,)
             certain = 0
-            for saved in known.values() if known else ():
+            for saved in candidates:
                 if saved.low > cap:
                     continue
                 if len(tokens) < len(saved.tokens) and len(tokens) < length - saved.base:
