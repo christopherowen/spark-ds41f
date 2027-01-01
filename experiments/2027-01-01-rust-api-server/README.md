@@ -21,6 +21,7 @@ freed is turned into slots, which is measured on its own.
 5. Slots: the most that keep 2.6 GiB available on every node (`../2026-12-29-two-spark-memory-to-slots/after.py`).
 
 `node.sh` runs 1 and 2 on a Spark. `options.json` is the command line of a served engine on four Sparks, with a local address.
+The profiles `-python` and `-rust` build on the candidate's profiles of revision 9: to repeat those runs, check out the commit in their record (`summary.txt`, last `a2387fafc28`). `-r11` is the candidate after the switch.
 `serve.sh PROFILE OUT` is one start of the engine with `tp1` to `tp4`, `-python` or `-rust`: `answers.py` (every form of request,
 greedy or seeded), `speed.py` (first token and decode, requests that start together) and the memory of every node. The Rust profiles
 mount the server, `spark_ds41/supervise.py` and three changed Python files (`overlay/`) into the image of revision 9; `vllm/` has the same as patches.
