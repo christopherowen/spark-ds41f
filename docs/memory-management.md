@@ -359,7 +359,7 @@ Parts of one Spark's memory that turned out not to be needed, measured with 4 Ki
 | Part | Freed | State |
 |---|---:|---|
 | Token rows read from the checkpoint file | 0.92 GiB | taken out: kernels read a mapped file |
-| Host copies of compiled GPU programs, moved to a file | 0.83 GiB | works; the GPU does not read them |
+| Host copies of compiled GPU programs, moved to a file | 0.83 GiB | works; the GPU does not read them. Only those with pages of their own: others lie between data that is in use ([start fault](../experiments/2027-01-01-program-copies/README.md)) |
 | Unused ends of two packed vocabulary tables | 0.62 GiB | works; only where the tables lie in ordinary memory, as with 4 KiB pages |
 | Row readers' host memory, lent between long prompts | 0.62 GiB | rewritten with locked memory |
 | Position tables, only the rows in use | 0.44 GiB | rewritten with locked memory |
