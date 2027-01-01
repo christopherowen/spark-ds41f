@@ -20,7 +20,7 @@ def digest(values):
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
-def load(root, trial, arm):
+def load(root, trial, arm, *, revision=None):
     startup = root / "startup" / trial
     controller = root / "controller" / trial
     data = read(startup / "capacity.json")
@@ -32,7 +32,8 @@ def load(root, trial, arm):
     assert all(not rec["errors"] for rec in health.values())
     commands = [json.loads(line) for line in (controller / "commands.jsonl").read_text().splitlines()]
     assert all(cmd[2] == 0 for cmd in commands)
-    revision = read(root / "arms.json")[arm]
+    if revision is None:
+        revision = read(root / "arms.json")[arm]
     assert commands[0][0] == "switch" and commands[0][1][-1] == revision
     violations = [{"label": e["label"], "key": e["key"]} for e in data["errors"]]
     histories = defaultdict(int)
