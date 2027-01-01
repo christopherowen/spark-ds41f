@@ -180,7 +180,17 @@ The head's memory minus the peer's shows the server's part, because what the eng
 | 8 × 1,186 | 12,646 | 12,681 | 12,684 | 12,658 |
 | lowest available memory up to there, GiB | 2.88 | 2.83 | 3.72 | 3.79 |
 
+These are medians of six runs, and they hide two things that only the single runs show:
+
+- On another Spark the same image took 7.3 instead of 6.5 s for 1 × 1,166. The times come in two groups, and every second prompt was in the slow one. Two faults in how a prompt borrows memory from the expert slots, one of them only with the Rust server
+  ([record](../2027-01-01-one-spark-prompt-loans/README.md)).
+- In 4 of 18 groups of 8 × 1,186 all eight waited about 21 instead of 12.6 s: one request had the first step alone, 7 to 9 s, and the seven others came after it. With the Python server that happened in none of 12. 0077 and `scheduler/burst.py` fix it.
+
 The engine sets the pace here, and the server's part disappears in it. After a restart with the Rust server the prompts on the drive are still there: `KV offload: 5536 blocks (1.2 GiB a node) kept from before the restart`.
+
+**More expert slots with the memory.** On two Sparks the server's part, 0.75 GiB, would be 90 slots of 8.51 MiB. What limited the slots was another thing: PyTorch kept the blocks of every prompt length, 2.6 to 3.8 GiB under the heaviest load. Since they go back in time
+([record](../2027-01-01-two-spark-prompt-cache/README.md)), 11,050 slots pass that load (`full.sh`: short and long prompts, a full context, requests after it, images) with 2.77 GiB or more available on both nodes of two pairs; before, 10,900 were the most. 11,400 slots
+would take 2.9 GiB more per node, and 0.77 GiB are left above the guard's 2 GiB.
 
 **Answers.** 85 requests, greedy or seeded (`answers.py`): two starts of the same server give the same answers, all of them. Between the servers, on two and on four Sparks, these differ and nothing else:
 
