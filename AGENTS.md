@@ -211,6 +211,32 @@ evidence, active files, model weights, credentials, and other tasks' data.
 Before removing a source tree, check its registered worktrees and shared Git
 object storage; keep any Git database or alternates target another checkout uses.
 
+Create a worktree on the Mac with `scripts/new-worktree.sh NAME BRANCH [BASE]`, not with
+a plain `git worktree add`: it makes `worktrees/NAME` beside the main checkout at about
+a fifth of the size. It leaves out the `receipts/`, `bundles/`, `runs*/`, `overlay/` and
+`hardware/` folders of the experiments that exist in that commit. They stay in Git and
+in every commit; experiments added later are complete. In such a worktree:
+
+- Bring an old experiment back, from the top folder, before reading its recorded outputs
+  or adding to them. The quotes and the `/**` matter: without `/**` Git reports success
+  and brings nothing back. `git sparse-checkout disable` brings everything back.
+
+  ```
+  git sparse-checkout add '/experiments/YYYY-MM-DD-short-name/**'
+  ```
+
+- `git add` refuses a file in a left-out folder; bring the folder back first. After a
+  merge conflict in a left-out file, use `git add --sparse FILE`.
+- Never rebuild the index from nothing (a deleted or empty index, then `git add -A`):
+  the commit would delete every left-out file. Use `git reset` to restore an index.
+- `grep` and `git grep` see only the files on disk. Search all records with
+  `git grep PATTERN HEAD -- experiments/`.
+- The clone is partial: a file whose contents were never fetched needs the network.
+  Offline, bringing it back fails and changes nothing.
+- The unit tests, `bin/spark doctor` and `scripts/render_docs.py --check` work. They
+  cover only the files on disk, so use a full checkout to scan every record for secrets
+  or to validate every recorded JSON file, as the `validate` workflow does.
+
 Remote work still follows the shared cluster window and deployment rules above.
 
 ## Safety and secrets
