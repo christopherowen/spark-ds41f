@@ -25,8 +25,8 @@ tool handling and counters, and replace the Python process that started it by on
 refuses it and bounds the memory of images itself.
 
 Against revision 9 with the Python server, first tokens came sooner for almost every size and never
-measurably later, decode speed was the same, and the head kept about 0.75 GiB more. Options that are
-lost are listed in the record; the patches that only change the Python server stay in the series but no longer run.
+measurably later, decode speed was the same, and the head kept about 0.75 GiB more. The [image](receipts/image-r11.json) is
+built on dgx4 from `f4674e77cfa`. Options that are lost are listed in the record; the patches that only change the Python server stay in the series but no longer run.
 
 ## Revision 10
 
