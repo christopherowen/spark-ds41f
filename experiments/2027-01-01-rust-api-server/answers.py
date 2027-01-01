@@ -156,6 +156,10 @@ def ask(url, path, body):
 
 def same(a, b):
     a, b = (json.loads(pathlib.Path(p).read_text()) for p in (a, b))
+    for answers in (a, b):  # the times of a request, which no two runs share
+        for one in answers.values():
+            if isinstance(one.get("answer"), dict):
+                one["answer"].pop("metrics", None)
     differ = 0
     for name in a | b:
         x, y = a.get(name), b.get(name)

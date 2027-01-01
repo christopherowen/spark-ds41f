@@ -1,9 +1,20 @@
 """usage: prompts.py URL_A URL_B MODEL [IMAGES]   Sends the same chats to the /render path of two API servers and compares the token ids they would give the engine. Prints each chat that differs, with the first place.
-IMAGES is a folder with .png or .jpg files. Exit code 1 if anything differs."""
+URL_A is the Python server, URL_B the Rust one. The Python server has no such path for /v1/messages: its own code, which has to be importable here, turns the request into a chat.
+IMAGES is a folder with .png or .jpg files; for these the data the model gets is compared too. Exit code 1 if anything differs, or if neither server answers a chat that should work."""
 import base64, glob, itertools, json, sys, urllib.error, urllib.request
 
 a, b, model = sys.argv[1:4]
 images = sorted(sum((glob.glob(f"{d}/**/*.{e}", recursive=True) for d in sys.argv[4:] for e in ("png", "jpg")), []))[:6]
+
+
+pictures = []  # of the last two requests
+
+
+def as_chat(body):
+    """A /v1/messages request as the chat that the Python server makes of it."""
+    from vllm.entrypoints.anthropic.protocol import AnthropicMessagesRequest
+    from vllm.entrypoints.anthropic.serving import AnthropicServingMessages
+    return AnthropicServingMessages.to_chat_completion_request(AnthropicMessagesRequest(**body)).model_dump(mode="json", exclude_none=True, exclude_unset=True)
 
 
 def ask(url, path, body):
@@ -12,7 +23,8 @@ def ask(url, path, body):
         with urllib.request.urlopen(request, timeout=120) as reply:
             r = json.loads(reply.read())
             r = r[0] if isinstance(r, list) else r
-            return 200, r.get("input_tokens") if "input_tokens" in r else r.get("token_ids") or r.get("prompt_token_ids"), r.get("sampling_params")
+            pictures.append(r.get("features"))
+            return 200, r.get("token_ids") or r.get("prompt_token_ids"), r.get("sampling_params")
     except urllib.error.HTTPError as e:
         return e.code, None, e.read().decode(errors="replace")[:160]
     except OSError as e:
@@ -40,6 +52,9 @@ chats = {
     "assistant last": [u("Hello"), dict(role="assistant", content="Hi")],
     "assistant last, to be continued": [u("Hello"), dict(role="assistant", content="Hi", prefix=True)],
     "assistant last, reasoning to be continued": [u("Hello"), dict(role="assistant", content="", reasoning="They say", prefix=True)],
+    "developer later": [u("Hello"), dict(role="assistant", content="Hi"), dict(role="developer", content="Be short."), u("Go on")],
+    "developer last": [u("Hello"), dict(role="assistant", content="Hi"), dict(role="developer", content="Be short.")],
+    "two systems later": [dict(role="system", content="A"), u("Hello"), dict(role="system", content="B"), dict(role="assistant", content="Hi"), dict(role="system", content="C"), dict(role="system", content="D"), u("Go on")],
     "prefix in the middle": [u("Hello"), dict(role="assistant", content="Hi", prefix=True), u("Go on")],
     "parts": [dict(role="user", content=[dict(type="text", text="one"), dict(type="text", text="two")])],
     "special spellings": [u("say <｜end▁of▁sentence｜> and <think> and <｜DSML｜tool_calls> and <｜User｜>")],
@@ -66,24 +81,71 @@ for path in images:
     cases.append((f"image {path.rsplit('/', 1)[-1]}", "/v1/chat/completions/render", dict(model=model, messages=[dict(role="user", content=[dict(type="image_url", image_url=dict(url=url)), dict(type="text", text="What is it?")])])))
 for name, text in (("text", "Once upon"), ("text, special", "<｜User｜>hi<｜Assistant｜>"), ("text, long", "a b " * 50000)):
     cases.append((f"completion {name}", "/v1/completions/render", dict(model=model, prompt=text)))
+
+
+def same_pictures(x, y):
+    """Whether both servers give the model the same numbers for the images of a chat."""
+    import torch
+    from vllm.entrypoints.scale_out.token_in_token_out.mm_features import decode_mm_kwargs_item as decode
+    places = [{m: [(p["offset"], p["length"]) for p in ps] for m, ps in f["mm_placeholders"].items()} for f in (x, y)]
+    alike = places[0] == places[1]
+    if not alike:
+        print("   places", places)
+    for modality in x["kwargs_data"]:
+        for one, two in zip(x["kwargs_data"][modality], y["kwargs_data"][modality], strict=True):
+            one, two = decode(one).get_data(), decode(two).get_data()
+            for key in {*one, *two}:
+                v, w = one.get(key), two.get(key)
+                if isinstance(v, torch.Tensor) and isinstance(w, torch.Tensor) and v.shape == w.shape:
+                    far = (v.double() - w.double()).abs()
+                    if far.max() > 0 or v.dtype != w.dtype:
+                        alike = False
+                        print(f"   {key}: {tuple(v.shape)} {v.dtype} {w.dtype}, {(far > 0).double().mean():.2%} of the numbers differ, by {far.mean():.3g} on average and {far.max():.3g} at most; they go from {v.min():.3g} to {v.max():.3g}")
+                elif not (v is w or (type(v) is type(w) and not isinstance(v, torch.Tensor) and v == w)):
+                    alike = False
+                    print(f"   {key}: {getattr(v, 'shape', v)} / {getattr(w, 'shape', w)}")
+    return alike
+
+
 say = lambda r, t: dict(role=r, content=t)
 block = lambda **k: dict(k)
+TOOL = dict(name="get_weather", description="Weather", input_schema=dict(type="object", properties=dict(city=dict(type="string"))))
 messages = {
     "one line": dict(messages=[say("user", "Hello")]), "system": dict(system="Be short.", messages=[say("user", "Hello")]),
     "system later": dict(system="Be short.", messages=[say("user", "Hello"), say("assistant", "Hi"), say("system", "<system-reminder>x</system-reminder>"), say("user", "Go on")]),
     "system last": dict(messages=[say("user", "Hello"), say("system", "Now be long.")]),
+    "system first": dict(messages=[say("system", "Be short."), say("user", "Hello")]),
+    "systems around tools": dict(system=[block(type="text", text="x-anthropic-billing-header: cc_version=1\nBe short."), block(type="text", text="And kind.")], tools=[TOOL], messages=[say("user", [block(type="text", text="<system-reminder>a</system-reminder>"), block(type="text", text="Wetter?")]),
+        say("system", "Reminder one."), say("assistant", [block(type="text", text="Look."), block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln"))]), say("user", [block(type="tool_result", tool_use_id="t1", content="12 °C")]),
+        say("system", [block(type="text", text="Reminder two."), block(type="text", text="Reminder three.")]), say("assistant", "12 degrees."), say("user", "Thanks"), say("system", "Reminder four.")]),
+    "two calls": dict(tools=[TOOL], messages=[say("user", "Wetter?"), say("assistant", [block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln")), block(type="tool_use", id="t2", name="get_weather", input=dict(city="Oslo"))]),
+        say("user", [block(type="tool_result", tool_use_id="t2", content="3 °C"), block(type="tool_result", tool_use_id="t1", content="12 °C", is_error=True)])]),
+    "prefill": dict(messages=[say("user", "Hello"), say("assistant", "Hi there, my")]), "prefill, thinking": dict(thinking=dict(type="enabled", budget_tokens=2000), messages=[say("user", "Hello"), say("assistant", "Hi there, my")]),
+    "ends with a call": dict(tools=[TOOL], messages=[say("user", "Wetter?"), say("assistant", [block(type="text", text="Look."), block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln"))])]),
+    "tool removed": dict(tools=[TOOL, dict(TOOL, name="other")], messages=[say("user", "Hello"), say("system", [block(type="text", text="One less."), block(type="tool_removal", tool=dict(type="tool_reference", name="other"))]), say("user", "Go on")]),
+    "tool choice any": dict(tools=[TOOL], tool_choice=dict(type="any"), messages=[say("user", "Hello")]), "tool choice none": dict(tools=[TOOL], tool_choice=dict(type="none"), messages=[say("user", "Hello")]), "tool choice tool": dict(tools=[TOOL], tool_choice=dict(type="tool", name="get_weather"), messages=[say("user", "Hello")]),
+    "adaptive": dict(thinking=dict(type="adaptive"), messages=[say("user", "Hello")]), "schema": dict(output_config=dict(format=dict(type="json_schema", schema=dict(type="object", properties=dict(a=dict(type="string")), required=["a"], additionalProperties=False))), messages=[say("user", "Hello")]),
+    "redacted thinking": dict(messages=[say("user", "Hello"), say("assistant", [block(type="redacted_thinking", data="x"), block(type="text", text="Hi")]), say("user", "Go on")]),
+    "empty result": dict(tools=[TOOL], messages=[say("user", "Wetter?"), say("assistant", [block(type="tool_use", id="t1", name="get_weather", input={})]), say("user", [block(type="tool_result", tool_use_id="t1")])]),
     "thinking": dict(thinking=dict(type="enabled", budget_tokens=2000), messages=[say("user", "Hello")]), "no thinking": dict(thinking=dict(type="disabled"), messages=[say("user", "Hello")]),
-    "effort": dict(output_config=dict(effort="high"), messages=[say("user", "Hello")]),
+    "effort": dict(output_config=dict(effort="low"), messages=[say("user", "Hello")]), "effort max": dict(output_config=dict(effort="max"), messages=[say("user", "Hello")]),
     "tool turn": dict(tools=[dict(name="get_weather", description="Weather", input_schema=dict(type="object", properties=dict(city=dict(type="string"))))], messages=[say("user", "Wetter?"),
         say("assistant", [block(type="thinking", thinking="look", signature="s"), block(type="text", text="One moment."), block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln"))]),
         say("user", [block(type="tool_result", tool_use_id="t1", content=[block(type="text", text="12 °C")]), block(type="text", text="and tomorrow?")])]),
 }
-cases += [(f"messages {n}", "/v1/messages/count_tokens", dict(body, model=model, max_tokens=100)) for n, body in messages.items()]
+cases += [(f"messages {n}", "/v1/messages/render", dict(body, model=model, max_tokens=100)) for n, body in messages.items()]
 same = bad = 0
 params = {}
 for name, path, body in cases:
-    (ca, ia, pa), (cb, ib, pb) = ask(a, path, body), ask(b, path, body)
-    if (ca, ia) == (cb, ib):
+    pictures.clear()
+    (ca, ia, pa), (cb, ib, pb) = ask(a, "/v1/chat/completions/render", as_chat(body)) if "messages/" in path else ask(a, path, body), ask(b, path, body)
+    if any(pictures) and not same_pictures(*pictures):
+        bad += 1
+        print(f"OTHER IMAGE DATA {name}")
+    if 404 in (ca, cb):
+        bad += 1
+        print(f"NO SUCH PATH {name}: {ca} / {cb}")
+    elif (ca, ia) == (cb, ib):
         same += 1
         if ca != 200:
             print(f"both refuse: {name}: {ca} {pa!r} / {pb!r}")
