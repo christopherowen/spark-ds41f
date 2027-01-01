@@ -1,0 +1,354 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 21:02:36 +0000
+Subject: [PATCH] Rust frontend: hold a burst as long as splitting it would
+ cost
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: 0073 closed a burst when no request had arrived for 1 ms. Eight
+requests of 1,200 tokens that one client starts together arrive up to 3.1 ms
+apart. On one Spark 6 of 36 such groups were sent in two parts, and all eight had
+their first token after 20 to 22 s instead of 12. The other 30 were whole. The
+wait now goes by what a split costs: 10 ms with an engine on one node, whose
+fastest first token takes several hundred milliseconds; otherwise 4 us per token
+of the prompt, 1 ms at least and 5 at most, which is about 1% of the time such a
+prompt takes. Still at an idle engine only, and 20 ms in all at most.
+Quality: tokens do not change.
+Tests: cargo test -p vllm-engine-core-client idle_burst.
+Upstream status: local.
+---
+ rust/src/engine-core-client/src/client.rs     |   4 +-
+ rust/src/engine-core-client/src/client/imp.rs |   2 +-
+ rust/src/engine-core-client/src/idle_burst.rs | 138 ++++++++++++++----
+ 3 files changed, 111 insertions(+), 33 deletions(-)
+
+diff --git a/rust/src/engine-core-client/src/client.rs b/rust/src/engine-core-client/src/client.rs
+index d93c8806..dbc99e4f 100644
+--- a/rust/src/engine-core-client/src/client.rs
++++ b/rust/src/engine-core-client/src/client.rs
+@@ -832,7 +832,9 @@ impl EngineCoreClient {
+             "sending add request"
+         );
+ 
+-        req.idle_burst_size = idle_burst::rendered().await;
++        let prompt_tokens =
++            req.prompt_token_ids.as_ref().map_or(0, |ids| ids.shape.iter().product());
++        req.idle_burst_size = idle_burst::rendered(prompt_tokens).await;
+ 
+         let request_id = req.request_id.clone();
+         let lora_name = req.lora_request.as_ref().map(|lora| lora.lora_name.clone());
+diff --git a/rust/src/engine-core-client/src/client/imp.rs b/rust/src/engine-core-client/src/client/imp.rs
+index 9af78790..12d09563 100644
+--- a/rust/src/engine-core-client/src/client/imp.rs
++++ b/rust/src/engine-core-client/src/client/imp.rs
+@@ -109,7 +109,7 @@ impl ClientInner {
+             scheduler_stats_recorder,
+             iteration_metrics,
+             request_reg: Mutex::new(RequestRegistry::new(engines)),
+-            idle_burst: Default::default(),
++            idle_burst: Arc::new(IdleBurst::new(engines[0].ready_response.world_size)),
+             utility_reg: Mutex::new(UtilityRegistry::default()),
+             health_error: ArcSwapOption::empty(),
+             health_tx: watch::Sender::new(true),
+diff --git a/rust/src/engine-core-client/src/idle_burst.rs b/rust/src/engine-core-client/src/idle_burst.rs
+index 230a012e..89ce066d 100644
+--- a/rust/src/engine-core-client/src/idle_burst.rs
++++ b/rust/src/engine-core-client/src/idle_burst.rs
+@@ -7,8 +7,8 @@
+ //! others of a burst, a moment later because a client sends one after the other
+ //! or because their prompts took longer to render, would then wait for that
+ //! step. So while the engine is idle, a rendered request waits for those that
+-//! are still rendering, up to [`MAX_WAIT`], and until none has arrived for
+-//! [`QUIET`]. To a busy engine every request goes right away.
++//! are still rendering, up to [`MAX_WAIT`], and until none has arrived for a
++//! moment: see [`quiet_for`]. To a busy engine every request goes right away.
+ //!
+ //! The requests of a burst are still sent one by one, so each says how many
+ //! there are (`idle_burst_size`), and the engine waits for the rest.
+@@ -26,11 +26,31 @@ use tokio::time::Instant;
+ /// The longest a rendered request waits for the others of its burst.
+ const MAX_WAIT: Duration = Duration::from_millis(20);
+ 
+-/// A burst is over when no request has arrived for this long. Eight requests
+-/// that one Python client starts together arrive at most 1 ms apart, and the
+-/// engine itself waits 0.4 ms for the next one. The timer adds up to 1 ms.
++/// A burst is over when no request has arrived for this long. The timer adds up
++/// to 1 ms.
+ const QUIET: Duration = Duration::from_millis(1);
+ 
++/// The same for an engine on one node. Experts that are not in memory are read
++/// from the drive there: its fastest first token takes several hundred
++/// milliseconds, and with one request of eight left behind, all eight had theirs
++/// 8 s later.
++const QUIET_ONE_NODE: Duration = Duration::from_millis(10);
++
++/// Added per token of the prompt, up to [`MOST_QUIET_FOR_TOKENS`]. A token that is
++/// not cached takes 0.3 ms or more on any number of nodes, so this is about 1%.
++/// Eight requests of 1,200 tokens that one client starts together arrive up to
++/// 3.1 ms apart.
++const QUIET_PER_TOKEN: Duration = Duration::from_micros(4);
++
++/// A long prompt may be cached, and then its first token does not take long.
++const MOST_QUIET_FOR_TOKENS: Duration = Duration::from_millis(5);
++
++/// How long nobody may arrive after a prompt of so many tokens.
++fn quiet_for(prompt_tokens: usize) -> Duration {
++    let tokens = u32::try_from(prompt_tokens).unwrap_or(u32::MAX);
++    QUIET_PER_TOKEN.saturating_mul(tokens).clamp(QUIET, MOST_QUIET_FOR_TOKENS)
++}
++
+ #[derive(Debug, Default)]
+ struct State {
+     /// Counts the bursts sent, so that a late request knows its burst is gone.
+@@ -45,19 +65,36 @@ struct State {
+     /// When the open burst is sent at the latest: set by its first rendered
+     /// request.
+     deadline: Option<Instant>,
++    /// The longest [`quiet_for`] of the rendered requests.
++    quiet: Duration,
+     /// Gets `rendered` when the open burst is sent. Each burst has its own.
+     size: Arc<AtomicU32>,
+ }
+ 
+ /// The open burst of one engine client.
+-#[derive(Debug, Default)]
++#[derive(Debug)]
+ pub(crate) struct IdleBurst {
++    /// Nobody may arrive for at least this long.
++    least_quiet: Duration,
+     state: Mutex<State>,
+     /// The burst was sent, or has to be looked at again.
+     changed: Notify,
+ }
+ 
+ impl IdleBurst {
++    /// For engines of `world_size` nodes.
++    pub(crate) fn new(world_size: u64) -> Self {
++        Self {
++            least_quiet: if world_size == 1 {
++                QUIET_ONE_NODE
++            } else {
++                QUIET
++            },
++            state: Mutex::default(),
++            changed: Notify::default(),
++        }
++    }
++
+     /// Join the burst with a request that starts to render. `None` when there
+     /// is none to join: the engine is busy and no burst is open.
+     pub(crate) fn join(self: &Arc<Self>, engine_is_idle: bool) -> Option<Ticket> {
+@@ -74,12 +111,16 @@ impl IdleBurst {
+         })
+     }
+ 
+-    /// One request of `burst` no longer renders: it is `rendered` or given up.
+-    fn leave(&self, burst: u64, rendered: bool) {
++    /// One request of `burst` no longer renders: its prompt has so many tokens, or
++    /// it was given up.
++    fn leave(&self, burst: u64, prompt_tokens: Option<usize>) {
+         let mut state = self.state.lock();
+         if state.burst == burst {
+             state.rendering -= 1;
+-            state.rendered += u32::from(rendered);
++            if let Some(tokens) = prompt_tokens {
++                state.rendered += 1;
++                state.quiet = state.quiet.max(quiet_for(tokens));
++            }
+             if state.rendering == 0 {
+                 self.changed.notify_waiters();
+             }
+@@ -96,7 +137,9 @@ impl IdleBurst {
+         let now = Instant::now();
+         let latest = *state.deadline.get_or_insert(now + MAX_WAIT);
+         let until = match state.last_arrival {
+-            Some(arrival) if state.rendering == 0 => latest.min(arrival + QUIET),
++            Some(arrival) if state.rendering == 0 => {
++                latest.min(arrival + state.quiet.max(self.least_quiet))
++            }
+             _ => latest,
+         };
+         if now < until {
+@@ -125,7 +168,7 @@ impl Drop for Ticket {
+     fn drop(&mut self) {
+         // A request that failed or was cancelled while rendering.
+         if let Some(burst) = self.burst {
+-            self.owner.leave(burst, false);
++            self.owner.leave(burst, None);
+         }
+     }
+ }
+@@ -133,11 +176,11 @@ impl Drop for Ticket {
+ impl Ticket {
+     /// Wait until the burst is sent, now that this request is rendered. Returns
+     /// how many requests it has: 0 for one that came too late for its burst.
+-    async fn rendered(mut self) -> u32 {
++    async fn rendered(mut self, prompt_tokens: usize) -> u32 {
+         let Some(burst) = self.burst.take() else {
+             return 0;
+         };
+-        self.owner.leave(burst, true);
++        self.owner.leave(burst, Some(prompt_tokens));
+         loop {
+             let mut changed = std::pin::pin!(self.owner.changed.notified());
+             // Listen before looking, so that no change is missed.
+@@ -184,9 +227,9 @@ pub fn begin() {
+ 
+ /// The request of this task is rendered: wait for the others of its burst.
+ /// Returns how many requests go together, 0 if it waits for none.
+-pub(crate) async fn rendered() -> u32 {
++pub(crate) async fn rendered(prompt_tokens: usize) -> u32 {
+     match SLOT.try_with(|slot| slot.ticket.take()).ok().flatten() {
+-        Some(ticket) => ticket.rendered().await,
++        Some(ticket) => ticket.rendered(prompt_tokens).await,
+         None => 0,
+     }
+ }
+@@ -201,7 +244,7 @@ mod tests {
+     async fn waits(tickets: impl IntoIterator<Item = Ticket>) -> Vec<Duration> {
+         let start = Instant::now();
+         futures::future::join_all(tickets.into_iter().map(|ticket| async move {
+-            ticket.rendered().await;
++            ticket.rendered(0).await;
+             start.elapsed()
+         }))
+         .await
+@@ -209,7 +252,7 @@ mod tests {
+ 
+     #[tokio::test(start_paused = true)]
+     async fn a_burst_is_sent_together_once_nobody_arrives() {
+-        let burst = Arc::new(IdleBurst::default());
++        let burst = Arc::new(IdleBurst::new(2));
+         let [a, b] = [(); 2].map(|()| burst.join(true).unwrap());
+         let late = async {
+             // Not rendering at the same time as the others, and the engine has
+@@ -218,7 +261,7 @@ mod tests {
+             burst.join(false).unwrap()
+         };
+         let start = Instant::now();
+-        let (first, size) = tokio::join!(waits([a, b]), async { late.await.rendered().await });
++        let (first, size) = tokio::join!(waits([a, b]), async { late.await.rendered(0).await });
+         assert_eq!(size, 3);
+         assert_eq!(first[0], first[1]);
+         assert!(
+@@ -232,7 +275,7 @@ mod tests {
+ 
+     #[tokio::test(start_paused = true)]
+     async fn a_request_alone_waits_for_a_moment_only() {
+-        let burst = Arc::new(IdleBurst::default());
++        let burst = Arc::new(IdleBurst::new(2));
+         for _ in 0..3 {
+             let waited = waits(burst.join(true)).await[0];
+             assert!(waited >= QUIET && waited <= QUIET * 2, "{waited:?}");
+@@ -240,13 +283,46 @@ mod tests {
+         // One that rendered for longer has waited enough.
+         let long = burst.join(true).unwrap();
+         tokio::time::sleep(QUIET).await;
+-        assert!(long.rendered().now_or_never().is_some());
++        assert!(long.rendered(0).now_or_never().is_some());
+         assert!(burst.join(false).is_none());
+     }
+ 
++    /// 2027-01-01: eight requests of 1,200 tokens arrived up to 3.1 ms apart, and 6
++    /// of 36 such groups were sent in two parts.
++    #[tokio::test(start_paused = true)]
++    async fn the_wait_goes_by_what_a_split_burst_costs() {
++        for (nodes, tokens, least) in [
++            (4, 55, QUIET),
++            (4, 1200, Duration::from_micros(4800)),
++            (2, 100_000, MOST_QUIET_FOR_TOKENS),
++            (1, 55, QUIET_ONE_NODE),
++            (1, 100_000, QUIET_ONE_NODE),
++        ] {
++            let burst = Arc::new(IdleBurst::new(nodes));
++            let start = Instant::now();
++            assert_eq!(burst.join(true).unwrap().rendered(tokens).await, 1);
++            let waited = start.elapsed();
++            assert!(
++                waited >= least && waited <= least + QUIET,
++                "{nodes} nodes, {tokens} tokens: {waited:?}"
++            );
++        }
++        // The short request of a burst waits as the long one does.
++        let burst = Arc::new(IdleBurst::new(4));
++        let [long, short] = [(); 2].map(|()| burst.join(true).unwrap());
++        let late = async {
++            tokio::time::sleep(Duration::from_millis(3)).await;
++            burst.join(false).unwrap().rendered(1200).await
++        };
++        assert_eq!(
++            tokio::join!(long.rendered(1200), short.rendered(5), late),
++            (3, 3, 3)
++        );
++    }
++
+     #[tokio::test(start_paused = true)]
+     async fn a_request_that_fails_holds_nobody_up() {
+-        let burst = Arc::new(IdleBurst::default());
++        let burst = Arc::new(IdleBurst::new(2));
+         let [a, b] = [(); 2].map(|()| burst.join(true).unwrap());
+         let fails = async {
+             tokio::time::sleep(QUIET * 3).await;
+@@ -260,12 +336,12 @@ mod tests {
+         // The engine does not wait for it either.
+         let [a, b, c] = [(); 3].map(|()| burst.join(true).unwrap());
+         drop(b);
+-        assert_eq!(tokio::join!(a.rendered(), c.rendered()), (2, 2));
++        assert_eq!(tokio::join!(a.rendered(0), c.rendered(0)), (2, 2));
+     }
+ 
+     #[tokio::test(start_paused = true)]
+     async fn a_slow_request_holds_the_others_up_for_a_moment_only() {
+-        let burst = Arc::new(IdleBurst::default());
++        let burst = Arc::new(IdleBurst::new(2));
+         let [a, b, slow] = [(); 3].map(|()| burst.join(true).unwrap());
+         let waited = waits([a, b]).await;
+         assert_eq!(waited[0], waited[1]);
+@@ -275,8 +351,8 @@ mod tests {
+         );
+         // Its burst is gone, and it does not disturb the next one.
+         let next = burst.join(true).unwrap();
+-        assert_eq!(slow.rendered().now_or_never(), Some(2));
+-        let mut next = Box::pin(next.rendered());
++        assert_eq!(slow.rendered(0).now_or_never(), Some(2));
++        let mut next = Box::pin(next.rendered(0));
+         assert!(next.as_mut().now_or_never().is_none());
+         assert_eq!(next.await, 1);
+         assert!(burst.join(false).is_none());
+@@ -285,8 +361,8 @@ mod tests {
+     /// Cancelled while it waits, as when a client goes away.
+     #[tokio::test(start_paused = true)]
+     async fn a_burst_that_everybody_left_is_closed_by_the_next_request() {
+-        let burst = Arc::new(IdleBurst::default());
+-        let mut gone = Box::pin(burst.join(true).unwrap().rendered());
++        let burst = Arc::new(IdleBurst::new(2));
++        let mut gone = Box::pin(burst.join(true).unwrap().rendered(0));
+         assert!(gone.as_mut().now_or_never().is_none());
+         drop(gone);
+         let waited = waits(burst.join(false)).await[0];
+@@ -296,20 +372,20 @@ mod tests {
+ 
+     #[tokio::test(start_paused = true)]
+     async fn a_served_request_joins_when_it_begins() {
+-        let burst = Arc::new(IdleBurst::default());
++        let burst = Arc::new(IdleBurst::new(2));
+         let joined = burst.clone();
+         let mut served = Box::pin(scope(move || joined.join(true), async {
+             begin();
+-            assert_eq!(rendered().await, 1);
++            assert_eq!(rendered(0).await, 1);
+             let sent = Instant::now();
+             // A request with several prompts sends the others right away.
+-            assert_eq!(rendered().await, 0);
++            assert_eq!(rendered(0).await, 0);
+             sent.elapsed()
+         }));
+         assert!(served.as_mut().now_or_never().is_none());
+         assert_eq!(served.await, Duration::ZERO);
+         // Outside of a served request there is no burst.
+         begin();
+-        assert!(rendered().now_or_never().is_some());
++        assert!(rendered(0).now_or_never().is_some());
+     }
+ }
