@@ -203,3 +203,11 @@ The [next queue](traffic2.txt) keeps the original order and adds one
 upper-bound arm in each direction at 2,048. Compare those two boots to
 the indexed 2,048 boots to isolate the effect of bounding partial matches.
 The [trial map](traffic2.json) identifies the exact runtime commits.
+
+The second window opened after a verified idle handoff on all four
+nodes. Before the retry, the bound at `00a01aa197d` passed the
+[171 focused tests](results/bound-focused.txt) in the same image and
+matched the [18,000 independent histories](results/bound-simulation.txt).
+The [unpinned run](results/bound-costs.txt) exercised exact repeats at
+256, 2,048, 2,304 and 4,096. The focused command and scheduler workload
+are the same as for the indexed version.
