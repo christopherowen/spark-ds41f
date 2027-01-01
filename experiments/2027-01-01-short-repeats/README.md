@@ -103,3 +103,44 @@ nice -n 10 taskset -c 3 python3 -B "$exp/cost.py" 2304 2048 256
 git show 27ac0fb9353:packages/spark_ds41/spark_ds41/model/saved_ends.py > old.py
 python3 -B "$exp/equivalence.py" old.py 150
 ```
+
+## What takes time on the CPU
+
+The [first scan run](results/dgx4-preliminary.txt) and
+[first indexed saves](results/dgx3-preliminary.txt) used different hosts
+without affinity, in the gap after the second 1,024 boot. Both finished
+before the next engine start. The scan's 2,048-entry prompt and answer
+saves took about 1.12 ms each. The indexed version took 0.010 ms each.
+To control for host, CPU speed and order, the second comparison pins every
+revision to CPU 3 on [one host](results/dgx4-cost.txt) and repeats them in
+reverse on [a second host](results/dgx2-cost.txt). Those runs and the
+[independent history check](results/dgx3-equivalence.txt) ran between the
+second 4,096 and 1,664 boots, with the engine stopped.
+
+The table gives microseconds per simulated request. Each entry is the
+median of three per-pass medians, in forward / reverse order. The total
+includes the simulated block pool and instrumentation. Use within-host
+deltas on the same core. The first, unpinned pass has a different baseline.
+
+| Ends | Scan | Index saves | Also index exact hits | Also index owners |
+|---:|---:|---:|---:|---:|
+| 256 | 482 / 479 | 153 / 153 | 128 / 128 | 112 / 111 |
+| 2,048 | 4,665 / 4,713 | 404 / 412 | 235 / 241 | 111 / 111 |
+| 2,304 | 5,040 / 5,321 | 449 / 444 | 253 / 255 | 112 / 111 |
+
+Two duplicate saves dominate. Each compares the long shared opening with
+nearly every older entry. The previous optimization in the capacity sweep
+skips most of these comparisons in `find`, but both `save` calls still
+walked the whole bucket. At 2,048, removing those walks leaves about
+199 µs in `find` and 121–125 µs to discover that the current request
+owns no ends due for storage. Direct exact lookup and the owner index
+reduce these to 31 µs and less than 1 µs. The old 2,304 path costs more
+than 2,048 on both cores. That cost cannot explain the reversal in
+first-token latency.
+
+All 18,000 requests in 150 randomized histories agreed on bounded and
+unbounded hits, physical block choices, positions, floors, exact row
+owners, slot numbers and saved-end order. The runs included 14,347
+positive hits, 3,108 with a last row and 5,638 watched page reuses.
+Both histories used the simulated pool. Real drive transfers and
+inference are checked separately.
