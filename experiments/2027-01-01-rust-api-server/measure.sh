@@ -14,7 +14,7 @@ case $kind in
 esac
 trap 'docker rm -fv "$name" > /dev/null 2>&1' EXIT
 docker run -d --name "$name" --init --pull=never --network=none --gpus all --cpuset-cpus="${CPUS:-5-9}" --memory=12g --memory-swap=12g "${mount[@]}" -v "$here:/m:ro" -v "$PWD/docs:/texts:ro" -v "$hub/$model:/hub/$model:ro" \
-    -e VLLM_CONTAINER_CPUSET="${CPUS:-5-9}" -e MALLOC_ARENA_MAX=2 -e MALLOC_MMAP_THRESHOLD_=1048576 -e HF_HUB_OFFLINE=1 -e PYTHONDONTWRITEBYTECODE=1 -w /opt/spark-ds41f/candidate/vllm --entrypoint bash "$image" -c "echo \$\$ > /tmp/pid; exec taskset -c $server $run" > /dev/null || exit 1
+    -e VLLM_CONTAINER_CPUSET="${CPUS:-5-9}" -e MALLOC_ARENA_MAX=2 -e MALLOC_MMAP_THRESHOLD_=1048576 -e MIMALLOC_PURGE_DELAY=0 -e HF_HUB_OFFLINE=1 -e PYTHONDONTWRITEBYTECODE=1 -w /opt/spark-ds41f/candidate/vllm --entrypoint bash "$image" -c "echo \$\$ > /tmp/pid; exec taskset -c $server $run" > /dev/null || exit 1
 for i in $(seq 90); do
     docker exec "$name" python3 -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:8100/health", timeout=2)' 2> /dev/null && break
     [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]] || { docker logs "$name" 2>&1 | tail -30; exit 1; }; sleep 2
