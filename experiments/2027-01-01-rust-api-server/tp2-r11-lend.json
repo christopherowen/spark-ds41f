@@ -1,0 +1,13 @@
+{
+  "notes": "tp2-r11 whose last 640 expert slots lend their memory to long prompts, as on one Spark.",
+  "extends": {
+    "config": "experiments/2027-01-01-rust-api-server/tp2-r11.json"
+  },
+  "set": {
+    "expert_offload": {
+      "global_slots": 11650,
+      "prefill_memory_slots": 640,
+      "prefill_scratch_in_slots": true
+    }
+  }
+}
