@@ -334,6 +334,24 @@ and has passed its unit tests, but no engine has run it (`exp/2026-12-29-memory-
 
 The rows are separate comparisons on different builds; their percentages do not add up.
 
+## Memory that PyTorch keeps
+
+PyTorch does not give freed GPU memory back to the system. It keeps the blocks for the next request of
+the same size. Every length of a prompt chunk leaves blocks of its own, so the pile grows with prompts
+of different lengths, most when several long ones run side by side. To Linux and to the guard this
+memory is gone.
+
+- On two Sparks the pile grew from 106.6 to 112.2 GiB in one load, 5.6 GiB, and the guard stopped the
+  engine in the next short prompt.
+- One Spark always gave the blocks back, because its slots need that memory again. The code for it
+  ran only where slots have such memory (`prefill_memory_slots`), so not on two Sparks.
+- Now every shape with an expert pool checks before each step whether the step could bring
+  `MemAvailable` near the guard's line. Only then do the blocks go back: eight times in 13 minutes of
+  the heaviest load, 14 to 23 ms each time. The lowest point rose from 1.97 to 4.07 GiB, and speed
+  stayed the same.
+- An image needs 2.97 GiB for about a second on each of two Sparks, more than any prompt step. The
+  same check runs before the vision tower is read.
+
 ## Memory that was freed
 
 Parts of one Spark's memory that turned out not to be needed, measured with 4 KiB pages:
@@ -470,6 +488,7 @@ Folders are under `experiments/`. "On main's line" means the record is in candid
 | Size of a compile process | `2026-12-29-compile-process-memory` | `exp/2026-12-29-compile-process-memory` |
 | Prompts just under 4,096 tokens | `2026-12-29-memory-of-middle-prompts` | `exp/2026-12-29-memory-of-middle-prompts` |
 | Freed memory | `2026-12-28-memory-for-experts` | `exp/2026-12-28-one-spark-gains-64k` |
+| Memory that PyTorch keeps | `2027-01-01-two-spark-prompt-cache` | `exp/2027-01-01-two-spark-prompt-cache` |
 | Lent memory | `2026-12-26-prompt-memory-slots`, `2026-12-28-prompt-buffers`, `2026-12-28-tp1-64k-slots` | on main's line |
 | KV pool, tightest point | `2026-12-28-kv-memory-for-experts`, `2026-12-28-shared-kv-blocks` | `exp/2026-12-28-kv-memory-for-experts`, `exp/2026-12-28-shared-kv-blocks-no-memory` |
 | Kinds of memory, slots | `2026-12-26-resident-experts-gpu-memory`, `2026-12-26-expert-read-options` | on main's line |
