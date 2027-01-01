@@ -1,0 +1,552 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 12:23:31 +0000
+Subject: [PATCH 74/74] Rust frontend: later system messages, removed tools,
+ image tokens
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: the Messages API turned a system message inside messages into a
+developer message. DeepSeek's format drops those before the last user turn, and
+with them the reminders that Claude Code sends this way; the model never saw them.
+They stay system messages, as with the Python server; only one that adds tools
+keeps the developer role, which carries them. tool_removal, which the Python
+server takes, was refused. usage.prompt_tokens_details.multimodal_tokens says how
+many prompt tokens are images.
+Quality: the same prompt as the Python server for such requests.
+Tests: cargo test -p vllm-server -p vllm-llm -p vllm-remote-llm.
+Upstream status: local.
+---
+ rust/src/llm/src/lib.rs                       |  4 +-
+ rust/src/llm/src/output.rs                    | 57 +++++++++++++++
+ rust/src/remote-llm/src/lib.rs                |  3 +
+ rust/src/server/src/grpc/tests/remote_llm.rs  |  1 +
+ .../server/src/routes/anthropic/convert.rs    | 72 ++++++++++++++-----
+ rust/src/server/src/routes/anthropic/types.rs | 12 ++++
+ .../server/src/routes/inference/generate.rs   |  2 +
+ .../src/routes/openai/chat_completions.rs     |  1 +
+ .../server/src/routes/openai/completions.rs   |  1 +
+ .../src/routes/openai/responses/convert.rs    |  1 +
+ .../server/src/routes/openai/utils/types.rs   | 21 ++++++
+ rust/src/server/src/routes/tests/anthropic.rs | 16 ++++-
+ 12 files changed, 172 insertions(+), 19 deletions(-)
+
+diff --git a/rust/src/llm/src/lib.rs b/rust/src/llm/src/lib.rs
+index 050b9f0..a329c08 100644
+--- a/rust/src/llm/src/lib.rs
++++ b/rust/src/llm/src/lib.rs
+@@ -36,7 +36,7 @@ pub use error::{Error, Result};
+ pub use fingerprint::LlmFingerprint;
+ pub use output::{
+     CollectedGenerateOutput, FinishReason, GenerateOutput, GenerateOutputStream,
+-    GenerateOutputStreamExt, GeneratePromptInfo, PromptCacheUsage, TokenUsage,
++    GenerateOutputStreamExt, GeneratePromptInfo, MultiModalTokens, PromptCacheUsage, TokenUsage,
+ };
+ pub use request::{GenerateRequest, StopStrings};
+ pub use request_metrics::{RequestTimestamps, current_unix_timestamp_secs};
+@@ -414,6 +414,7 @@ impl EngineCoreLlm {
+                 message: error.to_string(),
+             })?;
+         }
++        let multimodal_tokens = MultiModalTokens::of(engine_request.mm_features.as_ref());
+         let stream = self.client.call_observed(engine_request, Box::new(admission)).await?;
+ 
+         let handles = (self.request_metric_handles.get(&stream.engine_index()))
+@@ -432,6 +433,7 @@ impl EngineCoreLlm {
+         Ok(GenerateOutputStream::new(
+             prompt_token_ids.clone(),
+             remote_prefill_cached_tokens,
++            multimodal_tokens,
+             stream,
+             request_metrics,
+             guard,
+diff --git a/rust/src/llm/src/output.rs b/rust/src/llm/src/output.rs
+index 474a683..28fcde7 100644
+--- a/rust/src/llm/src/output.rs
++++ b/rust/src/llm/src/output.rs
+@@ -11,6 +11,7 @@ use futures::stream::FusedStream;
+ use futures::{Stream, StreamExt as _, pin_mut};
+ use serde::{Deserialize, Serialize};
+ use vllm_engine_core_client::protocol::logprobs::Logprobs;
++use vllm_engine_core_client::protocol::multimodal::{MmFeatures, MmModality};
+ use vllm_engine_core_client::protocol::output::{
+     AuxObject, EngineCoreFinishReason, RequestError, RequestSpecDecodeMetrics, StopReason,
+ };
+@@ -51,6 +52,55 @@ pub struct PromptCacheUsage {
+     /// engine's detector is on. Not about the cache: this record is the one
+     /// that reaches every usage report from the engine's outputs.
+     pub sink_metrics: Option<SinkStats>,
++    /// Prompt tokens of images, audio and video. Known from the request; here
++    /// for the same reason.
++    pub multimodal_tokens: MultiModalTokens,
++}
++
++/// Prompt tokens per modality, reported like Python's `multimodal_tokens`:
++/// by name, without those the prompt does not have.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
++pub struct MultiModalTokens {
++    #[serde(skip_serializing_if = "is_zero")]
++    pub image: usize,
++    #[serde(skip_serializing_if = "is_zero")]
++    pub audio: usize,
++    #[serde(skip_serializing_if = "is_zero")]
++    pub video: usize,
++}
++
++fn is_zero(count: &usize) -> bool {
++    *count == 0
++}
++
++impl MultiModalTokens {
++    /// The lengths of the placeholders in the prompt.
++    pub(crate) fn of(features: Option<&MmFeatures>) -> Self {
++        let mut tokens = Self::default();
++        for feature in features.into_iter().flatten() {
++            let count = match feature.modality {
++                MmModality::Image => &mut tokens.image,
++                MmModality::Audio => &mut tokens.audio,
++                MmModality::Video => &mut tokens.video,
++            };
++            *count += feature.mm_position.length;
++        }
++        tokens
++    }
++
++    /// `None` for a prompt of text only.
++    pub fn non_empty(self) -> Option<Self> {
++        (self != Self::default()).then_some(self)
++    }
++
++    /// The sum over two prompts.
++    pub fn plus(self, other: Self) -> Self {
++        Self {
++            image: self.image + other.image,
++            audio: self.audio + other.audio,
++            video: self.video + other.video,
++        }
++    }
+ }
+ 
+ impl PromptCacheUsage {
+@@ -63,6 +113,9 @@ impl PromptCacheUsage {
+         self.cache_creation_token_count =
+             self.cache_creation_token_count.max(later.cache_creation_token_count);
+         self.sink_metrics = later.sink_metrics.or(self.sink_metrics);
++        if later.multimodal_tokens != MultiModalTokens::default() {
++            self.multimodal_tokens = later.multimodal_tokens;
++        }
+     }
+ }
+ 
+@@ -332,6 +385,7 @@ impl GenerateOutput {
+ pub struct GenerateOutputStream {
+     pending_prompt_info: Option<Box<GeneratePromptInfo>>,
+     remote_prefill_cached_tokens: Option<usize>,
++    multimodal_tokens: MultiModalTokens,
+     raw_stream: EngineCoreOutputStream,
+     request_metrics: RequestMetricsTracker,
+     /// Removes this request's external→internal tracking edge on drop. Held for
+@@ -345,12 +399,14 @@ impl GenerateOutputStream {
+     pub(crate) fn new(
+         prompt_token_ids: Arc<[u32]>,
+         remote_prefill_cached_tokens: Option<usize>,
++        multimodal_tokens: MultiModalTokens,
+         raw_stream: EngineCoreOutputStream,
+         request_metrics: RequestMetricsTracker,
+         request_guard: RequestGuard,
+     ) -> Self {
+         Self {
+             remote_prefill_cached_tokens,
++            multimodal_tokens,
+             pending_prompt_info: Some(Box::new(GeneratePromptInfo {
+                 prompt_token_ids,
+                 prompt_logprobs: None,
+@@ -429,6 +485,7 @@ impl GenerateOutputStream {
+                 .as_ref()
+                 .map_or(0, |stats| stats.num_cache_creation_tokens as usize),
+             sink_metrics: raw.sink_metrics.as_deref().copied(),
++            multimodal_tokens: self.multimodal_tokens,
+         };
+ 
+         // An engine error means the request was rejected before it ran.
+diff --git a/rust/src/remote-llm/src/lib.rs b/rust/src/remote-llm/src/lib.rs
+index 1ac3bd0..3168f90 100644
+--- a/rust/src/remote-llm/src/lib.rs
++++ b/rust/src/remote-llm/src/lib.rs
+@@ -313,6 +313,7 @@ async fn generate_outputs_from_proto(
+                 cache_creation_token_count: prompt_cache_creation_tokens.unwrap_or_default()
+                     as usize,
+                 sink_metrics: None,
++                multimodal_tokens: Default::default(),
+             },
+             kv_transfer_params: transfer_params_from_json(
+                 "kv_transfer_params_json",
+@@ -618,6 +619,7 @@ mod tests {
+                 cached_token_count: 2,
+                 cache_creation_token_count: 3,
+                 sink_metrics: None,
++                multimodal_tokens: Default::default(),
+             }
+         );
+     }
+@@ -638,6 +640,7 @@ mod tests {
+                 cached_token_count: 3,
+                 cache_creation_token_count: 0,
+                 sink_metrics: None,
++                multimodal_tokens: Default::default(),
+             }
+         );
+     }
+diff --git a/rust/src/server/src/grpc/tests/remote_llm.rs b/rust/src/server/src/grpc/tests/remote_llm.rs
+index 4d1a746..3a4b723 100644
+--- a/rust/src/server/src/grpc/tests/remote_llm.rs
++++ b/rust/src/server/src/grpc/tests/remote_llm.rs
+@@ -888,6 +888,7 @@ async fn remote_llm_request_and_finish_reason_parity_matches_local() {
+                     cached_token_count: 2,
+                     cache_creation_token_count: 3,
+                     sink_metrics: None,
++                    multimodal_tokens: Default::default(),
+                 }
+             );
+         }
+diff --git a/rust/src/server/src/routes/anthropic/convert.rs b/rust/src/server/src/routes/anthropic/convert.rs
+index 28d3cb3..efa69e1 100644
+--- a/rust/src/server/src/routes/anthropic/convert.rs
++++ b/rust/src/server/src/routes/anthropic/convert.rs
+@@ -15,8 +15,8 @@ use vllm_engine_core_client::protocol::structured_outputs::StructuredOutputsPara
+ 
+ use super::types::{
+     AddedTool, AssistantContent, AssistantInputBlock, ClientTool, ImageSource, InputMessage,
+-    MessagesInput, MessagesRequest, OutputConfig, OutputEffort, OutputFormat, SystemBlock,
+-    SystemContent, TextBlock, TextContent, ThinkingConfig, ToolChoice, ToolChoiceKind,
++    MessagesInput, MessagesRequest, OutputConfig, OutputEffort, OutputFormat, RemovedTool,
++    SystemBlock, SystemContent, TextBlock, TextContent, ThinkingConfig, ToolChoice, ToolChoiceKind,
+     ToolResultBlock, ToolResultContent, UserContent, UserInputBlock,
+ };
+ use super::validate::{validate_messages_input, validate_messages_request};
+@@ -112,9 +112,9 @@ pub(super) fn prepare_chat_request(
+             messages.push(ChatMessage::system(text));
+         }
+     }
+-    let mut additions = Vec::new();
++    let mut changes = Vec::new();
+     for message in input.messages {
+-        append_message(&mut messages, &mut additions, message);
++        append_message(&mut messages, &mut changes, message);
+     }
+     let tools = input
+         .tools
+@@ -122,7 +122,20 @@ pub(super) fn prepare_chat_request(
+         .into_iter()
+         .map(ChatTool::try_from)
+         .collect::<Result<Vec<_>, _>>()?;
+-    let tools = apply_tool_additions(&mut messages, tools, additions)?;
++    let tools = apply_tool_changes(&mut messages, tools, changes)?;
++    // What the client sent is a system message. Only one that adds tools needs
++    // the developer role, which carries them: DeepSeek's format drops developer
++    // messages before the last user turn, and with them a client's reminders.
++    for message in &mut messages {
++        if let ChatMessage::Developer {
++            content,
++            tools: None,
++        } = message
++        {
++            *message =
++                ChatMessage::system(std::mem::replace(content, ChatContent::Parts(Vec::new())));
++        }
++    }
+     let tool_context = resolve_tool_context(&messages, tools, input.tool_choice)?;
+     // A final turn that calls tools is closed history: continuing it cuts the
+     // prompt after its text and drops the calls.
+@@ -173,12 +186,12 @@ pub(super) fn prepare_chat_request(
+ /// A name has one definition, the latest, so an addition takes the tool away
+ /// from wherever it was declared before. Naming a tool that is already loaded
+ /// changes nothing.
+-fn apply_tool_additions(
++fn apply_tool_changes(
+     messages: &mut Vec<ChatMessage>,
+     tools: Vec<ChatTool>,
+-    additions: Vec<(usize, AddedTool)>,
++    changes: Vec<(usize, ToolChange)>,
+ ) -> Result<Vec<ChatTool>, ApiError> {
+-    if additions.is_empty() {
++    if changes.is_empty() {
+         return Ok(tools);
+     }
+ 
+@@ -187,9 +200,25 @@ fn apply_tool_additions(
+     let mut latest: HashMap<_, _> =
+         tools.iter().enumerate().map(|(slot, tool)| (tool.name.clone(), slot)).collect();
+     let mut declared: Vec<_> = tools.into_iter().map(|tool| Some((None, tool))).collect();
+-    for (message_index, added) in additions {
+-        let mut tool = match added {
+-            AddedTool::ToolReference { name } => {
++    let mut removed = HashMap::new();
++    for (message_index, change) in changes {
++        let mut tool = match change {
++            ToolChange::Remove(name) => {
++                let Some(&slot) = latest.get(&name) else {
++                    return Err(invalid_request!(
++                        param = "messages",
++                        "tool_removal references tool '{name}', which is not declared in tools"
++                    ));
++                };
++                if let Some((_, tool)) = declared[slot].take() {
++                    removed.insert(name, tool);
++                }
++                continue;
++            }
++            ToolChange::Add(AddedTool::ToolReference { name }) if removed.contains_key(&name) => {
++                removed.remove(&name).expect("checked by the guard")
++            }
++            ToolChange::Add(AddedTool::ToolReference { name }) => {
+                 let Some(&slot) = latest.get(&name) else {
+                     return Err(invalid_request!(
+                         param = "messages",
+@@ -201,8 +230,9 @@ fn apply_tool_additions(
+                     None => continue,
+                 }
+             }
+-            AddedTool::ToolDefinition { definition } => {
++            ToolChange::Add(AddedTool::ToolDefinition { definition }) => {
+                 let tool = ChatTool::try_from(definition)?;
++                removed.remove(&tool.name);
+                 if let Some(&slot) = latest.get(&tool.name) {
+                     declared[slot] = None;
+                 }
+@@ -266,10 +296,16 @@ impl MessagesInput {
+     }
+ }
+ 
+-/// Append `message`, and to `additions` the tools it adds with its index.
++/// A change of the tools by a system message inside `messages`.
++enum ToolChange {
++    Add(AddedTool),
++    Remove(String),
++}
++
++/// Append `message`, and to `changes` the tools it adds or removes with its index.
+ fn append_message(
+     messages: &mut Vec<ChatMessage>,
+-    additions: &mut Vec<(usize, AddedTool)>,
++    changes: &mut Vec<(usize, ToolChange)>,
+     message: InputMessage,
+ ) {
+     match message {
+@@ -284,8 +320,12 @@ fn append_message(
+                                 parts.push(ChatContentPart::text(text))
+                             }
+                             SystemBlock::ToolAddition { tool, .. } => {
+-                                additions.push((messages.len(), tool))
++                                changes.push((messages.len(), ToolChange::Add(tool)))
+                             }
++                            SystemBlock::ToolRemoval {
++                                tool: RemovedTool::ToolReference { name },
++                                ..
++                            } => changes.push((messages.len(), ToolChange::Remove(name))),
+                         }
+                     }
+                     parts_to_content(parts)
+@@ -484,7 +524,7 @@ impl SystemContent {
+             Self::Blocks(blocks) => {
+                 blocks.retain_mut(|block| match block {
+                     SystemBlock::Text { text, .. } => strip_billing_header_line(text),
+-                    SystemBlock::ToolAddition { .. } => true,
++                    SystemBlock::ToolAddition { .. } | SystemBlock::ToolRemoval { .. } => true,
+                 });
+                 !blocks.is_empty()
+             }
+diff --git a/rust/src/server/src/routes/anthropic/types.rs b/rust/src/server/src/routes/anthropic/types.rs
+index 0f091b2..04cd854 100644
+--- a/rust/src/server/src/routes/anthropic/types.rs
++++ b/rust/src/server/src/routes/anthropic/types.rs
+@@ -132,6 +132,18 @@ pub(super) enum SystemBlock {
+         #[expect(dead_code, reason = "Prefix caching is automatic")]
+         cache_control: Option<IgnoredAny>,
+     },
++    ToolRemoval {
++        tool: RemovedTool,
++        #[expect(dead_code, reason = "Prefix caching is automatic")]
++        cache_control: Option<IgnoredAny>,
++    },
++}
++
++/// A tool is removed by its name.
++#[derive(Debug, Deserialize)]
++#[serde(tag = "type", rename_all = "snake_case")]
++pub(super) enum RemovedTool {
++    ToolReference { name: String },
+ }
+ 
+ #[derive(Debug, Deserialize)]
+diff --git a/rust/src/server/src/routes/inference/generate.rs b/rust/src/server/src/routes/inference/generate.rs
+index 35aa56f..da8645d 100644
+--- a/rust/src/server/src/routes/inference/generate.rs
++++ b/rust/src/server/src/routes/inference/generate.rs
+@@ -848,6 +848,7 @@ mod tests {
+             cached_token_count: 2,
+             cache_creation_token_count: 0,
+             sink_metrics: None,
++            multimodal_tokens: Default::default(),
+         };
+         let outputs = vec![stream_output(Some(&[11, 22]), vec![33], None), terminal];
+ 
+@@ -1530,6 +1531,7 @@ mod tests {
+             cached_token_count: 3,
+             cache_creation_token_count: 1,
+             sink_metrics: None,
++            multimodal_tokens: Default::default(),
+         };
+ 
+         let response = collect_generate(
+diff --git a/rust/src/server/src/routes/openai/chat_completions.rs b/rust/src/server/src/routes/openai/chat_completions.rs
+index e591392..f33e070 100644
+--- a/rust/src/server/src/routes/openai/chat_completions.rs
++++ b/rust/src/server/src/routes/openai/chat_completions.rs
+@@ -1015,6 +1015,7 @@ mod tests {
+                 cached_token_count: cached_tokens,
+                 cache_creation_token_count: 0,
+                 sink_metrics: None,
++                multimodal_tokens: Default::default(),
+             },
+         }
+         .into()
+diff --git a/rust/src/server/src/routes/openai/completions.rs b/rust/src/server/src/routes/openai/completions.rs
+index 55d0c51..94c5545 100644
+--- a/rust/src/server/src/routes/openai/completions.rs
++++ b/rust/src/server/src/routes/openai/completions.rs
+@@ -1075,6 +1075,7 @@ mod tests {
+                             cached_token_count: 3,
+                             cache_creation_token_count: 0,
+                             sink_metrics: None,
++                            multimodal_tokens: Default::default(),
+                         },
+                     },
+                     finish_reason: FinishReason::Repetition(Some(StopReason::Text(
+diff --git a/rust/src/server/src/routes/openai/responses/convert.rs b/rust/src/server/src/routes/openai/responses/convert.rs
+index 3f3e3e4..c9059ce 100644
+--- a/rust/src/server/src/routes/openai/responses/convert.rs
++++ b/rust/src/server/src/routes/openai/responses/convert.rs
+@@ -1154,6 +1154,7 @@ mod tests {
+                     cached_token_count: 3,
+                     cache_creation_token_count: 4,
+                     sink_metrics: None,
++                    multimodal_tokens: Default::default(),
+                 },
+             },
+             reasoning_tokens: 2,
+diff --git a/rust/src/server/src/routes/openai/utils/types.rs b/rust/src/server/src/routes/openai/utils/types.rs
+index 00cc9ee..bf79b22 100644
+--- a/rust/src/server/src/routes/openai/utils/types.rs
++++ b/rust/src/server/src/routes/openai/utils/types.rs
+@@ -1191,6 +1191,7 @@ impl Usage {
+                     cached_token_count,
+                     cache_creation_token_count,
+                     sink_metrics,
++                    multimodal_tokens,
+                 },
+         } = usage;
+         Self {
+@@ -1200,6 +1201,7 @@ impl Usage {
+             prompt_tokens_details: enable_prompt_tokens_details.then_some(PromptTokenUsageInfo {
+                 cached_tokens: cached_token_count,
+                 created_cache_tokens: cache_creation_token_count,
++                multimodal_tokens: multimodal_tokens.non_empty(),
+             }),
+             completion_tokens_details: reasoning_tokens
+                 .map(|reasoning_tokens| CompletionTokenUsageInfo { reasoning_tokens }),
+@@ -1239,6 +1241,10 @@ impl Usage {
+         ) {
+             details.cached_tokens += other.cached_tokens;
+             details.created_cache_tokens += other.created_cache_tokens;
++            details.multimodal_tokens = match (details.multimodal_tokens, other.multimodal_tokens) {
++                (Some(a), Some(b)) => Some(a.plus(b)),
++                (a, b) => a.or(b),
++            };
+         }
+         self.add_choice(other);
+     }
+@@ -1251,6 +1257,9 @@ pub struct PromptTokenUsageInfo {
+     /// Prompt tokens newly written to the prefix cache. Python reports it on
+     /// chat only; Rust reports it wherever `cached_tokens` is reported.
+     pub created_cache_tokens: usize,
++    /// Prompt tokens per modality, without a prompt's text.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub multimodal_tokens: Option<vllm_llm::MultiModalTokens>,
+ }
+ 
+ /// Mirrors the Python vLLM `CompletionTokenUsageInfo` class.
+@@ -1274,6 +1283,11 @@ mod usage_tests {
+             cached_token_count: 3,
+             cache_creation_token_count: 1,
+             sink_metrics: None,
++            multimodal_tokens: vllm_llm::MultiModalTokens {
++                image: 0,
++                audio: 0,
++                video: 0,
++            },
+         },
+     };
+ 
+@@ -1296,6 +1310,13 @@ mod usage_tests {
+             json["prompt_tokens_details"],
+             json!({"cached_tokens": 3, "created_cache_tokens": 1})
+         );
++        let mut with_image = USAGE;
++        with_image.prompt_cache_usage.multimodal_tokens.image = 2;
++        let usage = Usage::from_token_usage(with_image, true, None);
++        assert_eq!(
++            serde_json::to_value(&usage).unwrap()["prompt_tokens_details"],
++            json!({"cached_tokens": 3, "created_cache_tokens": 1, "multimodal_tokens": {"image": 2}})
++        );
+     }
+ 
+     #[test]
+diff --git a/rust/src/server/src/routes/tests/anthropic.rs b/rust/src/server/src/routes/tests/anthropic.rs
+index 27c6150..9a2037e 100644
+--- a/rust/src/server/src/routes/tests/anthropic.rs
++++ b/rust/src/server/src/routes/tests/anthropic.rs
+@@ -1226,7 +1226,7 @@ async fn messages_attach_added_tools_to_their_system_message() {
+         "{% if t.function.description %}({{ t.function.description }}){% endif %}",
+         "{% if t.function.defer_loading %}?{% endif %},{% endfor %}{% endmacro %}",
+         "{{ names(tools) }}|{% for m in messages %}",
+-        "{{ 'system' if m.role == 'developer' else m.role }}:{{ m.content }}[{{ names(m.tools) }}];",
++        "{{ 'system' if m.role == 'developer' and m.tools else m.role }}:{{ m.content }}[{{ names(m.tools) }}];",
+         "{% endfor %}",
+     ))
+     .await;
+@@ -1244,6 +1244,7 @@ async fn messages_attach_added_tools_to_their_system_message() {
+         json!({"type": "tool_addition", "cache_control": {"type": "ephemeral"},
+             "tool": {"type": "tool_reference", "name": name}})
+     };
++    let removal = |name: &str| json!({"type": "tool_removal", "tool": {"type": "tool_reference", "name": name}});
+     let definition = |name: &str, description: &str| {
+         json!({"type": "tool_addition", "tool": {"type": "tool_definition", "definition":
+             {"name": name, "description": description, "input_schema": {}}}})
+@@ -1267,6 +1268,12 @@ async fn messages_attach_added_tools_to_their_system_message() {
+             json!([text("Go."), reference("get_weather")]),
+             "get_weather,search?,|user:Hi[];system:Go.[];",
+         ),
++        // A removed tool is gone, and comes back with its name.
++        (
++            json!([text("Old."), removal("get_weather"), removal("search")]),
++            json!([text("Go."), reference("search")]),
++            "search,|user:Hi[];system:Old.[];system:Go.[search,];",
++        ),
+         // The latest definition of a name wins, wherever the earlier one was.
+         (
+             json!([definition("lookup", "v1")]),
+@@ -1309,7 +1316,12 @@ async fn messages_reject_invalid_tool_changes() {
+         (
+             "system",
+             json!({"type": "tool_removal", "tool": reference}),
+-            "unknown variant `tool_removal`",
++            "'unknown', which is not declared",
++        ),
++        (
++            "system",
++            json!({"type": "tool_removal", "tool": definition}),
++            "unknown variant `tool_definition`",
+         ),
+         (
+             "user",
