@@ -71,7 +71,19 @@ Image `r11c`, which has both checks, on two pairs of Sparks. The load ends with 
 | dgx1, dgx2 | 2.77 | 3.37 |
 | dgx3, dgx4 | 3.30 | 3.18 |
 
-Both stay above the 2.6 GiB we ask for, 2 GiB being the guard's limit. Candidate 92 therefore gets 11,050 slots on two Sparks instead of 10,900.
+Both stay above the 2.6 GiB we ask for, 2 GiB being the guard's limit. Candidate 92 therefore got 11,050 slots on two Sparks instead of 10,900.
+
+**A later run went lower.** With the final image (`r11d`, the same slots and load) dgx1 fell to **2.30 GiB** and dgx2 to 3.27, in a prompt of 30,037 tokens between two groups of images. 2.77 GiB is therefore not the lowest point of 11,050 slots.
+
+The check before a prompt step asks for too little room. A run that logs each step (branch `exp/2027-01-01-two-spark-memory-probe`, lowest 2.81 and 4.06 GiB) shows it. For steps of 13,653 to 16,384 rows that found few free blocks:
+
+| | MiB |
+|---|---:|
+| in use at most during the step, which is what the check asks for | 1,792 to 1,974 |
+| what PyTorch takes from the driver for it | 2,800 to 3,184 |
+| what the node's available memory falls by, GiB | 2.4 to 3.4 |
+
+The blocks that are free do not fit the sizes of the step, so PyTorch takes 1.0 to 1.2 GiB more than it uses. The check has to ask for what the driver gives.
 
 | Requests × prompt tokens | dgx1, dgx2 | dgx3, dgx4 |
 |---|---:|---:|
