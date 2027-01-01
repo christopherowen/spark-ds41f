@@ -139,6 +139,16 @@ The engine runs use the candidate's own setting, where the sink detector is off;
 | 4 × 35,693 | 5,787 | (647) | 5,653 | 5,636 |
 | lowest available memory on the head, GiB | 11.13 | 12.32 | 11.98 | 11.93 |
 
+**Later builds seemed about 1% slower with one short request (46.2 to 46.5 tok/s); they are not.** They ran later in the day, and every version got slower over the day. So revision 9 (Python server), 10 (Python server, more saved ends) and 11 (Rust server) ran back to back in the evening, each with its own package and 10,900 slots, on two pairs in opposite orders (`tp2-asis.json`, `tp2b-asis.json`, commits on `exp/2027-01-01-two-spark-revisions`, 20:18 to 20:33 UTC):
+
+| Tokens per second | dgx1+2 (9, 10, 11) | dgx3+4 (11, 10, 9) |
+|---|---|---|
+| revision 9, one and eight requests of 55 tokens | 46.04, 138.43 | 46.04, 138.50 |
+| revision 10 | 45.90, 138.14 | 45.96, 137.77 |
+| revision 11 | 46.05, 138.52 | 45.95, 137.92 |
+
+Revision 11 is 0.1% and 0.2% from revision 9, as far as two runs of one version lie apart. One request by time of day, in UTC, all versions: 46.7 to 47.1 from 11:53 to 12:46, 46.4 to 46.5 from 13:53 to 14:06, 46.2 to 46.4 from 15:04 to 16:06, 45.9 to 46.05 from 20:22 to 20:33; revision 9 alone went from 46.94 to 46.04. With eight requests there is no such trend. What makes one request slower over a day is not known. So compare versions only back to back.
+
 In brackets: the long prompts of Python 2 came from the cache on the drive, which outlives the engine (`saved_slots.py`) when the next start has the same profile. That start therefore also used less memory. Later runs have new long texts in every start.
 
 **Three Sparks** (`tp3-chain`, order Rust, Python, Python, Rust, server `170ec2c9f793bcc6`):
