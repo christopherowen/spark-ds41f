@@ -52,6 +52,7 @@ mount the server, `spark_ds41/supervise.py` and three changed Python files (`ove
 | CPU lists | the API server on its own cores | the Rust server had every core of the container; fixed (0068) |
 | memory | Python: 0062 gives it back after a long request | the Rust server's allocator kept freed memory; now it gives it back at once (0068) |
 | 0009 and the prompt | a response format's schema in the prompt, strict schemas refused as DeepSeek refuses them, `tool_choice: none` without tools, `</think>` for past turns without reasoning, no second blank line before calls, tools in front of the conversation | ported (0067) |
+| the end of the prompt | a chat that ends with the assistant's answer gets a new turn; `"prefix": true` on that answer lets the model continue it (DeepSeek's prefix completion) | the Rust server let the model write after the closed answer and ignored `prefix`. Ported (0072) |
 | numbers, tools without parameters | `1e-05`; no `"parameters": null` | the Rust server wrote `0.00001` and the `null`; now as DeepSeek's encoder (0067). The Python server still writes `null` for a missing description or parameters |
 
 ## What is lost
@@ -75,7 +76,9 @@ Not lost: the cache of processed images (0 in our configuration), stored and bac
 ## What the first steps showed
 
 **Prompts.** The Rust server gives the text of our Python encoder for 362 of 362 chats (`prompts.py`'s list, encoder and server on one x86 machine, 1 January). Before 0067, 108 of 285 comparisons on a Spark differed
-(`receipts/node/prompts-before-the-prompt-rules.txt`); most of those only because the Python side of that run refused tools. The comparison of token ids on a Spark is repeated with 0067.
+(`receipts/node/prompts-before-the-prompt-rules.txt`); most of those only because the Python side of that run refused tools. That comparison used the encoder alone.
+On a Spark, both servers of the image with 0067 to 0071 and token ids (`receipts/node/prompts.txt`): 377 the same, 21 different. 20 were chats that end with the assistant's answer, a rule that sits
+behind the encoder in our Python server; 0072 has it. The other one is meant: for a tool with nothing but a name DeepSeek's encoder writes the name only, the Python server `null` for the rest. What the list calls `parameter` are defaults that the Rust server fills in later.
 
 **Memory without an engine** (dgx1, image of revision 7, anonymous memory in MiB, `receipts/node/`):
 
@@ -94,5 +97,5 @@ By calculation the head then has about 0.85 GiB more, 100 slots of 8.51 MiB. The
 
 **Very large images** (x86, MiB in all, before and after 0066 and 0068): four of 48 million pixels at once 1,565 to 1,673, now 570; four of 132 million 3,513, now 840; afterwards about 400.
 
-**Tests of the Rust tree with all patches:** chat 636, server 953, parser 749, command line 170, engine link 198 (its test against messages that Python encodes needs `uv`; here a stand-in ran it with Python 3.14), metrics 29 passed.
+**Tests of the Rust tree with all patches:** chat 637, server 954, parser 749, command line 170, engine link 198 (its test against messages that Python encodes needs `uv`; here a stand-in ran it with Python 3.14), metrics 29 passed.
 The engine runs use the candidate's own setting, where the sink detector is off; 0071's part for it is therefore only tested with such messages, not with an engine.

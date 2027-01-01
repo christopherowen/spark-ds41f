@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 12:04:18 +0000
+Subject: [PATCH 72/72] Rust frontend: a new turn after a closed answer, and
+ DeepSeek's prefix
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: two rules of our Python renderer that the Rust one did not have. A
+chat whose last message is the assistant's asks for a new turn, as
+add_generation_prompt (on by default) says; the Rust renderer ended the prompt at
+that message's end-of-sentence token, so that the model wrote after it. And
+"prefix": true on the last assistant message (DeepSeek's prefix completion) lets
+the model continue that message; the Rust server ignored the field. On any other
+message it is refused, as by the Python server and DeepSeek.
+Quality: the same prompt as the Python server for such chats; no other prompt
+changes.
+Tests: cargo test -p vllm-chat -p vllm-server.
+Upstream status: local.
+---
+ rust/src/chat/src/renderer/deepseek.rs        |  9 +++
+ .../chat/src/renderer/deepseek_v41/tests.rs   | 30 ++++++++
+ .../routes/openai/chat_completions/convert.rs | 71 +++++++++++++++++--
+ .../server/src/routes/openai/utils/types.rs   |  3 +
+ 4 files changed, 108 insertions(+), 5 deletions(-)
+
+diff --git a/rust/src/chat/src/renderer/deepseek.rs b/rust/src/chat/src/renderer/deepseek.rs
+index dce84ff..2a292ba 100644
+--- a/rust/src/chat/src/renderer/deepseek.rs
++++ b/rust/src/chat/src/renderer/deepseek.rs
+@@ -330,6 +330,15 @@ pub(super) fn render_request_with_media_order(
+                             .map(|(index, tool_call)| (tool_call.id.clone(), index)),
+                     );
+                 }
++
++                // A closed final assistant message is followed by a new turn,
++                // not by text after its end-of-sentence token.
++                if dialect == DsDialect::V41
++                    && message_index + 1 == request.messages.len()
++                    && request.chat_options.add_generation_prompt()
++                {
++                    write_assistant_transition(&mut out, thinking_mode == ThinkingMode::Thinking);
++                }
+             }
+             ChatMessage::Custom { role, .. } => {
+                 return Err(Error::UnsupportedChatRole { role: role.clone() });
+diff --git a/rust/src/chat/src/renderer/deepseek_v41/tests.rs b/rust/src/chat/src/renderer/deepseek_v41/tests.rs
+index f029ac5..9b257d6 100644
+--- a/rust/src/chat/src/renderer/deepseek_v41/tests.rs
++++ b/rust/src/chat/src/renderer/deepseek_v41/tests.rs
+@@ -664,6 +664,36 @@ fn joins_text_parts_with_reference_separator_and_preserves_literal_tags() {
+         .assert_eq(&render(&request));
+ }
+ 
++/// As our Python renderer does; DeepSeek's encoder ends at the closed message.
++#[test]
++fn a_closed_final_assistant_message_is_followed_by_a_new_turn() {
++    let rendered = |thinking: bool, mode| {
++        let mut request = ChatRequest {
++            messages: vec![
++                ChatMessage::user("Hello"),
++                ChatMessage::assistant_text("Hi"),
++            ],
++            ..ChatRequest::for_test()
++        };
++        request.chat_options.generation_prompt_mode = mode;
++        request
++            .chat_options
++            .template_kwargs
++            .insert("thinking".to_string(), thinking.into());
++        render(&request)
++    };
++    use crate::request::GenerationPromptMode::*;
++    for (thinking, cue) in [(true, "<think>"), (false, "</think>")] {
++        let closed = rendered(thinking, StartNewAssistant);
++        assert!(
++            closed.ends_with(&format!("Hi<｜end▁of▁sentence｜><｜Assistant｜>{cue}")),
++            "{closed}"
++        );
++        assert!(rendered(thinking, NoGenerationPrompt).ends_with("Hi<｜end▁of▁sentence｜>"));
++        assert!(rendered(thinking, ContinueFinalAssistant).ends_with("Hi"));
++    }
++}
++
+ #[test]
+ fn joins_assistant_text_parts_with_reference_separator() {
+     let mut request = ChatRequest {
+diff --git a/rust/src/server/src/routes/openai/chat_completions/convert.rs b/rust/src/server/src/routes/openai/chat_completions/convert.rs
+index 2a1fde1..7c6b29c 100644
+--- a/rust/src/server/src/routes/openai/chat_completions/convert.rs
++++ b/rust/src/server/src/routes/openai/chat_completions/convert.rs
+@@ -98,13 +98,18 @@ pub(super) fn prepare_chat_request(
+     let request_id = ctx.request_id.clone();
+     let response_model = lora_resolution.response_model();
+     let include_reasoning = request.include_reasoning;
++    let continues_prefix = continues_prefix(&request.messages)?;
+     let messages: Vec<_> = request.messages.into_iter().map(convert_message).try_collect()?;
+     let echo = request.echo.then(|| extract_last_assistant_content(&messages)).flatten();
+-    let generation_prompt_mode = normalize_generation_prompt_mode(
+-        request.add_generation_prompt,
+-        request.continue_final_message,
+-        &messages,
+-    )?;
++    let generation_prompt_mode = if continues_prefix {
++        GenerationPromptMode::ContinueFinalAssistant
++    } else {
++        normalize_generation_prompt_mode(
++            request.add_generation_prompt,
++            request.continue_final_message,
++            &messages,
++        )?
++    };
+ 
+     let mut template_kwargs = request.chat_template_kwargs.unwrap_or_default();
+     let explicit_thinking = request.thinking.is_some() || request.continue_final_message;
+@@ -271,6 +276,29 @@ pub(super) fn prepare_chat_request(
+         chat_request,
+     })
+ }
++/// Whether the model continues the last message, by DeepSeek's `prefix`, which
++/// its API refuses on any other message.
++fn continues_prefix(messages: &[ChatMessage]) -> Result<bool, ApiError> {
++    let is_prefix = |message: &ChatMessage| {
++        matches!(
++            message,
++            ChatMessage::Assistant {
++                prefix: Some(true),
++                ..
++            }
++        )
++    };
++    match messages.iter().position(is_prefix) {
++        None => Ok(false),
++        Some(index) if index + 1 == messages.len() => Ok(true),
++        Some(_) => bail_invalid_request!(
++            param = "messages",
++            "Invalid completion message: prefix set true with message which is not final \
++             message or message role is not assistant"
++        ),
++    }
++}
++
+ pub(crate) fn normalize_generation_prompt_mode(
+     add_generation_prompt: Option<bool>,
+     continue_final_message: bool,
+@@ -351,6 +379,7 @@ pub(crate) fn convert_message(message: ChatMessage) -> Result<VllmChatMessage, A
+             tool_calls,
+             reasoning,
+             name: _,
++            prefix: _,
+         } => {
+             let mut blocks = Vec::new();
+             if let Some(reasoning) = reasoning {
+@@ -1141,6 +1170,7 @@ mod tests {
+             name: None,
+             tool_calls: None,
+             reasoning: None,
++            prefix: None,
+         }];
+         request.add_generation_prompt = Some(false);
+         request.continue_final_message = true;
+@@ -1590,6 +1620,7 @@ mod tests {
+                 name: None,
+                 tool_calls: None,
+                 reasoning: None,
++                prefix: None,
+             }],
+             ..base_request()
+         };
+@@ -1850,6 +1881,7 @@ mod tests {
+                         },
+                     }]),
+                     reasoning: None,
++                    prefix: None,
+                 },
+                 ChatMessage::Tool {
+                     content: MessageContent::Text("Sunny".to_string()),
+@@ -2356,6 +2388,33 @@ mod tests {
+         assert_eq!(prepared.chat_request.data_parallel_rank, None);
+     }
+ 
++    /// DeepSeek's prefix completion continues the last message, and wins over
++    /// an explicit `add_generation_prompt`.
++    #[test]
++    fn prepare_chat_request_continues_a_prefix() {
++        let prepared = |messages: serde_json::Value| {
++            let request = serde_json::from_value(json!({
++                "model": "m", "add_generation_prompt": true, "messages": messages,
++            }))
++            .unwrap();
++            prepare_chat_request(request, &served(&["m"]), Default::default())
++        };
++        let mode =
++            |messages| prepared(messages).unwrap().chat_request.chat_options.generation_prompt_mode;
++        let user = json!({"role": "user", "content": "Write a haiku."});
++        let started =
++            |prefix: bool| json!({"role": "assistant", "content": "Snow", "prefix": prefix});
++        assert_eq!(
++            mode(json!([user, started(true)])),
++            GenerationPromptMode::ContinueFinalAssistant
++        );
++        assert_eq!(
++            mode(json!([user, started(false)])),
++            GenerationPromptMode::StartNewAssistant
++        );
++        assert!(prepared(json!([user, started(true), user])).is_err());
++    }
++
+     #[test]
+     fn prepare_chat_request_maps_no_generation_prompt_mode() {
+         let mut request = base_request();
+@@ -2400,6 +2459,7 @@ mod tests {
+             name: None,
+             tool_calls: None,
+             reasoning: None,
++            prefix: None,
+         }];
+         request.continue_final_message = true;
+ 
+@@ -2441,6 +2501,7 @@ mod tests {
+                 name: None,
+                 tool_calls: None,
+                 reasoning: None,
++                prefix: None,
+             }],
+             ..base_request()
+         };
+diff --git a/rust/src/server/src/routes/openai/utils/types.rs b/rust/src/server/src/routes/openai/utils/types.rs
+index 1a877f2..00cc9ee 100644
+--- a/rust/src/server/src/routes/openai/utils/types.rs
++++ b/rust/src/server/src/routes/openai/utils/types.rs
+@@ -931,6 +931,9 @@ pub enum ChatMessage {
+         /// Reasoning content for reasoning-capable models. Its aliases are
+         /// folded in by `normalize_reasoning_aliases`.
+         reasoning: Option<String>,
++        /// DeepSeek's prefix completion: the model continues this message,
++        /// which has to be the last one.
++        prefix: Option<bool>,
+     },
+     #[serde(rename = "tool")]
+     Tool {
