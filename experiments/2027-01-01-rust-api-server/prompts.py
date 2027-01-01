@@ -12,9 +12,11 @@ def ask(url, path, body):
         with urllib.request.urlopen(request, timeout=120) as reply:
             r = json.loads(reply.read())
             r = r[0] if isinstance(r, list) else r
-            return 200, r.get("token_ids") or r.get("prompt_token_ids"), r.get("sampling_params")
+            return 200, r.get("input_tokens") if "input_tokens" in r else r.get("token_ids") or r.get("prompt_token_ids"), r.get("sampling_params")
     except urllib.error.HTTPError as e:
         return e.code, None, e.read().decode(errors="replace")[:160]
+    except OSError as e:
+        return 0, None, repr(e)
 
 
 weather = dict(type="function", function=dict(name="get_weather", description="Weather now", parameters=dict(type="object", properties=dict(city=dict(type="string", description="Ort, z. B. „Köln“"), days=dict(type="integer")), required=["city"])))
@@ -45,6 +47,7 @@ options = {
     "effort none": dict(reasoning_effort="none"), "effort low": dict(reasoning_effort="low"), "effort medium": dict(reasoning_effort="medium"), "effort high": dict(reasoning_effort="high"), "effort max": dict(reasoning_effort="max"),
     "thinking_mode chat": dict(chat_template_kwargs=dict(thinking_mode="chat")), "thinking_mode thinking": dict(chat_template_kwargs=dict(thinking_mode="thinking")),
     "tools": dict(tools=[weather, empty, role]), "tools, think off": dict(tools=[weather], chat_template_kwargs=dict(thinking=False)), "tools, none": dict(tools=[weather], tool_choice="none"), "tools, required": dict(tools=[weather], tool_choice="required"),
+    "thinking disabled": dict(thinking=dict(type="disabled")), "thinking enabled": dict(thinking=dict(type="enabled")), "namespace": dict(tools=[dict(type="function", namespace=dict(name="home", description="The house"), function=dict(name="light", description="Switch", parameters=dict(type="object", properties={})))]),
     "json": dict(response_format=dict(type="json_object")), "schema": dict(response_format=dict(type="json_schema", json_schema=dict(name="s", schema=dict(type="object", properties=dict(type=dict(type="string")))))),
 }
 cases = [(f"{c} / {o or 'plain'}", "/v1/chat/completions/render", dict(model=model, messages=chats[c], **options[o])) for c, o in itertools.product(chats, options) if len(json.dumps(chats[c])) < 9000 or o in ("", "tools")]
@@ -53,6 +56,19 @@ for path in images:
     cases.append((f"image {path.rsplit('/', 1)[-1]}", "/v1/chat/completions/render", dict(model=model, messages=[dict(role="user", content=[dict(type="image_url", image_url=dict(url=url)), dict(type="text", text="What is it?")])])))
 for name, text in (("text", "Once upon"), ("text, special", "<｜User｜>hi<｜Assistant｜>"), ("text, long", "a b " * 50000)):
     cases.append((f"completion {name}", "/v1/completions/render", dict(model=model, prompt=text)))
+say = lambda r, t: dict(role=r, content=t)
+block = lambda **k: dict(k)
+messages = {
+    "one line": dict(messages=[say("user", "Hello")]), "system": dict(system="Be short.", messages=[say("user", "Hello")]),
+    "system later": dict(system="Be short.", messages=[say("user", "Hello"), say("assistant", "Hi"), say("system", "<system-reminder>x</system-reminder>"), say("user", "Go on")]),
+    "system last": dict(messages=[say("user", "Hello"), say("system", "Now be long.")]),
+    "thinking": dict(thinking=dict(type="enabled", budget_tokens=2000), messages=[say("user", "Hello")]), "no thinking": dict(thinking=dict(type="disabled"), messages=[say("user", "Hello")]),
+    "effort": dict(output_config=dict(effort="high"), messages=[say("user", "Hello")]),
+    "tool turn": dict(tools=[dict(name="get_weather", description="Weather", input_schema=dict(type="object", properties=dict(city=dict(type="string"))))], messages=[say("user", "Wetter?"),
+        say("assistant", [block(type="thinking", thinking="look", signature="s"), block(type="text", text="One moment."), block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln"))]),
+        say("user", [block(type="tool_result", tool_use_id="t1", content=[block(type="text", text="12 °C")]), block(type="text", text="and tomorrow?")])]),
+}
+cases += [(f"messages {n}", "/v1/messages/count_tokens", dict(body, model=model, max_tokens=100)) for n, body in messages.items()]
 same = bad = 0
 params = {}
 for name, path, body in cases:
@@ -68,6 +84,8 @@ for name, path, body in cases:
     bad += 1
     if ia is None or ib is None:
         print(f"DIFFERS {name}: {ca} {'' if ia else pa!r} / {cb} {'' if ib else pb!r}")
+    elif isinstance(ia, int):
+        print(f"DIFFERS {name}: {ia} / {ib} tokens")
     else:
         at = next((i for i, (x, y) in enumerate(zip(ia, ib)) if x != y), min(len(ia), len(ib)))
         print(f"DIFFERS {name}: {len(ia)} / {len(ib)} tokens, from {at}: {ia[max(0, at - 3):at + 8]} / {ib[max(0, at - 3):at + 8]}")
