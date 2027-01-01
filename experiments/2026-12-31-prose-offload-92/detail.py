@@ -1,6 +1,7 @@
 """Preserve ready and failed TP1 captures from a local experimental run directory."""
 import csv
 import hashlib
+import re
 import json
 from pathlib import Path
 import statistics as stats
@@ -46,6 +47,9 @@ def summary(d):
             for line in path.open(errors="replace"):
                 if any(k in line for k in ("Traceback"," ERROR ","EngineDeadError","io_uring_submit failed","CUDA error:","remain unmapped","stay without memory","slots unavailable")):
                     info['flags'].append([filename,line.strip()[:360]])
+        if (d/"prefill/bench.json").is_file() and info["flags"]:
+            info["flag_count"]=len(info["flags"])
+            info["flags"]=[x for x in info["flags"] if "CUDA error:" in x[1] or "EngineCore encountered a fatal error" in x[1] or "slots stay without memory" in x[1]][:4]
         info["partial"]={}
         for stage in ("sample","post"):
             client=load(stage+'/client.json')
@@ -92,6 +96,22 @@ def summary(d):
         if len(power)>=5 and len(power)==len(during):
             result['capture_watts']=describe(power)
             result['capture_j_per_generated_token']=stats.mean(power)*(when(dest+'-end')-when(dest+'-begin'))/(22*256)
+    if (bench:=load("prefill/bench.json")) is not None:
+        assert bench['identity']['client_commit']==info['conditions']['revision']
+        output=(d/'prefill.txt').read_text()
+        info['prefill']=dict(aborted=bench.get('aborted'),memory=bench['memory'],
+            thermal=bench['thermal'],discarded=len(bench.get('discarded_samples',[])),
+            started=bench['started_utc'],finished=bench['finished_utc'],
+            workload={k:bench['workload'][k] for k in ('seed','prefill_sizes','prefill_text','prefill_repeats')},
+            rates=[list(map(int,p)) for p in re.findall(r'prefill (\d+): (\d+) tok/s',output)])
+        if not bench.get('aborted'):
+            info['prefill']['suites']=bench['suites']
+        failed=d/'failed-engine.txt'
+        path=failed if failed.is_file() else d/'post/engine.txt'
+        if path.is_file():
+            trace=path.read_text(errors='replace')
+            info['prefill']['steps']=re.findall(r'\[step_memory\] ([^\r\n]+)',trace)
+            info['prefill']['lengths']=re.findall(r'prompt_token_ids_len=(\d+)',trace)
     for k in ['tiles','progress']:
         if (d/(k+'.txt')).is_file() and (d/(k+'.txt')).stat().st_size:
             try:info[k]=load(k+'.txt')

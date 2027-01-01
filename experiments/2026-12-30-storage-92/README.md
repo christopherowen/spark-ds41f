@@ -2,7 +2,9 @@
 
 [Branch map and comparison order](branches.md) · [Shared expert review](review.md) · [Where the shared time goes](shared-cause.md)
 
-Base `180101ae333ce509baf7d058a40641c393ccdbad`. This common control adds a measurement harness only. All arms use the same [r7 image](../2026-12-29-candidate-92/receipts/image-r7.json) with the read-only, revision-specific package, 5,903 slots and a 30-token copy limit. The slot and copy limits match the previous timing cohort. The parent TP1 profile now includes both limits. Earlier measurements used r2 with a different package. Keep them out of the new comparison. The default and TP1 offline configuration checks passed with the repository example node maps. No build, test suite, service or benchmark has run for this experiment.
+Base `180101ae333ce509baf7d058a40641c393ccdbad`. This common control adds a measurement harness only. All arms use the same [r7 image](../2026-12-29-candidate-92/receipts/image-r7.json) with the read-only, revision-specific package, 5,903 slots and a 30-token copy limit. The slot and copy limits match the previous timing cohort. The parent TP1 profile now includes both limits. Earlier measurements used r2 with a different package. Keep them out of the new comparison. The default and TP1 offline configuration checks passed with the repository example node maps.
+
+This is the r7 test plan. The [completed comparisons and decisions](../2026-12-31-prose-offload-92/README.md) identify each revision. Use the exact detached test revision for the profile and client. The later candidate profiles point to a different installed image.
 
 | Independent arm | Comparison |
 |---|---|

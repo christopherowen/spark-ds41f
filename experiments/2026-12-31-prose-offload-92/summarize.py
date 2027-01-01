@@ -73,7 +73,7 @@ def summarize(data,stage='sample'):
                                      repeat_ranges_pct=ranges)
     contrasts={}
     for left,right in [('base','ids'),('base','off'),('base','both'),('ids','both'),('ids','draft'),
-                       ('base','r8fast'),('r8fast','mappedfast'),('mappedfast','drainfast'),('r8fast','drainfast'),('base','mappedfast'),('base','drainfast'),('base','r8'),('r8','mapped'),('mapped','drain'),('r8','drain'),('base','mapped'),('base','drain'),('safe','r8'),('base','safe'),('safe','owner'),('owner','worker'),('safe','worker'),
+                       ('base','trim'),('r8fast','trim'),('base','r8fast'),('r8fast','mappedfast'),('mappedfast','drainfast'),('r8fast','drainfast'),('base','mappedfast'),('base','drainfast'),('base','r8'),('r8','mapped'),('mapped','drain'),('r8','drain'),('base','mapped'),('base','drain'),('safe','r8'),('base','safe'),('safe','owner'),('owner','worker'),('safe','worker'),
                        ('safe','w2'),('w2','direct'),('safe','direct')]:
         hosts=sorted(arms[left].keys() & arms[right].keys())
         if not hosts:continue
@@ -81,7 +81,17 @@ def summarize(data,stage='sample'):
         for g in ['prose','code']:
             by_host={h:compare(arms[left][h],arms[right][h],g) for h in hosts}
             output[g]=dict(hosts=by_host,**interval([x['decode_pct'] for x in by_host.values()]))
-    return dict(stage=stage,boots=len(launches),unavailable=incomplete,
+    after={}
+    for r in data:
+        if not (r['finished'] and 'post' in r and 'sample' in r):continue
+        x,y=r['sample'],r['post']
+        assert all(x[k]==y[k] for k in ['pin','model','profile','image','container','revision'])
+        assert len(y['rows'])==len(x['rows'])==22
+        after[x['host']+'-'+r['run']]={
+          'diff':{k:[i for i,(l,m) in enumerate(zip(x['rows'],y['rows'],strict=True),1)
+                    if l[k]!=m[k]] for k in ['group','tokens','sha','draft']},
+          'before_after':{k:compare([dict(x,run=r['run']+'/sample')],[dict(y,run=r['run']+'/post')],k) for k in ('prose','code')}}
+    return dict(stage=stage,boots=len(launches),after_prefill=after,unavailable=incomplete,
                 compared_to=reference['container'] if reference else None,
                 differences=changes,rates=metrics,paired=contrasts)
 
