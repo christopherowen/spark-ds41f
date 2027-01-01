@@ -15,6 +15,34 @@ improved the precision of the first coefficients. The end-to-end checks
 did not establish a consistent gain in log probability accuracy or speed.
 The candidate retains image and adapter support with one implementation.
 
+## Revision 8
+
+This revision brings [the drive-slot fix](../2026-12-31-poisoned-block-slots/README.md),
+[question-tail reuse](../2026-12-31-another-question/README.md) and
+[shared startup compilation](../2026-12-31-compile-once/README.md) into revision 7.
+A faulted KV group stops taking drive slots at its first unusable key. Other
+groups can still advance. A whole-block question hit must agree on where
+decoder history begins unless a saved end identifies a continued turn.
+
+Every rank with a startup exchange participates. The opt-out variable has
+been removed. A rank verifies the actual cache key before using a compiled
+entry. The two early four-call batches use the current process. The
+[TP4 startup measurements](../2026-12-31-prose-offload-92/startup.md)
+use separate test revisions, empty JIT directories and existing weight packs.
+
+Reject short expert reads before publication, drain cancelled reads before
+moving slots and keep completed draft reads out of an active replay. A
+shorter prompt now gives up excess buffer rows even when it needs another
+loan from the expert pool. The [TP1 experiments](../2026-12-31-prose-offload-92/README.md)
+keep the same slot counts, copy ceiling, guards and draft policy. They
+exclude the direct tile, issuer thread, route write and attention trials.
+
+The [installed check](receipts/verification-r8.md) records both builds.
+The selected image is [revision 8b](receipts/image-r8b.json).
+The second build changes two test fixtures. Its runtime source matches the
+tested TP1 implementation. See the [answer digests](receipts/tp1-smoke-r8.json)
+for the single-node check.
+
 ## Revision 7
 
 An [optional short-request profile](../2026-12-30-tp1-short-requests/README.md)
