@@ -212,6 +212,34 @@ The [unpinned run](results/bound-costs.txt) exercised exact repeats at
 256, 2,048, 2,304 and 4,096. The focused command and scheduler workload
 are the same as for the indexed version.
 
+## Does capacity still help when both tables use the index?
+
+The [earlier 28.2%](sweep.md) is the decrease in mean time to first
+token on returning chats, with the original lookup on both repaired
+sizes. To estimate the same effect after indexing, compare `9f3e5e8c5e6`
+at 256 with `05cad469085` at 2,048. A diff between the two commits
+changes only `MAX_ENDS`. Both have the three indexes. Neither has the
+separate bound on partial searches. Keep the candidate revision 8
+runtime, four ranks, capacity workload, image, model, input ordering,
+salts per session and energy interval of the original comparison.
+
+Follow the [original commands](../2027-01-01-saved-end-capacity/README.md)
+on the [two indexed builds](mixarms.json), with warm JIT and independent
+boots in [256, 2,048, 2,048, 256 order](mixqueue.txt). Run the full
+age and capacity probes after the determinism check. Keep these
+measurements separate from the short-repeat suite. Each returning
+conversation has its own salt. Apply the same retention checks and
+compare each scored history with the earlier build at the same size.
+
+Run `python3 -B compare_indexed.py .` from the capture root. The
+[reducer](compare_indexed.py) extends the original comparison at
+`689241feae1`. Its primary comparison is `comparisons.idx2048.idx256`.
+Use the ratio of the two boot means of equally weighted chat mixes.
+Report all four cross-boot deltas and both repeat margins. Separately
+check p99, throughput, energy, read volume, swap, and retained chat
+depths in each mix. Avoid inferring this result from four-token repeats
+or from the isolated CPU costs.
+
 ## What the scheduler actually admitted
 
 The retry at `9e5d045f6b6` reproduced all three groupings in one engine
