@@ -26,6 +26,15 @@ delay the first lone request. A steady single client, an equal or larger
 group, and active traffic keep their original timing. The 2,048 saved
 ends and EngineCore admission logic are unchanged.
 
+The [installed image](receipts/image-r10b.json) passed
+[two four-node starts](../2027-01-01-short-admission/README.md#installed-results-and-decision)
+with matching scores and histories. Returning chats averaged 384.6 ms
+to first token against 385.0 ms on revision 10. The extra short check
+kept 255 of 256 loops together. The isolated 24-client fill lost 5.3%
+on average and the same fill after the full workload lost 0.5%.
+Recheck those loads and transitions to a single client during
+qualification. Other shapes remain unqualified by this comparison.
+
 ## Revision 10
 
 The [saved-end experiment](../2027-01-01-short-repeats/README.md)
