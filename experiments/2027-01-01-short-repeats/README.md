@@ -86,8 +86,9 @@ workload timer. Never pool these throughputs with the natural runs.
 Check the scored request series separately, including a fresh copy
 in a private namespace for each prompt. Finish with 96 new suffixes.
 
-Run [compare_repeats.py](compare_repeats.py) with the capture root,
-including `traffic.txt` (trial,arm,warm), `traffic.json` (arm to revision),
+Run [compare_repeats.py](compare_repeats.py) with the capture root and the
+queue name (`traffic2` for the retry). Include `traffic2.txt` (trial,arm,warm),
+`traffic2.json` (arm to revision),
 controller logs and the per-trial folders under `startup`. Join the
 trace's wall timestamps to the client intervals on the same host.
 The diagnostic build records the step width and the number of short
@@ -197,3 +198,8 @@ request arrived during live verification, before any sample. The controller
 stopped all four nodes at 08:56 UTC on 1 January. The recorded idle state
 matched and all holds were released at 08:57 UTC. There are no timings
 or step observations from that attempt. Keep the retry under its own name.
+
+The [next queue](traffic2.txt) keeps the original order and adds one
+upper-bound arm in each direction at 2,048. Compare those two boots to
+the indexed 2,048 boots to isolate the effect of bounding partial matches.
+The [trial map](traffic2.json) identifies the exact runtime commits.

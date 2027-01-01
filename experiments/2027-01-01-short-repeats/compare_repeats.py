@@ -68,10 +68,10 @@ def paired(a, b):
                 separated=min(changes) > spread or max(changes) < -spread)
 
 
-def compare(root):
-    revisions = read(root / "traffic.json")
+def compare(root, plan):
+    revisions = read(root / (plan + ".json"))
     runs, pairs, outstanding = {}, defaultdict(list), []
-    for line in (root / "traffic.txt").read_text().splitlines():
+    for line in (root / (plan + ".txt")).read_text().splitlines():
         run, arm, _ = line.split(",")
         ctrl, capture = root / "controller" / run, root / "startup" / run
         if not (ctrl / "done").exists():
@@ -104,8 +104,8 @@ def compare(root):
             pairs[arm].append(timing)
     deltas = {}
     for arm, pair in pairs.items():
-        size = arm.lstrip("idxscan")
-        for control in sorted({"scan256", "idx256", "scan" + size} - {arm}):
+        size = re.search(r"\d+$", arm).group()
+        for control in sorted({"scan256", "idx256", "scan" + size, "idx" + size} - {arm}):
             if len(pair) != 2 or len(pairs.get(control, ())) != 2:
                 continue
             def values(table, kind, metric):
@@ -122,4 +122,4 @@ def compare(root):
 
 
 if __name__ == "__main__":
-    print(json.dumps(compare(Path(sys.argv[1])), indent=2, sort_keys=True))
+    print(json.dumps(compare(Path(sys.argv[1]), sys.argv[2]), indent=2, sort_keys=True))
