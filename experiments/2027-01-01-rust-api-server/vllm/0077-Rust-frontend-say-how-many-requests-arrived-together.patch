@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 15:19:01 +0000
+Subject: [PATCH 77/77] Rust frontend: say how many requests arrived together
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: requests that arrive together at an idle engine leave the server
+together (0065, 0073), but one by one and from several threads. The engine stopped
+waiting for the next one after 0.4 ms. On one Spark one request of eight then got
+the first step for itself in 4 of 18 groups, and all eight had their first token 7
+to 9 s later. Each request now carries the size of its group in idle_burst_size, as
+with the Python server (0014), and the engine waits for all of them, at most 10 ms.
+Quality: no change of what is computed.
+Tests: cargo test -p vllm-engine-core-client; packages/spark_ds41/tests/v1/core/test_idle_burst_coalesce.py.
+Upstream status: local.
+---
+ rust/src/engine-core-client/src/client.rs     |  2 +-
+ rust/src/engine-core-client/src/idle_burst.rs | 53 +++++++++++++------
+ .../src/protocol/request.rs                   |  7 ++-
+ rust/src/llm/src/request.rs                   |  1 +
+ 4 files changed, 44 insertions(+), 19 deletions(-)
+
+diff --git a/rust/src/engine-core-client/src/client.rs b/rust/src/engine-core-client/src/client.rs
+index 5fb33158..d93c8806 100644
+--- a/rust/src/engine-core-client/src/client.rs
++++ b/rust/src/engine-core-client/src/client.rs
+@@ -832,7 +832,7 @@ impl EngineCoreClient {
+             "sending add request"
+         );
+ 
+-        idle_burst::rendered().await;
++        req.idle_burst_size = idle_burst::rendered().await;
+ 
+         let request_id = req.request_id.clone();
+         let lora_name = req.lora_request.as_ref().map(|lora| lora.lora_name.clone());
+diff --git a/rust/src/engine-core-client/src/idle_burst.rs b/rust/src/engine-core-client/src/idle_burst.rs
+index c7eb3e31..230a012e 100644
+--- a/rust/src/engine-core-client/src/idle_burst.rs
++++ b/rust/src/engine-core-client/src/idle_burst.rs
+@@ -9,10 +9,14 @@
+ //! step. So while the engine is idle, a rendered request waits for those that
+ //! are still rendering, up to [`MAX_WAIT`], and until none has arrived for
+ //! [`QUIET`]. To a busy engine every request goes right away.
++//!
++//! The requests of a burst are still sent one by one, so each says how many
++//! there are (`idle_burst_size`), and the engine waits for the rest.
+ 
+ use std::cell::RefCell;
+ use std::future::Future;
+ use std::sync::Arc;
++use std::sync::atomic::{AtomicU32, Ordering};
+ use std::time::Duration;
+ 
+ use parking_lot::Mutex;
+@@ -36,9 +40,13 @@ struct State {
+     last_arrival: Option<Instant>,
+     /// Requests of the open burst that are still rendering.
+     rendering: usize,
++    /// Requests of the open burst that are rendered and wait to be sent.
++    rendered: u32,
+     /// When the open burst is sent at the latest: set by its first rendered
+     /// request.
+     deadline: Option<Instant>,
++    /// Gets `rendered` when the open burst is sent. Each burst has its own.
++    size: Arc<AtomicU32>,
+ }
+ 
+ /// The open burst of one engine client.
+@@ -61,15 +69,17 @@ impl IdleBurst {
+         state.last_arrival = Some(Instant::now());
+         Some(Ticket {
+             burst: Some(state.burst),
++            size: state.size.clone(),
+             owner: self.clone(),
+         })
+     }
+ 
+-    /// One request of `burst` no longer renders.
+-    fn leave(&self, burst: u64) {
++    /// One request of `burst` no longer renders: it is `rendered` or given up.
++    fn leave(&self, burst: u64, rendered: bool) {
+         let mut state = self.state.lock();
+         if state.burst == burst {
+             state.rendering -= 1;
++            state.rendered += u32::from(rendered);
+             if state.rendering == 0 {
+                 self.changed.notify_waiters();
+             }
+@@ -92,6 +102,7 @@ impl IdleBurst {
+         if now < until {
+             return Some(until);
+         }
++        state.size.store(state.rendered, Ordering::Relaxed);
+         *state = State {
+             burst: burst + 1,
+             ..State::default()
+@@ -106,6 +117,7 @@ impl IdleBurst {
+ pub(crate) struct Ticket {
+     /// `None` once given back.
+     burst: Option<u64>,
++    size: Arc<AtomicU32>,
+     owner: Arc<IdleBurst>,
+ }
+ 
+@@ -113,24 +125,25 @@ impl Drop for Ticket {
+     fn drop(&mut self) {
+         // A request that failed or was cancelled while rendering.
+         if let Some(burst) = self.burst {
+-            self.owner.leave(burst);
++            self.owner.leave(burst, false);
+         }
+     }
+ }
+ 
+ impl Ticket {
+-    /// Wait until the burst is sent, now that this request is rendered.
+-    async fn rendered(mut self) {
++    /// Wait until the burst is sent, now that this request is rendered. Returns
++    /// how many requests it has: 0 for one that came too late for its burst.
++    async fn rendered(mut self) -> u32 {
+         let Some(burst) = self.burst.take() else {
+-            return;
++            return 0;
+         };
+-        self.owner.leave(burst);
++        self.owner.leave(burst, true);
+         loop {
+             let mut changed = std::pin::pin!(self.owner.changed.notified());
+             // Listen before looking, so that no change is missed.
+             changed.as_mut().enable();
+             let Some(until) = self.owner.wait_until(burst) else {
+-                return;
++                return self.size.load(Ordering::Relaxed);
+             };
+             let _ = tokio::time::timeout_at(until, changed).await;
+         }
+@@ -170,10 +183,11 @@ pub fn begin() {
+ }
+ 
+ /// The request of this task is rendered: wait for the others of its burst.
+-pub(crate) async fn rendered() {
+-    let ticket = SLOT.try_with(|slot| slot.ticket.take()).ok().flatten();
+-    if let Some(ticket) = ticket {
+-        ticket.rendered().await;
++/// Returns how many requests go together, 0 if it waits for none.
++pub(crate) async fn rendered() -> u32 {
++    match SLOT.try_with(|slot| slot.ticket.take()).ok().flatten() {
++        Some(ticket) => ticket.rendered().await,
++        None => 0,
+     }
+ }
+ 
+@@ -204,7 +218,8 @@ mod tests {
+             burst.join(false).unwrap()
+         };
+         let start = Instant::now();
+-        let (first, ()) = tokio::join!(waits([a, b]), async { late.await.rendered().await });
++        let (first, size) = tokio::join!(waits([a, b]), async { late.await.rendered().await });
++        assert_eq!(size, 3);
+         assert_eq!(first[0], first[1]);
+         assert!(
+             first[0] >= QUIET * 3 / 2 && first[0] < MAX_WAIT,
+@@ -242,6 +257,10 @@ mod tests {
+             waited[0] >= QUIET * 3 && waited[0] <= QUIET * 4,
+             "{waited:?}"
+         );
++        // The engine does not wait for it either.
++        let [a, b, c] = [(); 3].map(|()| burst.join(true).unwrap());
++        drop(b);
++        assert_eq!(tokio::join!(a.rendered(), c.rendered()), (2, 2));
+     }
+ 
+     #[tokio::test(start_paused = true)]
+@@ -256,10 +275,10 @@ mod tests {
+         );
+         // Its burst is gone, and it does not disturb the next one.
+         let next = burst.join(true).unwrap();
+-        assert!(slow.rendered().now_or_never().is_some());
++        assert_eq!(slow.rendered().now_or_never(), Some(2));
+         let mut next = Box::pin(next.rendered());
+         assert!(next.as_mut().now_or_never().is_none());
+-        next.await;
++        assert_eq!(next.await, 1);
+         assert!(burst.join(false).is_none());
+     }
+ 
+@@ -281,10 +300,10 @@ mod tests {
+         let joined = burst.clone();
+         let mut served = Box::pin(scope(move || joined.join(true), async {
+             begin();
+-            rendered().await;
++            assert_eq!(rendered().await, 1);
+             let sent = Instant::now();
+             // A request with several prompts sends the others right away.
+-            rendered().await;
++            assert_eq!(rendered().await, 0);
+             sent.elapsed()
+         }));
+         assert!(served.as_mut().now_or_never().is_none());
+diff --git a/rust/src/engine-core-client/src/protocol/request.rs b/rust/src/engine-core-client/src/protocol/request.rs
+index 11c3f130..6c683374 100644
+--- a/rust/src/engine-core-client/src/protocol/request.rs
++++ b/rust/src/engine-core-client/src/protocol/request.rs
+@@ -141,6 +141,10 @@ pub struct EngineCoreRequest {
+     /// keys the engine would add (LoRA, multimodal, cache salt).
+     #[serde(default)]
+     pub block_hashes: Option<Vec<BlockHash>>,
++    /// How many requests arrived together with this one at an idle engine, this
++    /// one included; 0 if none did. The engine starts its first step with all.
++    #[serde(default)]
++    pub idle_burst_size: u32,
+ }
+ 
+ /// A prefix-cache block hash, carried as msgpack bin like Python `bytes`.
+@@ -267,7 +271,7 @@ mod tests {
+             other => panic!("expected array, got {other:?}"),
+         };
+ 
+-        assert_eq!(array.len(), 23);
++        assert_eq!(array.len(), 24);
+         assert_eq!(array[0], Value::from("req-1"));
+         assert_eq!(array[2], Value::Nil);
+         assert_eq!(array[4], Value::Nil);
+@@ -277,6 +281,7 @@ mod tests {
+         assert!(matches!(&array[21], Value::Map(_)));
+         // `block_hashes`, filled in by the client.
+         assert_eq!(array[22], Value::Nil);
++        assert_eq!(array[23], Value::from(0));
+     }
+ 
+     #[test]
+diff --git a/rust/src/llm/src/request.rs b/rust/src/llm/src/request.rs
+index c58deeb1..6f6519a4 100644
+--- a/rust/src/llm/src/request.rs
++++ b/rust/src/llm/src/request.rs
+@@ -152,6 +152,7 @@ impl GenerateRequest {
+                 // Computed by the engine-core client, which knows the engine's
+                 // prefix hash config.
+                 block_hashes: None,
++                idle_burst_size: 0,
+             },
+         })
+     }

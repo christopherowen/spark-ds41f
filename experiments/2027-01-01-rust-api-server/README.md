@@ -32,7 +32,7 @@ mount the server, `spark_ds41/supervise.py` and three changed Python files (`ove
 | 0009, 0028, 0037, 0038 | the names `-weightless`, `-lite`, `-ultra`: marks, sampling defaults, effort, answer by that name, no forged marks | ported (0063) |
 | 0009, 0037, 0038 | cached blocks of the names kept apart | was broken: the Rust server hashes prompts itself and knows no marks. Fixed in the engine (0068) |
 | 0009 | keep-alives in streams | it has them, off by default; now every 15 s (0068) |
-| 0014 | requests that arrive together at an idle engine | ported, without a change of the protocol (0065). That was not enough: with the engine, with eight prompts of 1,184 tokens, one missed the first step in 8 of 12 groups and came 1.1 s later, with the Python server never. 0073 holds a burst open until nothing has arrived for 1 ms; with the engine all eight then start together (spread 1.4 ms) |
+| 0014 | requests that arrive together at an idle engine | ported, without a change of the protocol (0065). That was not enough: with the engine, with eight prompts of 1,184 tokens, one missed the first step in 8 of 12 groups and came 1.1 s later, with the Python server never. 0073 holds a burst open until nothing has arrived for 1 ms; with the engine all eight then start together (spread 1.4 ms) on two Sparks. On one Spark one of eight still got the first step alone in 4 of 18 groups: each request now says how many there are, and the engine waits for all, at most 10 ms (0077, `scheduler/burst.py`) |
 | 0016 | usage in Anthropic's `message_start` | it has it |
 | 0021 | `thinking_token_budget`, `repetition_detection` in every API | it has them; the Anthropic stop reason ported (0063) |
 | 0022, 0055 | incomplete and cut-off tool calls | it has both |
