@@ -1,0 +1,598 @@
+From da43e87792109c937e8cce9af3a2087ca03cffda Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 21:57:18 +0100
+Subject: [PATCH 19/19] End DirectMesh on every rank soon after one fails
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4) plus 0001-0018.
+Rationale:
+A rank that died between two collectives had already taken in what was sent to it, so
+its neighbours' cards had nothing to report and every rank waited out the timeout, 60 s
+in this deployment. A wait that gets long now sends its neighbours an empty write, and
+the card gives up a connection that nobody answers after about 4 s. A rank whose worker
+fails writes the number of the rank to blame to its neighbours, who pass it on, so the
+rank across the ring learns it too.
+Quality: no change while nothing fails.
+Tests: tests/oneshot_sim lets a rank die and lets a worker fail, on a ring and on a
+switch. On four Sparks the others end 3.8 to 3.9 s after one is killed.
+Upstream status: christopherowen/dgx-spark-networking#19.
+---
+ sparknet/oneshot/_roce_proxy.c       | 180 +++++++++++++++++++++------
+ tests/oneshot_sim/infiniband/verbs.h |   6 +-
+ tests/oneshot_sim/simulate.c         |  85 +++++++++++--
+ 3 files changed, 225 insertions(+), 46 deletions(-)
+
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index babb673..a490e7b 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -3921,6 +3921,7 @@ typedef struct roce_mesh {
+     uint64_t direct_writes_posted;
+     uint64_t relay_chunks_forwarded;
+     uint64_t ctrl_sends_posted;
++    uint64_t blamed_rank_plus1; /* who made this rank fail; 0: nobody else */
+     char err[256];
+ } roce_mesh_t;
+ 
+@@ -3945,6 +3946,19 @@ static void mesh_set_err(roce_mesh_t *m, const char *what, int e) {
+     }
+ }
+ 
++/* A rank whose worker fails writes one more than its number into this word at its
++ * neighbours. It lies behind the workers' flags, with a word for probes after it. */
++#define ROCE_MESH_FAULT_OFF (256u + (size_t)ROCE_MESH_OP_RING_CAP * ROCE_MESH_OP_FLAG_STRIDE)
++#define ROCE_MESH_PROBE_AFTER_NS (100ull * 1000000ull)
++
++typedef struct {
++    uint64_t next_look; /* 0: this wait has not been long yet */
++    uint64_t next_probe;
++    uint64_t gap;
++} mesh_patience_t;
++
++static int mesh_still_well(roce_mesh_t *m, uint64_t now, mesh_patience_t *t);
++
+ static int mesh_create_rc_qp(roce_mesh_t *m, int h, int cq_depth,
+                              struct ibv_cq **cq_out, struct ibv_qp **qp_out) {
+     roce_mesh_hca_t *hca = &m->hca[h];
+@@ -4401,6 +4415,21 @@ static void mesh_ensure_relay_affinity(roce_mesh_t *m) {
+ #endif
+ }
+ 
++/* The card gave up a write to `peer`. It is that rank that does not answer, unless the card
++ * found the mistake on this side. */
++static void mesh_wc_failed(roce_mesh_t *m, const char *what, const struct ibv_wc *wc, int peer) {
++    if (wc->status == IBV_WC_RETRY_EXC_ERR || wc->status == IBV_WC_RNR_RETRY_EXC_ERR ||
++        wc->status == IBV_WC_WR_FLUSH_ERR) {
++        snprintf(m->err, sizeof(m->err), "rank %d stopped answering (%s WC error %d, %s)",
++                 peer, what, wc->status, ibv_wc_status_str(wc->status));
++        m->blamed_rank_plus1 = (uint64_t)peer + 1u;
++    } else {
++        snprintf(m->err, sizeof(m->err), "%s WC error %d (%s) on the way to rank %d",
++                 what, wc->status, ibv_wc_status_str(wc->status), peer);
++    }
++    atomic_store_explicit(&m->failed, 1, memory_order_release);
++}
++
+ static void *mesh_relay_main(void *arg) {
+     roce_mesh_t *m = (roce_mesh_t *)arg;
+     if (mesh_place_relay_thread(m) != 0) {
+@@ -4564,9 +4593,7 @@ static void *mesh_relay_main(void *arg) {
+                 }
+                 for (int i = 0; i < n; i++) {
+                     if (wcs[i].status != IBV_WC_SUCCESS) {
+-                        snprintf(m->err, sizeof(m->err), "relay_hop2 WC error %d (%s)",
+-                                 wcs[i].status, ibv_wc_status_str(wcs[i].status));
+-                        atomic_store_explicit(&m->failed, 1, memory_order_release);
++                        mesh_wc_failed(m, "relay_hop2", &wcs[i], m->dir_peer[s]);
+                         return NULL;
+                     }
+                     if (wcs[i].wr_id != ROCE_MESH_CREDIT_WR_ID &&
+@@ -4744,9 +4771,7 @@ static int mesh_drain_hop1_cq(roce_mesh_t *m, int dir) {
+     }
+     for (int i = 0; i < n; i++) {
+         if (wcs[i].status != IBV_WC_SUCCESS) {
+-            snprintf(m->err, sizeof(m->err), "relay_hop1 WC error %d (%s)",
+-                     wcs[i].status, ibv_wc_status_str(wcs[i].status));
+-            atomic_store_explicit(&m->failed, 1, memory_order_release);
++            mesh_wc_failed(m, "relay_hop1", &wcs[i], m->dir_peer[dir]);
+             return -1;
+         }
+         if (wcs[i].wr_id != ROCE_MESH_INTERNAL_WR_ID) {
+@@ -4937,7 +4962,7 @@ int roce_mesh_post_direct_write(
+     return 0;
+ }
+ 
+-static int mesh_poll_cq(roce_mesh_t *m, struct ibv_cq *cq, uint64_t *wr_ids_out, int max_cqes) {
++static int mesh_poll_cq(roce_mesh_t *m, struct ibv_cq *cq, int peer, uint64_t *wr_ids_out, int max_cqes) {
+     struct ibv_wc wcs[32];
+     int cap = max_cqes < 32 ? max_cqes : 32;
+     int n = ibv_poll_cq(cq, cap, wcs);
+@@ -4948,9 +4973,7 @@ static int mesh_poll_cq(roce_mesh_t *m, struct ibv_cq *cq, uint64_t *wr_ids_out,
+     }
+     for (int i = 0; i < n; i++) {
+         if (wcs[i].status != IBV_WC_SUCCESS) {
+-            snprintf(m->err, sizeof(m->err), "direct WC error %d (%s)",
+-                     wcs[i].status, ibv_wc_status_str(wcs[i].status));
+-            atomic_store_explicit(&m->failed, 1, memory_order_release);
++            mesh_wc_failed(m, "direct", &wcs[i], peer);
+             return -1;
+         }
+         wr_ids_out[i] = wcs[i].wr_id;
+@@ -4985,7 +5008,7 @@ int roce_mesh_poll_direct_send_cq(
+     } else {
+         cq = m->sw_direct_cq[peer_rank][r];
+     }
+-    return mesh_poll_cq(m, cq, wr_ids_out, max_cqes);
++    return mesh_poll_cq(m, cq, peer_rank, wr_ids_out, max_cqes);
+ }
+ 
+ int roce_mesh_post_ctrl_send(
+@@ -5077,9 +5100,11 @@ int roce_mesh_wait_ctrl_send(roce_mesh_t *m, int peer_rank, uint32_t seq, int ti
+         return -1;
+     }
+     struct ibv_cq *cq = NULL;
++    int next = peer_rank; /* on the way there */
+     if (mesh_uses_dir(m)) {
+         int dir = ((m->ring4 == 1 && peer_rank == 2) || peer_rank == m->dir_peer[0]) ? 0 : 1;
+         cq = m->dir_ctrl_cq[dir];
++        next = m->dir_peer[dir];
+     } else {
+         cq = m->sw_ctrl_cq[peer_rank];
+     }
+@@ -5100,9 +5125,7 @@ int roce_mesh_wait_ctrl_send(roce_mesh_t *m, int peer_rank, uint32_t seq, int ti
+         }
+         for (int i = 0; i < n; i++) {
+             if (wcs[i].status != IBV_WC_SUCCESS) {
+-                snprintf(m->err, sizeof(m->err), "ctrl WC error %d (%s)",
+-                         wcs[i].status, ibv_wc_status_str(wcs[i].status));
+-                atomic_store_explicit(&m->failed, 1, memory_order_release);
++                mesh_wc_failed(m, "ctrl", &wcs[i], next);
+                 return -1;
+             }
+             int pr = (int)(wcs[i].wr_id >> 32);
+@@ -5257,6 +5280,7 @@ static int mesh_drain_direct_cq_exact(
+         ? (idle_now_ns() + (uint64_t)timeout_ms * 1000000ull)
+         : 0u;
+     uint32_t spins = 0u;
++    mesh_patience_t patience = {0u, 0u, 0u};
+     struct ibv_wc wcs[32];
+     while (got < needed) {
+         int want = needed - got;
+@@ -5269,16 +5293,15 @@ static int mesh_drain_direct_cq_exact(
+         }
+         for (int i = 0; i < n; i++) {
+             if (wcs[i].status != IBV_WC_SUCCESS) {
+-                snprintf(m->err, sizeof(m->err), "direct WC error %d (%s)",
+-                         wcs[i].status, ibv_wc_status_str(wcs[i].status));
+-                atomic_store_explicit(&m->failed, 1, memory_order_release);
++                mesh_wc_failed(m, "direct", &wcs[i], peer_rank);
+                 return -1;
+             }
+             got++;
+         }
+         if (got < needed && (++spins & 4095u) == 0u) {
+-            if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
+-            if (deadline && idle_now_ns() > deadline) {
++            uint64_t now = idle_now_ns();
++            if (mesh_still_well(m, now, &patience) != 0) return -1;
++            if (deadline && now > deadline) {
+                 snprintf(m->err, sizeof(m->err), "direct send CQ timeout peer=%d rail=%u (%d/%d)",
+                          peer_rank, r, got, needed);
+                 atomic_store_explicit(&m->failed, 1, memory_order_release);
+@@ -5296,6 +5319,7 @@ static int mesh_wait_flags_eq(
+         ? (idle_now_ns() + (uint64_t)timeout_ms * 1000000ull)
+         : 0u;
+     uint32_t spins = 0u;
++    mesh_patience_t patience = {0u, 0u, 0u};
+     for (;;) {
+         int all_ready = 1;
+         for (int i = 0; i < n_flags; i++) {
+@@ -5307,8 +5331,9 @@ static int mesh_wait_flags_eq(
+         }
+         if (all_ready) return 0;
+         if ((++spins & 4095u) == 0u) {
+-            if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
+-            if (deadline && idle_now_ns() > deadline) {
++            uint64_t now = idle_now_ns();
++            if (mesh_still_well(m, now, &patience) != 0) return -1;
++            if (deadline && now > deadline) {
+                 snprintf(m->err, sizeof(m->err), "roce_mesh flag wait timeout seq=%llu",
+                          (unsigned long long)expected);
+                 atomic_store_explicit(&m->failed, 1, memory_order_release);
+@@ -5345,6 +5370,7 @@ static int mesh_post_opp_dual_rail(
+         ? (idle_now_ns() + (uint64_t)timeout_ms * 1000000ull)
+         : 0u;
+     uint32_t spins = 0u;
++    mesh_patience_t patience = {0u, 0u, 0u};
+     while ((n_rails >= 1 && !done_posted[0]) || (n_rails >= 2 && !done_posted[1])) {
+         int progressed = 0;
+         for (int dir = 0; dir < n_rails; dir++) {
+@@ -5424,8 +5450,9 @@ static int mesh_post_opp_dual_rail(
+             progressed = 1;
+         }
+         if (!progressed && (++spins & 4095u) == 0u) {
+-            if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
+-            if (deadline && idle_now_ns() > deadline) {
++            uint64_t now = idle_now_ns();
++            if (mesh_still_well(m, now, &patience) != 0) return -1;
++            if (deadline && now > deadline) {
+                 snprintf(m->err, sizeof(m->err), "opp dual-rail credit timeout seq=%llu",
+                          (unsigned long long)flag_val);
+                 atomic_store_explicit(&m->failed, 1, memory_order_release);
+@@ -5447,8 +5474,9 @@ static int mesh_post_opp_dual_rail(
+                 if (ids[i] == want_id) got = 1;
+             }
+             if (!got && (++spins & 4095u) == 0u) {
+-                if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
+-                if (deadline && idle_now_ns() > deadline) {
++                uint64_t now = idle_now_ns();
++                if (mesh_still_well(m, now, &patience) != 0) return -1;
++                if (deadline && now > deadline) {
+                     snprintf(m->err, sizeof(m->err), "opp hop1 CQ timeout dir=%d seq=%llu",
+                              dir, (unsigned long long)flag_val);
+                     atomic_store_explicit(&m->failed, 1, memory_order_release);
+@@ -5588,14 +5616,16 @@ int roce_mesh_exchange_alltoall(
+                 : 0u;
+             int got = 0;
+             uint32_t spins = 0u;
++            mesh_patience_t patience = {0u, 0u, 0u};
+             while (got < 1) {
+                 uint64_t ids[16];
+                 int n = roce_mesh_poll_direct_send_cq(m, far_peer, 0u, ids, 16);
+                 if (n < 0) return -1;
+                 got += n;
+                 if (got < 1 && (++spins & 4095u) == 0u) {
+-                    if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
+-                    if (deadline && idle_now_ns() > deadline) {
++                    uint64_t now = idle_now_ns();
++                    if (mesh_still_well(m, now, &patience) != 0) return -1;
++                    if (deadline && now > deadline) {
+                         snprintf(m->err, sizeof(m->err), "chain3 exchange hop1 CQ timeout seq=%llu",
+                                  (unsigned long long)seq);
+                         atomic_store_explicit(&m->failed, 1, memory_order_release);
+@@ -5805,14 +5835,16 @@ int roce_mesh_exchange_alltoallv(
+                 : 0u;
+             int got = 0;
+             uint32_t spins = 0u;
++            mesh_patience_t patience = {0u, 0u, 0u};
+             while (got < 1) {
+                 uint64_t ids[16];
+                 int n = roce_mesh_poll_direct_send_cq(m, far_peer, 0u, ids, 16);
+                 if (n < 0) return -1;
+                 got += n;
+                 if (got < 1 && (++spins & 4095u) == 0u) {
+-                    if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
+-                    if (deadline && idle_now_ns() > deadline) {
++                    uint64_t now = idle_now_ns();
++                    if (mesh_still_well(m, now, &patience) != 0) return -1;
++                    if (deadline && now > deadline) {
+                         snprintf(m->err, sizeof(m->err), "chain3 alltoallv hop1 CQ timeout seq=%llu",
+                                  (unsigned long long)seq);
+                         atomic_store_explicit(&m->failed, 1, memory_order_release);
+@@ -6062,6 +6094,7 @@ int roce_mesh_allgather_ring(
+             ? (idle_now_ns() + (uint64_t)timeout_ms * 1000000ull)
+             : 0u;
+         uint32_t spins = 0u;
++        mesh_patience_t patience = {0u, 0u, 0u};
+ 
+         while (open_lanes > 0) {
+             int progressed = 0;
+@@ -6069,7 +6102,7 @@ int roce_mesh_allgather_ring(
+                 for (int l = 0; l < n_lanes; l++) {
+                     if (reaped[dir][l] < posted[dir][l]) {
+                         uint64_t ids[16];
+-                        int got = mesh_poll_cq(m, m->dir_direct_cq[dir][l], ids, 16);
++                        int got = mesh_poll_cq(m, m->dir_direct_cq[dir][l], m->dir_peer[dir], ids, 16);
+                         if (got < 0) return -1;
+                         if (got > 0) {
+                             reaped[dir][l] += (size_t)got;
+@@ -6096,8 +6129,9 @@ int roce_mesh_allgather_ring(
+                 }
+             }
+             if (!progressed && (++spins & 4095u) == 0u) {
+-                if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
+-                if (deadline && idle_now_ns() > deadline) {
++                uint64_t now = idle_now_ns();
++                if (mesh_still_well(m, now, &patience) != 0) return -1;
++                if (deadline && now > deadline) {
+                     snprintf(m->err, sizeof(m->err),
+                              "roce_mesh_allgather_ring timeout seq=%llu lanes=%d/%d waves=%zu",
+                              (unsigned long long)seq, 2 * n_lanes - open_lanes, 2 * n_lanes, n_waves);
+@@ -6164,6 +6198,7 @@ int roce_mesh_allgather_ring(
+             ? (idle_now_ns() + (uint64_t)timeout_ms * 1000000ull)
+             : 0u;
+         uint32_t spins = 0u;
++        mesh_patience_t patience = {0u, 0u, 0u};
+         for (;;) {
+             int progressed = 0;
+             int all_done = 1;
+@@ -6233,8 +6268,9 @@ int roce_mesh_allgather_ring(
+             }
+             if (all_done) break;
+             if (!progressed && (++spins & 4095u) == 0u) {
+-                if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
+-                if (deadline && idle_now_ns() > deadline) {
++                uint64_t now = idle_now_ns();
++                if (mesh_still_well(m, now, &patience) != 0) return -1;
++                if (deadline && now > deadline) {
+                     snprintf(m->err, sizeof(m->err),
+                              "roce_mesh_allgather_ring(chain3) timeout seq=%llu rank=%d",
+                              (unsigned long long)seq, m->rank);
+@@ -6307,8 +6343,81 @@ int roce_mesh_allgather_ring(
+     return 0;
+ }
+ 
++/* The connection to this rank's i-th neighbour, or NULL: on a switch every other rank is one. */
++static struct ibv_qp *mesh_neighbour(const roce_mesh_t *m, int i, int *peer) {
++    if (mesh_uses_dir(m)) {
++        if (i >= 2 || m->dir_peer[i] < 0) return NULL;
++        *peer = m->dir_peer[i];
++        return m->dir_direct_qp[i][0];
++    }
++    *peer = i;
++    return i == m->rank ? NULL : m->sw_direct_qp[i][0];
++}
++
++static void mesh_blame(roce_mesh_t *m, int rank, const char *what) {
++    snprintf(m->err, sizeof(m->err), "rank %d %s", rank, what);
++    m->blamed_rank_plus1 = (uint64_t)rank + 1u;
++    atomic_store_explicit(&m->failed, 1, memory_order_release);
++}
++
++/* A wait asks this now and then. A rank that failed has said so. One that died cannot, and
++ * its card is silent only about writes it still gets: all that were sent may have landed
++ * before. So a long wait sends its neighbours empty writes, at 0.1 s and then at twice the
++ * time each, and the card gives such a connection up after about 4 s. */
++static int mesh_still_well(roce_mesh_t *m, uint64_t now, mesh_patience_t *t) {
++    if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
++    if (!atomic_load_explicit(&m->worker_running, memory_order_acquire)) return 0;
++    _Atomic uint64_t *fault = (_Atomic uint64_t *)((uint8_t *)m->slab_ptr + m->worker_ctrl_off +
++                                                   ROCE_MESH_FAULT_OFF);
++    uint64_t v = atomic_load_explicit(fault, memory_order_acquire);
++    if (v != 0u) {
++        mesh_blame(m, (int)(v - 1u), "failed or stopped answering");
++        return -1;
++    }
++    if (t->next_look == 0u) {
++        t->gap = ROCE_MESH_PROBE_AFTER_NS;
++        t->next_look = t->next_probe = now + t->gap;
++    }
++    if (now < t->next_look) return 0;
++    t->next_look = now + ROCE_MESH_PROBE_AFTER_NS;
++    int probe = now >= t->next_probe;
++    if (probe) {
++        t->next_probe = now + t->gap;
++        t->gap *= 2u;
++    }
++    for (int i = 0; i < m->world; i++) {
++        int p;
++        struct ibv_qp *qp = mesh_neighbour(m, i, &p);
++        if (!qp) continue;
++        struct ibv_qp_attr attr;
++        struct ibv_qp_init_attr init;
++        if (ibv_query_qp(qp, &attr, IBV_QP_STATE, &init) == 0 && attr.qp_state == IBV_QPS_ERR) {
++            mesh_blame(m, p, "stopped answering");
++            return -1;
++        }
++        if (probe && mesh_post_direct_raw(m, p, 0u, 0u, 0u, 0u, 1,
++                                          m->worker_ctrl_off + ROCE_MESH_FAULT_OFF + 8u, 0u, 0, 0u) != 0) {
++            return -1;
++        }
++    }
++    return 0;
++}
++
++/* The worker is about to stop: the neighbours need not wait for their timeout. */
++static void mesh_tell_neighbours(roce_mesh_t *m) {
++    uint64_t v = m->blamed_rank_plus1 ? m->blamed_rank_plus1 : (uint64_t)m->rank + 1u;
++    char err[sizeof(m->err)];
++    memcpy(err, m->err, sizeof(err)); /* a write that cannot be sent is not the reason */
++    for (int i = 0; i < m->world; i++) {
++        int p;
++        if (!mesh_neighbour(m, i, &p) || (uint64_t)p + 1u == v) continue;
++        (void)mesh_post_direct_raw(m, p, 0u, 0u, 0u, 0u, 1, m->worker_ctrl_off + ROCE_MESH_FAULT_OFF, v, 0, 0u);
++    }
++    memcpy(m->err, err, sizeof(err));
++}
++
+ size_t roce_mesh_worker_ctrl_bytes(void) {
+-    /* 128B doorbells + 128B done + 16 * 1024B RDMA flag slots = 16640 -> 20480B (page-aligned) */
++    /* 128B doorbells + 128B done + 16 * 1024B RDMA flag slots + 64B faults -> 20480B (page-aligned) */
+     return 20480u;
+ }
+ 
+@@ -6436,6 +6545,7 @@ static void *mesh_worker_main(void *arg) {
+                 fprintf(stderr, "[sparknet-mesh rank=%d] op=%d seq=%llu failed: %s\n",
+                         m->rank, op.op_kind, (unsigned long long)next_seq, m->err);
+                 fflush(stderr);
++                mesh_tell_neighbours(m);
+                 mesh_release_waits(m, next_seq);
+                 atomic_store_explicit(&m->worker_done_seq, next_seq, memory_order_release);
+                 return NULL;
+diff --git a/tests/oneshot_sim/infiniband/verbs.h b/tests/oneshot_sim/infiniband/verbs.h
+index c031e70..9336ce7 100644
+--- a/tests/oneshot_sim/infiniband/verbs.h
++++ b/tests/oneshot_sim/infiniband/verbs.h
+@@ -5,7 +5,8 @@
+ enum ibv_mtu { IBV_MTU_4096 = 5 };
+ enum { IBV_ACCESS_LOCAL_WRITE=1, IBV_ACCESS_REMOTE_WRITE=2,
+        IBV_SEND_INLINE=1, IBV_SEND_SIGNALED=2, IBV_WC_SUCCESS=0,
+-       IBV_QPS_INIT=1, IBV_QPS_RTR=2, IBV_QPS_RTS=3, IBV_QPT_RC=1,
++       IBV_WC_WR_FLUSH_ERR=5, IBV_WC_RETRY_EXC_ERR=12, IBV_WC_RNR_RETRY_EXC_ERR=13,
++       IBV_QPS_INIT=1, IBV_QPS_RTR=2, IBV_QPS_RTS=3, IBV_QPS_ERR=6, IBV_QPT_RC=1,
+        IBV_PORT_ACTIVE=4, IBV_WR_RDMA_WRITE=1 };
+ #define IBV_QP_STATE 1
+ #define IBV_QP_AV 2
+@@ -33,7 +34,7 @@ struct ibv_mr { uint32_t lkey, rkey; };
+ struct ibv_wc { uint64_t wr_id; int status; uint32_t vendor_err; };
+ struct ibv_cq { struct ibv_wc entries[1024]; unsigned read, write; };
+ struct transfer;
+-struct ibv_qp {
++struct ibv_qp { int broken;
+     uint32_t qp_num;
+     int source, dest, hca;
+     struct ibv_cq *cq;
+@@ -77,6 +78,7 @@ struct ibv_mr *ibv_reg_mr(struct ibv_pd *, void *, size_t, int);
+ struct ibv_cq *ibv_create_cq(struct ibv_context *, int, void *, void *, int);
+ struct ibv_qp *ibv_create_qp(struct ibv_pd *, struct ibv_qp_init_attr *);
+ int ibv_modify_qp(struct ibv_qp *, struct ibv_qp_attr *, int);
++int ibv_query_qp(struct ibv_qp *, struct ibv_qp_attr *, int, struct ibv_qp_init_attr *);
+ int ibv_destroy_qp(struct ibv_qp *);
+ int ibv_destroy_cq(struct ibv_cq *);
+ int ibv_dereg_mr(struct ibv_mr *);
+diff --git a/tests/oneshot_sim/simulate.c b/tests/oneshot_sim/simulate.c
+index 8b6ee7d..beb209f 100644
+--- a/tests/oneshot_sim/simulate.c
++++ b/tests/oneshot_sim/simulate.c
+@@ -237,9 +237,19 @@ static void deliver_mesh_desc(struct transfer *t) {
+     __atomic_store_n(&dst_d->seq_head, src_d.seq_head, __ATOMIC_RELEASE);
+     __atomic_store_n(&dst_d->seq_tail, src_d.seq_tail, __ATOMIC_RELEASE);
+ }
++static int dead_rank = -1; /* its card answers nothing, and what is sent to it breaks the connection */
++static int dead_told;      /* and the sender's card reports the write that got no answer */
+ static void deliver(struct ibv_qp *q) {
+     if (!q || !q->head) return;
+     struct transfer *t = q->head;
++    if (dead_rank >= 0 && (q->source == dead_rank || q->dest == dead_rank)) {
++        if (dead_told && !q->broken) {
++            assert(q->cq->write - q->cq->read < 1024);
++            q->cq->entries[q->cq->write++ % 1024] = (struct ibv_wc){.wr_id=t->id, .status=IBV_WC_RETRY_EXC_ERR};
++        }
++        q->broken = 1;
++        return;
++    }
+     if (t->inline_data && t->is_flag && t->bytes == 4) {
+         uint32_t v;
+         memcpy(&v, t->inline_buf, 4);
+@@ -1182,7 +1192,57 @@ static void mesh_overtaken_test(int is_ring4, uint8_t **slabs, size_t slab_bytes
+     pthread_join(wire, NULL);
+ }
+ 
+-static void mesh_run_test(int is_ring4) {
++static double seconds(void) {
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
++}
++
++/* Rank 2 does not take part in an all-gather that the others wait for. Either it died, when
++ * its card had already taken all that was sent to it, or its worker failed and says so. All
++ * must end long before the timeout of a minute and name rank 2. */
++static void mesh_fault_test(int is_ring4, uint8_t **slabs, int died) {
++    const size_t ctrl = 12u * 1024u * 1024u;
++    roce_mesh_seg_t seg = {64u, 64u, 4096u, 8192u};
++    pthread_t wire;
++    mesh_prog_ring4 = is_ring4;
++    atomic_store_explicit(&mesh_prog_stop, 0, memory_order_release);
++    assert(pthread_create(&wire, NULL, mesh_progress_thread, NULL) == 0);
++    for (int r = 0; r < 4; r++) assert(roce_mesh_worker_start(mesh_ranks[r], ctrl, 60000) == 0);
++    double begin = seconds();
++    for (int r = 0; r < 4; r++) {
++        uint32_t slot;
++        uint64_t seq;
++        if (r == 2) continue;
++        assert(roce_mesh_worker_enqueue(mesh_ranks[r], ROCE_MESH_OP_ALLGATHER_RING, &seg, 1, &slot, &seq) == 0);
++        atomic_store_explicit((_Atomic uint64_t *)(slabs[r] + roce_mesh_worker_doorbell_off(ctrl, slot)), seq, memory_order_release);
++    }
++    usleep(50000);
++    if (died) {
++        pthread_mutex_lock(&lock);
++        dead_rank = 2;
++        pthread_mutex_unlock(&lock);
++    } else {
++        mesh_tell_neighbours(mesh_ranks[2]);
++    }
++    for (int r = 0; r < 4; r++) {
++        if (r == 2) continue;
++        while (!roce_mesh_failed(mesh_ranks[r])) {
++            assert(seconds() - begin < 20.0);
++            usleep(1000);
++        }
++    }
++    for (int r = 0; r < 4; r++) {
++        roce_mesh_worker_stop(mesh_ranks[r]);
++        if (r != 2) assert(strstr(roce_mesh_error(mesh_ranks[r]), "rank 2"));
++    }
++    atomic_store_explicit(&mesh_prog_stop, 1, memory_order_release);
++    pthread_join(wire, NULL);
++    dead_rank = -1;
++}
++
++/* fault: 0 none, 1 rank 2 dies, 2 its worker fails, 3 it dies and the cards of the others report it */
++static void mesh_run_test(int is_ring4, int fault) {
+     mesh_mode = 1;
+     const size_t slab_sz = 32u * 1024u * 1024u;
+     uint8_t *slabs[4];
+@@ -1291,15 +1351,19 @@ static void mesh_run_test(int is_ring4) {
+         assert(roce_mesh_start(mesh_ranks[r]) == 0);
+     }
+ 
+-    mesh_gather_test(is_ring4, slabs, slab_sz);
+-    mesh_overtaken_test(is_ring4, slabs, slab_sz);
++    dead_told = fault == 3;
++    if (fault) mesh_fault_test(is_ring4, slabs, fault != 2);
++    else {
++        mesh_gather_test(is_ring4, slabs, slab_sz);
++        mesh_overtaken_test(is_ring4, slabs, slab_sz);
++    }
+ 
+     /* 1. Exercise direct + 2-hop relay across 0 B, 64 B, 256 B, 64 KiB, and 2.5 MiB (multi-chunk credit wrap). */
+     const size_t test_sizes[] = {0u, 64u, 256u, 65536u, 2560u * 1024u};
+     const size_t flag_base = 15u * 1024u * 1024u;
+     const size_t rx_stride = 3u * 1024u * 1024u;
+     uint64_t seq = 1u;
+-    for (int rep = 0; rep < 3; rep++) {
++    for (int rep = 0; rep < (fault ? 0 : 3); rep++) {
+         for (size_t si = 0; si < sizeof(test_sizes) / sizeof(test_sizes[0]); si++) {
+             size_t sz = test_sizes[si];
+             for (int r = 0; r < 4; r++) {
+@@ -1373,7 +1437,7 @@ static void mesh_run_test(int is_ring4) {
+     }
+ 
+     /* 2. Exercise RDMA control broadcast (rank 0 -> 1, 2, 3) across 80 packets (wrapping 64-slot ring). */
+-    for (uint32_t cseq = 0; cseq < 80u; cseq++) {
++    for (uint32_t cseq = 0; cseq < (fault ? 0u : 80u); cseq++) {
+         size_t clen = (cseq & 1u) ? 64u : 1536u;
+         uint8_t pkt[1536];
+         for (size_t j = 0; j < clen; j++) pkt[j] = (uint8_t)((cseq * 29u + j * 3u) & 0xFFu);
+@@ -1404,7 +1468,7 @@ static void mesh_run_test(int is_ring4) {
+     }
+ 
+     /* 3. Credit-window backpressure stress (ring4: >32 chunks > 16 relay slots in flight). */
+-    if (is_ring4) {
++    if (is_ring4 && !fault) {
+         mesh_prog_ring4 = 1;
+         atomic_store_explicit(&mesh_prog_stop, 0, memory_order_release);
+         pthread_t pth;
+@@ -1459,7 +1523,7 @@ static void mesh_run_test(int is_ring4) {
+     }
+ 
+     for (int r = 0; r < 4; r++) {
+-        assert(!roce_mesh_failed(mesh_ranks[r]));
++        assert(fault || !roce_mesh_failed(mesh_ranks[r]));
+         roce_mesh_stop(mesh_ranks[r]);
+     }
+     for (int k = 0; k < 256; k++) mesh_progress(is_ring4);
+@@ -2301,8 +2365,10 @@ static void mesh_alltoallv_test(int mode) {
+ int main(int argc, char **argv) {
+     int all = argc < 2;
+     if (all || strcmp(argv[1], "mesh") == 0) {
+-        mesh_run_test(1);
+-        mesh_run_test(0);
++        for (int fault = 0; fault <= 3; fault++) {
++            mesh_run_test(1, fault);
++            mesh_run_test(0, fault);
++        }
+         mesh_chain3_test();
+         mesh_late_rank_relay_test(1, 100, 1);
+         mesh_late_rank_relay_test(1, 900, 1);
+@@ -2368,6 +2434,7 @@ struct ibv_pd *ibv_alloc_pd(struct ibv_context *c) {(void)c;return NULL;}
+ struct ibv_mr *ibv_reg_mr(struct ibv_pd *p,void *a,size_t n,int f) {(void)p;(void)a;(void)n;(void)f;return NULL;}
+ struct ibv_cq *ibv_create_cq(struct ibv_context *c,int n,void *a,void *b,int v) {(void)c;(void)n;(void)a;(void)b;(void)v;return NULL;}
+ struct ibv_qp *ibv_create_qp(struct ibv_pd *p,struct ibv_qp_init_attr *a) {(void)p;(void)a;return NULL;}
++int ibv_query_qp(struct ibv_qp *q,struct ibv_qp_attr *a,int f,struct ibv_qp_init_attr *i) {(void)f;(void)i;a->qp_state=q->broken?IBV_QPS_ERR:IBV_QPS_RTS;return 0;}
+ int ibv_modify_qp(struct ibv_qp *q,struct ibv_qp_attr *a,int f) {(void)f;assert(q); if(a->qp_state==IBV_QPS_RTR) {assert(a->dest_qp_num); if (mesh_mode) { assert(a->ah_attr.grh.flow_label == 0); assert(a->ah_attr.grh.sgid_index == mesh_ranks[q->source]->hca[q->hca].gid_index); } else if (p2p_mode) { assert(a->ah_attr.grh.flow_label == 0); assert(a->ah_attr.grh.sgid_index == p2p_ranks[q->source]->hca[q->hca].gid_index); } else { assert(a->ah_attr.grh.flow_label == ((ring4 == 2 && q->dest == (q->source+2)%4) ? 16383 : 0)); assert(a->ah_attr.grh.sgid_index == ranks[q->source]->hca[q->hca].gid_index); }} return 0;}
+ int ibv_destroy_qp(struct ibv_qp *p) {free(p);return 0;}
+ int ibv_destroy_cq(struct ibv_cq *p) {free(p);return 0;}
+-- 
+2.53.0
+

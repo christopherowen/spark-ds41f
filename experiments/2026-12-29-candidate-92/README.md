@@ -15,6 +15,26 @@ improved the precision of the first coefficients. The end-to-end checks
 did not establish a consistent gain in log probability accuracy or speed.
 The candidate retains image and adapter support with one implementation.
 
+## Revision 9
+
+**Not built and not run with the model yet.** The profiles name the image
+`spark-ds41f:exp-candidate-92-r9`, so a start is refused until it exists. The
+last built and checked revision is 8b at `a359b2e858f`.
+
+This revision adds the [two-hop ring gather](../2026-12-31-two-hop-gather/README.md)
+to revision 8: two SparkNet patches, nothing else. Patch 0018 shortens the
+all-gather of `tp4-ring`. Patch 0019 ends DirectMesh on every rank within
+about 4 s of a rank's failure, where the others used to wait out the timeout.
+All shapes share the new SparkNet tree, but only `tp4-ring` has a new schedule.
+
+On the ring, without the model, a prompt chunk's main gather takes 10% less
+time and a 64 KiB gather 24% less. In the engine this can save at most about
+0.6% of a prompt chunk, by calculation. It is not expected to show in tokens
+per second or in energy per token. Neither has been measured.
+
+Still to do: build the image, run the release tests, compare the smoke answers
+with revision 8, and run the prompt suite on `tp4-ring` in at least two starts.
+
 ## Revision 8
 
 This revision brings [the drive-slot fix](../2026-12-31-poisoned-block-slots/README.md),
@@ -195,10 +215,11 @@ test changed in the package. Its new digest requires a new image.
 ## Scope and checks
 
 Use the 14 shape overlays here and their matching development overlays.
-All resolve to `spark-ds41f:exp-candidate-92-r6` with prebuilt native readers.
+All resolve to `spark-ds41f:exp-candidate-92-r9` with prebuilt native readers.
 The [lock](upstreams.lock.json) and [manifest](source-manifest.json) select
 vLLM v0.36.0 plus 62 patches. [The series](vllm/series) includes r20's first
-61 and adds the long-request middleware. TileLang and SparkNet keep r20's pins.
+61 and adds the long-request middleware. TileLang keeps r20's pin. SparkNet has 19 patches:
+r20's 17 and the [two-hop gather](../2026-12-31-two-hop-gather/README.md), which no image has yet.
 
 | Change | Check |
 | --- | --- |

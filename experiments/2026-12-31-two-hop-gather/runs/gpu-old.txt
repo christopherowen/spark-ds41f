@@ -1,0 +1,8 @@
+PASS: 100-iter multi-seg AllGather bit-exact
+PASS: 100-iter AllToAll (device + zero-copy slab) bit-exact
+PASS: ReduceScatter, AllReduce, and Broadcast bit-exact (rank-order FP32)
+BENCH SWA AG (2.14 MB/rank, staged):   0.385 ms
+BENCH x_q+routes AG (21.6 MB, staged): 3.170 ms  (zero-copy 20.7 MB: 2.655 ms, eff=23.4 GB/s)
+BENCH B=4 exchange (10.36 MB/peer):    1.690 ms  (eff=18.4 GB/s)
+BENCH B=1 exchange (41.45 MB/peer):    6.362 ms  (eff=19.5 GB/s)
+AssertionError: rank 0 sparknet-relay:101 woke 548 times while idle
