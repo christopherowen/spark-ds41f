@@ -1,0 +1,25 @@
+{
+  "notes": "One Spark, revision 11 with a diagnosis over program_copies.py: waits 200 ms between the comparison and the swap of a program without pages of its own.",
+  "extends": {
+    "config": "experiments/2027-01-01-rust-api-server/tp1-r11.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2027-01-01-program-copies/overlay/program_copies.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/worker/program_copies.py",
+          "ro"
+        ]
+      ]
+    },
+    "environment": {
+      "PROGRAM_COPIES_WAIT_MS": "200"
+    }
+  }
+}

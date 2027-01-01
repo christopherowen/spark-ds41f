@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """DIAGNOSIS of 2027-01-01, over the package's program_copies.py: says in what kind of memory
 each program lies and which of its pages change, and can wait between the comparison and the
-swap (PROGRAM_COPIES_WAIT_MS). The rest is the package's.
+swap of a program without pages of its own (PROGRAM_COPIES_WAIT_MS). The rest is the package's.
 
 Moves the host's copies of loaded GPU programs out of memory.
 
@@ -35,6 +35,7 @@ _MADV_PAGEOUT = 21
 _MREMAP_TO = 1 | 2  # MREMAP_MAYMOVE | MREMAP_FIXED
 
 
+KINDS: dict[int, str] = {}  # by the address of a range of whole pages
 PROGRAMS: dict[tuple[int, int], tuple[int, int]] = {}
 WAIT = float(os.environ.get("PROGRAM_COPIES_WAIT_MS", "0")) / 1000
 
@@ -67,6 +68,7 @@ def look(programs: list[tuple[int, int]]) -> None:
         kind = kind_of(memory, span)
         program, end = PROGRAMS[span]
         first, last = -(-span[0] // _PAGE) * _PAGE, span[1] // _PAGE * _PAGE
+        KINDS[first] = kind
         for at in range(first, last, _PAGE):
             inside = at >= program and at + _PAGE <= end
             pages.append((at, kind if inside else kind + ", its tables", end - program))
@@ -220,7 +222,7 @@ def move_programs_to_file(directory: str) -> tuple[int, int, int]:
                     skipped += 1
                     say(f"written to since the copy: {hex(address)}, {size} bytes")
                     continue
-                if WAIT:
+                if WAIT and KINDS.get(address) != "own":
                     time.sleep(WAIT)
                     if libc.memcmp(file, address, size) != 0:
                         lost += 1
