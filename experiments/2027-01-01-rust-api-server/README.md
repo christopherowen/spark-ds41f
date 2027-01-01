@@ -190,8 +190,8 @@ These are medians of six runs, and they hide two things that only the single run
 The engine sets the pace here, and the server's part disappears in it. After a restart with the Rust server the prompts on the drive are still there: `KV offload: 5536 blocks (1.2 GiB a node) kept from before the restart`.
 
 **More expert slots with the memory.** On two Sparks the server's part, 0.75 GiB, would be 90 slots of 8.51 MiB. What limited the slots was another thing: PyTorch kept the blocks of every prompt length, 2.6 to 3.8 GiB under the heaviest load. Since they go back in time
-([record](../2027-01-01-two-spark-prompt-cache/README.md)), 11,050 slots pass that load (`full.sh`: short and long prompts, a full context, requests after it, images) with 2.77 GiB or more available on both nodes of two pairs; before, 10,900 were the most. 11,400 slots
-would take 2.9 GiB more per node, and 0.77 GiB are left above the guard's 2 GiB.
+([record](../2027-01-01-two-spark-prompt-cache/README.md)), 11,050 slots pass that load (`full.sh`: short and long prompts, a full context, requests after it, images) with 2.77 GiB or more available on both nodes of two pairs; before, 10,900 were the most. **A later run with the final image went down to 2.30 GiB**, under the 2.6 we ask for, so 11,050 is not safe as it was.
+More slots come from memory that does nothing between long prompts: [two Sparks, lending](../2027-01-01-two-spark-lending/README.md).
 
 **Answers.** 85 requests, greedy or seeded (`answers.py`): two starts of the same server give the same answers, all of them. Between the servers, on two and on four Sparks, these differ and nothing else:
 

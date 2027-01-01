@@ -1,0 +1,46 @@
+# Two Sparks: memory for long prompts that holds experts in between
+
+**Status, 1 January 2027: unfinished.** One start has run; the version below with 11,700 slots has not.
+
+- **Base:** `9ae8b7aaf56`, revision 11 of candidate 92 (Rust API server, image `r11d`). **Branch:** `exp/2027-01-01-two-spark-lending`.
+- **Why:** a user reported room for 11,400 half experts on two Sparks. Revision 11 has 11,050, and its lowest point was 2.30 GiB, under the 2.6 we ask for. So the question is which memory does nothing most of the time.
+- **Idea:** one Spark has lent the last expert slots to long prompts since 2026-12-26 (`prefill_memory_slots`, `prefill_scratch_in_slots`). Nothing in the code ties it to one Spark, and two Sparks never used it.
+
+## First start: 11,650 slots, 640 of them lend
+
+Profile `../2027-01-01-rust-api-server/tp2-r11-lend.json`, code unchanged, dgx1 and dgx2. The checkout was switched by another script 18 s after the start, so `serve.sh` measured nothing. The engine was not touched by that, and `answers.py`, `speed.py` and `full.sh` then ran on it.
+
+- **Memory after the start:** PyTorch holds 9.7 GiB instead of 12.3, because the prompt buffers and the scratch lie in the slots' memory.
+- **Answers:** 84 of 85 are the same as with 11,050 slots. The other is a prompt of 36,300 tokens: same number, other words. It ran in one chunk of 36,300 rows instead of three, see below.
+- **Lowest available memory:** 2.43 GiB on dgx1 and 4.14 on dgx2, with images. Before the images 3.60 and 5.08.
+
+| | 11,050 slots, three starts | 11,650, 640 lend |
+|---|---:|---:|
+| 1 × 55 tokens, tokens per second | 46.21, 46.25 | 46.19 |
+| 8 × 55 tokens, tokens per second | 137.85, 137.38 | 138.05 |
+| First token, 1,046,941 tokens, s | 160.4, 157.4, 156.8 | **149.5** |
+| First token, 710 to 3,732 tokens, s | 0.82 to 1.36 | 0.73 to 1.22, 2 to 13% sooner |
+| First token, 4,406 tokens, s | 1.37, 1.36, 1.39 | **1.60** |
+| First token, about 38,400 tokens, s | 6.50, 6.38, 6.39 | **6.93** |
+| 64 tokens after the 4,406, tokens per second | 47.9, 48.4, 44.8 | **38.5** |
+| 64 tokens after the 38,400, tokens per second | 41.3, 44.2, 41.8 | **32.9** |
+
+The speed test says nothing about the value of more slots: its short prompts are so alike that 99.9% of the experts they use are in memory.
+
+## What it showed
+
+1. **The longer last chunk does not pay on two Sparks.** With `prefill_memory_slots` a prompt that is alone may end with a chunk of up to 45,056 tokens. For that about 2,000 slots give their memory, and a prompt of 38,400 tokens takes longer, not shorter. One Spark reads most experts of a layer again for each chunk and gains from one chunk less; two hold three of four. So `get_chunk_sizes` now gives longer chunks to one Spark only.
+2. **PyTorch's blocks pile up in long steps, also where slots lend.** During 8 × 8,877 tokens the available memory fell from 7.4 to 3.8 GiB, by each chunk of another length. The check for it (`watch_prompt_cache`) ran only without lending. Now it runs before every long step.
+3. **That check asked for too little.** It took what a step has in use at most (1.75 GiB for 16,384 rows), but PyTorch gets 2.7 to 3.1 GiB from the driver for it. It now counts that.
+4. **Images had no room where slots lend.** The slots leave about 3.5 GiB, an image takes 3 and the guard stops the engine below 2. Now the last slots lend it, as to a prompt step.
+5. **640 slots lend more than is needed.** In the full context 8.6 and 10.2 GiB stayed available. With 2 and 3, 400 should do.
+
+## Next start: 11,700 slots, 400 of them lend
+
+Profile `../2027-01-01-rust-api-server/tp2-r11-lend-11700.json`. During a long prompt 11,300 slots keep their experts, more than revision 11 has at any time.
+
+- `answers.py`, `varied.py` (texts so different that the number of slots shows), `full.sh` and one image at an engine at rest.
+- Then `varied.py` with revision 11, as the base.
+- Then the drafter's experts in the same slots (`tp2-r11-lend-draft`): 384 half experts, 3.2 GiB, which two Sparks keep in memory all the time and one Spark does not.
+
+**It goes in if** the answers are those of revision 11, the lowest point is 2.6 GiB or more on both nodes, and neither decode nor first tokens lose beyond the spread.
