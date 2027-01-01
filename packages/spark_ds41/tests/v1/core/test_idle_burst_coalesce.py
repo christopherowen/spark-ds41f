@@ -148,6 +148,8 @@ def test_engine_core_proc_drains_an_idle_burst(monkeypatch):
     from vllm.v1.engine import EngineCoreRequestType
     from vllm.v1.engine.core import EngineCoreProc
 
+    def add(name: str):  # what the receiving thread queues: the request and its wave
+        return EngineCoreRequestType.ADD, (SimpleNamespace(name=name, idle_burst_size=0), 0)
 
     class FakeProc:
         _process_input_queue = EngineCoreProc._process_input_queue
@@ -173,11 +175,11 @@ def test_engine_core_proc_drains_an_idle_burst(monkeypatch):
             pass
 
         def _handle_client_request(self, req_type, payload):
-            self.handled.append(payload)
+            self.handled.append(payload[0].name)
 
     # 1) A single request waits only the quiet gap for siblings.
     proc1 = FakeProc()
-    proc1.input_queue.put((EngineCoreRequestType.ADD, "solo"))
+    proc1.input_queue.put(add("solo"))
     t0 = time.monotonic()
     proc1._process_input_queue()
     assert proc1.handled == ["solo"]
@@ -191,12 +193,12 @@ def test_engine_core_proc_drains_an_idle_burst(monkeypatch):
         functools.partial(drain_idle_burst_queue, quiet_gap_s=0.005),
     )
     proc2 = FakeProc()
-    proc2.input_queue.put((EngineCoreRequestType.ADD, "b0"))
-    proc2.input_queue.put((EngineCoreRequestType.ADD, "b1"))
+    proc2.input_queue.put(add("b0"))
+    proc2.input_queue.put(add("b1"))
 
     def push_straggler():
         time.sleep(0.0004)
-        proc2.input_queue.put((EngineCoreRequestType.ADD, "b2"))
+        proc2.input_queue.put(add("b2"))
 
     th = threading.Thread(target=push_straggler)
     th.start()
@@ -206,13 +208,13 @@ def test_engine_core_proc_drains_an_idle_burst(monkeypatch):
 
     # 3) So does a single request whose siblings follow back to back.
     proc3 = FakeProc()
-    proc3.input_queue.put((EngineCoreRequestType.ADD, "z0"))
+    proc3.input_queue.put(add("z0"))
 
     def push_zmq_sibling():
         time.sleep(0.0003)
-        proc3.input_queue.put((EngineCoreRequestType.ADD, "z1"))
+        proc3.input_queue.put(add("z1"))
         time.sleep(0.0002)
-        proc3.input_queue.put((EngineCoreRequestType.ADD, "z2"))
+        proc3.input_queue.put(add("z2"))
 
     th3 = threading.Thread(target=push_zmq_sibling)
     th3.start()
@@ -434,6 +436,7 @@ class _Engine:
 
     def first_step_has(self, size: int) -> list[str]:
         """Three requests as the API server sends them, two of them 20 ms after the first."""
+        import numpy as np
         from vllm.sampling_params import SamplingParams
         from vllm.v1.engine import EngineCoreRequest, EngineCoreRequestType
         from vllm.v1.engine.core import EngineCoreProc
@@ -441,7 +444,7 @@ class _Engine:
 
         def arrive(name: str):
             sent = EngineCoreRequest(
-                request_id=name, prompt_token_ids=[1, 2, 3], mm_features=None,
+                request_id=name, prompt_token_ids=np.array([1, 2, 3], dtype=np.int32), mm_features=None,
                 sampling_params=SamplingParams(max_tokens=1), pooling_params=None,
                 arrival_time=0.0, lora_request=None, cache_salt=None,
                 data_parallel_rank=None, idle_burst_size=size,
