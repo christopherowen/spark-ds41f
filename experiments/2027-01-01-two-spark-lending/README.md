@@ -61,6 +61,19 @@ One Spark with 5,963 slots decodes 23.10 tok/s alone and 58.92 with eight (5,903
 
 `tp2-r11` and `tp2-r11-lend-draft` did not run: another task asked for the nodes.
 
+## Series 11: the images on two Sparks, the drafter in the slots, one Spark with 6,003
+
+Same image, this branch at `3734b8fedb0`. All loads ended; the full context's answer is the same in all runs.
+
+| Profile | Slots | Lowest, GiB |
+|---|---|---|
+| `tp2-r11-lend-11700`, full and images | 11,700 | 2.67 and 4.08 |
+| `tp2-r11-lend-draft`, varied, full and images | 12,080, the drafter's memory in them | **2.38** and 3.77 |
+| `tp1-r11-images`, full and images | 5,903 | 3.32 |
+| `tp1-r11-6003`, full and images | 6,003 | 3.17 |
+
+With the drafter in the slots decoding is the same (one request +0.2 and +1.8%, four and eight 0.0 to -0.4%), the first token of short prompts comes 1 to 6% sooner, and decoding right after prompts of 1,500, 4,000 and 100,000 tokens is 7 to 11% slower (32 tokens each, two or four prompts). It leaves less than the 2.6 GiB we ask for. Not taken.
+
 ## One Spark: two of six groups of eight still start late
 
 `tp1-r11` with the final image, dgx3, 2027-01-01 (`speed.py`, 8 × about 1,200 tokens at an idle engine): first token after 12.6, **19.3**, 12.5, **22.6**, 12.6 and 12.7 s. All eight requests of each group reached the server within 1 ms. In the two slow groups the first tokens lie 0.2 s apart, in the others 0.002 s, so the group did not run as one.
@@ -73,7 +86,11 @@ Found on 2027-01-01 because the line that the engine was to log for each group n
 
 **The fix:** `preprocess_add_request` copies the size to the `Request`, and both readers take it from there, without a default that hides a mistake (`overlay/vllm/v1/engine/core.py`, `scheduler/burst.py`). With a size the engine waits for all announced requests, at most 250 ms, also while it still saves finished requests. The tests now send the engine's own message through its own decoder, receiving function and loop.
 
-**Still to be shown with an engine:** that no group splits any more, and which of the two ways it was: the rest came more than 0.4 ms apart, or the engine was not idle because it still saved finished requests. The log line says so for each group. `bursts.py` runs 18 groups with and without the change, on two Sparks in opposite orders. Its first run (series 10) sent prompts of a few tokens, because its folder had no documents, and says nothing.
+**Shown with an engine, and the split was somewhere else** (series 11, `bursts.py`, 18 groups of 8 × about 1,200 tokens on dgx3 and on dgx4, with this fix): 6 of 36 groups were still late, 20 to 22 s instead of 12. The engine's line for each group says why: in the 30 good ones 8 requests were announced, in the 6 late ones 2 or 3, and the engine had all that were announced. So the Rust server had sent the group in two parts.
+
+**The cause:** the server closes a group when no request has arrived for 1 ms (0073). Requests that one client starts together arrive with larger gaps: in these 36 groups the largest gap was 0.1 to 3.1 ms, over 1 ms in 33 (time of the response in the server's log, less its latency). Most such groups stayed whole only because the others were still being rendered. The sentence above, that the server had sent all eight, was wrong: it went by when they reached the server.
+
+Patch 0081 makes the wait go by what a split costs: 10 ms on one Spark, whose fastest first token takes several hundred milliseconds; otherwise 4 µs per token of the prompt, 1 to 5 ms, about 1% of the time such a prompt takes. Series 13 measures it. The size that the engine now gets is needed as well: groups with images came up to 29 ms apart to the engine, and it waited for them.
 
 The first explanation here, a thread that reads experts at an idle engine and holds up the one that receives requests, does not fit: that log has no such reads between the groups.
 
