@@ -343,12 +343,12 @@ def test_stamped_expected_burst_size_exits_drain_without_trailing_sleep():
 
     # 2. 3-request burst where frame #2 and #3 are queued exits right after frame #3.
     add_tag = SimpleNamespace(name="ADD")
-    q.put((add_tag, SimpleNamespace(name="b1", idle_burst_size=3)))
-    q.put((add_tag, SimpleNamespace(name="b2", idle_burst_size=3)))
+    q.put((add_tag, (SimpleNamespace(name="b1", idle_burst_size=3), 0)))
+    q.put((add_tag, (SimpleNamespace(name="b2", idle_burst_size=3), 0)))
     t0 = time.monotonic()
     drain_idle_burst_queue(
         q,
-        lambda _t, p: seen.append(p.name),
+        lambda _t, p: seen.append(p[0].name),
         lambda: 0,
         lambda: True,
         woke_from_idle=True,
@@ -373,13 +373,13 @@ def test_a_burst_of_known_size_waits_for_the_rest_up_to_the_deadline():
         def send():
             for k, gap in enumerate(gaps):
                 time.sleep(gap)
-                q.put((add_tag, SimpleNamespace(name=f"b{k + 1}", idle_burst_size=size)))
+                q.put((add_tag, (SimpleNamespace(name=f"b{k + 1}", idle_burst_size=size), 0)))
 
         sender = threading.Thread(target=send)
         t0 = time.monotonic()
         sender.start()
         drain_idle_burst_queue(
-            q, lambda _t, p: seen.append(p.name), lambda: 0, lambda: True,
+            q, lambda _t, p: seen.append(p[0].name), lambda: 0, lambda: True,
             woke_from_idle=True, idle_admitted=1, expected_burst_size=size,
         )
         took = time.monotonic() - t0
@@ -394,40 +394,82 @@ def test_a_burst_of_known_size_waits_for_the_rest_up_to_the_deadline():
     assert seen == [] and took < 0.01
 
 
+class _Engine:
+    """The engine's own receiving and waiting, without a model."""
+
+    def __init__(self, busy: bool):
+        from vllm.v1.engine.core import EngineCore
+
+        self.busy, self.running = busy, True
+        self.mm_receiver_cache = self.request_block_hasher = self.prefix_hash_config = None
+        self.vllm_config = SimpleNamespace(
+            lora_config=None, watermark_config=None,
+            aux_output_config=SimpleNamespace(object_key_prefix=None),
+        )
+        self.receive = functools.partial(EngineCore.preprocess_add_request, self)
+        self._deferred_inputs: list = []
+        self.input_queue: queue.Queue = queue.Queue()
+        self.aborts_queue: queue.Queue = queue.Queue()
+        self.process_input_queue_block = True
+        self._reported_idle = False
+        self.reported: list[bool] = []
+        self.handled: list[str] = []
+
+    def has_work(self):
+        return self.busy or bool(self.handled)
+
+    def is_running(self):
+        return self.running
+
+    def _notify_idle_state_callbacks(self):
+        pass
+
+    def _report_idle(self, idle: bool):
+        self._reported_idle = idle
+        self.reported.append(idle)
+
+    def _handle_client_request(self, req_type, payload):
+        request, _wave = payload
+        self.handled.append(request.request_id)
+
+    def first_step_has(self, size: int) -> list[str]:
+        """Three requests as the API server sends them, two of them 20 ms after the first."""
+        from vllm.sampling_params import SamplingParams
+        from vllm.v1.engine import EngineCoreRequest, EngineCoreRequestType
+        from vllm.v1.engine.core import EngineCoreProc
+        from vllm.v1.serial_utils import MsgpackDecoder, MsgpackEncoder
+
+        def arrive(name: str):
+            sent = EngineCoreRequest(
+                request_id=name, prompt_token_ids=[1, 2, 3], mm_features=None,
+                sampling_params=SamplingParams(max_tokens=1), pooling_params=None,
+                arrival_time=0.0, lora_request=None, cache_salt=None,
+                data_parallel_rank=None, idle_burst_size=size,
+            )
+            came = MsgpackDecoder(EngineCoreRequest).decode(MsgpackEncoder().encode(sent))
+            self.input_queue.put((EngineCoreRequestType.ADD, self.receive(came)))
+
+        self._admit_arrivals = functools.partial(EngineCoreProc._admit_arrivals, self)
+        arrive("b0")
+        late = threading.Timer(0.02, lambda: [arrive("b1"), arrive("b2")])
+        late.start()
+        EngineCoreProc._process_input_queue(self)
+        first = list(self.handled)
+        late.join()
+        return first
+
+
+def test_the_engine_waits_for_all_requests_that_arrived_together():
+    """The size went lost between the message and the queue, and the engine never waited
+    (2027-01-01). So these are the engine's own classes, from the message on."""
+    idle = _Engine(busy=False)
+    assert idle.first_step_has(3) == ["b0", "b1", "b2"]
+    assert idle.reported == [True, False]  # and it says that it works again
+    assert _Engine(busy=False).first_step_has(0) == ["b0"]
+
+
 def test_a_burst_waits_for_its_rest_while_finished_requests_are_still_saved():
     """Such an engine has work, so it was never idle, and it stepped with the first request."""
-    from vllm.v1.engine import EngineCoreRequestType
-    from vllm.v1.engine.core import EngineCoreProc
-
-    add = EngineCoreRequestType.ADD
-
-    class Saving:
-        _process_input_queue = EngineCoreProc._process_input_queue
-        _admit_arrivals = EngineCoreProc._admit_arrivals
-
-        def __init__(self):
-            self._deferred_inputs = []
-            self.input_queue: queue.Queue = queue.Queue()
-            self.handled: list[str] = []
-
-        def has_work(self):
-            return True
-
-        def is_running(self):
-            return True
-
-        def _handle_client_request(self, req_type, payload):
-            self.handled.append(payload.name)
-
-    def step_with(size: int) -> list[str]:
-        proc = Saving()
-        requests = [SimpleNamespace(name=f"b{k}", idle_burst_size=size) for k in range(3)]
-        proc.input_queue.put((add, requests[0]))
-        late = threading.Timer(0.02, lambda: [proc.input_queue.put((add, r)) for r in requests[1:]])
-        late.start()
-        proc._process_input_queue()
-        late.join()
-        return proc.handled
-
-    assert step_with(3) == ["b0", "b1", "b2"]
-    assert step_with(0) == ["b0"]  # a request to a busy engine waits for nobody
+    assert _Engine(busy=True).first_step_has(3) == ["b0", "b1", "b2"]
+    # A request to a busy engine waits for nobody.
+    assert _Engine(busy=True).first_step_has(0) == ["b0"]

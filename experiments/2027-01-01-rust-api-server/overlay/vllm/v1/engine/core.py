@@ -1481,6 +1481,8 @@ class EngineCore:
             # grammar compilation is async. Scheduler always checks grammar
             # compilation status before scheduling request.
             self.structured_output_manager.grammar_init(req)
+        # The input queue holds `req`, not `request`, and the busy loop reads the size there.
+        req.idle_burst_size = request.idle_burst_size
         return req, request.current_wave
 
     def _eep_scale_up_before_kv_init(self):
@@ -2110,7 +2112,7 @@ class EngineCoreProc(EngineCore):
                     req = self.input_queue.get(block=block)
                 if req[0] == EngineCoreRequestType.ADD:
                     idle_admitted += 1
-                    bs = int(getattr(req[1], "idle_burst_size", 0) or 0)
+                    bs = req[1][0].idle_burst_size
                     if bs > idle_expected_burst:
                         idle_expected_burst = bs
                 self._handle_client_request(*req)
@@ -2143,6 +2145,9 @@ class EngineCoreProc(EngineCore):
                 expected_burst_size=idle_expected_burst,
             )
 
+        if self._reported_idle and self.has_work():
+            self._report_idle(False)
+
     def _admit_arrivals(self) -> int:
         """Handle every client request that has arrived, without blocking."""
         admitted = 0
@@ -2151,15 +2156,12 @@ class EngineCoreProc(EngineCore):
             req = self.input_queue.get_nowait()
             if req[0] == EngineCoreRequestType.ADD:
                 admitted += 1
-                bs = int(getattr(req[1], "idle_burst_size", 0) or 0)
+                bs = req[1][0].idle_burst_size
                 if bs > max_burst:
                     max_burst = bs
             self._handle_client_request(*req)
         self._last_admitted_burst_size = max_burst
         return admitted
-
-        if self._reported_idle and self.has_work():
-            self._report_idle(False)
 
     def _report_idle(self, idle: bool) -> None:
         """Send stat loggers the scheduler stats when the engine stops or

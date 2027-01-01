@@ -49,11 +49,16 @@ Profile `../2027-01-01-rust-api-server/tp2-r11-lend-11700.json`. During a long p
 
 `tp1-r11` with the final image, dgx3, 2027-01-01 (`speed.py`, 8 × about 1,200 tokens at an idle engine): first token after 12.6, **19.3**, 12.5, **22.6**, 12.6 and 12.7 s. All eight requests of each group reached the server within 1 ms. In the two slow groups the first tokens lie 0.2 s apart, in the others 0.002 s, so the group did not run as one.
 
-**The cause is not known yet.** The log says where to look: in both slow groups the server sent all eight requests within 0.9 and 0.15 ms, as in the fast ones. So the engine split them, in one of two ways:
+In both slow groups the server sent all eight requests within 0.9 and 0.15 ms, as in the fast ones. So the engine split them.
 
-1. They reach the engine's loop later than the 10 ms it waits for a group whose size it knows (patch 0077).
-2. The engine does not wait at all. It does so only if it was idle, and it is not while finished requests are still saved to the drive. Then the first request gets a step at once.
+**Why the fix for it (0077) did nothing:** the size of the group never reached the code that waits for it. The Rust server sends it in `idle_burst_size` of the message (`EngineCoreRequest`). The engine's receiving thread makes a `Request` of the message, which has no such field, and queues it in a pair with its wave. The waiting code asked that pair, `getattr(req[1], "idle_burst_size", 0)`, and always got 0. So the engine never knew that more were to come: it waited until none had come for 0.4 ms, and only if it was idle. Our tests put objects into the queue that the engine never puts there, and passed. The same holds for the size that the Python server stamps (0014); its requests just came close enough together.
 
-The first explanation here, a thread that reads experts at an idle engine and holds up the one that receives requests, **does not fit**: that log has no such reads between the groups.
+Found on 2027-01-01 because the line that the engine was to log for each group never appeared.
 
-The next version closes both ways: the engine waits for all announced requests, at most 250 ms, also while it still saves (`overlay/vllm/v1/engine/core.py`, `scheduler/burst.py`). It logs for each group how many were there at first, how long the rest took and whether the engine was idle, which tells the two apart. `bursts.py` runs 18 groups with and without the change on the same Spark.
+**The fix:** `preprocess_add_request` copies the size to the `Request`, and both readers take it from there, without a default that hides a mistake (`overlay/vllm/v1/engine/core.py`, `scheduler/burst.py`). With a size the engine waits for all announced requests, at most 250 ms, also while it still saves finished requests. The tests now send the engine's own message through its own decoder, receiving function and loop.
+
+**Still to be shown with an engine:** that no group splits any more, and which of the two ways it was: the rest came more than 0.4 ms apart, or the engine was not idle because it still saved finished requests. The log line says so for each group. `bursts.py` runs 18 groups with and without the change, on two Sparks in opposite orders. Its first run (series 10) sent prompts of a few tokens, because its folder had no documents, and says nothing.
+
+The first explanation here, a thread that reads experts at an idle engine and holds up the one that receives requests, does not fit: that log has no such reads between the groups.
+
+**Also in 0014:** the two lines that report the end of an idle time (`_report_idle(False)`) stood behind a `return` and never ran. They only feed the iteration log (`enable_logging_iteration_details`); they are back where vLLM has them.

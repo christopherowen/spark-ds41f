@@ -193,7 +193,8 @@ def drain_idle_burst_queue(
             break
         if len(req) >= 2 and getattr(req[0], "name", None) == "ADD":
             admitted += 1
-            bs = int(getattr(req[1], "idle_burst_size", 0) or 0)
+            # What EngineCore.preprocess_add_request returned: the request and its wave.
+            bs = req[1][0].idle_burst_size
             if bs > expected:
                 expected = bs
         handle_request(*req)
