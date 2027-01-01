@@ -10,6 +10,19 @@ images = sorted(sum((glob.glob(f"{d}/**/*.{e}", recursive=True) for d in sys.arg
 pictures = []  # of the last two requests
 
 
+def chat_parts(x):
+    """`x` with the parts of a Responses message spelt as those of a chat, which the Python server's chat code reads alike."""
+    if isinstance(x, list):
+        return [chat_parts(i) for i in x]
+    if not isinstance(x, dict):
+        return x
+    if x.get("type") in ("input_text", "output_text"):
+        return dict(type="text", text=x["text"])
+    if x.get("type") == "input_image":
+        return dict(type="image_url", image_url=dict(url=x["image_url"]))
+    return {k: chat_parts(v) if k in ("content", "messages") else v for k, v in x.items()}
+
+
 def as_chat(body):
     """A /v1/messages or /v1/responses request as the chat that the Python server makes of it."""
     if "input" in body:
@@ -24,10 +37,12 @@ def as_chat(body):
             out.update(tools=tools, tool_choice=chat.tool_choice if isinstance(chat.tool_choice, str) else "auto")
         if chat.reasoning_effort is not None:
             out["reasoning_effort"] = chat.reasoning_effort
-        return json.loads(json.dumps(out, default=lambda x: x.model_dump(mode="json", exclude_none=True) if hasattr(x, "model_dump") else list(x)))
+        return chat_parts(json.loads(json.dumps(out, default=lambda x: x.model_dump(mode="json", exclude_none=True) if hasattr(x, "model_dump") else list(x))))
     from vllm.entrypoints.anthropic.protocol import AnthropicMessagesRequest
     from vllm.entrypoints.anthropic.serving import AnthropicServingMessages
-    return AnthropicServingMessages.to_chat_completion_request(AnthropicMessagesRequest(**body)).model_dump(mode="json", exclude_none=True, exclude_unset=True)
+    chat = AnthropicServingMessages.to_chat_completion_request(AnthropicMessagesRequest(**body)).model_dump(mode="json", exclude_none=True, exclude_unset=True)
+    chat.pop("structured_outputs", None)  # says what response_format says, and comes back out of JSON empty
+    return chat
 
 
 def ask(url, path, body):
@@ -130,7 +145,7 @@ messages = {
     "system later": dict(system="Be short.", messages=[say("user", "Hello"), say("assistant", "Hi"), say("system", "<system-reminder>x</system-reminder>"), say("user", "Go on")]),
     "system last": dict(messages=[say("user", "Hello"), say("system", "Now be long.")]),
     "system first": dict(messages=[say("system", "Be short."), say("user", "Hello")]),
-    "systems around tools": dict(system=[block(type="text", text="x-anthropic-billing-header: cc_version=1"), block(type="text", text="Be short."), block(type="text", text="And kind.")], tools=[TOOL], messages=[say("user", [block(type="text", text="<system-reminder>a</system-reminder>"), block(type="text", text="Wetter?")]),
+    "systems around tools (the Python server glues the two parts of a later one together)": dict(system=[block(type="text", text="x-anthropic-billing-header: cc_version=1"), block(type="text", text="Be short."), block(type="text", text="And kind.")], tools=[TOOL], messages=[say("user", [block(type="text", text="<system-reminder>a</system-reminder>"), block(type="text", text="Wetter?")]),
         say("system", "Reminder one."), say("assistant", [block(type="text", text="Look."), block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln"))]), say("user", [block(type="tool_result", tool_use_id="t1", content="12 °C")]),
         say("system", [block(type="text", text="Reminder two."), block(type="text", text="Reminder three.")]), say("assistant", "12 degrees."), say("user", "Thanks"), say("system", "Reminder four.")]),
     "two calls": dict(tools=[TOOL], messages=[say("user", "Wetter?"), say("assistant", [block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln")), block(type="tool_use", id="t2", name="get_weather", input=dict(city="Oslo"))]),
@@ -149,6 +164,12 @@ messages = {
         say("assistant", [block(type="thinking", thinking="look", signature="s"), block(type="text", text="One moment."), block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln"))]),
         say("user", [block(type="tool_result", tool_use_id="t1", content=[block(type="text", text="12 °C")]), block(type="text", text="and tomorrow?")])]),
 }
+if images:
+    picture = base64.b64encode(open(images[0], "rb").read()).decode()
+    messages["image in a result"] = dict(tools=[TOOL], messages=[say("user", "Wetter?"), say("assistant", [block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln"))]),
+        say("user", [block(type="tool_result", tool_use_id="t1", content=[block(type="text", text="12 °C"), block(type="image", source=dict(type="base64", media_type="image/png", data=picture))])])])
+    messages["image"] = dict(messages=[say("user", [block(type="image", source=dict(type="base64", media_type="image/png", data=picture)), block(type="text", text="What is it?")])])
+    cases.append(("image in a result", "/v1/chat/completions/render", dict(model=model, tools=[weather], messages=[u("Wetter?"), call, dict(role="tool", tool_call_id="c1", content=[dict(type="text", text="12 °C"), dict(type="image_url", image_url=dict(url="data:image/png;base64," + picture))])])))
 cases += [(f"messages {n}", "/v1/messages/render", dict(body, model=model, max_tokens=4000)) for n, body in messages.items()]
 FUNCTION = dict(type="function", name="get_weather", description="Weather", strict=False, parameters=dict(type="object", properties=dict(city=dict(type="string"))))
 turn = lambda role, *texts: dict(type="message", role=role, content=[dict(type="output_text" if role == "assistant" else "input_text", text=t) for t in texts])
@@ -161,9 +182,16 @@ responses = {
     "calls": dict(instructions="Be short.", tools=[FUNCTION], input=[turn("user", "Wetter?"), *calls]), "calls, later": dict(instructions="Be short.", tools=[FUNCTION], input=[turn("user", "Wetter?"), *calls, turn("assistant", "12 degrees."), turn("user", "Thanks")]),
     "two calls": dict(tools=[FUNCTION], input=[turn("user", "Wetter?"), calls[1], dict(calls[1], call_id="c2", arguments='{"city": "Oslo"}'), dict(calls[2], call_id="c2", output="3 °C"), calls[2]]),
     "custom tool": dict(tools=[FUNCTION, dict(type="custom", name="apply_patch", description="Edit files")], input=[turn("user", "Hello")]),
+    "custom tool, grammar": dict(tools=[dict(type="custom", name="apply_patch", description="Edit files", format=dict(type="grammar", syntax="lark", definition='start: "*** Begin Patch" LF')), dict(type="custom", name="exec", format=dict(type="text"))], input=[turn("user", "Hello")]),
+    "custom tool, used": dict(tools=[dict(type="namespace", name="fs", description="Files", tools=[dict(type="custom", name="patch"), FUNCTION])], input=[turn("user", "Go"), dict(type="custom_tool_call", call_id="c1", name="patch", namespace="fs", input='*** Begin "ä"\n+x\\\n'), dict(type="custom_tool_call_output", call_id="c1", output="done")]),
+    "additional tools": dict(input=[dict(type="additional_tools", role="developer", tools=[FUNCTION, dict(type="custom", name="exec")]), turn("user", "Hello")]),
+    "tool search": dict(tools=[dict(type="tool_search", execution="client"), dict(FUNCTION, defer_loading=True)], input=[turn("user", "Hello")]),
     "no thinking": dict(reasoning=dict(effort="none"), input="Hello"), "low": dict(reasoning=dict(effort="low"), input="Hello"), "high": dict(reasoning=dict(effort="high"), tools=[FUNCTION], input="Hello"),
     "schema (only the Rust server puts it into the prompt, as for chats)": dict(input="Hello", text=dict(format=dict(type="json_schema", name="a", schema=dict(type="object", properties=dict(a=dict(type="string")), required=["a"], additionalProperties=False)))),
 }
+if images:
+    responses["image"] = dict(input=[dict(type="message", role="user", content=[dict(type="input_image", image_url="data:image/png;base64," + picture), dict(type="input_text", text="What is it?")])])
+    responses["image in a result"] = dict(tools=[FUNCTION], input=[turn("user", "Wetter?"), calls[1], dict(calls[2], output=[dict(type="input_text", text="12 °C"), dict(type="input_image", image_url="data:image/png;base64," + picture)])])
 cases += [(f"responses {n}", "/v1/responses/render", dict(body, model=model, max_output_tokens=100)) for n, body in responses.items()]
 same = bad = 0
 params = {}

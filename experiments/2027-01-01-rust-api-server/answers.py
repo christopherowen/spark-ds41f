@@ -96,6 +96,8 @@ def cases(images):
         yield f"responses, an agent's turns stream={stream}", "/v1/responses", {"model": BASE, "temperature": 0, "max_output_tokens": 400, "stream": stream, "instructions": "You help with the weather.", "tools": [tool], "input": [
             say("developer", "Answer in one sentence."), say("user", "Weather in Bremen?"), {"type": "function_call", "call_id": "c1", "name": "get_weather", "arguments": '{"city": "Bremen"}'},
             {"type": "function_call_output", "call_id": "c1", "output": '{"sky": "rain", "degrees": 9}'}, say("assistant", "It rains in Bremen at 9 degrees."), say("developer", "From now on answer in capitals."), say("user", "And in Oslo?")]}
+        yield f"responses, a custom tool stream={stream}", "/v1/responses", {"model": BASE, "temperature": 0, "max_output_tokens": 400, "stream": stream, "input": "Use the tool to run a shell command that prints hello and a tab and a newline.",
+            "tools": [{"type": "custom", "name": "exec", "description": "Runs a shell command. The input is the command."}]}
 
 
 def joined(events):

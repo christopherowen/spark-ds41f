@@ -54,6 +54,7 @@ mount the server, `spark_ds41/supervise.py` and three changed Python files (`ove
 | 0009 and the prompt | a response format's schema in the prompt, strict schemas refused as DeepSeek refuses them, `tool_choice: none` without tools, `</think>` for past turns without reasoning, no second blank line before calls, tools in front of the conversation | ported (0067) |
 | the end of the prompt | a chat that ends with the assistant's answer gets a new turn; `"prefix": true` on that answer lets the model continue it (DeepSeek's prefix completion), and goes on with the reasoning if there is nothing else yet | the Rust server let the model write after the closed answer, ignored `prefix` and closed the reasoning. Ported (0072) |
 | system messages later in a chat | stay where they are, also on `/v1/messages`, where Claude Code sends its reminders | the Rust server made developer messages of them on `/v1/messages`, which DeepSeek's format drops from earlier turns: the model never saw them. Fixed (0074), with `tool_removal` and the image tokens in `usage` |
+| custom tools and images in tool results on `/v1/responses` | a custom tool is a function with one text argument; a result may hold an image | the Rust server refused the whole request. Images: upstream's fix after v0.36.0 (#69671, patch 0075); custom tools: ported (0076), with their streamed events |
 | numbers, tools without parameters | `1e-05`; no `"parameters": null` | the Rust server wrote `0.00001` and the `null`; now as DeepSeek's encoder (0067). The Python server still writes `null` for a missing description or parameters |
 
 ## What is lost
@@ -80,6 +81,10 @@ Not lost: the cache of processed images (0 in our configuration), stored and bac
 (`receipts/node/prompts-before-the-prompt-rules.txt`); most of those only because the Python side of that run refused tools. That comparison used the encoder alone.
 On a Spark, both servers of the image with 0067 to 0071 and token ids (`receipts/node/prompts.txt`): 377 the same, 21 different. 20 were chats that end with the assistant's answer, a rule that sits
 behind the encoder in our Python server; 0072 has it. The comparison also had a hole: it asked both servers for the token count of `/v1/messages`, which neither has without an engine, and counted two refusals as the same. The engine run showed what it hid (0074). Now it compares the prompts of 24 such requests and the image data, and a missing path counts as a difference.
+
+The second run on 1 January (`d2f82b3ce6513226`) compared 554 requests, `/v1/messages` and `/v1/responses` included: 541 the same, no difference in the image data. What the Python server leaves to the GPU, the
+normalisation of the pixels, was done for it as DeepSeek does it: the Rust server sends those numbers for every one of the 256 values. The GPU's sum may end one bf16 step beside them at 127, the grey of the padding. That is the
+one thing left that can explain why both servers' answers to images are worded differently while each repeats its own.
 The other one is meant: for a tool with nothing but a name DeepSeek's encoder writes the name only, the Python server `null` for the rest. What the list calls `parameter` are defaults that the Rust server fills in later.
 
 **Memory without an engine** (dgx1, image of revision 7, anonymous memory in MiB, `receipts/node/`):
