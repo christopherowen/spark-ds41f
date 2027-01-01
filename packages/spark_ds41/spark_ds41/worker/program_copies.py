@@ -6,8 +6,16 @@ the CUDA driver each keep a copy of every one in ordinary memory: 0.9 GiB in an 
 is ready to serve. They are read again only when a kernel starts for the first time. Here
 their pages become a private mapping of an unlinked file with the same bytes, which the
 kernel can drop and read again. A reader sees no difference, and a writer gets a page of its
-own, as it would have. Nothing writes to a program once it is loaded, so call this when no
-other thread is loading one.
+own, as it would have. But what is written while the pages change place is lost. Nothing writes
+to a program once it is loaded, so call this when no other thread is loading one.
+
+Only a program in an allocation with pages of its own is taken, and only the program's pages.
+malloc unmaps such an allocation when it is freed, so what is there is in use. Elsewhere in
+malloc's memory a program can be what a freed piece left behind, with somebody's data between its
+bytes since. Until 2027-01-01 those were taken too: in 9 of 18 starts on one Spark somebody wrote
+to such a page around its swap, and one start ended in an assertion of Python that cannot fail.
+`MALLOC_MMAP_THRESHOLD_` in the cluster profile sets from which size on an allocation has pages of
+its own. Without it malloc raises that size by itself, and most programs stay where they are.
 """
 
 from __future__ import annotations
@@ -42,9 +50,8 @@ def _anonymous_runs(maps: str, pagemap: int) -> Iterator[tuple[int, int]]:
 
 
 def find_programs() -> list[tuple[int, int]]:
-    """(start, end) of every GPU program in this process's anonymous memory. For the
-    driver's image of a large program, a large allocation with some tables before the
-    program, these are the allocation's."""
+    """(start, end) of every GPU program in this process's anonymous memory that has an
+    allocation with pages of its own, alone or behind some tables of the driver."""
     found: list[tuple[int, int]] = []
     with open("/proc/self/maps") as f:
         maps = f.read()
@@ -84,11 +91,10 @@ def find_programs() -> list[tuple[int, int]]:
                         continue
                     while own and own[0][0] < program:
                         allocation = own.pop(0)
+                    past = program_end
                     first, last = allocation
-                    if last < program_end or last - first > 1.25 * (program_end - program):
-                        first, last = program, program_end
-                    found.append((first, last))
-                    past = last
+                    if last >= program_end and last - first <= 1.25 * (program_end - program):
+                        found.append((program, program_end))
     finally:
         del words, held, sizes
         piece.close()
@@ -111,8 +117,9 @@ def _batches(spans: list[tuple[int, int]]) -> Iterator[list[tuple[int, int]]]:
         yield batch
 
 
-def _libc() -> ctypes.CDLL:
-    libc = ctypes.CDLL(None, use_errno=True)
+def _libc() -> ctypes.PyDLL:
+    # Keeps the other Python threads out between the comparison and the swap.
+    libc = ctypes.PyDLL(None, use_errno=True)
     pointer, size, number = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int
     libc.mmap.restype = libc.mremap.restype = pointer
     libc.mmap.argtypes = (pointer, size, number, number, number, ctypes.c_long)
