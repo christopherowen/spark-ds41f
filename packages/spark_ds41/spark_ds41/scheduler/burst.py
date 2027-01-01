@@ -25,6 +25,9 @@ from typing import Any
 
 COALESCE_S = 0.020
 QUIET_S = 0.0004
+# uvloop rounds the ordinary sub-millisecond quiet gap to the next tick.
+# Give a smaller follow-up group time to catch up with the previous one.
+REFILL_S = 0.002
 
 
 class IdleBurstCoalescer:
@@ -37,6 +40,7 @@ class IdleBurstCoalescer:
     ) -> None:
         self._max_wait_s = max_wait_s
         self._quiet_s = quiet_s
+        self._previous_size = 0
         self._pending_submits: int = 0
         self._buf: list[tuple[Any, asyncio.Future[Any]]] = []
         self._burst_deadline: float | None = None
@@ -84,7 +88,13 @@ class IdleBurstCoalescer:
         if rem_deadline <= 0.0:
             self.flush()
             return
-        self._schedule_flush(min(self._quiet_s, rem_deadline))
+        quiet = self._quiet_s
+        if len(self._buf) < self._previous_size:
+            # Anchor the extension to the first submit. New arrivals can end
+            # it early by completing the group, but cannot renew it.
+            remaining = REFILL_S - (self._max_wait_s - rem_deadline)
+            quiet = max(quiet, remaining)
+        self._schedule_flush(min(quiet, rem_deadline))
 
     def flush(self) -> None:
         if self._flush_handle is not None:
@@ -101,6 +111,7 @@ class IdleBurstCoalescer:
         assert send_cb is not None
         send_futs: list[tuple[Any, asyncio.Future[Any]]] = []
         burst_size = len(buf)
+        self._previous_size = burst_size
         for req, done in buf:
             with contextlib.suppress(AttributeError, TypeError):
                 req.idle_burst_size = burst_size

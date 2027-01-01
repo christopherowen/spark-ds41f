@@ -1,0 +1,39 @@
+diff --git a/packages/spark_ds41/spark_ds41/model/saved_ends.py b/packages/spark_ds41/spark_ds41/model/saved_ends.py
+index 9cc8915feb7..df8e7cbeda7 100644
+--- a/packages/spark_ds41/spark_ds41/model/saved_ends.py
++++ b/packages/spark_ds41/spark_ds41/model/saved_ends.py
+@@ -832,0 +833,6 @@ class SavedEnds:
++        from spark_ds41.scheduler.burst import _event
++        planned = output.num_scheduled_tokens
++        new = [r for k, count in planned.items() if (r := requests.get(k)) is not None
++               and r.num_computed_tokens - count < r.num_prompt_tokens == r.num_computed_tokens]
++        if new:
++            _event("step", len(new), len(planned), sum(k in self._whole for k in planned))
+diff --git a/packages/spark_ds41/spark_ds41/scheduler/burst.py b/packages/spark_ds41/spark_ds41/scheduler/burst.py
+index 5ca281219ba..68dd4fb0fa7 100644
+--- a/packages/spark_ds41/spark_ds41/scheduler/burst.py
++++ b/packages/spark_ds41/spark_ds41/scheduler/burst.py
+@@ -20,0 +21 @@ import contextlib
++import os
+@@ -28,0 +30,11 @@ QUIET_S = 0.0004
++# Only for the diagnostic checkout. One append per event on local NVMe.
++_stream: int | None = None
++
++
++def _event(kind, *counts):
++    global _stream
++    stamp = time.time_ns()
++    if _stream is None:
++        _stream = os.open("/cache/admission-0101.tsv", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
++    os.write(_stream, (" ".join(map(str, (stamp, kind, *counts))) + "\n").encode())
++
+@@ -52,0 +65 @@ class IdleBurstCoalescer:
++        _event("begin", len(self._buf), self._pending_submits)
+@@ -103,0 +117 @@ class IdleBurstCoalescer:
++        _event("flush", burst_size)
+@@ -129,0 +144 @@ class IdleBurstCoalescer:
++        _event("submit", self._pending_submits, len(self._buf))
+@@ -168,0 +184 @@ def drain_idle_burst_queue(
++    _event("drain", idle_admitted, expected_burst_size)
+@@ -194,0 +211 @@ def drain_idle_burst_queue(
++    _event("drained", admitted, expected)

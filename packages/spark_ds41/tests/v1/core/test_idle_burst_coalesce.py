@@ -357,3 +357,81 @@ def test_stamped_expected_burst_size_exits_drain_without_trailing_sleep():
     )
     assert seen == ["b1", "b2"]
     assert (time.monotonic() - t0) < 0.002
+
+
+def test_only_smaller_idle_groups_get_time_to_refill(monkeypatch):
+    now = 0.0
+    monkeypatch.setattr(burst, "time", SimpleNamespace(monotonic=lambda: now))
+
+    async def run():
+        nonlocal now
+        client = IdleBurstCoalescer()
+        delays, sent = [], []
+        monkeypatch.setattr(client, "_schedule_flush", delays.append)
+
+        def send(req):
+            sent.append((req.index, req.idle_burst_size))
+            fut = asyncio.get_running_loop().create_future()
+            fut.set_result(None)
+            return fut
+
+        async def submit(index):
+            assert client.begin_render()
+            client.end_render(will_submit=True)
+            task = asyncio.create_task(client.submit(SimpleNamespace(index=index), send))
+            await asyncio.sleep(0)
+            return task
+
+        # No history and consecutive solo requests have the original timing.
+        for _ in range(2):
+            single = await submit(0)
+            assert delays[-1] == burst.QUIET_S
+            client.flush()
+            assert await single
+
+        first = [await submit(i) for i in range(3)]
+        assert delays[-1] == burst.QUIET_S
+        client.flush()
+        assert all(await asyncio.gather(*first))
+
+        # In a refill the first two requests share one bounded extension.
+        a = await submit(0)
+        assert abs(delays[-1] - burst.REFILL_S) < 1e-9
+        now += 0.0007
+        b = await submit(1)
+        assert abs(delays[-1] - (burst.REFILL_S - 0.0007)) < 1e-9
+        c = await submit(2)
+        assert delays[-1] == burst.QUIET_S
+        d = await submit(3)
+        assert delays[-1] == burst.QUIET_S
+        client.flush()
+        assert all(await asyncio.gather(a, b, c, d))
+        assert sent[-4:] == [(i, 4) for i in range(4)]
+
+        # A smaller group really can end. Its actual size becomes the next
+        # hint, and a failed sibling cannot extend the window.
+        lone = await submit(0)
+        assert client.begin_render()
+        now += burst.REFILL_S
+        client.end_render(will_submit=False)
+        assert delays[-1] == burst.QUIET_S
+        client.flush()
+        assert await lone and sent[-1] == (0, 1)
+        single = await submit(0)
+        assert delays[-1] == burst.QUIET_S
+        client.flush()
+        assert await single
+        assert not await client.submit(SimpleNamespace(index=9), send)
+
+    asyncio.run(run())
+
+
+def test_idle_refill_respects_shorter_burst_deadline(monkeypatch):
+    monkeypatch.setattr(burst, "time", SimpleNamespace(monotonic=lambda: 0.0))
+    client = IdleBurstCoalescer(max_wait_s=0.001)
+    client._previous_size = 2
+    client._burst_deadline = 0.001
+    delays = []
+    monkeypatch.setattr(client, "_schedule_flush", delays.append)
+    client._arm_quiet_or_flush()
+    assert delays == [0.001]

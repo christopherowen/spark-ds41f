@@ -1,0 +1,1031 @@
+{
+  "fresh": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "4": 24
+    },
+    "initial_queue": {
+      "4": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "4": 1
+    },
+    "admissions": {
+      "4": 24
+    },
+    "direct": 0,
+    "steps_with_decode": 0,
+    "incomplete_queue": 0
+  },
+  "immediate": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "2": 1,
+      "4": 23
+    },
+    "initial_queue": {
+      "2": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "4": 1
+    },
+    "admissions": {
+      "4": 24
+    },
+    "direct": 2,
+    "steps_with_decode": 0,
+    "incomplete_queue": 0
+  },
+  "common-fill": {
+    "requests": 2112,
+    "submitted": 2112,
+    "admitted": 2112,
+    "flushes": {
+      "11": 1
+    },
+    "initial_queue": {
+      "13": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "19": 1
+    },
+    "admissions": {
+      "19": 2,
+      "5": 2,
+      "18": 2,
+      "6": 2,
+      "17": 3,
+      "7": 3,
+      "16": 12,
+      "8": 12,
+      "15": 18,
+      "9": 18,
+      "14": 11,
+      "10": 11,
+      "13": 10,
+      "11": 25,
+      "12": 45,
+      "1": 15
+    },
+    "direct": 2101,
+    "steps_with_decode": 190,
+    "incomplete_queue": 0
+  },
+  "loop-0": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "4": 24
+    },
+    "initial_queue": {
+      "4": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "4": 1
+    },
+    "admissions": {
+      "4": 24
+    },
+    "direct": 0,
+    "steps_with_decode": 0,
+    "incomplete_queue": 0
+  },
+  "loop-1": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "1": 1
+    },
+    "initial_queue": {
+      "1": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "1": 1
+    },
+    "admissions": {
+      "1": 24,
+      "3": 24
+    },
+    "direct": 95,
+    "steps_with_decode": 47,
+    "incomplete_queue": 0,
+    "before_split": 0,
+    "transition_us": [
+      [
+        -2441,
+        "begin",
+        0,
+        0
+      ],
+      [
+        -1791,
+        "submit",
+        1,
+        0
+      ],
+      [
+        -1766,
+        "flush",
+        1
+      ],
+      [
+        -1128,
+        "drain",
+        1,
+        0
+      ],
+      [
+        -793,
+        "submit",
+        0,
+        0
+      ],
+      [
+        -655,
+        "drained",
+        1,
+        0
+      ],
+      [
+        -609,
+        "submit",
+        0,
+        0
+      ],
+      [
+        -461,
+        "submit",
+        0,
+        0
+      ],
+      [
+        0,
+        "step",
+        1,
+        1,
+        1
+      ],
+      [
+        6145,
+        "step",
+        3,
+        4,
+        3
+      ]
+    ]
+  },
+  "loop-2": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "1": 1
+    },
+    "initial_queue": {
+      "1": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "1": 1
+    },
+    "admissions": {
+      "1": 24,
+      "3": 24
+    },
+    "direct": 95,
+    "steps_with_decode": 47,
+    "incomplete_queue": 0,
+    "before_split": 0,
+    "transition_us": [
+      [
+        -2301,
+        "begin",
+        0,
+        0
+      ],
+      [
+        -1717,
+        "submit",
+        1,
+        0
+      ],
+      [
+        -1692,
+        "flush",
+        1
+      ],
+      [
+        -1128,
+        "drain",
+        1,
+        0
+      ],
+      [
+        -652,
+        "drained",
+        1,
+        0
+      ],
+      [
+        0,
+        "step",
+        1,
+        1,
+        1
+      ],
+      [
+        4493,
+        "submit",
+        0,
+        0
+      ],
+      [
+        4787,
+        "submit",
+        0,
+        0
+      ],
+      [
+        4958,
+        "submit",
+        0,
+        0
+      ],
+      [
+        27968,
+        "step",
+        3,
+        4,
+        3
+      ]
+    ]
+  },
+  "loop-3": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "4": 24
+    },
+    "initial_queue": {
+      "4": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "4": 1
+    },
+    "admissions": {
+      "4": 24
+    },
+    "direct": 0,
+    "steps_with_decode": 0,
+    "incomplete_queue": 0
+  },
+  "loop-4": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "1": 1
+    },
+    "initial_queue": {
+      "1": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "1": 1
+    },
+    "admissions": {
+      "1": 24,
+      "3": 24
+    },
+    "direct": 95,
+    "steps_with_decode": 47,
+    "incomplete_queue": 0,
+    "before_split": 0,
+    "transition_us": [
+      [
+        -2413,
+        "begin",
+        0,
+        0
+      ],
+      [
+        -1732,
+        "submit",
+        1,
+        0
+      ],
+      [
+        -1601,
+        "flush",
+        1
+      ],
+      [
+        -1107,
+        "drain",
+        1,
+        0
+      ],
+      [
+        -666,
+        "drained",
+        1,
+        0
+      ],
+      [
+        -553,
+        "submit",
+        0,
+        0
+      ],
+      [
+        -374,
+        "submit",
+        0,
+        0
+      ],
+      [
+        -240,
+        "submit",
+        0,
+        0
+      ],
+      [
+        0,
+        "step",
+        1,
+        1,
+        1
+      ],
+      [
+        5623,
+        "step",
+        3,
+        4,
+        3
+      ]
+    ]
+  },
+  "loop-5": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "4": 24
+    },
+    "initial_queue": {
+      "4": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "4": 1
+    },
+    "admissions": {
+      "4": 24
+    },
+    "direct": 0,
+    "steps_with_decode": 0,
+    "incomplete_queue": 0
+  },
+  "single": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "1": 96
+    },
+    "initial_queue": {
+      "1": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "1": 1
+    },
+    "admissions": {
+      "1": 96
+    },
+    "direct": 0,
+    "steps_with_decode": 0,
+    "incomplete_queue": 0
+  },
+  "wave-4-0": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "4": 24
+    },
+    "initial_queue": {
+      "4": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "4": 1
+    },
+    "admissions": {
+      "4": 24
+    },
+    "direct": 0,
+    "steps_with_decode": 0,
+    "incomplete_queue": 0
+  },
+  "wave-2-1": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "2": 24
+    },
+    "initial_queue": {
+      "2": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "2": 1
+    },
+    "admissions": {
+      "2": 2,
+      "4": 23
+    },
+    "direct": 48,
+    "steps_with_decode": 1,
+    "incomplete_queue": 0,
+    "before_split": 0,
+    "transition_us": [
+      [
+        -3027,
+        "begin",
+        0,
+        0
+      ],
+      [
+        -2785,
+        "begin",
+        0,
+        1
+      ],
+      [
+        -2207,
+        "submit",
+        2,
+        0
+      ],
+      [
+        -2042,
+        "submit",
+        1,
+        1
+      ],
+      [
+        -2019,
+        "flush",
+        2
+      ],
+      [
+        -1430,
+        "drain",
+        2,
+        0
+      ],
+      [
+        -955,
+        "drained",
+        2,
+        0
+      ],
+      [
+        0,
+        "step",
+        2,
+        2,
+        2
+      ],
+      [
+        2489,
+        "submit",
+        0,
+        0
+      ],
+      [
+        3039,
+        "submit",
+        0,
+        0
+      ],
+      [
+        48637,
+        "step",
+        2,
+        4,
+        2
+      ]
+    ]
+  },
+  "wave-1-2": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "1": 24
+    },
+    "initial_queue": {
+      "1": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "1": 1
+    },
+    "admissions": {
+      "1": 1,
+      "3": 1,
+      "4": 23
+    },
+    "direct": 72,
+    "steps_with_decode": 1,
+    "incomplete_queue": 0,
+    "before_split": 0,
+    "transition_us": [
+      [
+        -2251,
+        "begin",
+        0,
+        0
+      ],
+      [
+        -1695,
+        "submit",
+        1,
+        0
+      ],
+      [
+        -1674,
+        "flush",
+        1
+      ],
+      [
+        -1123,
+        "drain",
+        1,
+        0
+      ],
+      [
+        -644,
+        "drained",
+        1,
+        0
+      ],
+      [
+        0,
+        "step",
+        1,
+        1,
+        1
+      ],
+      [
+        3773,
+        "submit",
+        0,
+        0
+      ],
+      [
+        4099,
+        "submit",
+        0,
+        0
+      ],
+      [
+        4254,
+        "submit",
+        0,
+        0
+      ],
+      [
+        5979,
+        "step",
+        3,
+        4,
+        3
+      ]
+    ]
+  },
+  "wave-1-3": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "1": 24
+    },
+    "initial_queue": {
+      "1": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "1": 1
+    },
+    "admissions": {
+      "1": 1,
+      "3": 1,
+      "4": 23
+    },
+    "direct": 72,
+    "steps_with_decode": 1,
+    "incomplete_queue": 0,
+    "before_split": 0,
+    "transition_us": [
+      [
+        -2319,
+        "begin",
+        0,
+        0
+      ],
+      [
+        -1656,
+        "submit",
+        1,
+        0
+      ],
+      [
+        -1625,
+        "flush",
+        1
+      ],
+      [
+        -1138,
+        "drain",
+        1,
+        0
+      ],
+      [
+        -659,
+        "drained",
+        1,
+        0
+      ],
+      [
+        0,
+        "step",
+        1,
+        1,
+        1
+      ],
+      [
+        4434,
+        "submit",
+        0,
+        0
+      ],
+      [
+        4690,
+        "submit",
+        0,
+        0
+      ],
+      [
+        4829,
+        "submit",
+        0,
+        0
+      ],
+      [
+        28475,
+        "step",
+        3,
+        4,
+        3
+      ]
+    ]
+  },
+  "wave-2-4": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "2": 24
+    },
+    "initial_queue": {
+      "2": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "2": 1
+    },
+    "admissions": {
+      "2": 2,
+      "4": 23
+    },
+    "direct": 48,
+    "steps_with_decode": 1,
+    "incomplete_queue": 0,
+    "before_split": 0,
+    "transition_us": [
+      [
+        -3139,
+        "begin",
+        0,
+        0
+      ],
+      [
+        -2897,
+        "begin",
+        0,
+        1
+      ],
+      [
+        -2310,
+        "submit",
+        2,
+        0
+      ],
+      [
+        -2147,
+        "submit",
+        1,
+        1
+      ],
+      [
+        -2135,
+        "flush",
+        2
+      ],
+      [
+        -1431,
+        "drain",
+        2,
+        0
+      ],
+      [
+        -950,
+        "drained",
+        2,
+        0
+      ],
+      [
+        0,
+        "step",
+        2,
+        2,
+        2
+      ],
+      [
+        2565,
+        "submit",
+        0,
+        0
+      ],
+      [
+        2792,
+        "submit",
+        0,
+        0
+      ],
+      [
+        47375,
+        "step",
+        2,
+        4,
+        2
+      ]
+    ]
+  },
+  "wave-4-5": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "4": 24
+    },
+    "initial_queue": {
+      "4": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "4": 1
+    },
+    "admissions": {
+      "4": 24
+    },
+    "direct": 0,
+    "steps_with_decode": 0,
+    "incomplete_queue": 0
+  },
+  "scored": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "1": 1
+    },
+    "initial_queue": {
+      "1": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "1": 1
+    },
+    "admissions": {
+      "1": 24,
+      "3": 24
+    },
+    "direct": 95,
+    "steps_with_decode": 47,
+    "incomplete_queue": 0,
+    "before_split": 0,
+    "transition_us": [
+      [
+        -2499,
+        "begin",
+        0,
+        0
+      ],
+      [
+        -1963,
+        "submit",
+        1,
+        0
+      ],
+      [
+        -1940,
+        "flush",
+        1
+      ],
+      [
+        -1134,
+        "drain",
+        1,
+        0
+      ],
+      [
+        -656,
+        "drained",
+        1,
+        0
+      ],
+      [
+        0,
+        "step",
+        1,
+        1,
+        1
+      ],
+      [
+        480,
+        "submit",
+        0,
+        0
+      ],
+      [
+        626,
+        "submit",
+        0,
+        0
+      ],
+      [
+        760,
+        "submit",
+        0,
+        0
+      ],
+      [
+        6667,
+        "step",
+        3,
+        4,
+        3
+      ]
+    ]
+  },
+  "common-new": {
+    "requests": 96,
+    "submitted": 96,
+    "admitted": 96,
+    "flushes": {
+      "1": 1
+    },
+    "initial_queue": {
+      "1": 1
+    },
+    "expected": {
+      "0": 1
+    },
+    "drained": {
+      "1": 1
+    },
+    "admissions": {
+      "1": 24,
+      "3": 24
+    },
+    "direct": 95,
+    "steps_with_decode": 47,
+    "incomplete_queue": 0,
+    "before_split": 0,
+    "transition_us": [
+      [
+        -2418,
+        "begin",
+        0,
+        0
+      ],
+      [
+        -1823,
+        "submit",
+        1,
+        0
+      ],
+      [
+        -1802,
+        "flush",
+        1
+      ],
+      [
+        -1135,
+        "drain",
+        1,
+        0
+      ],
+      [
+        -656,
+        "drained",
+        1,
+        0
+      ],
+      [
+        -326,
+        "submit",
+        0,
+        0
+      ],
+      [
+        -129,
+        "submit",
+        0,
+        0
+      ],
+      [
+        0,
+        "step",
+        1,
+        1,
+        0
+      ],
+      [
+        41,
+        "submit",
+        0,
+        0
+      ],
+      [
+        71121,
+        "step",
+        3,
+        4,
+        0
+      ]
+    ]
+  }
+}

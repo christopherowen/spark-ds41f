@@ -15,6 +15,17 @@ improved the precision of the first coefficients. The end-to-end checks
 did not establish a consistent gain in log probability accuracy or speed.
 The candidate retains image and adapter support with one implementation.
 
+## Revision 10b
+
+The [short request experiment](../2027-01-01-short-admission/README.md)
+uses the size of the previous idle API group to recognize a possible
+partial refill. A smaller group can collect peers for up to 2 ms from
+the first submission. The extension ends as soon as the group reaches
+the previous size. A change from several clients to one can therefore
+delay the first lone request. A steady single client, an equal or larger
+group, and active traffic keep their original timing. The 2,048 saved
+ends and EngineCore admission logic are unchanged.
+
 ## Revision 10
 
 The [saved-end experiment](../2027-01-01-short-repeats/README.md)

@@ -1,0 +1,21 @@
+diff --git a/packages/spark_ds41/spark_ds41/scheduler/burst.py b/packages/spark_ds41/spark_ds41/scheduler/burst.py
+index 5ca281219ba..a553e8d69d0 100644
+--- a/packages/spark_ds41/spark_ds41/scheduler/burst.py
++++ b/packages/spark_ds41/spark_ds41/scheduler/burst.py
+@@ -27,0 +28,3 @@ QUIET_S = 0.0004
++# uvloop rounds the ordinary sub-millisecond quiet gap to the next tick.
++# Give a smaller follow-up group time to catch up with the previous one.
++REFILL_S = 0.002
+@@ -39,0 +43 @@ class IdleBurstCoalescer:
++        self._previous_size = 0
+@@ -87 +91,7 @@ class IdleBurstCoalescer:
+-        self._schedule_flush(min(self._quiet_s, rem_deadline))
++        quiet = self._quiet_s
++        if len(self._buf) < self._previous_size:
++            # Anchor the extension to the first submit. New arrivals can end
++            # it early by completing the group, but cannot renew it.
++            remaining = REFILL_S - (self._max_wait_s - rem_deadline)
++            quiet = max(quiet, remaining)
++        self._schedule_flush(min(quiet, rem_deadline))
+@@ -103,0 +114 @@ class IdleBurstCoalescer:
++        self._previous_size = burst_size
