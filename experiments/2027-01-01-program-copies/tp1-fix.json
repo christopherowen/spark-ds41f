@@ -1,0 +1,27 @@
+{
+  "notes": "One Spark, revision 11 with this branch's program_copies.py and mixin.py: only programs with pages of their own are swapped, once.",
+  "extends": {
+    "config": "experiments/2027-01-01-rust-api-server/tp1-r11.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/worker/program_copies.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/worker/program_copies.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/worker/mixin.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/worker/mixin.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
