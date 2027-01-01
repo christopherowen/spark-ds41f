@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bursts.py URL TEXTS [GROUPS]: how often do eight requests that start together at an idle engine share its first step? About two minutes on one Spark.
+"""bursts.py TEXTS URL: how often do eight requests that start together at an idle engine share its first step? About two minutes on one Spark.
 
 Each of the eight has a text of its own of 4,000 characters, which the server renders anew every time but the engine has in its cache after the first round. So a step is short, and only the last
 question is new. A group is split when its first tokens are further apart than one step or come much later than the other groups'. TEXTS is a folder of Markdown files."""
@@ -13,9 +13,9 @@ import threading
 import time
 import urllib.parse
 
-N = int(sys.argv[3]) if len(sys.argv) > 3 else 40
-URL = urllib.parse.urlsplit(sys.argv[1])
-SOURCE = "\n\n".join(open(p, encoding="utf-8").read() for p in sorted(glob.glob(f"{sys.argv[2]}/**/*.md", recursive=True)))
+N = 40
+URL = urllib.parse.urlsplit(sys.argv[2])
+SOURCE = "\n\n".join(open(p, encoding="utf-8").read() for p in sorted(glob.glob(f"{sys.argv[1]}/**/*.md", recursive=True)))
 SALT = f"{int(time.time()) % 1_000_000:06d}"
 TEXTS = [f"Text {k} {SALT}.\n{SOURCE[k * 104_729 % (len(SOURCE) - 4000):][:4000]}" for k in range(1, 9)]
 
