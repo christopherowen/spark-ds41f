@@ -274,3 +274,56 @@ steps. Releasing one first sometimes ran that request alone. The engine
 restored the last row without a model pass 96 times in the serial sample,
 twice across the six closed loops and zero times in the synchronized
 samples. An exact cache hit therefore does not imply a skipped model pass.
+
+## Paired results and choice
+
+The [replay reductions](results/short-final.json) cover one diagnostic
+and fourteen timed boots from the [second queue](traffic2.txt). They
+retain the per-boot metrics and digests from `compare_repeats.py`.
+Recompute the pairings from those runs or rerun the comparison on the
+original captures. The 2,048 bound arm is `00a01aa197da11c28d21f221503d5620b58a3b67`.
+The standard answers, three scored samples per boot and per-sample text
+digests matched across all fifteen. Every repeat reached 228 tokens.
+The minimum available memory across the timed boots was 11.50 GiB.
+No boot showed swap growth.
+
+All times are milliseconds, first / second boot. A closed loop replaces
+each finished request immediately. A synchronized wave starts all four
+requests together after the previous four finish. Measure to the first
+token or to completion of four tokens as indicated. Energy covers the
+whole repeat workload on all four boards, excluding startup.
+
+| Method and ends | Closed loop first | Closed loop finish | Synchronized finish | Serial first | Serial finish | kJ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scan 256 | 67.21 / 69.06 | 97.42 / 100.21 | 93.52 / 94.48 | 25.77 / 25.87 | 52.38 / 52.35 | 14.10 / 14.32 |
+| Scan 2,048 | 67.74 / 73.09 | 108.20 / 113.74 | 105.22 / 104.85 | 24.22 / 23.93 | 54.30 / 53.88 | 14.82 / 15.07 |
+| Scan 2,304 | 78.46 / 70.18 | 120.77 / 112.84 | 108.51 / 107.05 | 23.43 / 23.29 | 53.50 / 54.08 | 15.08 / 14.43 |
+| Index 256 | 72.48 / 66.25 | 105.60 / 95.94 | 93.20 / 91.97 | 26.49 / 26.43 | 52.19 / 52.65 | 14.56 / 13.96 |
+| Index 2,048 | 67.49 / 69.01 | 96.75 / 99.23 | 92.30 / 92.11 | 26.23 / 26.26 | 52.31 / 52.24 | 14.35 / 14.58 |
+| Index 2,304 | 72.77 / 71.96 | 106.43 / 105.95 | 92.09 / 91.81 | 26.25 / 26.31 | 51.96 / 52.01 | 14.29 / 13.92 |
+| Index and bound 2,048 | 67.80 / 69.38 | 99.03 / 100.11 | 91.85 / 92.32 | 26.08 / 26.29 | 51.98 / 51.87 | 14.14 / 14.44 |
+
+Keep the indexes and short prefix bound at 2,048. Relative to scanning
+2,048, synchronized completion improved by 12.3%. Each pairing saved
+12.53–13.37 ms against a maximum repeat spread of 0.47 ms. Closed-loop
+completion improved by 10.3% and generated tokens per second by 11.5%.
+Energy fell 4.4% across this workload. Serial first tokens took 2.11 ms
+longer, though serial replies finished 2.16 ms sooner.
+
+Relative to scanning 256 with the replay repair, synchronized completion
+improved by 2.0% and serial completion by 0.8%. Serial first tokens took
+0.37 ms longer. The closed-loop time to finish was 0.8% higher and
+throughput 0.9% lower. Neither cleared the repeat spreads. Against the
+indexed 256, closed-loop and synchronized completion both overlapped.
+The bound earns its place on the cost of rejecting partial matches.
+There is no established completion gain from the bound alone.
+
+New suffixes remain sensitive to grouping. The two selected boots
+averaged 151.95 and 183.66 ms to first token. The first saw 24 groups of
+four. The second saw 24 singletons and 24 triples. Both reused 200 tokens
+in all 96 requests and produced matching text. The repaired 256 scan
+also split on its second boot (153.33 / 174.66 ms). Both indexed 256
+boots grouped all four (151.11 / 151.58 ms). These data do not establish
+a guarantee on the time to first token for arbitrary arrivals.
+
+See the [installed comparison](installed.md) for the returning chats.

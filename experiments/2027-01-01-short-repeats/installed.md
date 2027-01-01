@@ -97,3 +97,40 @@ python3 -B "$exp/installed.py" "$root" installed10-1 installed10-2
 Preserve every pairing of the boots and both repeat
 spreads. A change clears the repeat check only when its smallest
 advantage across all four pairings exceeds both spreads.
+
+## Preparation
+
+The Git bundle was verified on all four nodes. The first attempt
+stopped before the first doctor check. The reservation check used a
+relative filename after changing directory. Using the full path fixed
+the controller. The next two attempts stopped in the offline checks.
+The first lacked the switched node maps. The second used four entries
+for the three-node triangle. All failures preceded the image build.
+
+In the isolated build checkout, copy the supplied switched examples
+for offline validation and use the site's three-node map as the
+triangle default. The separate four-node map matched the site's ring
+map byte for byte. Only this ring ran the model.
+
+```sh
+for f in config/examples/nodes-switched*.json; do
+    cp "$f" "config/$(basename "$f" .json).local.json"
+done
+cp config/nodes-tp3.local.json config/nodes.json
+```
+
+The default doctor, 28 candidate profiles, single-node smoke profile
+and installed ring profile all passed. The controller ran five offline
+profile checks concurrently on the idle head. The vLLM, TileLang and
+SparkNet patches applied cleanly. Build check passed in
+`.work/build/vllm-770a0d5eab90-72c95e9a`. The release test catalogue
+contained 259 gate files and 100 exclusions with zero problems.
+
+The Linux suite ran 1,400 tests in 64.517 s, with two hardware skips.
+Both passed in the [installed image](../2026-12-29-candidate-92/receipts/image-r10.json)
+in 2.593 s. The build took 39 s with eight compile jobs and a minimum
+of 115.9 GiB available. The runtime package digest is
+`ec8db8afccd29eb9b73b6be2521d0a8b92417a4bc1210818e53bca23c8b5155a`.
+Both installed Python files matched the baked sources. The runtime
+loaded the prebuilt Engram ABI 10 and expert ABI 15 readers. All 180
+focused cases passed with 14 warnings in 42.53 s.
