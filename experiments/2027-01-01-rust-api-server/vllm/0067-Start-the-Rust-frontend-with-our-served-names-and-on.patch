@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
-Date: Fri, 1 Jan 2027 08:43:48 +0000
-Subject: [PATCH 66/66] Start the Rust frontend with our served names and on
+Date: Fri, 1 Jan 2027 08:55:32 +0000
+Subject: [PATCH 67/67] Start the Rust frontend with our served names and on
  its own CPUs
 
 Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
@@ -12,14 +12,16 @@ spark_ds41.model_variants and the CPUs of the API server; without these it runs
 on every CPU of the container, the engine's too. The engine hashes the prompts
 of marked requests itself: the Rust server sends hashes that know nothing of the
 marks, and with them the served names would take each other's cached blocks.
+Its allocator gives freed memory back at once; otherwise it keeps what a large
+request took until something else is freed.
 Quality: keeps the served names apart; nothing else changes.
 Tests: packages/spark_ds41/tests/test_rust_server.py.
 Upstream status: local.
 ---
  vllm/entrypoints/cli/serve.py  |  4 ++++
  vllm/v1/core/kv_cache_utils.py | 20 ++++++++++++++------
- vllm/v1/utils.py               | 20 ++++++++++++++++++++
- 3 files changed, 38 insertions(+), 6 deletions(-)
+ vllm/v1/utils.py               | 25 ++++++++++++++++++++++++-
+ 3 files changed, 42 insertions(+), 7 deletions(-)
 
 diff --git a/vllm/entrypoints/cli/serve.py b/vllm/entrypoints/cli/serve.py
 index 0a14770..483bfec 100644
@@ -92,7 +94,7 @@ index 94e2748..a889d9f 100644
      prompt_len = len(prompt_ids) if prompt_ids is not None else 0
      # The engine hashes a block once its lookahead tokens exist too.
 diff --git a/vllm/v1/utils.py b/vllm/v1/utils.py
-index aa8a793..bf57290 100644
+index aa8a793..85019b1 100644
 --- a/vllm/v1/utils.py
 +++ b/vllm/v1/utils.py
 @@ -511,6 +511,8 @@ class RustFrontendProcessManager:
@@ -123,19 +125,24 @@ index aa8a793..bf57290 100644
          args_json = json.dumps(args_dict, sort_keys=True)
          cmd.extend(["--args-json", args_json])
  
-@@ -577,7 +590,11 @@ class RustFrontendProcessManager:
+@@ -577,8 +590,15 @@ class RustFrontendProcessManager:
          redacted_json = json.dumps(redact_sensitive_args(args_dict), sort_keys=True)
          logger.info("Launching Rust frontend: %s", " ".join(cmd[:-1] + [redacted_json]))
          self._listeners = [input_listener, output_listener]
 +        # The server gets its CPUs from this thread, before it starts its own.
 +        before = os.sched_getaffinity(0) if cpus else None
          try:
+-            self._proc = subprocess.Popen(cmd, pass_fds=inherited_fds)
 +            if cpus:
 +                os.sched_setaffinity(0, cpus)
-             self._proc = subprocess.Popen(cmd, pass_fds=inherited_fds)
++            # Its allocator keeps freed memory until something else is freed; give
++            # it back at once, or what a large request took stays taken.
++            env = {"MIMALLOC_PURGE_DELAY": "0", **os.environ}
++            self._proc = subprocess.Popen(cmd, pass_fds=inherited_fds, env=env)
          except BaseException:
              for listener in self._listeners:
-@@ -591,6 +608,9 @@ class RustFrontendProcessManager:
+                 listener.cleanup()
+@@ -591,6 +611,9 @@ class RustFrontendProcessManager:
              sock.close()
              if grpc_sock is not None:
                  grpc_sock.close()

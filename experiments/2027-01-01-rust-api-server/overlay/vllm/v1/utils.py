@@ -595,7 +595,10 @@ class RustFrontendProcessManager:
         try:
             if cpus:
                 os.sched_setaffinity(0, cpus)
-            self._proc = subprocess.Popen(cmd, pass_fds=inherited_fds)
+            # Its allocator keeps freed memory until something else is freed; give
+            # it back at once, or what a large request took stays taken.
+            env = {"MIMALLOC_PURGE_DELAY": "0", **os.environ}
+            self._proc = subprocess.Popen(cmd, pass_fds=inherited_fds, env=env)
         except BaseException:
             for listener in self._listeners:
                 listener.cleanup()

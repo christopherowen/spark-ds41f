@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 08:55:32 +0000
+Subject: [PATCH 66/67] Rust frontend: bound the memory of the images that are
+ decoded at once
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: images were decoded whole, each copied once, and as many at the same
+time as requests came: four of 132 million pixels took 3.3 GiB, more than is
+free beside the model. Now the decoded images of all requests together stay
+within 256 MiB; a larger one is decoded while no other is, without the copy.
+Quality: none, the same pixels in the same order.
+Tests: cargo test -p vllm-chat --lib multimodal.
+Upstream status: local.
+---
+ rust/src/chat/src/multimodal/image.rs | 104 ++++++++++++++++++++++----
+ 1 file changed, 88 insertions(+), 16 deletions(-)
+
+diff --git a/rust/src/chat/src/multimodal/image.rs b/rust/src/chat/src/multimodal/image.rs
+index 3d07541..37b951f 100644
+--- a/rust/src/chat/src/multimodal/image.rs
++++ b/rust/src/chat/src/multimodal/image.rs
+@@ -10,6 +10,7 @@ use llm_multimodal::{
+     ImageFetchConfig, ImageFrame, ImageSource, MediaConnector, Modality, PreprocessedEncoderInputs,
+     VisionPreprocessingContext,
+ };
++use tokio::sync::Semaphore;
+ use vllm_engine_core_client::protocol::dtype::ModelDtype;
+ 
+ use super::timing::MM_STAGE_TARGET;
+@@ -22,6 +23,35 @@ use crate::error::{Result, multimodal};
+ /// Forward-kwargs name of the primary image encoder input.
+ pub(super) const IMAGE_PRIMARY_KEY: &str = "pixel_values";
+ 
++/// The memory the decoded images of all requests together may take, in KiB.
++/// An image that needs more is decoded while no other is.
++const DECODED_IMAGES_KIB: u32 = 256 << 10;
++
++static DECODED_IMAGES: Semaphore = Semaphore::const_new(DECODED_IMAGES_KIB as usize);
++
++/// What decoding an image takes of [`DECODED_IMAGES_KIB`], at four bytes per
++/// pixel.
++fn decoded_kib(width: u32, height: u32) -> u32 {
++    let kib = (u64::from(width) * u64::from(height)).div_ceil(256);
++    kib.clamp(1, u64::from(DECODED_IMAGES_KIB)) as u32
++}
++
++/// The lengths of the runs of images that are decoded together, and what each
++/// run takes of [`DECODED_IMAGES_KIB`].
++fn decoded_together(kibs: impl IntoIterator<Item = u32>) -> Vec<(usize, u32)> {
++    let mut runs: Vec<(usize, u32)> = Vec::new();
++    for kib in kibs {
++        match runs.last_mut() {
++            Some((len, total)) if *total + kib <= DECODED_IMAGES_KIB => {
++                *len += 1;
++                *total += kib;
++            }
++            _ => runs.push((1, kib)),
++        }
++    }
++    runs
++}
++
+ impl MultimodalModelInfo {
+     /// Decode and preprocess fetched image inputs as one batch, skipping
+     /// decode and preprocessing on SHM cache hits.
+@@ -58,7 +88,7 @@ impl MultimodalModelInfo {
+                 )
+                 .await?;
+                 let preprocessed =
+-                    self.preprocess_images(support, &frames, preprocessing_context).await?;
++                    self.preprocess_images(support, frames, preprocessing_context).await?;
+                 support.spec.build_batch(&self.context, preprocessed, hashes, model_dtype)
+             },
+         )
+@@ -91,25 +121,67 @@ impl MultimodalModelInfo {
+     ///
+     /// The processor work is CPU-heavy relative to request wiring, so it runs
+     /// in a blocking task and returns owned tensors ready for wire
+-    /// conversion.
++    /// conversion. A frame is decoded when its pixels are first asked for, which
++    /// is in that task, and freed at its end: what is decoded at any time stays
++    /// within [`DECODED_IMAGES_KIB`].
+     async fn preprocess_images(
+         &self,
+         support: &VisionModalitySupport,
+-        image_frames: &[Arc<ImageFrame>],
++        image_frames: Vec<Arc<ImageFrame>>,
+         preprocessing_context: VisionPreprocessingContext,
+     ) -> Result<PreprocessedEncoderInputs> {
+-        let processor = Arc::clone(&support.processor);
+-        let images = image_frames
+-            .iter()
+-            .map(|frame| frame.image().cloned())
+-            .collect::<std::result::Result<Vec<_>, _>>()?;
+-
+-        // TODO: is it still necessary given that we've already in a dedicated runtime?
+-        tokio::task::spawn_blocking(move || {
+-            let images = images.iter().collect::<Vec<_>>();
+-            Ok(processor.preprocess_with_context(&images, &preprocessing_context)?)
+-        })
+-        .await
+-        .map_err(|error| multimodal!("image preprocessing task failed: {error}"))?
++        let runs = decoded_together(image_frames.iter().map(|frame| {
++            let size = frame.size();
++            decoded_kib(size.width, size.height)
++        }));
++        let mut image_frames = image_frames.into_iter();
++        let mut parts = Vec::with_capacity(runs.len());
++        for (len, kib) in runs {
++            let frames = image_frames.by_ref().take(len).collect::<Vec<_>>();
++            let permit = (DECODED_IMAGES.acquire_many(kib).await).expect("never closed");
++            let processor = Arc::clone(&support.processor);
++            let preprocessing_context = preprocessing_context.clone();
++
++            // TODO: is it still necessary given that we've already in a dedicated runtime?
++            let part = tokio::task::spawn_blocking(move || -> Result<PreprocessedEncoderInputs> {
++                let images = (frames.iter().map(|frame| frame.image()))
++                    .collect::<std::result::Result<Vec<_>, _>>()?;
++                let part = processor.preprocess_with_context(&images, &preprocessing_context)?;
++                drop(images);
++                drop(frames);
++                drop(permit);
++                Ok(part)
++            })
++            .await
++            .map_err(|error| multimodal!("image preprocessing task failed: {error}"))??;
++            parts.push(part);
++        }
++        PreprocessedEncoderInputs::concat(parts, &support.spec.field_layouts.model_specific)
++            .map_err(|error| multimodal!("image batches do not join: {error}"))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{DECODED_IMAGES_KIB, decoded_kib, decoded_together};
++
++    #[test]
++    fn images_are_decoded_together_within_the_limit() {
++        // 1024x768 takes 3 MiB, 8000x6000 183 MiB, and 12000x11000 more than
++        // there is.
++        let small = decoded_kib(1024, 768);
++        let large = decoded_kib(8000, 6000);
++        let huge = decoded_kib(12000, 11000);
++        assert_eq!((small, large), (3 << 10, 187_500));
++        assert_eq!(huge, DECODED_IMAGES_KIB);
++        assert_eq!(decoded_kib(u32::MAX, u32::MAX), DECODED_IMAGES_KIB);
++        assert_eq!(decoded_kib(1, 1), 1);
++
++        assert_eq!(decoded_together([]), vec![]);
++        assert_eq!(decoded_together([small; 67]), vec![(67, 67 * small)]);
++        assert_eq!(
++            decoded_together([small, large, large, huge, small, small]),
++            vec![(2, small + large), (1, large), (1, huge), (2, 2 * small)]
++        );
+     }
+ }
