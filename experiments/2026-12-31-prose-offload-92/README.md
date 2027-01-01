@@ -94,3 +94,36 @@ On dgx3 the [live check](results/qfirst.json) changed seven of 26 sequential ans
 ## Confirmation schedule
 
 Compare the revision with the three reviewed changes and reader and cache corrections (`r8`) with `mapped`, which also stages five and six rows with an integer kernel. Check `drain` separately for early publication of a completed draft read. Use reversed ordering on the second machine. Check latency of cached questions separately against the bounded-slot version without the tail change. All three are private test revisions on the r7 image. The packaged build has its own identity.
+
+## What costs time on prose
+
+The two original reader traces on [dgx1](results/1-path-cost.json) and [dgx2](results/2-path-cost.json) cover every GPU step, 2,027 per boot including warmups. Excluding the six warmups gives the following totals. Each group generated 2,048 tokens. Counts of new expert reads are route-level work, not physical block-device requests. The two host waits come from the reader and can overlap GPU computation.
+
+| Group | Model steps | Width six | Accepted / verified | New expert reads | Time in both host waits | Mean step duration |
+|---|---:|---:|---:|---:|---:|---:|
+| Prose, dgx1 | 954 | 946 | 1,091 / 1,660 | 17,845 | 25.73 s | 104.87 ms |
+| Code, dgx1 | 532 | 469 | 1,520 / 1,856 | 21,821 | 31.66 s | 148.23 ms |
+| Prose, dgx2 | 954 | 946 | 1,091 / 1,660 | 17,840 | 27.64 s | 103.17 ms |
+| Code, dgx2 | 532 | 469 | 1,520 / 1,856 | 21,806 | 34.05 s | 145.94 ms |
+
+Code does more storage work and takes longer per step. Prose takes 79% more steps. Its draft acceptance is 65.7%, versus 81.9% on code. The step count explains why the repeated cost of a resident layer matters here. An improvement to waiting alone cannot explain the full workload gap. A useful next test would reduce verification work per emitted token while keeping exact target acceptance and the fixed schedule.
+
+The four paired split traces on [dgx3](results/3-split.jsonl) and [dgx4](results/4-split.jsonl) have 946 matched width-six prose steps and 37,840 layers each. The two orderings on each machine agree on all chosen expert IDs. Between 885 and 943 layers per pair changed the counts of absent or newly requested experts. Availability can vary even when routing and the generated tokens agree. The parallel attention arm reached the routed launch 5.99–10.46 µs earlier per layer. Its shared gate and up projection cost 3.61–4.60 µs more. On the 6,303–6,338 layers per pairing with the same pending mark and no measured copy through the following wait, that projection still cost 3.22–4.04 µs more. Reader copies alone do not account for that penalty. These overlapping boundaries must not be added. The uninstrumented comparison showed no clear advantage to adding parallel attention.
+
+### Trace recovery
+
+The native reducer initially rejected dgx4 r05, dgx3 r05 and dgx1 r08. Docker inserted the identical 31-byte timestamp again at each 16 KiB payload boundary, sometimes in the middle of a number. [unframe.py](unframe.py) writes a separate derived copy, requires identical timestamps at those exact offsets, parses the full JSON and checks that reinserting the headers reproduces the original bytes. Both r05 captures contained 2,028 lines with one extra header and one line with two. The r08 read capture had one line with one extra header. The raw failures remain recorded. Each recovered boot passed the original reducer with 22 requests, 2,027 timed steps and no missing identities. The shorter dgx2 read capture passed directly. The six remaining split captures used the same lossless step before reduction. All diagnostic boots generated the control's answers and draft counts.
+
+```bash
+python3 -B unframe.py "$run/sample"
+python3 -B "$exp/timing.py" "$run/unframed"
+# dgx2 reader used "$run/sample" directly
+python3 -B path_cost.py "$run"
+# Use the common reducers from 3b592a93064
+python3 -B "$exp/shared.py" "$compact/unframed" "$parallel/unframed" > "$pair"
+python3 -B reduce_probe.py "$compact" "$parallel" "$pair"
+```
+
+The attention unit suite first reached its 1,200-second limit. The wrapper returned 124 despite a pass summary. The isolated retry with the existing test cache and a 2,180-second limit returned zero with 160 passes and one skip for an unavailable Compute Sanitizer. None of the instrumented client rates enter the uninstrumented speed estimates.
+
+The [startup record](startup.md) compares isolated TP4 kernel preparation and service readiness. The three combined test arms in [extended.json](extended.json) include its four-call change in common. The suffix `fast` distinguishes those measurements from the earlier unmeasured integration proposals.
