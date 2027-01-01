@@ -96,8 +96,20 @@ it was probably at the start or at the end of the program. It did not come back 
 
 ## Conclusion
 
-The schedule is faster at the sizes that a prompt uses and in small gathers. What it is worth in a prompt's first token is not measured: the gathers
-are a small part of a prompt chunk, so far less than 10%.
+The schedule is faster at the sizes that a prompt uses and in small gathers. What it is worth in a prompt's first token is not measured. By
+calculation it is **at most about 0.6%**, which is probably too little to see between two starts:
+
+- **What a chunk can save:** the 20 layers that carry every row each have one main gather and one smaller one. On the GPU the main one got about
+  0.26 ms shorter, on the host the smaller one 0.02 ms. That makes 5.6 ms. A full chunk of 16,192 rows takes about 1.0 s at the 16,238 tok/s in
+  `manifests/benchmarks/2026-12-21-spark-ds41f-1221-tp4.json`.
+- **Why it may be less:** this counts as if the GPU waited for every byte. `gather_many_async` and `gather_mxfp8_async` in
+  `model/sp_prefill.py` let other work run during some of the gathers, and a shorter transfer saves nothing there.
+- **Why the transport's 20% does not carry over:** two hops save one wait, a few µs per gather, and not one byte on a cable. That is a fifth of a
+  64 KiB gather and little of a 20 MB one. The 10% at 20.7 MB come with the second connection per rail and the 512-byte cuts.
+- **Decoding:** its small gathers that go over DirectMesh save 3 to 6 µs each. How many a step waits for was not counted.
+
+So the reason to carry it is the shorter transport and patch 0019, not an expected gain in tokens per second. **Before the next change to the
+transport,** delay the collective on purpose in the engine and see whether a chunk gets longer. That shows in one start whether anything waits for it.
 
 Before it goes into a build: an image with this tree, the prompt suite against candidate-92's recorded `tp4-ring` runs, and the same answers
 as candidate-92 in its smoke test.
