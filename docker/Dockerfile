@@ -371,6 +371,25 @@ PY
 # standalone spark_ds41 wheel. Selected when the lock lists spark_ds41 and uses
 # the base image's prebuilt vLLM native extensions. SparkNet carries every
 # multi-node serving and training collective over ConnectX-7 RoCE.
+# vLLM's API server (`vllm-rs`) from the same patched vLLM tree, because our patches change it.
+# The compiler is the release rust-toolchain.toml names, by image digest. Cargo takes only what
+# rust/Cargo.lock lists (`--locked`): crates by their SHA-256, the few Git sources by commit.
+FROM docker.io/library/rust:1.95-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS vllm-rs-builder
+ARG VLLM_COMPILE_JOBS=8
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=vllm-source rust-toolchain.toml /workspace/vllm/
+COPY --from=vllm-source rust /workspace/vllm/rust/
+WORKDIR /workspace/vllm/rust
+RUN set -eux; \
+    grep -q 'channel = "1.95"' ../rust-toolchain.toml; \
+    export RUSTUP_TOOLCHAIN="$(rustup toolchain list | head -n 1 | cut -d' ' -f1)"; \
+    cargo build --release --locked -j "${VLLM_COMPILE_JOBS}" \
+      -p vllm-cmd --features native-tls-vendored; \
+    install -D target/release/vllm-rs /opt/vllm-rs/vllm-rs; \
+    /opt/vllm-rs/vllm-rs --help > /dev/null
+
 FROM ${CUDA_STAGE} AS runtime-core-canonical
 
 ENV VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
@@ -419,6 +438,9 @@ RUN set -eux; \
       echo "kept deletion: $relative"; \
     done < /tmp/vllm-deleted.txt; \
     rm -f /tmp/vllm-deleted.txt
+
+# In place of the base image's vllm-rs, which the step above copied.
+COPY --from=vllm-rs-builder /opt/vllm-rs/vllm-rs /opt/spark-ds41f/candidate/vllm/vllm/vllm-rs
 
 RUN --mount=type=bind,from=spark-ds41-builder,source=/opt/spark_ds41,target=/tmp/spark-ds41-wheels \
     python3 -m pip install --no-cache-dir --no-deps --force-reinstall \
