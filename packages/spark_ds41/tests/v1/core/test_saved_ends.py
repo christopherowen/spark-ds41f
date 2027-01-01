@@ -561,6 +561,20 @@ def test_a_turn_that_reopens_the_answer_differently():
     assert engine.run(engine.request(follow)) == [768]
 
 
+def test_an_edit_before_the_answer_opening_rebuilds_its_own_decoder_rows():
+    for length in (478, 511, 515, 516, 869, 959):
+        engine, prompt = Engine(), words(length)
+        engine.run(engine.request(prompt, words(24, 29)))
+        # The last word before the two answer-opening tokens changed.
+        # The new question adds eight tokens, so its replay begins later.
+        edited = engine.request(prompt[:-3] + words(11, 42))
+        end = (length - 3) // BLOCK * BLOCK
+        assert not engine.ends.continues(edited, length - REPLAY, end)
+        (start,) = engine.run(edited)
+        assert start <= edited.num_prompt_tokens - REPLAY
+        assert engine.cached_from[edited.request_id] is None
+
+
 def test_another_question_of_another_length():
     """No answer may depend on which question came first, so it rebuilds its own decoder
     rows. The next question of its length goes on where the two part."""
