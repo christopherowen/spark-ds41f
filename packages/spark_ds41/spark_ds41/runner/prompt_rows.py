@@ -24,8 +24,8 @@ import torch
 if TYPE_CHECKING:
     from spark_ds41.model.compressor import CompressorStateCache
 
-# Ends remembered at once: a prompt's and its answer's, for 128 conversations.
-MAX_ENDS = 256
+# A request can leave two ends, one for its prompt and one for its answer.
+MAX_ENDS = 2048
 
 
 @dataclass(slots=True)

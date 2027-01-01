@@ -33,6 +33,7 @@ step returns that row in place of running the model.
 
 from __future__ import annotations
 
+from bisect import bisect_left, insort
 from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -65,6 +66,9 @@ logger = init_logger(__name__)
 # Rows a hit leaves to compute. The last one gives the logits. With only one left the
 # scheduler would take the request for a decode and pad it with placeholder drafts.
 MIN_ROWS = 2
+# A turn may reopen its answer with a different assistant and thinking marker.
+# The alignment slack of the saved rows must not also cover a changed question.
+ANSWER_OPENING = 2
 # The compressor pairs rows. A request that starts on an odd position reads the row
 # before it from its donor's ring, which the donor overwrites as it goes on; one that
 # starts on an even position reads nothing.
@@ -80,6 +84,7 @@ SPARE_BLOCKS = 64
 NOWHERE = 1 << 62
 # An image's first position, the one past its last, and which image it is.
 Image = tuple[int, int, str]
+Tail = tuple[tuple[int, ...], tuple[Image, ...]]
 
 
 @dataclass(eq=False, slots=True)
@@ -91,12 +96,13 @@ class SavedEnd:
 
     key: Any
     base: int
-    tokens: list[int]
+    tokens: tuple[int, ...]
     images: tuple[Image, ...]
     low: int
     floor: int
     tails: dict[int, tuple[int, list[Any]]]
     owner: str
+    prompt_end: int
     slot: int | None = None
     keys: dict[int, list[Any]] | None = None
     on_drive: bool = False
@@ -111,7 +117,7 @@ def _ceil_div(value: int, size: int) -> int:
     return -(-value // size)
 
 
-def _common_prefix(left: list[int], right: list[int]) -> int:
+def _common_prefix(left: tuple[int, ...], right: tuple[int, ...]) -> int:
     for index, (a, b) in enumerate(zip(left, right)):
         if a != b:
             return index
@@ -165,8 +171,12 @@ class SavedEnds:
             if isinstance(m, SlidingWindowManager) or gid in self.decoder
         }
         self._ends: OrderedDict[int, SavedEnd] = OrderedDict()
-        self._by_key: dict[Any, list[SavedEnd]] = {}
+        # Within a block prefix, save an identical end by key. Iterating the
+        # values still gives partial hits in their original insertion order.
+        self._by_key: dict[Any, dict[Tail, SavedEnd]] = {}
+        self._short: dict[Any, list[tuple[int, ...]]] = {}
         self._by_block: dict[int, list[SavedEnd]] = {}
+        self._by_owner: dict[str, list[SavedEnd]] = {}
         # Running requests whose prompt end was looked at.
         self._past_prompt: set[str] = set()
         self.rings = [
@@ -267,15 +277,17 @@ class SavedEnds:
         if key is None and blocks:
             return None
         base = blocks * self.unit
-        tokens = list(request.all_token_ids[base:end])
+        tokens = tuple(request.all_token_ids[base:end])
         images = _images(request, base)
-        for known in self._by_key.get((blocks, key), ()):
-            if known.tokens == tokens and known.images == images:
-                if known.away:
-                    # Memory has it again, in this request's blocks.
-                    self.forget(known)
-                    break
+        bucket = self._by_key.get((blocks, key))
+        known = bucket.get((tokens, images)) if bucket else None
+        if known is not None:
+            if known.away:
+                # Memory has it again, in this request's blocks.
+                self.forget(known)
+            else:
                 # The request came from this end, or computed the same one again.
+                known.prompt_end = max(known.prompt_end, request.num_prompt_tokens)
                 self._ends.move_to_end(id(known))
                 return known
         tails = {}
@@ -289,10 +301,14 @@ class SavedEnds:
             held = manager.req_to_blocks[request_id][first : _ceil_div(end, size)]
             tails[gid] = (first, list(held))
         saved = SavedEnd(
-            (blocks, key), base, tokens, images, low, floor, tails, request_id
+            (blocks, key), base, tokens, images, low, floor, tails, request_id,
+            request.num_prompt_tokens,
         )
         self._ends[id(saved)] = saved
-        self._by_key.setdefault(saved.key, []).append(saved)
+        self._by_key.setdefault(saved.key, {})[tokens, images] = saved
+        if not blocks:
+            insort(self._short.setdefault(saved.key, []), tokens)
+        self._by_owner.setdefault(request_id, []).append(saved)
         self._watch(saved)
         while len(self._ends) > MAX_ENDS:
             self.forget(next(iter(self._ends.values())))
@@ -337,9 +353,18 @@ class SavedEnds:
             self._free_slots.append(saved.slot)
             saved.slot = None
         same = self._by_key[saved.key]
-        same.remove(saved)
+        del same[saved.tokens, saved.images]
         if not same:
             del self._by_key[saved.key]
+        if not saved.base:
+            short = self._short[saved.key]
+            short.pop(bisect_left(short, saved.tokens))
+            if not short:
+                del self._short[saved.key]
+        owned = self._by_owner[saved.owner]
+        owned.remove(saved)
+        if not owned:
+            del self._by_owner[saved.owner]
         self._unwatch(saved)
 
     def _on_reuse(self, block: Any) -> None:
@@ -364,9 +389,7 @@ class SavedEnds:
         self._release_slot(request_id)
 
         doomed: dict[int, SavedEnd] = {
-            id(saved): saved
-            for saved in self._ends.values()
-            if saved.owner == request_id
+            id(saved): saved for saved in self._by_owner.get(request_id, ())
         }
         for block_id in evicted_block_ids:
             for saved in self._by_block.get(block_id, ()):
@@ -377,7 +400,7 @@ class SavedEnds:
             key = self._key(request, blocks)
             if key is None:
                 continue
-            for saved in self._by_key.get((blocks, key), ()):
+            for saved in self._by_key.get((blocks, key), {}).values():
                 doomed[id(saved)] = saved
 
         zero_key = self._key(request, 0)
@@ -386,10 +409,10 @@ class SavedEnds:
             all_tokens = getattr(request, "all_token_ids", ())
             req_len = len(all_tokens)
             req_images = _images(request, 0)
-            tokens: list[int] = []
-            for saved in zero_ends:
+            tokens: tuple[int, ...] = ()
+            for saved in zero_ends.values():
                 if len(tokens) < len(saved.tokens):
-                    tokens = list(all_tokens[: len(saved.tokens)])
+                    tokens = tuple(all_tokens[: len(saved.tokens)])
                 shared = min(
                     _common_prefix(tokens, saved.tokens),
                     _first_other_image(req_images, saved.images),
@@ -419,7 +442,7 @@ class SavedEnds:
                     self.pool._maybe_evict_cached_block(blk)
                     if bhash is not None and bhash_tokens:
                         anchor = (int(bhash_tokens) // self.unit, bytes(bhash)[:-4])
-                        for anchored in self._by_key.get(anchor, ()):
+                        for anchored in self._by_key.get(anchor, {}).values():
                             if id(anchored) not in doomed:
                                 doomed[id(anchored)] = anchored
                                 pending_ends.append(anchored)
@@ -461,8 +484,8 @@ class SavedEnds:
         request_id = request.request_id
         ends = [
             saved
-            for saved in self._ends.values()
-            if saved.owner == request_id and saved.keys is None
+            for saved in self._by_owner.get(request_id, ())
+            if saved.keys is None
         ]
         if not ends:
             return
@@ -595,13 +618,16 @@ class SavedEnds:
         for saved in reversed(self._ends.values()):
             if saved.floor != floor or saved.length < end:
                 continue
-            through = max(end, saved.base, saved.length - END_SLACK)
+            through = max(
+                end, saved.base, saved.length - END_SLACK,
+                saved.prompt_end - ANSWER_OPENING,
+            )
             if through > request.num_prompt_tokens:
                 continue
             blocks, key = saved.key
             if self._key(request, blocks) != key:
                 continue
-            tokens = list(request.all_token_ids[saved.base:through])
+            tokens = tuple(request.all_token_ids[saved.base:through])
             if tokens != saved.tokens[: through - saved.base]:
                 continue
             if _first_other_image(_images(request, saved.base), saved.images) >= through:
@@ -623,16 +649,66 @@ class SavedEnds:
         rebuilt_from = self.replay_floor(request)
         usable: list[tuple] = []
         for blocks in range(cap // self.unit, -1, -1):
-            known = self._by_key.get((blocks, self._key(request, blocks)), ())
-            tokens: list[int] = []
+            key = blocks, self._key(request, blocks)
+            known = self._by_key.get(key)
+            tokens: tuple[int, ...] = ()
             images = _images(request, blocks * self.unit) if known else ()
-            for saved in known:
-                if len(tokens) < len(saved.tokens):
-                    tokens = list(
+            candidates: Iterable[SavedEnd] = known.values() if known else ()
+            longest = length
+            if known and length <= self.unit:
+                # With no block prefix there is only one bucket. A resident
+                # exact hit with its last row and the right floor wins even
+                # a tie at the highest possible start.
+                tokens = tuple(request.all_token_ids[:length])
+                exact = known.get((tokens, images))
+                if (
+                    exact is not None
+                    and exact.slot is not None
+                    and not exact.away
+                    and exact.floor == rebuilt_from
+                    and cap - cap % ROW_PAIR >= max(exact.low, 1)
+                ):
+                    candidates = (exact,)
+                elif len(known) > 1:
+                    # In token order a prefix is contiguous. One of our two
+                    # neighbours therefore shares the longest possible one.
+                    # This only bounds the search. Images, floors and equal
+                    # hits are still checked in insertion order.
+                    short = self._short[key]
+                    pos = bisect_left(short, tokens)
+                    longest = max(
+                        _common_prefix(tokens, other)
+                        for other in short[max(0, pos - 1) : pos + 1]
+                    )
+                    cap = min(cap, longest)
+            certain = 0
+            for saved in candidates:
+                if saved.low > cap:
+                    continue
+                if len(tokens) < len(saved.tokens) and len(tokens) < length - saved.base:
+                    tokens = tuple(
                         request.all_token_ids[
                             saved.base : saved.base + len(saved.tokens)
                         ]
                     )
+                # With no hashed blocks a resident hit cannot lose a page in
+                # _hit_blocks. To beat it the next end must share another pair.
+                # An exact prompt that would win a tie shares that pair too.
+                if not blocks and (
+                    len(saved.tokens) < certain + ROW_PAIR
+                    or len(tokens) < certain + ROW_PAIR
+                    or saved.tokens[certain] != tokens[certain]
+                    or saved.tokens[certain + 1] != tokens[certain + 1]
+                ):
+                    continue
+                # A hit shares every token below ``low``. The last of them alone rules
+                # out nearly every other text, however long an opening they share.
+                at = saved.low - saved.base
+                if (
+                    tokens[at - 1 : at] != saved.tokens[at - 1 : at]
+                    or tokens[:at] != saved.tokens[:at]
+                ):
+                    continue
                 shared = min(
                     saved.base + _common_prefix(tokens, saved.tokens),
                     _first_other_image(images, saved.images),
@@ -642,7 +718,10 @@ class SavedEnds:
                 if start > rebuilt_from and (
                     saved.floor > rebuilt_from
                     or saved.floor < rebuilt_from
-                    and start < saved.length - END_SLACK
+                    and (
+                        start < saved.length - END_SLACK
+                        or shared < saved.prompt_end - ANSWER_OPENING
+                    )
                 ):
                     # The donor's decoder rows began later than this request's would. Or
                     # earlier, and this is no next turn but another question, whose
@@ -653,6 +732,10 @@ class SavedEnds:
                 rank = (start, same)
                 if start >= max(saved.low, 1):
                     usable.append((*rank, not saved.away, saved))
+                    if not blocks and not saved.away and start > certain:
+                        certain = start
+                        if (same or longest < length) and start == cap - cap % ROW_PAIR:
+                            break
             # An end kept under one whole block less may reach further than these.
             above = (blocks + 1) * self.unit if blocks else 0
             ready = [end for end in usable if end[0] >= above]
@@ -789,7 +872,7 @@ class SavedEnds:
         self._whole.pop(request_id, None)
         self._served.discard(request_id)
         if request.status == RequestStatus.FINISHED_ERROR:
-            for saved in [s for s in self._ends.values() if s.owner == request_id]:
+            for saved in tuple(self._by_owner.get(request_id, ())):
                 self.forget(saved)
         elif request.status in (
             RequestStatus.FINISHED_STOPPED,

@@ -1,0 +1,10 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_____ test_an_edit_before_the_answer_opening_rebuilds_its_own_decoder_rows _____
+tests/v1/core/test_saved_ends.py:572: in test_an_edit_before_the_answer_opening_rebuilds_its_own_decoder_rows
+    assert not engine.ends.continues(edited, length - REPLAY, end)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError
+=========================== short test summary info ============================
+FAILED tests/v1/core/test_saved_ends.py::test_an_edit_before_the_answer_opening_rebuilds_its_own_decoder_rows
+1 failed, 14 warnings in 1.23s
