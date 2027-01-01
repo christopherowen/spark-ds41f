@@ -1,0 +1,12 @@
+.....................F.................................................. [ 43%]
+........................................................................ [ 86%]
+.......................                                                  [100%]
+=================================== FAILURES ===================================
+__________ test_chats_with_one_opening_each_go_on_from_their_own_end ___________
+tests/v1/core/test_saved_ends.py:648: in test_chats_with_one_opening_each_go_on_from_their_own_end
+    assert engine.run(engine.request(chats[1][:130] + [3] + chats[1][131:])) == [0]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError
+=========================== short test summary info ============================
+FAILED tests/v1/core/test_saved_ends.py::test_chats_with_one_opening_each_go_on_from_their_own_end
+1 failed, 166 passed, 14 warnings in 44.18s

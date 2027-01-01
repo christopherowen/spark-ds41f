@@ -1,0 +1,162 @@
+diff --git a/packages/spark_ds41/spark_ds41/model/saved_ends.py b/packages/spark_ds41/spark_ds41/model/saved_ends.py
+index 0546de64aa7..0a9ce097a14 100644
+--- a/packages/spark_ds41/spark_ds41/model/saved_ends.py
++++ b/packages/spark_ds41/spark_ds41/model/saved_ends.py
+@@ -65,6 +65,9 @@ logger = init_logger(__name__)
+ # Rows a hit leaves to compute. The last one gives the logits. With only one left the
+ # scheduler would take the request for a decode and pad it with placeholder drafts.
+ MIN_ROWS = 2
++# A turn may reopen its answer with a different assistant and thinking marker.
++# The alignment slack of the saved rows must not also cover a changed question.
++ANSWER_OPENING = 2
+ # The compressor pairs rows. A request that starts on an odd position reads the row
+ # before it from its donor's ring, which the donor overwrites as it goes on; one that
+ # starts on an even position reads nothing.
+@@ -97,6 +100,7 @@ class SavedEnd:
+     floor: int
+     tails: dict[int, tuple[int, list[Any]]]
+     owner: str
++    prompt_end: int
+     slot: int | None = None
+     keys: dict[int, list[Any]] | None = None
+     on_drive: bool = False
+@@ -276,6 +280,7 @@ class SavedEnds:
+                     self.forget(known)
+                     break
+                 # The request came from this end, or computed the same one again.
++                known.prompt_end = max(known.prompt_end, request.num_prompt_tokens)
+                 self._ends.move_to_end(id(known))
+                 return known
+         tails = {}
+@@ -289,7 +294,8 @@ class SavedEnds:
+             held = manager.req_to_blocks[request_id][first : _ceil_div(end, size)]
+             tails[gid] = (first, list(held))
+         saved = SavedEnd(
+-            (blocks, key), base, tokens, images, low, floor, tails, request_id
++            (blocks, key), base, tokens, images, low, floor, tails, request_id,
++            request.num_prompt_tokens,
+         )
+         self._ends[id(saved)] = saved
+         self._by_key.setdefault(saved.key, []).append(saved)
+@@ -595,7 +601,10 @@ class SavedEnds:
+         for saved in reversed(self._ends.values()):
+             if saved.floor != floor or saved.length < end:
+                 continue
+-            through = max(end, saved.base, saved.length - END_SLACK)
++            through = max(
++                end, saved.base, saved.length - END_SLACK,
++                saved.prompt_end - ANSWER_OPENING,
++            )
+             if through > request.num_prompt_tokens:
+                 continue
+             blocks, key = saved.key
+@@ -626,13 +635,26 @@ class SavedEnds:
+             known = self._by_key.get((blocks, self._key(request, blocks)), ())
+             tokens: list[int] = []
+             images = _images(request, blocks * self.unit) if known else ()
++            certain = 0
+             for saved in known:
+-                if len(tokens) < len(saved.tokens):
++                if saved.low > cap:
++                    continue
++                if len(tokens) < len(saved.tokens) and len(tokens) < length - saved.base:
+                     tokens = list(
+                         request.all_token_ids[
+                             saved.base : saved.base + len(saved.tokens)
+                         ]
+                     )
++                # With no hashed blocks a resident hit cannot lose a page in
++                # _hit_blocks. To beat it the next end must share another pair.
++                # An exact prompt that would win a tie shares that pair too.
++                if not blocks and (
++                    len(saved.tokens) < certain + ROW_PAIR
++                    or len(tokens) < certain + ROW_PAIR
++                    or saved.tokens[certain] != tokens[certain]
++                    or saved.tokens[certain + 1] != tokens[certain + 1]
++                ):
++                    continue
+                 # A hit shares every token below ``low``. The last of them alone rules
+                 # out nearly every other text, however long an opening they share.
+                 at = saved.low - saved.base
+@@ -650,7 +672,10 @@ class SavedEnds:
+                 if start > rebuilt_from and (
+                     saved.floor > rebuilt_from
+                     or saved.floor < rebuilt_from
+-                    and start < saved.length - END_SLACK
++                    and (
++                        start < saved.length - END_SLACK
++                        or shared < saved.prompt_end - ANSWER_OPENING
++                    )
+                 ):
+                     # The donor's decoder rows began later than this request's would. Or
+                     # earlier, and this is no next turn but another question, whose
+@@ -661,6 +686,10 @@ class SavedEnds:
+                 rank = (start, same)
+                 if start >= max(saved.low, 1):
+                     usable.append((*rank, not saved.away, saved))
++                    if not blocks and not saved.away and start > certain:
++                        certain = start
++                        if same and start == cap - cap % ROW_PAIR:
++                            break
+             # An end kept under one whole block less may reach further than these.
+             above = (blocks + 1) * self.unit if blocks else 0
+             ready = [end for end in usable if end[0] >= above]
+diff --git a/packages/spark_ds41/tests/v1/core/test_saved_ends.py b/packages/spark_ds41/tests/v1/core/test_saved_ends.py
+index d6acde9dc14..571450211fc 100644
+--- a/packages/spark_ds41/tests/v1/core/test_saved_ends.py
++++ b/packages/spark_ds41/tests/v1/core/test_saved_ends.py
+@@ -434,6 +434,17 @@ def test_only_the_very_same_prompt_skips_the_model_pass():
+         engine.skipped.clear()
+ 
+ 
++def test_an_exact_short_prompt_wins_a_tie_on_the_last_pair():
++    engine, opening = Engine(), words(98)
++    engine.run(engine.request(opening + [2, 3]))
++    prompt = opening + [2, 4]
++    assert engine.run(engine.request(prompt)) == [98]
++    assert not engine.skipped
++    again = engine.request(prompt)
++    assert engine.run(again) == [98]
++    assert engine.skipped == [again.request_id]
++
++
+ def test_a_prompt_that_shares_its_step_runs_the_model():
+     engine, prompt = Engine(), words(1000)
+     engine.run(engine.request(prompt))
+@@ -550,6 +561,20 @@ def test_a_turn_that_reopens_the_answer_differently():
+     assert engine.run(engine.request(follow)) == [768]
+ 
+ 
++def test_an_edit_before_the_answer_opening_rebuilds_its_own_decoder_rows():
++    for length in (478, 511, 515, 516, 869, 959):
++        engine, prompt = Engine(), words(length)
++        engine.run(engine.request(prompt, words(24, 29)))
++        # The last word before the two answer-opening tokens changed.
++        # The new question adds eight tokens, so its replay begins later.
++        edited = engine.request(prompt[:-3] + words(11, 42))
++        end = (length - 3) // BLOCK * BLOCK
++        assert not engine.ends.continues(edited, length - REPLAY, end)
++        (start,) = engine.run(edited)
++        assert start <= edited.num_prompt_tokens - REPLAY
++        assert engine.cached_from[edited.request_id] is None
++
++
+ def test_another_question_of_another_length():
+     """No answer may depend on which question came first, so it rebuilds its own decoder
+     rows. The next question of its length goes on where the two part."""
+@@ -644,8 +669,13 @@ def test_chats_with_one_opening_each_go_on_from_their_own_end():
+     for chat in chats:
+         (start,) = engine.run(engine.request(chat + answer + words(40, 3)))
+         assert start == (len(chat) + len(answer) - 1) // 2 * 2
+-    # Shares every token but one with an end, and may use nothing of it.
+-    assert engine.run(engine.request(chats[1][:130] + [3] + chats[1][131:])) == [0]
++    # A new question can reuse the matching prefix up to the changed token.
++    fork = engine.request(chats[1][:130] + [3] + chats[1][131:])
++    assert engine.run(fork) == [130]
++    assert engine.cached_from[fork.request_id] == len(chats[1]) - REPLAY
++    # A change before the retained window rules out every saved end.
++    early = engine.request(chats[1][:20] + [3] + chats[1][21:])
++    assert engine.run(early) == [0]
+ 
+ 
+ def test_a_failed_request_leaves_no_end():
