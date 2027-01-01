@@ -66,12 +66,12 @@ Closed with 0071: the sink counters and logprobs above, and requests on `/v1/mes
 
 Left, with the Rust server:
 
-- `/v1/responses` gives no logprobs (`top_logprobs`, `include: message.output_text.logprobs`) and has no `enable_response_messages`.
+- `/v1/responses` gives no logprobs (`top_logprobs`, `include: message.output_text.logprobs`) and has no `enable_response_messages`. Upstream added the logprobs on 18 December (#74873 to #74875), after the branch of v0.36.0; they come with the next vLLM.
 - No `mm_processor_kwargs` and `media_io_kwargs` per request, no `prompt_embeds`, no `/docs` page.
 - A forced call of a tool without `strict` gives lists and objects in its arguments in one piece, not while they are written.
 - Images of 192 million pixels are refused; those over 16.8 million are no longer shrunk before the model's own resizing.
-- The counter `vllm:tool_call_parser_invocations_total`.
-- An image whose blocks are cached is decoded and prepared again in every turn; the Python server sends the engine only its name. What that costs is measured with the engine (`answers.py`, "image …, time 2").
+- The counter `vllm:tool_call_parser_invocations_total` (see "Counters").
+- An image whose blocks are cached is decoded and prepared again in every turn; the Python server sends the engine only its name. With the engine that costs nothing one can see: the second request with the same image took 1.70 s with Rust and 1.78 s with Python on four Sparks.
 
 Not lost: the cache of processed images (0 in our configuration), stored and background responses (they need a setting we do not set), Anthropic's server tools (refused by both), limits the engine keeps itself.
 
@@ -114,3 +114,50 @@ By calculation the head then has about 0.85 GiB more, 100 slots of 8.51 MiB. The
 
 **Tests of the Rust tree with all patches:** chat 637, server 954, parser 749, command line 170, engine link 199 (its test against messages that Python encodes needs `uv`; here a stand-in ran it with Python 3.14), metrics 29 passed.
 The engine runs use the candidate's own setting, where the sink detector is off; 0071's part for it is therefore only tested with such messages, not with an engine.
+
+## With the engine
+
+`serve.sh`: the candidate's own profile and the same with the Rust server, two starts each in the order A B B A, engine, kernels and slots the same. Median time to the first token in ms (mean over the requests that start together) and tokens per second.
+
+**Four Sparks** (`tp4-ring`, 1 January, Rust server `d2f82b3ce6513226` and `170ec2c9f793bcc6`):
+
+| Requests × prompt tokens | Python 1 | Python 2 | Rust 1 | Rust 2 |
+|---|---:|---:|---:|---:|
+| 1 × 55, first token | 88.2 | 87.3 | 86.6 | 87.2 |
+| 1 × 55, tokens per second | 89.06 | 89.20 | 88.85 | 88.99 |
+| 8 × 55, first token | 173.3 | 174.3 | 159.4 | 157.7 |
+| 8 × 55, tokens per second | 258.94 | 258.49 | 259.48 | 259.71 |
+| 1 × 1,164 | 280.9 | 282.3 | 278.8 | 276.7 |
+| 8 × 1,184 | 926.2 | 922.5 | 881.8 | 881.3 |
+| 8 × 8,538 | 3,737 | (902) | 3,604 | 3,603 |
+| 1 × 36,184 | 2,345 | (314) | 2,246 | 2,364 |
+| 4 × 35,693 | 5,787 | (647) | 5,653 | 5,636 |
+| lowest available memory on the head, GiB | 11.13 | 12.32 | 11.98 | 11.93 |
+
+In brackets: the long prompts of Python 2 came from the cache on the drive, which outlives the engine (`saved_slots.py`) when the next start has the same profile. That start therefore also used less memory. Later runs have new long texts in every start.
+
+**Two Sparks** (`tp2-direct`, 10,900 slots). Two pairs of Sparks; on the first pair Rust 1 and 2 ran before 0073, where one request of eight often missed the first step.
+
+| Requests × prompt tokens | Python, pair A | Python, pair B | Rust with 0073, pair A | Rust with 0073, pair B |
+|---|---:|---:|---:|---:|
+| 1 × 55, first token | 147.1, 146.1 | 147.4, 147.8 | 145.4 | 144.6 |
+| 1 × 55, tokens per second | 46.94, 46.78 | 46.74, 46.80 | 46.87 | 46.70 |
+| 8 × 55, first token | 372.0, 370.4 | 375.7, 370.8 | 357.0 | 359.4 |
+| 8 × 55, tokens per second | 139.10, 138.32 | 137.87, 138.30 | 137.76 | 137.86 |
+| 1 × 1,164 | 1,347, 1,349 | 1,354, 1,352 | 1,336 | 1,342 |
+| 8 × 1,184 | 3,196, 3,180 | 3,210, 3,194 | 3,131 | 3,137 |
+| 8 × 8,538 | 11,082, 11,081 | 11,009, 11,030 | 10,888 | 10,943 |
+| 1 × 36,184 | 6,128, 6,098 | 6,141, 6,134 | 6,076 | 6,077 |
+| 4 × 35,693 | 15,484, 15,428 | 15,615, 15,408 | 15,421 | 15,427 |
+| lowest available memory, head / peer, GiB | 2.28 / 4.49, 2.27 / 4.48 | 2.73 / 4.32, 3.17 / 4.79 | 3.04 / 4.48 | 3.48 / 4.36 |
+
+The head's memory minus the peer's shows the server's part, because what the engine itself takes differs from start to start by 0.47 GiB on both nodes, with either server: the Rust server leaves 0.77 GiB more on pair A and 0.7 GiB more on pair B.
+
+**Answers.** 85 requests, greedy or seeded (`answers.py`): two starts of the same server give the same answers, all of them. Between the servers, on two and on four Sparks, these differ and nothing else:
+
+- Tool calls that the token limit cuts off: the Rust server gives the call as far as it got, the Python server nothing when not streamed, or a stray `<` as text.
+- `/v1/responses`: the Rust server fills in the `status` of the reasoning item.
+- `created_cache_tokens` is 0 instead of `null`; a last space before the token limit is kept.
+- Answers to images are worded differently (see the pixels above). Each server repeats its own.
+
+**Counters.** Of the counters that Sonar and our scripts read, the Rust server lacks one, `vllm:tool_call_parser_invocations_total`, and nothing but a unit test reads it. It is not ported: when streaming it counts pieces of text, not calls.
