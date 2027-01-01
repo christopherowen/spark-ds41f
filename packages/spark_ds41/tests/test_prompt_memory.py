@@ -475,7 +475,7 @@ def test_a_step_after_a_short_return_takes_what_a_step_needs():
     slots, lent = 200, 160
     pool = _pool_of_slots(15 << 20, slots, lent)
     fit = {"slots": slots}
-    pool._slots_that_fit = lambda cpu: fit["slots"]
+    pool._slots_that_fit = lambda cpu, wanted=None: fit["slots"]
     _small_steps(pool, cache.MEMORY_BACK_STEPS)
     step = pool._step_slots()
     for short in (5, 2, 5, 0, 20, 30, 12, 0):
@@ -499,7 +499,7 @@ def test_an_image_has_room_beside_slots_that_lend_memory(monkeypatch):
     slot, slots, lent, gib = 15 << 20, 400, 300, 1 << 30
     pool = _pool_of_slots(slot, slots, lent)
     buffer = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
-    pool._slots_that_fit = lambda cpu: slots
+    pool._slots_that_fit = lambda cpu, wanted=None: slots
     _small_steps(pool, cache.MEMORY_BACK_STEPS)
     rest = [8 * gib]
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: rest[0] + (slots - pool.mapped_slots) * slot)
@@ -857,14 +857,18 @@ def test_other_cpus_lists_come_back_for_some_of_the_slots_too(monkeypatch):
     slot, slots, lent = 15 << 20, 100, 40
     pool = _pool_of_slots(slot, slots, lent)
     memory = {"shared": pool.memory_to_leave + 20 * slot + (4 << 20), "others": 5 * slot}
-    emptied = []
+    emptied, had = [], [slots - lent]
 
     def empty():
         emptied.append(memory["others"])
         memory["shared"] += memory["others"]
         memory["others"] = 0
 
-    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: memory["shared"])
+    def available():  # each part leaves less for the next
+        taken = pool._mapped_arrays[0].end // (pool._mapped_arrays[0].nbytes // slots) - had[0]
+        return memory["shared"] - taken * slot
+
+    monkeypatch.setattr(cache, "_mem_available_bytes", available)
     monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: memory["others"] if cpu is None else 0)
     monkeypatch.setattr(cache, "empty_cpu_lists", empty)
     _small_steps(pool, cache.MEMORY_BACK_STEPS)
@@ -872,6 +876,7 @@ def test_other_cpus_lists_come_back_for_some_of_the_slots_too(monkeypatch):
     assert emptied == [5 * slot] and slots - lent + 24 <= back <= slots - lent + 25
     # Later: a look brings them back only if enough slots then fit.
     memory.update(shared=pool.memory_to_leave, others=(cache.MEMORY_BACK_MIN_SLOTS - 1) * slot)
+    had[0] = back
     _small_steps(pool, 2 * cache.MEMORY_BACK_RETRY_STEPS)
     assert pool.mapped_slots == back and len(emptied) == 1
     memory["others"] = lent * slot

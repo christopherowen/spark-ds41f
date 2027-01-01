@@ -4621,13 +4621,17 @@ class GlobalExpertSlotPool:
         self._part = thread, ends, failed
         thread.start() if beside else give()
 
+    @staticmethod
+    def _join_part(thread: threading.Thread) -> None:
+        if thread.ident is not None:  # else the part was given before the step
+            thread.join()
+
     def _finish_part(self) -> None:
         """Open the slots that got their memory beside the last step."""
         if self._part is None:
             return
         (thread, ends, failed), self._part = self._part, None
-        if thread.ident is not None:
-            thread.join()
+        self._join_part(thread)
         if failed:
             self._parts_back = ()
             raise failed[0]
@@ -5523,7 +5527,7 @@ class GlobalExpertSlotPool:
             self._idle_thread.join()
             self._idle_thread = None
         if self._part is not None:
-            self._part[0].join()
+            self._join_part(self._part[0])
             self._part = None
         if getattr(self, "_first_fill", None) is not None:
             self._first_fill_stop.set()
