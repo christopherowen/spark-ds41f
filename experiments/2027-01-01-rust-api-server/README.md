@@ -32,7 +32,7 @@ mount the server, `spark_ds41/supervise.py` and three changed Python files (`ove
 | 0009, 0028, 0037, 0038 | the names `-weightless`, `-lite`, `-ultra`: marks, sampling defaults, effort, answer by that name, no forged marks | ported (0063) |
 | 0009, 0037, 0038 | cached blocks of the names kept apart | was broken: the Rust server hashes prompts itself and knows no marks. Fixed in the engine (0068) |
 | 0009 | keep-alives in streams | it has them, off by default; now every 15 s (0068) |
-| 0014 | requests that arrive together at an idle engine | ported, without a change of the protocol (0065). That was not enough: with the engine, with eight prompts of 1,184 tokens, one missed the first step in 8 of 12 groups and came 1.1 s later, with the Python server never. 0073 holds a burst open until nothing has arrived for 1 ms |
+| 0014 | requests that arrive together at an idle engine | ported, without a change of the protocol (0065). That was not enough: with the engine, with eight prompts of 1,184 tokens, one missed the first step in 8 of 12 groups and came 1.1 s later, with the Python server never. 0073 holds a burst open until nothing has arrived for 1 ms; with the engine all eight then start together (spread 1.4 ms) |
 | 0016 | usage in Anthropic's `message_start` | it has it |
 | 0021 | `thinking_token_budget`, `repetition_detection` in every API | it has them; the Anthropic stop reason ported (0063) |
 | 0022, 0055 | incomplete and cut-off tool calls | it has both |
@@ -52,7 +52,7 @@ mount the server, `spark_ds41/supervise.py` and three changed Python files (`ove
 | CPU lists | the API server on its own cores | the Rust server had every core of the container; fixed (0068) |
 | memory | Python: 0062 gives it back after a long request | the Rust server's allocator kept freed memory; now it gives it back at once (0068) |
 | 0009 and the prompt | a response format's schema in the prompt, strict schemas refused as DeepSeek refuses them, `tool_choice: none` without tools, `</think>` for past turns without reasoning, no second blank line before calls, tools in front of the conversation | ported (0067) |
-| the end of the prompt | a chat that ends with the assistant's answer gets a new turn; `"prefix": true` on that answer lets the model continue it (DeepSeek's prefix completion) | the Rust server let the model write after the closed answer and ignored `prefix`. Ported (0072) |
+| the end of the prompt | a chat that ends with the assistant's answer gets a new turn; `"prefix": true` on that answer lets the model continue it (DeepSeek's prefix completion), and goes on with the reasoning if there is nothing else yet | the Rust server let the model write after the closed answer, ignored `prefix` and closed the reasoning. Ported (0072) |
 | system messages later in a chat | stay where they are, also on `/v1/messages`, where Claude Code sends its reminders | the Rust server made developer messages of them on `/v1/messages`, which DeepSeek's format drops from earlier turns: the model never saw them. Fixed (0074), with `tool_removal` and the image tokens in `usage` |
 | numbers, tools without parameters | `1e-05`; no `"parameters": null` | the Rust server wrote `0.00001` and the `null`; now as DeepSeek's encoder (0067). The Python server still writes `null` for a missing description or parameters |
 
