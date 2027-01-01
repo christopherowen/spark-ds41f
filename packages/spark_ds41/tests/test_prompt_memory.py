@@ -3,6 +3,8 @@
 import ctypes
 import functools
 import os
+import subprocess
+import sys
 import time
 import traceback
 
@@ -445,6 +447,30 @@ def test_a_step_below_the_body_after_a_long_prompt_uses_slots_memory(rows):
     del buffer
 
 
+def test_a_step_after_a_short_return_takes_what_a_step_needs():
+    """One Spark, 2027-01-01: 5 of 53 slots stayed without memory. The next prompt of 1,164 tokens
+    found no end near what it takes, emptied all 563 and took 0.8 s longer to read experts again."""
+    slots, lent = 200, 160
+    pool = _pool_of_slots(15 << 20, slots, lent)
+    fit = {"slots": slots}
+    pool._slots_that_fit = lambda cpu: fit["slots"]
+    _small_steps(pool, cache.MEMORY_BACK_STEPS)
+    step = pool._step_slots()
+    for short in (5, 2, 5, 0, 20, 30, 12, 0):
+        before = pool.mapped_slots
+        pool.prepare_memory(1164, prompt_under_way=False)
+        assert step <= before - pool.mapped_slots < step + cache.STEP_PART_SLOTS
+        fit["slots"] = slots - short
+        _small_steps(pool, cache.MEMORY_BACK_STEPS)
+        assert pool.mapped_slots == slots - short
+        for array in pool._mapped_arrays:  # an address without memory fails here
+            size = array.nbytes // slots * pool.mapped_slots
+            torch.as_tensor(array, device="cuda")[:size].fill_(1)
+        torch.cuda.synchronize()
+    pool.prepare_memory(4096, prompt_under_way=False)  # a long prompt still takes all of them
+    assert pool.mapped_slots == slots - lent
+
+
 def test_a_smaller_prompt_after_a_long_chunk_releases_unused_blocks(monkeypatch):
     sizes = cluster_features.ChunkSizes(32768, 61440, 32816, 61488)
     monkeypatch.setattr(cluster_features, "get_chunk_sizes", lambda: sizes)
@@ -544,6 +570,24 @@ def test_the_last_slots_get_no_memory_during_the_start(monkeypatch):
     assert pool.mapped_slots == slots - lent
     _small_steps(pool, 1)
     assert pool.mapped_slots == slots and pool.opened == [(slots - lent, slots)]
+
+
+def test_the_memory_of_the_process_that_waits_for_both_servers_does_not_count(monkeypatch, tmp_path):
+    """One Spark, 2027-01-01: its 1 GiB was gone right after the start. The slots left room for it
+    from then on, and 5 of 53 stayed without memory."""
+    monkeypatch.setattr(cache.os, "getppid", os.getpid)
+    assert cache._api_server_pid() == os.getpid()  # no Rust server: the parent is the Python one
+    alone = cache._processes_memory()
+    server = tmp_path / "vllm-rs"
+    server.symlink_to(sys.executable)
+    child = subprocess.Popen([server, "-I", "-S", "-c", "import time; time.sleep(60)"])
+    try:
+        assert cache._api_server_pid() == child.pid
+        assert cache._processes_memory() < alone * 0.75
+    finally:
+        child.kill()
+        child.wait()
+    assert cache._api_server_pid() == os.getpid()
 
 
 def test_the_slots_count_for_growth_until_it_has_happened(monkeypatch):

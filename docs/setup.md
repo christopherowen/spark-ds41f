@@ -668,9 +668,10 @@ anyone who reaches port 8000: `/tokenize` and `/detokenize`, the health checks,
 network you do not trust, put a firewall or a reverse proxy that passes only
 `/v1` in front.
 
-Three groups of vLLM's routes that need no key are not served: Amazon SageMaker's
-`/invocations` and `/ping`, `/generative_scoring`, and `/scale_elastic_ep`. Images
-up to `spark-ds41f-1221`, and candidate-88 up to r8c, still serve them: there,
+Three groups of vLLM's routes do not work without the key either. Amazon SageMaker's
+`/invocations` and `/ping` are not served, `/scale_elastic_ep` only answers 501, and
+`/generative_scoring` needs the key. Images up to `spark-ds41f-1221`, and
+candidate-88 up to r8c, still serve them to anyone: there,
 `/invocations` generates text and `/generative_scoring` runs the model without
 the key.
 

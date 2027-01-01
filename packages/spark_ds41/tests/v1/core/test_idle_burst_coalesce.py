@@ -357,3 +357,35 @@ def test_stamped_expected_burst_size_exits_drain_without_trailing_sleep():
     )
     assert seen == ["b1", "b2"]
     assert (time.monotonic() - t0) < 0.002
+
+
+def test_a_burst_of_known_size_waits_for_the_rest_up_to_the_deadline():
+    """One Spark with the Rust API server, 2027-01-01: one request of eight came alone to the
+    first step in some groups, and all eight got their first token 8 s later."""
+    from types import SimpleNamespace
+
+    add_tag = SimpleNamespace(name="ADD")
+
+    def drain(size: int, *gaps: float) -> tuple[list[str], float]:
+        q: queue.Queue = queue.Queue()
+        seen: list[str] = []
+
+        def send():
+            for k, gap in enumerate(gaps):
+                time.sleep(gap)
+                q.put((add_tag, SimpleNamespace(name=f"b{k + 1}", idle_burst_size=size)))
+
+        sender = threading.Thread(target=send)
+        t0 = time.monotonic()
+        sender.start()
+        drain_idle_burst_queue(
+            q, lambda _t, p: seen.append(p.name), lambda: 0, lambda: True,
+            woke_from_idle=True, idle_admitted=1, expected_burst_size=size,
+        )
+        took = time.monotonic() - t0
+        sender.join()
+        return seen, took
+
+    assert drain(3, 0.002, 0.003)[0] == ["b1", "b2"]  # both gaps are longer than QUIET_S
+    seen, took = drain(3, 0.001)  # one of them never comes: its client went away
+    assert seen == ["b1"] and 0.009 < took < 0.05

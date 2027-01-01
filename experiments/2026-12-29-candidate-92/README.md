@@ -15,6 +15,33 @@ improved the precision of the first coefficients. The end-to-end checks
 did not establish a consistent gain in log probability accuracy or speed.
 The candidate retains image and adapter support with one implementation.
 
+## Revision 11
+
+vLLM's Rust API server (`vllm-rs`) takes the requests on every shape, in place of the Python one
+([record](../2027-01-01-rust-api-server/README.md)). It is built from the same patched vLLM tree
+(`docker/Dockerfile`, stage `vllm-rs-builder`). Fifteen patches bring it our names, prompt rules,
+tool handling and counters, and replace the Python process that started it by one of less than 20 MiB.
+`VLLM_USE_RUST_FRONTEND` is set in every profile. `VLLM_MAX_IMAGE_PIXELS` is gone: the Rust server
+refuses it and bounds the memory of images itself.
+
+Against revision 9 with the Python server, first tokens came sooner for almost every size and never
+measurably later, decode speed was the same, and the head kept about 0.75 GiB more. Options that are
+lost are listed in the record; the patches that only change the Python server stay in the series but
+no longer run.
+
+Three faults came up with it, and are fixed for both servers:
+
+- Two Sparks: PyTorch kept the blocks of every prompt length until the memory guard stopped the
+  engine. They now go back before that ([record](../2027-01-01-two-spark-prompt-cache/README.md)).
+  With that and the smaller server, two Sparks hold 11,050 expert slots instead of 10,900.
+- One Spark: when memory was short, every second prompt of 1,024 to 4,095 tokens emptied all 563
+  slots that can be lent instead of about 55, and took 0.8 s longer
+  ([record](../2027-01-01-one-spark-prompt-loans/README.md)).
+- Requests that arrive together at an idle engine: it waits for all of them, at most 10 ms, when it
+  knows how many there are. Before, one of eight could get the first step alone.
+
+The [image](receipts/image-r11d.json) is built on dgx1 from `686ad4ad134`.
+
 ## Revision 10
 
 The [saved-end experiment](../2027-01-01-short-repeats/README.md)
@@ -254,7 +281,7 @@ r20's 17 and the [two-hop gather](../2026-12-31-two-hop-gather/README.md), which
 | [Attention read-ahead](../2026-12-29-read-ahead-in-attention/README.md) | Keep active slots protected, retire L2 marks in stream, test promotion of reads already in flight. |
 | [Copy read-ahead](../2026-12-29-copied-text-by-time/README.md) | Test the queue-depth cutoff and learning for experts outside the cache. |
 | [Prompt victims](../2026-12-29-prompt-victims-last-step/README.md) | Look ahead eight rows when less than half the experts fit. Watch the first 60 output tokens and the next request after copying. |
-| [TP2 memory](../2026-12-29-two-spark-memory-to-slots/README.md) | Direct and switched profiles use 10,900 slots and 2,467,279,360 KV bytes per rank. Preserve full contexts and per-sequence capacity. TP2 keeps graph 1 for steering and uses 3 for LoRA. TP1 keeps graphs 0 and 3. |
+| [TP2 memory](../2026-12-29-two-spark-memory-to-slots/README.md) | Direct and switched profiles use 10,900 slots (11,050 since revision 11) and 2,467,279,360 KV bytes per rank. Preserve full contexts and per-sequence capacity. TP2 keeps graph 1 for steering and uses 3 for LoRA. TP1 keeps graphs 0 and 3. |
 | [Remove unused paths](../2026-12-29-only-ways-left/HANDOFF.md) | Keep leaf-first eviction with a fallback when all leaves are pinned. Exercise sink and vocabulary selection, kernel preparation and unconditional startup ordering. |
 
 ## Selection and acceptance

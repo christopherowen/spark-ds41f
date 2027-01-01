@@ -456,10 +456,24 @@ def alloc_device_aligned(
     return raw[:nbytes].view(dtype).view(shape)
 
 
+def _api_server_pid() -> int:
+    """The Python API server is the process that started this one. The Rust one is another child of
+    that process, which holds 1 GiB until both are up and then gives it back (``supervise``)."""
+    parent = os.getppid()
+    with contextlib.suppress(OSError):
+        for thread in os.listdir(f"/proc/{parent}/task"):
+            with open(f"/proc/{parent}/task/{thread}/children") as children:
+                for pid in children.read().split():
+                    with contextlib.suppress(OSError), open(f"/proc/{pid}/comm") as name:
+                        if name.read().strip() == "vllm-rs":
+                            return int(pid)
+    return parent
+
+
 def _processes_memory() -> int:
-    """The memory of this process and of the API server, which started it, without shared pages."""
+    """The memory of this process and of the API server, without shared pages."""
     kib = 0
-    for pid in ("self", os.getppid()):
+    for pid in ("self", _api_server_pid()):
         with contextlib.suppress(OSError), open(f"/proc/{pid}/status") as lines:
             kib += sum(int(line.split()[1]) for line in lines if line.startswith("RssAnon"))
     return kib << 10
@@ -2529,6 +2543,10 @@ BORROW_MIN_ROWS = 1024
 # Such a step below ``prompt_memory.BODY_ROWS`` takes 0.5 to 0.8 GiB for its hidden states. The
 # last of the ``prefill_memory_slots`` lend it this much.
 STEP_MEMORY = 900 << 20
+# The memory of slots can go only from where a part of it ends. Below what the next such step takes,
+# this many parts of this many slots end, for the time when not all slots have memory again.
+STEP_PARTS = 8
+STEP_PART_SLOTS = 8
 # ``prefill_memory_slots`` get their memory back after this many small steps without a prompt
 # under way: as many of them as leave ``memory_beside_slots`` available. The others look again
 # that many steps later, and stop the GPU for it once this many more fit.
@@ -2544,6 +2562,10 @@ SHORT_PROMPTS_KEEP = 620 << 20
 COUNT_TAKES = 480 << 20
 # - The rest: both processes grow between two long prompts, and pages wait on the CPUs' lists.
 MEMORY_MARGIN = 440 << 20
+# Without ``prefill_memory_slots``: PyTorch's unused blocks go back only if they are this much.
+CACHE_WORTH_RETURNING = 64 << 20
+# And an image takes this much while the vision tower is in memory: 2.97 GiB on each of two Sparks.
+IMAGE_MEMORY = 3 << 30
 # And what the first requests take for good, until both processes have grown by as much: the
 # engine 110 MiB of its own, the driver 290 for the programs that they load, and both processes
 # some to get ready. Only the processes' own memory tells when it has happened.
@@ -2681,6 +2703,9 @@ class GlobalExpertSlotPool:
         self._cached = False
         self._cache_step: tuple[int, int] | None = None
         self._cache_need = self._cache_rows = 0
+        # See ``watch_prompt_cache``.
+        self._prompt_rows = self._peak_rows = self._prompt_used = 0
+        self._prompt_peaks: dict[int, int] = {}
         self.half_life_steps = float(half_life_steps)
         self._decay = (
             float(0.5 ** (1.0 / self.half_life_steps))
@@ -4235,6 +4260,73 @@ class GlobalExpertSlotPool:
             self._cached = False  # until the next prompt step there is nothing more to give
             self._give_cache_back(available, limit)
 
+    def watch_prompt_cache(self, rows: int, prompt: bool) -> None:
+        """Without ``prefill_memory_slots``, before a step of ``rows`` tokens: PyTorch gives back
+        what it keeps of earlier prompt steps if this step could otherwise bring the host's
+        memory near the guard.
+
+        Every length of a chunk leaves blocks of its own. On two Sparks they came to more than
+        2 GiB after some long prompts side by side, and the guard stopped the engine in the next
+        prompt. A step as long as the last one finds its blocks, so the chunks of a long prompt
+        keep them. Any other may take as much as such a step has had in use at most.
+        """
+        if not self._allocated:
+            return
+        if prompt:
+            self._note_prompt_peak()
+            need = 0 if rows == self._prompt_rows else self._prompt_memory_need(rows)
+            self._prompt_rows = self._peak_rows = rows
+            self._cached = True
+            self._make_room(need)
+        elif self._cached and self._make_room(0):
+            self._cached = False  # until the next prompt step there is nothing more to give
+            self._prompt_rows = 0
+
+    def before_images(self) -> None:
+        """The vision tower and its buffers take ``IMAGE_MEMORY`` beside what PyTorch keeps."""
+        if self.memory_slots == 0 and self._allocated:
+            self._note_prompt_peak()
+            self._make_room(IMAGE_MEMORY)
+
+    def after_images(self) -> None:
+        """Their memory is free again, and PyTorch's other unused blocks went with it."""
+        if self.memory_slots == 0 and self._allocated:
+            torch.cuda.reset_peak_memory_stats(self.device)
+            self._prompt_rows = 0
+
+    def _note_prompt_peak(self) -> None:
+        """What the last prompt step had in use at most, by the size of the step."""
+        if self._peak_rows:
+            band = self._peak_rows.bit_length()
+            peak = torch.cuda.max_memory_allocated(self.device) - self._prompt_used
+            self._prompt_peaks[band] = max(self._prompt_peaks.get(band, 0), peak)
+            self._peak_rows = 0
+        torch.cuda.reset_peak_memory_stats(self.device)
+        self._prompt_used = torch.cuda.memory_allocated(self.device)
+
+    def _make_room(self, need: int) -> bool:
+        """Is less available than the guard, other processes and ``need`` bytes may take? Then
+        PyTorch gives its unused blocks back."""
+        limit = self.guard_bytes + COUNT_TAKES + MEMORY_MARGIN + need
+        available = _mem_available_bytes()
+        if available >= limit:
+            return False
+        unused = torch.cuda.memory_reserved(self.device) - torch.cuda.memory_allocated(self.device)
+        if unused >= CACHE_WORTH_RETURNING:
+            self._give_cache_back(available, limit)
+        return True
+
+    def _prompt_memory_need(self, rows: int) -> int:
+        """The most that a prompt step of about ``rows`` tokens has had in use, or a longer one.
+        If all were shorter, that of the longest, in proportion."""
+        band = rows.bit_length()
+        peaks = self._prompt_peaks
+        longer = [b for b in peaks if b >= band]
+        if longer:
+            return peaks[min(longer)]
+        longest = max(peaks, default=None)
+        return 0 if longest is None else peaks[longest] << (band - longest)
+
     def _give_cache_back(self, available: int, limit: int) -> None:
         """Free what PyTorch keeps without using it. The slots' memory is not PyTorch's."""
         started = time.perf_counter()
@@ -4386,7 +4478,9 @@ class GlobalExpertSlotPool:
             prompt_memory.unmap_tails(rows)
             self._spare_buffer_rows = False
             self._lent_to_step = False
-            for end in (slots - self._step_slots(), slots):  # the last ones apart, for a step
+            last = slots - self._step_slots()  # the last ones apart, for a step
+            parts = range(last - STEP_PARTS * STEP_PART_SLOTS, last, STEP_PART_SLOTS)
+            for end in (*parts, last, slots):
                 if end > self.mapped_slots:
                     for array in self._mapped_arrays:
                         array.map_tail(array.nbytes // self.total_slots * end)
