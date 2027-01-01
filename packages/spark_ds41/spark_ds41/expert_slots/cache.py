@@ -4261,7 +4261,7 @@ class GlobalExpertSlotPool:
                 self._prompt_peaks[band] = max(self._prompt_peaks.get(band, 0), peak)
             torch.cuda.reset_peak_memory_stats(self.device)
             if rows != self._prompt_rows:
-                need = self._prompt_need(rows)
+                need = self._prompt_memory_need(rows)
             self._prompt_rows, self._prompt_used, self._cached = rows, used, True
         elif not self._cached:
             return
@@ -4274,7 +4274,7 @@ class GlobalExpertSlotPool:
         if unused >= CACHE_WORTH_RETURNING:
             self._give_cache_back(available, limit)
 
-    def _prompt_need(self, rows: int) -> int:
+    def _prompt_memory_need(self, rows: int) -> int:
         """The most that a prompt step of about ``rows`` tokens has had in use, or a longer one.
         If all were shorter, that of the longest, in proportion."""
         band = rows.bit_length()
