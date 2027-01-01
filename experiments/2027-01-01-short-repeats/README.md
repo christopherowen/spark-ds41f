@@ -211,3 +211,32 @@ matched the [18,000 independent histories](results/bound-simulation.txt).
 The [unpinned run](results/bound-costs.txt) exercised exact repeats at
 256, 2,048, 2,304 and 4,096. The focused command and scheduler workload
 are the same as for the indexed version.
+
+## What the scheduler actually admitted
+
+The retry at `9e5d045f6b6` reproduced all three groupings in one engine
+at 2,048. Compare the [scheduler steps](results/trace-admission.json)
+with the [client arrivals](results/trace-arrivals.json). All 96 requests
+in each repeat sample reached 228 of 231 prompt tokens. No preemptions
+or score mismatches occurred. The diagnostic only counts steps that
+admit a short exact repeat. Its timings are excluded.
+
+| Closed loop | Steps admitting repeats | First-token arrivals | Proposed / accepted drafts |
+|---|---|---|---:|
+| 0 and 2, each | 24 with four repeats | 24 groups of four | 192 / 192 |
+| 1 | One pair, then 47 steps with two repeats among four requests | 48 pairs | 237 / 193 |
+| 4 | One singleton, then 23 steps with one repeat and 24 with three among four requests | 24 singles and 24 triples | 214 / 193 |
+
+Thus a step with four requests can have only two new prompts. A client
+that finishes earlier can start another request while the other pair
+is still decoding. Those two returning prompts share the next step
+with the other pair. This persisted through all of loop 1. In loops 3
+and 5 the split lasted only part of the sample. The original sweep did
+not capture which event first separated its arrivals.
+
+Both synchronized samples admitted four repeats on every step. Staggering
+the release of two clients by 6 ms reproduced pairs among the grouped
+steps. Releasing one first sometimes ran that request alone. The engine
+restored the last row without a model pass 96 times in the serial sample,
+twice across the six closed loops and zero times in the synchronized
+samples. An exact cache hit therefore does not imply a skipped model pass.
