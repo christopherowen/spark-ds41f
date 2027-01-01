@@ -7,7 +7,7 @@ slots get back the memory that they lent to a prompt of 4,096 tokens or more (3.
 |---|---|---|
 | until r11d | all at once, before the fourth small step | every answer after such a prompt stands still for 0.14 to 0.2 s |
 | r11e | all at once, after 0.25 s without a step, or at small step 256 | no pause, but the slots that come back stay empty until the next prompt: 300- and 1,500-token prompts that follow 0.5 s later start about 0.1 s later |
-| r11f | 256 MiB beside each step from the fourth on, the rest while nothing runs | see below |
+| r11f | 256 MiB beside each step from the fourth on, the rest while nothing runs | no speed with the engine yet: runs to follow. Cost below |
 
 `map_while_running.py` measures the cost on a free Spark with a stand-in for a step of 17.7 ms
 (2027-01-01, dgx2, image r11e, two runs):

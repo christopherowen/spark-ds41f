@@ -43,8 +43,8 @@ Faults that came up with it, all fixed:
 - Groups of eight at an idle engine came 8 s late on one Spark, 3 to 5 of 18. The Rust server closed
   a group after 1 ms without a request, and requests of one client come up to 3.1 ms apart. It now waits
   as long as a split would cost (0081), and the engine waits for as many as the server announces (0080).
-  The smaller groups of revision 10b wait in the Rust server as well. 0 of 18 groups were late with the
-  final image on one Spark and on two.
+  The smaller groups of revision 10b wait in the Rust server as well. 0 of 18 groups were late on
+  one Spark and 0 of 18 on two (image r11e).
 - Every start on one and two Sparks since 2026-12-28: the swap of GPU programs to a file took pages that hold other data as
   well, and could damage the engine's memory. One start ended with an error. Only programs with pages of
   their own are swapped now ([record](../2027-01-01-program-copies/README.md)).
@@ -55,6 +55,16 @@ Faults that came up with it, all fixed:
 The [image](receipts/image-r11f.json) is built on dgx1 from `ca8bc992e6f`. That commit still has the
 package tree of the image before it in `upstreams.lock.json`; `3451c86257d` corrects the line. The image
 and the profiles have the right tree.
+
+**What is checked, on 2027-01-01:**
+
+- Image r11f: the package tests (1,032 passed, 1 skipped because it needs two GPUs). It has not served
+  the model yet. Two starts on each of one, two, three and four Sparks follow.
+- Image r11e, which differs only in when the slots get lent memory back: one and two Sparks, with full
+  context, images and groups of eight. The least memory available on two Sparks was 2.60 GiB, the limit
+  we ask for. Three and four Sparks last served with an earlier build of the Rust server.
+- Repository tests: `test_lab`, `test_deep_prompt_pacing` and `test_prefill_segment_starvation` fail, as
+  before this revision.
 
 ## Revision 10b
 

@@ -1,6 +1,6 @@
 # vLLM's Rust API server instead of the Python one
 
-Base: candidate 92, revision 9 (`87c073f40e1`), vLLM `770a0d5eab90` (v0.36.0). Status: adopted for every shape with revision 11 of candidate 92.
+Base: candidate 92, revision 9 (`87c073f40e1`), vLLM `770a0d5eab90` (v0.36.0). Status: in candidate 92 for every shape since revision 11; the runs of its final image are still to come.
 
 ## Question
 
