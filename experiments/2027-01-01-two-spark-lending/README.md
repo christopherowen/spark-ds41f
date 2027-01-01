@@ -45,6 +45,22 @@ Profile `../2027-01-01-rust-api-server/tp2-r11-lend-11700.json`. During a long p
 
 **It goes in if** the answers are those of revision 11, the lowest point is 2.6 GiB or more on both nodes, and neither decode nor first tokens lose beyond the spread.
 
+## Series 10: 11,700 slots, and one Spark with 5,963
+
+2027-01-01, image r11d with this branch's files at `1f7b83cdca1`, dgx1+2, dgx3 and dgx4. Lowest memory available under load, without the last step, whose debugger takes more than 1 GiB itself:
+
+| Profile | Slots | Lowest, GiB | Answers of 85 that differ |
+|---|---|---|---|
+| `tp2-r11-lend-11700` | 11,700, 400 lend | 2.69 and 4.06, up to the crash | 0, against 11,050 |
+| `tp1-r11-images` | 5,903 | 3.60 | not asked |
+| `tp1-r11-5963` | 5,963 | 3.29 | 0, against 5,903 |
+
+One Spark with 5,963 slots decodes 23.10 tok/s alone and 58.92 with eight (5,903: 22.95 and 58.56); one run each.
+
+**The engine ended on two Sparks at the first images** ("Copy range not fully allocated", in the copy of the embeddings into `inputs_embeds`). Images borrow 3 GiB, 361 of the 400 slots that lend. Two image steps in a row borrowed all 400. The long step after them found the slots as far down as it wanted them and did nothing more; but the buffers of a long step get their memory only when the slots are lowered for them, so they had none. One Spark passed because its slots lend more than images take. Now every long step sees to its buffers, whatever was lent before (`prepare_memory`); the test replays the sequence. That it was this sequence follows from the code and the sizes; the log does not show the loans.
+
+`tp2-r11` and `tp2-r11-lend-draft` did not run: another task asked for the nodes.
+
 ## One Spark: two of six groups of eight still start late
 
 `tp1-r11` with the final image, dgx3, 2027-01-01 (`speed.py`, 8 × about 1,200 tokens at an idle engine): first token after 12.6, **19.3**, 12.5, **22.6**, 12.6 and 12.7 s. All eight requests of each group reached the server within 1 ms. In the two slow groups the first tokens lie 0.2 s apart, in the others 0.002 s, so the group did not run as one.
