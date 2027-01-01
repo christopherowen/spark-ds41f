@@ -2544,6 +2544,8 @@ SHORT_PROMPTS_KEEP = 620 << 20
 COUNT_TAKES = 480 << 20
 # - The rest: both processes grow between two long prompts, and pages wait on the CPUs' lists.
 MEMORY_MARGIN = 440 << 20
+# Without ``prefill_memory_slots``: PyTorch's unused blocks go back only if they are this much.
+CACHE_WORTH_RETURNING = 64 << 20
 # And what the first requests take for good, until both processes have grown by as much: the
 # engine 110 MiB of its own, the driver 290 for the programs that they load, and both processes
 # some to get ready. Only the processes' own memory tells when it has happened.
@@ -2681,6 +2683,9 @@ class GlobalExpertSlotPool:
         self._cached = False
         self._cache_step: tuple[int, int] | None = None
         self._cache_need = self._cache_rows = 0
+        # See ``watch_prompt_cache``.
+        self._prompt_rows = self._prompt_used = 0
+        self._prompt_peaks: dict[int, int] = {}
         self.half_life_steps = float(half_life_steps)
         self._decay = (
             float(0.5 ** (1.0 / self.half_life_steps))
@@ -4234,6 +4239,51 @@ class GlobalExpertSlotPool:
         if available < limit:
             self._cached = False  # until the next prompt step there is nothing more to give
             self._give_cache_back(available, limit)
+
+    def watch_prompt_cache(self, rows: int, prompt: bool) -> None:
+        """Without ``prefill_memory_slots``, before a step of ``rows`` tokens: PyTorch gives back
+        what it keeps of earlier prompt steps if this step could otherwise bring the host's
+        memory near the guard.
+
+        Every length of a chunk leaves blocks of its own. On two Sparks they came to more than
+        2 GiB after some long prompts side by side, and the guard stopped the engine in the next
+        prompt. A step as long as the last one finds its blocks, so the chunks of a long prompt
+        keep them. Any other may take as much as such a step has had in use at most.
+        """
+        if not self._allocated:
+            return
+        need = 0
+        if prompt:
+            used = torch.cuda.memory_allocated(self.device)
+            if self._prompt_rows:
+                band = self._prompt_rows.bit_length()
+                peak = torch.cuda.max_memory_allocated(self.device) - self._prompt_used
+                self._prompt_peaks[band] = max(self._prompt_peaks.get(band, 0), peak)
+            torch.cuda.reset_peak_memory_stats(self.device)
+            if rows != self._prompt_rows:
+                need = self._prompt_need(rows)
+            self._prompt_rows, self._prompt_used, self._cached = rows, used, True
+        elif not self._cached:
+            return
+        limit = self.guard_bytes + COUNT_TAKES + MEMORY_MARGIN + need
+        available = _mem_available_bytes()
+        if available >= limit:
+            return
+        self._cached = prompt  # without a prompt step there is nothing more to give
+        unused = torch.cuda.memory_reserved(self.device) - torch.cuda.memory_allocated(self.device)
+        if unused >= CACHE_WORTH_RETURNING:
+            self._give_cache_back(available, limit)
+
+    def _prompt_need(self, rows: int) -> int:
+        """The most that a prompt step of about ``rows`` tokens has had in use, or a longer one.
+        If all were shorter, that of the longest, in proportion."""
+        band = rows.bit_length()
+        peaks = self._prompt_peaks
+        longer = [b for b in peaks if b >= band]
+        if longer:
+            return peaks[min(longer)]
+        longest = max(peaks, default=None)
+        return 0 if longest is None else peaks[longest] << (band - longest)
 
     def _give_cache_back(self, available: int, limit: int) -> None:
         """Free what PyTorch keeps without using it. The slots' memory is not PyTorch's."""
