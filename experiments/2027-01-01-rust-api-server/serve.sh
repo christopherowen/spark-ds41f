@@ -26,7 +26,7 @@ echo "start exit $code $(date -u +%T)" | tee -a "$out/summary.txt"
 container=$(docker ps --format '{{.Names}}' | head -1)
 processes() { # what the processes of the engine keep on the head, MiB
     for pid in $(docker top "$container" -eo pid 2> /dev/null | tail -n +2); do
-        sudo -n awk -v pid=$pid -v name="$(ps -o args= -p $pid | cut -c1-60)" '/^Pss_Anon/{a=$2}/^Anonymous/{b=$2}/^Rss/{r=$2}END{if(b>20000)printf "%8.0f MiB of its own, %8.0f MiB resident  %s  %s\n",b/1024,r/1024,pid,name}' /proc/$pid/smaps_rollup 2> /dev/null
+        sudo -n awk -v pid=$pid -v name="$(ps -o args= -p $pid | cut -c1-60)" '/^Pss_Anon/{a=$2}/^Anonymous/{b=$2}/^Rss/{r=$2}END{if(b>5000)printf "%8.0f MiB of its own, %8.0f MiB resident  %s  %s\n",b/1024,r/1024,pid,name}' /proc/$pid/smaps_rollup 2> /dev/null
     done
 }
 low() { for h in "${nodes[@]}"; do awk -v h=$h -v a=$1 '$1>=a&&(!l||$2<l){l=$2}END{printf "%s %.2f  ",h,l/1048576}' "$out/$h.memory"; done; echo; }

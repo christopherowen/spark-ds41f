@@ -443,6 +443,28 @@ def run_multi_api_server(args: argparse.Namespace):
     apply_role_cpu_affinity("supervisor")
     # Wait for API servers.
     try:
+        if rust_frontend_path and coordinator is None:
+            # Both are up, and nothing here is needed any more but a process that
+            # waits for them. This one holds about 1 GiB; the one that replaces
+            # it holds 10 MiB and does not return.
+            from spark_ds41.supervise import take_over
+
+            from vllm.v1.engine.utils import get_engine_process_shutdown_timeout
+
+            grace = get_engine_process_shutdown_timeout(
+                vllm_config.shutdown_timeout, None
+            )
+            take_over(
+                server=api_server_manager.processes[0].pid,
+                engines={p.pid: p.name for p in local_engine_manager.processes},
+                shutdown_timeout=vllm_config.shutdown_timeout,
+                cleanup=5.0 if grace is None else grace,
+                unlink=[
+                    listener.address.removeprefix("ipc://")
+                    for listener in zmq_listeners.inputs + zmq_listeners.outputs
+                    if listener.address.startswith("ipc://")
+                ],
+            )
         wait_for_completion_or_failure(
             api_server_manager=api_server_manager,
             engine_manager=local_engine_manager,

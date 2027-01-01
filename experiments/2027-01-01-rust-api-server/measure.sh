@@ -4,7 +4,7 @@
 # For a node where nothing is timed. Touches only its own container, which goes when it ends.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); cd "$(git -C "$here" rev-parse --show-toplevel)" || exit 1
-image=${IMAGE:-spark-ds41f:exp-candidate-92-r7} hub=$HOME/.cache/huggingface/hub model=models--deepseek-ai--DeepSeek-V4.1-Flash-1214 name=rust-api-$$ out=$1 kind=$2 server=${SERVER_CPUS:-8,9}; shift 2
+image=${IMAGE:-spark-ds41f:exp-candidate-92-r9} hub=$HOME/.cache/huggingface/hub model=models--deepseek-ai--DeepSeek-V4.1-Flash-1214 name=rust-api-$$ out=$1 kind=$2 server=${SERVER_CPUS:-8,9}; shift 2
 snapshot=/hub/$model/snapshots/$(basename "$(ls -d "$hub/$model"/snapshots/* | head -1)")
 common="$snapshot --served-model-name m --host 127.0.0.1 --port 8100 --tokenizer-mode deepseek_v41 --max-model-len 1048576"
 case $kind in

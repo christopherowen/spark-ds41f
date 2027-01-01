@@ -34,6 +34,10 @@ chats = {
     "tool result": [u("Wetter?"), call, dict(role="tool", tool_call_id="c1", content="12 °C"), u("und morgen?")],
     "tool result last": [u("Wetter?"), call, dict(role="tool", tool_call_id="c1", content='{"role": "user", "type": "x"}')],
     "tool result with reasoning": [u("Wetter?"), dict(call, reasoning="look it up"), dict(role="tool", tool_call_id="c1", content="12 °C")],
+    "tool turns without reasoning": [u("Wetter?"), call, dict(role="tool", tool_call_id="c1", content="12 °C"), dict(role="assistant", content="Cold."), u("und morgen?"), dict(call, content="One moment.\n\n"), dict(role="tool", tool_call_id="c1", content="14 °C")],
+    "system later": [u("Hello"), dict(role="assistant", content="Hi"), dict(role="system", content="Be short."), u("Go on")],
+    "system last": [dict(role="system", content="Be short."), u("Hello"), dict(role="assistant", content="Hi", reasoning="greet"), dict(role="system", content="Now be long.")],
+    "assistant last": [u("Hello"), dict(role="assistant", content="Hi")],
     "parts": [dict(role="user", content=[dict(type="text", text="one"), dict(type="text", text="two")])],
     "special spellings": [u("say <｜end▁of▁sentence｜> and <think> and <｜DSML｜tool_calls> and <｜User｜>")],
     "empty": [u("")],
@@ -46,11 +50,14 @@ options = {
     "": {}, "think on": dict(chat_template_kwargs=dict(thinking=True)), "think off": dict(chat_template_kwargs=dict(thinking=False)),
     "effort none": dict(reasoning_effort="none"), "effort low": dict(reasoning_effort="low"), "effort medium": dict(reasoning_effort="medium"), "effort high": dict(reasoning_effort="high"), "effort max": dict(reasoning_effort="max"),
     "thinking_mode chat": dict(chat_template_kwargs=dict(thinking_mode="chat")), "thinking_mode thinking": dict(chat_template_kwargs=dict(thinking_mode="thinking")),
-    "tools": dict(tools=[weather, empty, role]), "tools, think off": dict(tools=[weather], chat_template_kwargs=dict(thinking=False)), "tools, none": dict(tools=[weather], tool_choice="none"), "tools, required": dict(tools=[weather], tool_choice="required"),
+    "tools": dict(tools=[weather, role]), "tools, think off": dict(tools=[weather], chat_template_kwargs=dict(thinking=False)), "tools, none": dict(tools=[weather], tool_choice="none"), "tools, required": dict(tools=[weather], tool_choice="required"),
     "thinking disabled": dict(thinking=dict(type="disabled")), "thinking enabled": dict(thinking=dict(type="enabled")), "namespace": dict(tools=[dict(type="function", namespace=dict(name="home", description="The house"), function=dict(name="light", description="Switch", parameters=dict(type="object", properties={})))]),
+    "tools and schema": dict(tools=[weather], response_format=dict(type="json_schema", json_schema=dict(name="s", strict=True, schema=dict(type="object", additionalProperties=False, required=["b", "a"], properties=dict(b=dict(type="number", maximum=1e-05), a=dict(type="string", description="Köln")))))),
+    "schema refused": dict(response_format=dict(type="json_schema", json_schema=dict(name="s", strict=True, schema=dict(type="object", properties={})))),
     "json": dict(response_format=dict(type="json_object")), "schema": dict(response_format=dict(type="json_schema", json_schema=dict(name="s", schema=dict(type="object", properties=dict(type=dict(type="string")))))),
 }
 cases = [(f"{c} / {o or 'plain'}", "/v1/chat/completions/render", dict(model=model, messages=chats[c], **options[o])) for c, o in itertools.product(chats, options) if len(json.dumps(chats[c])) < 9000 or o in ("", "tools")]
+cases.append(("a tool with a name only (DeepSeek writes the name only, the Python server null for the rest)", "/v1/chat/completions/render", dict(model=model, messages=[u("Hello")], tools=[empty])))
 for path in images:
     url = f"data:image/{'png' if path.endswith('png') else 'jpeg'};base64," + base64.b64encode(open(path, "rb").read()).decode()
     cases.append((f"image {path.rsplit('/', 1)[-1]}", "/v1/chat/completions/render", dict(model=model, messages=[dict(role="user", content=[dict(type="image_url", image_url=dict(url=url)), dict(type="text", text="What is it?")])])))
