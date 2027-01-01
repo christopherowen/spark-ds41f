@@ -367,7 +367,7 @@ def _pool_of_slots(slot: int, slots: int, lent: int):
     pool.device, pool._allocated, pool.pause_first_fill = torch.device("cuda:0"), True, lambda: None
     pool.total_slots, pool.memory_slots, pool.lent_slots, pool._small_steps = slots, lent, 0, 0
     pool._chunk_row_marks, pool._memory_slots_by_mark = (), [lent]
-    pool._spare_buffer_rows = False
+    pool._spare_buffer_rows = pool._prompt_open = pool.starting = False
     pool.mapped_slots = first = slots - lent
     pool._slot_parts, pool._lent_to_step, pool._memory_was_short = [first], False, False
     pool.guard_bytes, pool.memory_to_leave = 2 << 30, cache.memory_beside_slots(2 << 30)
@@ -604,6 +604,58 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
     assert all(array.missing_bytes(array.size) == 0 for array in pool._mapped_arrays)
     assert abs(free() - before) < 64 << 20
     del buffer, memory
+
+
+def test_the_slots_get_their_memory_back_while_nothing_runs(monkeypatch):
+    """Two Sparks, 2027-01-01: at the fourth step after every prompt of 4,000 tokens or more the
+    answer stood still for 0.1 to 0.15 s."""
+    slot, slots, lent = 15 << 20, 100, 40
+    pool = _pool_of_slots(slot, slots, lent)
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: 1 << 40)
+    buffer = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+    pool.prepare_memory(20000, prompt_under_way=True, prompt=True)
+    buffer[19000:20000] = 7  # read for the next chunk
+    pool._return_memory_while_idle()
+    assert pool.mapped_slots == slots - lent and (buffer[19000:20000] == 7).all()
+    pool.prepare_memory(20000, prompt_under_way=False, prompt=True)
+    _small_steps(pool, 40)  # a short answer
+    assert pool.mapped_slots == slots - lent and not pool.opened
+    pool._return_memory_while_idle()
+    assert pool.mapped_slots == slots and pool.opened == [(slots - lent, slots)]
+    assert prompt_memory.mapped_tail_bytes() == 0
+    pool._return_memory_while_idle()
+    assert len(pool.opened) == 1
+    pool.prepare_memory(20000, prompt_under_way=False, prompt=True)
+    buffer[:20000] = 1
+    _small_steps(pool, cache.MEMORY_BACK_STEPS)  # a long answer
+    assert pool.mapped_slots == slots
+    del buffer
+
+
+def test_an_image_after_a_long_prompt_gets_the_memory_of_its_buffers(monkeypatch):
+    """The slots have lent all they can, and the buffers still have it."""
+    slot, slots, lent = 15 << 20, 100, 40
+    pool = _pool_of_slots(slot, slots, lent)
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: pool.guard_bytes)
+    buffer = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+    pool.prepare_memory(20000, prompt_under_way=True, prompt=True)
+    held = prompt_memory.mapped_tail_bytes()
+    assert held > 200 << 20
+    pool.before_images()  # of another request: this prompt goes on
+    assert prompt_memory.mapped_tail_bytes() == held
+    pool.prepare_memory(20000, prompt_under_way=False, prompt=True)
+    _small_steps(pool, 1)
+    pool.before_images()
+    assert prompt_memory.mapped_tail_bytes() == 0 and pool.mapped_slots == slots - lent
+    pool.prepare_memory(20000, prompt_under_way=False, prompt=True)
+    buffer[:20000] = 1  # an address without memory fails here
+    torch.cuda.synchronize()
+    # A step of middle size finds all that lend empty, and takes nothing more from the slots.
+    _small_steps(pool, 1)
+    pool.prepare_memory(2000, prompt_under_way=False, prompt=True)
+    assert pool.mapped_slots == slots - lent and pool._small_steps == 0
+    assert not pool._lent_to_step
+    del buffer
 
 
 @compares_free_memory
