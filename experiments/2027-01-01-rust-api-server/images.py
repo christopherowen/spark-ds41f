@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """images.py URL: images while little memory is left. Right after after.py; about a minute, temperature 0.
 
-Eight requests together with an image each that nobody sent before, twice, with a long prompt between them; then one request with six images."""
+Eight requests together with an image each that nobody sent before, twice, with a long prompt between them; then one request with six images, and three times one image at an engine at rest."""
 import base64, json, random, struct, sys, threading, time, urllib.request, zlib
 
 URL = sys.argv[1].rstrip("/")
@@ -50,4 +50,8 @@ together([[image(base + k), question] for k in range(8)])
 together([" ".join(words) + "\n\nWhich word comes most often?"])
 together([[image(base + 8 + k), question] for k in range(8)])
 together([[image(base + 16 + k) for k in range(6)] + [question]])
+for k in range(3):  # one image at rest: some small steps and a pause, and the expert slots have all their memory
+    together(["Count from one to forty in words."])
+    time.sleep(4)
+    together([[image(base + 22 + k), question]])
 print("images ok")
