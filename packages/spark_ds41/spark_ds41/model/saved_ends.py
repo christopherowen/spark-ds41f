@@ -643,7 +643,7 @@ class SavedEnds:
             known = self._by_key.get((blocks, self._key(request, blocks)))
             tokens: tuple[int, ...] = ()
             images = _images(request, blocks * self.unit) if known else ()
-            candidates = known.values() if known else ()
+            candidates: Iterable[SavedEnd] = known.values() if known else ()
             if known and length <= self.unit:
                 # With no block prefix there is only one bucket. A resident
                 # exact hit with its last row and the right floor wins even

@@ -445,6 +445,31 @@ def test_an_exact_short_prompt_wins_a_tie_on_the_last_pair():
     assert engine.skipped == [again.request_id]
 
 
+def test_repeated_short_ends_keep_their_owner_and_separate_images_and_salts():
+    engine, prompt = Engine(num_blocks=1000), words(231)
+    ends = engine.ends
+    owners = []
+    for salt, name in (("x", "cat"), ("x", "dog"), ("y", "cat")):
+        tokens, images = place(prompt, (name, 12, 4))
+        first = engine.request(tokens, images=images, salt=salt)
+        assert engine.run(first) == [0]
+        owners.append(first.request_id)
+        for _ in range(2):
+            again = engine.request(tokens, images=images, salt=salt)
+            assert engine.run(again) == [228]
+            assert engine.skipped[-1] == again.request_id
+            assert again.request_id not in ends._by_owner
+        assert len(ends._ends) == 2 * len(owners)
+        assert len(ends._by_owner[first.request_id]) == 2
+    for saved in tuple(ends._by_owner[owners[0]]):
+        ends.forget(saved)
+        ends.forget(saved)
+    assert set(ends._by_owner) == set(owners[1:])
+    for salt, name, hit in (("x", "cat", 0), ("x", "dog", 228), ("y", "cat", 228)):
+        tokens, images = place(prompt, (name, 12, 4))
+        assert engine.run(engine.request(tokens, images=images, salt=salt)) == [hit]
+
+
 def test_a_prompt_that_shares_its_step_runs_the_model():
     engine, prompt = Engine(), words(1000)
     engine.run(engine.request(prompt))
@@ -637,6 +662,7 @@ def test_resetting_the_cache_forgets_everything():
     assert engine.manager.reset_prefix_cache()
     ends = engine.ends
     assert not ends._ends and not ends._by_key and not ends._by_block
+    assert not ends._by_owner
     assert not engine.pool._reuse_watchers
     assert engine.run(engine.request(prompt)) == [0]
 
@@ -646,6 +672,9 @@ def test_the_table_is_bounded():
     for seed in range(MAX_ENDS):
         engine.run(engine.request(words(20, 100 + seed)))
     assert len(engine.ends._ends) == MAX_ENDS
+    assert {s for group in engine.ends._by_owner.values() for s in group} == set(
+        engine.ends._ends.values()
+    )
     watched = {b.block_id for s in engine.ends._ends.values() for _, t in s.tails.values() for b in t}
     assert watched == set(engine.pool._reuse_watchers) == set(engine.ends._by_block)
 
@@ -682,6 +711,7 @@ def test_a_failed_request_leaves_no_end():
     engine, prompt = Engine(), words(700)
     engine.run(engine.request(prompt, words(60, 2), status=RequestStatus.FINISHED_ERROR))
     assert not engine.ends._ends
+    assert not engine.ends._by_owner
 
 
 def test_forgetting_a_faulted_requests_blocks_drops_donor_ends_and_keeps_others():
