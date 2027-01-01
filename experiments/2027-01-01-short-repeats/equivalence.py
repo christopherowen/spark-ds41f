@@ -72,6 +72,9 @@ def simulate(seed, old, new):
         assert live == {s for bucket in records._by_key.values() for s in bucket.values()}
         assert live == {s for owned in records._by_owner.values() for s in owned}
         assert all(records._by_key[s.key][s.tokens, s.images] is s for s in live)
+        for key, tails in records._short.items():
+            assert tails == sorted(s.tokens for s in records._by_key[key].values())
+        assert set(records._short) == {s.key for s in live if not s.base}
         hits += at > 0
         exact += full is not None and full[-1] is not None
         stash.extend(((tokens, images, salt), (tokens + answer, images, salt)))

@@ -470,6 +470,24 @@ def test_repeated_short_ends_keep_their_owner_and_separate_images_and_salts():
         assert engine.run(engine.request(tokens, images=images, salt=salt)) == [hit]
 
 
+def test_short_neighbours_bound_a_hit_without_breaking_an_insertion_order_tie():
+    engine, opening = Engine(), words(200)
+    suffix = words(30, 2)
+    for token in (40, 10, 70):
+        engine.run(engine.request(opening + [token] + suffix))
+    for token in (7, 18, 60, 90):
+        request = engine.request(opening + [token] + suffix)
+        ends = engine.ends
+        assert ends.find(request)[1] == 200
+        # Only the first donor in insertion order wins, even for an end
+        # lexicographically closer to the query.
+        assert next(reversed(ends._ends.values())).tokens[200] == 40
+        assert ends.find(request, 135)[1] == 134
+        assert ends.find(request, 92) is None
+    assert engine.manager.reset_prefix_cache()
+    assert not engine.ends._short
+
+
 def test_a_prompt_that_shares_its_step_runs_the_model():
     engine, prompt = Engine(), words(1000)
     engine.run(engine.request(prompt))

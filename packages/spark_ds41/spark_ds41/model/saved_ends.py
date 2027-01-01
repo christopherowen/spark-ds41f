@@ -33,6 +33,7 @@ step returns that row in place of running the model.
 
 from __future__ import annotations
 
+from bisect import bisect_left, insort
 from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -173,6 +174,7 @@ class SavedEnds:
         # Within a block prefix, save an identical end by key. Iterating the
         # values still gives partial hits in their original insertion order.
         self._by_key: dict[Any, dict[Tail, SavedEnd]] = {}
+        self._short: dict[Any, list[tuple[int, ...]]] = {}
         self._by_block: dict[int, list[SavedEnd]] = {}
         self._by_owner: dict[str, list[SavedEnd]] = {}
         # Running requests whose prompt end was looked at.
@@ -304,6 +306,8 @@ class SavedEnds:
         )
         self._ends[id(saved)] = saved
         self._by_key.setdefault(saved.key, {})[tokens, images] = saved
+        if not blocks:
+            insort(self._short.setdefault(saved.key, []), tokens)
         self._by_owner.setdefault(request_id, []).append(saved)
         self._watch(saved)
         while len(self._ends) > MAX_ENDS:
@@ -352,6 +356,11 @@ class SavedEnds:
         del same[saved.tokens, saved.images]
         if not same:
             del self._by_key[saved.key]
+        if not saved.base:
+            short = self._short[saved.key]
+            short.pop(bisect_left(short, saved.tokens))
+            if not short:
+                del self._short[saved.key]
         owned = self._by_owner[saved.owner]
         owned.remove(saved)
         if not owned:
@@ -640,10 +649,12 @@ class SavedEnds:
         rebuilt_from = self.replay_floor(request)
         usable: list[tuple] = []
         for blocks in range(cap // self.unit, -1, -1):
-            known = self._by_key.get((blocks, self._key(request, blocks)))
+            key = blocks, self._key(request, blocks)
+            known = self._by_key.get(key)
             tokens: tuple[int, ...] = ()
             images = _images(request, blocks * self.unit) if known else ()
             candidates: Iterable[SavedEnd] = known.values() if known else ()
+            longest = length
             if known and length <= self.unit:
                 # With no block prefix there is only one bucket. A resident
                 # exact hit with its last row and the right floor wins even
@@ -658,6 +669,18 @@ class SavedEnds:
                     and cap - cap % ROW_PAIR >= max(exact.low, 1)
                 ):
                     candidates = (exact,)
+                elif len(known) > 1:
+                    # In token order a prefix is contiguous. One of our two
+                    # neighbours therefore shares the longest possible one.
+                    # This only bounds the search. Images, floors and equal
+                    # hits are still checked in insertion order.
+                    short = self._short[key]
+                    pos = bisect_left(short, tokens)
+                    longest = max(
+                        _common_prefix(tokens, other)
+                        for other in short[max(0, pos - 1) : pos + 1]
+                    )
+                    cap = min(cap, longest)
             certain = 0
             for saved in candidates:
                 if saved.low > cap:
@@ -711,7 +734,7 @@ class SavedEnds:
                     usable.append((*rank, not saved.away, saved))
                     if not blocks and not saved.away and start > certain:
                         certain = start
-                        if same and start == cap - cap % ROW_PAIR:
+                        if (same or longest < length) and start == cap - cap % ROW_PAIR:
                             break
             # An end kept under one whole block less may reach further than these.
             above = (blocks + 1) * self.unit if blocks else 0
