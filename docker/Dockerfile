@@ -366,11 +366,6 @@ assert torchvision.ops.nms(boxes, torch.tensor([1.0, 0.5]), 0.5).tolist() == [0]
 print("torch build checks passed")
 PY
 
-# Canonical vLLM nightly base (native CUDA 13.5, PyTorch 2.16, CuTe DSL 4.8,
-# matching prebuilt vLLM C++ extensions) plus thin vLLM seam patches and the
-# standalone spark_ds41 wheel. Selected when the lock lists spark_ds41 and uses
-# the base image's prebuilt vLLM native extensions. SparkNet carries every
-# multi-node serving and training collective over ConnectX-7 RoCE.
 # vLLM's API server (`vllm-rs`) from the same patched vLLM tree, because our patches change it.
 # The compiler is the release rust-toolchain.toml names, by image digest. Cargo takes only what
 # rust/Cargo.lock lists (`--locked`): crates by their SHA-256, the few Git sources by commit.
@@ -390,6 +385,11 @@ RUN set -eux; \
     install -D target/release/vllm-rs /opt/vllm-rs/vllm-rs; \
     /opt/vllm-rs/vllm-rs --help > /dev/null
 
+# Canonical vLLM nightly base (native CUDA 13.5, PyTorch 2.16, CuTe DSL 4.8,
+# matching prebuilt vLLM C++ extensions) plus thin vLLM seam patches and the
+# standalone spark_ds41 wheel. Selected when the lock lists spark_ds41 and uses
+# the base image's prebuilt vLLM native extensions. SparkNet carries every
+# multi-node serving and training collective over ConnectX-7 RoCE.
 FROM ${CUDA_STAGE} AS runtime-core-canonical
 
 ENV VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1

@@ -81,11 +81,19 @@ Not lost: the cache of processed images (0 in our configuration), stored and bac
 (`receipts/node/prompts-before-the-prompt-rules.txt`); most of those only because the Python side of that run refused tools. That comparison used the encoder alone.
 On a Spark, both servers of the image with 0067 to 0071 and token ids (`receipts/node/prompts.txt`): 377 the same, 21 different. 20 were chats that end with the assistant's answer, a rule that sits
 behind the encoder in our Python server; 0072 has it. The comparison also had a hole: it asked both servers for the token count of `/v1/messages`, which neither has without an engine, and counted two refusals as the same. The engine run showed what it hid (0074). Now it compares the prompts of 24 such requests and the image data, and a missing path counts as a difference.
-
-The second run on 1 January (`d2f82b3ce6513226`) compared 554 requests, `/v1/messages` and `/v1/responses` included: 541 the same, no difference in the image data. What the Python server leaves to the GPU, the
-normalisation of the pixels, was done for it as DeepSeek does it: the Rust server sends those numbers for every one of the 256 values. The GPU's sum may end one bf16 step beside them at 127, the grey of the padding. That is the
-one thing left that can explain why both servers' answers to images are worded differently while each repeats its own.
 The other one is meant: for a tool with nothing but a name DeepSeek's encoder writes the name only, the Python server `null` for the rest. What the list calls `parameter` are defaults that the Rust server fills in later.
+
+With 0072 to 0076 (`170ec2c9f793bcc6`, 1 January) the list has 563 requests, `/v1/messages`, `/v1/responses` and image data included: 553 the same, no difference in the image data, 10 different:
+
+- Four are tools without a description, where the Python server writes `null` and DeepSeek nothing. Three of them are custom tools.
+- Two are `/v1/messages` that end with an answer to be continued. The Rust server lets the model continue it, as Anthropic documents it; the Python server closes the answer and starts a new turn.
+- A later system message with two blocks: the Rust server puts a blank line between them, the Python server nothing.
+- Claude Code's billing header in one block with other text: the Python server drops the text too.
+- `/v1/responses` with a schema: only the Rust server writes it into the prompt, as both do for chats.
+- `/v1/messages` with a schema was not compared: the detour that gives the Python server's prompt without an engine fails for it.
+
+What the Python server leaves to the GPU, the normalisation of the pixels, was done for it as DeepSeek does it: the Rust server sends those numbers for every one of the 256 values. The GPU's sum may end one bf16 step beside
+them at 127, the grey of the padding. That is the one thing left that can explain why both servers word answers to images differently while each repeats its own.
 
 **Memory without an engine** (dgx1, image of revision 7, anonymous memory in MiB, `receipts/node/`):
 
