@@ -1,5 +1,5 @@
 {
-  "notes": "tp2-r11 with 11050 expert slots and the three files of exp/2027-01-01-two-spark-prompt-cache over the image's.",
+  "notes": "tp2-r11 with 11050 expert slots and the three files of exp/2027-01-01-two-spark-prompt-cache over those of the first image of revision 11.",
   "extends": {
     "config": "experiments/2027-01-01-rust-api-server/tp2-r11.json"
   },
@@ -29,7 +29,11 @@
           "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/vision_offload.py",
           "ro"
         ]
-      ]
+      ],
+      "image": "spark-ds41f:exp-candidate-92-r11",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "9462343c0da6c85d8936a83831ac8125552bc6cdfa4bd817a427e642b5247c59"
+      }
     }
   }
 }
