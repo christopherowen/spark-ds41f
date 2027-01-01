@@ -1,0 +1,116 @@
+# vLLM's Rust API server instead of the Python one
+
+Base: candidate 92, revision 9 (`87c073f40e1`), vLLM `770a0d5eab90` (v0.36.0). Status: in progress.
+
+## Question
+
+vLLM has a second API server in Rust (`vllm-rs`, off by default, "experimental" in its README). Is it smaller and faster than the
+Python server, for one to four Sparks? If it is, it becomes the only server for every shape, with no switch left behind.
+
+## The one variable
+
+The program that takes the requests. Engine, model, kernels and expert slots stay as they are, except where the memory that is
+freed is turned into slots, which is measured on its own.
+
+## Steps
+
+1. Memory without an engine: `measure.sh`, both servers.
+2. Prompts without an engine: `prompts.py` sends the same chats to both and compares the token ids.
+3. Our server patches: what Rust has, what is ported, what is not needed.
+4. Answers and speed with the engine, one to four Sparks.
+5. Slots: the most that keep 2.6 GiB available on every node (`../2026-12-29-two-spark-memory-to-slots/after.py`).
+
+`node.sh` runs 1 and 2 on a Spark. `options.json` is the command line of a served engine on four Sparks, with a local address.
+`serve.sh PROFILE OUT` is one start of the engine with `tp1` to `tp4`, `-python` or `-rust`: `answers.py` (every form of request,
+greedy or seeded), `speed.py` (first token and decode, requests that start together) and the memory of every node. The Rust profiles
+mount the server, `spark_ds41/supervise.py` and three changed Python files (`overlay/`) into the image of revision 9; `vllm/` has the same as patches.
+
+## Our server patches
+
+| Patch of candidate 92 | What for | With the Rust server |
+|---|---|---|
+| 0009, 0028, 0037, 0038 | the names `-weightless`, `-lite`, `-ultra`: marks, sampling defaults, effort, answer by that name, no forged marks | ported (0063) |
+| 0009, 0037, 0038 | cached blocks of the names kept apart | was broken: the Rust server hashes prompts itself and knows no marks. Fixed in the engine (0068) |
+| 0009 | keep-alives in streams | it has them, off by default; now every 15 s (0068) |
+| 0014 | requests that arrive together at an idle engine | ported, without a change of the protocol (0065). That was not enough: with the engine, with eight prompts of 1,184 tokens, one missed the first step in 8 of 12 groups and came 1.1 s later, with the Python server never. 0073 holds a burst open until nothing has arrived for 1 ms; with the engine all eight then start together (spread 1.4 ms) |
+| 0016 | usage in Anthropic's `message_start` | it has it |
+| 0021 | `thinking_token_budget`, `repetition_detection` in every API | it has them; the Anthropic stop reason ported (0063) |
+| 0022, 0055 | incomplete and cut-off tool calls | it has both |
+| 0027 | special tokens spelled out in a client's text stay text | it has it |
+| 0027 | tool namespaces | ported (0063) |
+| 0029 | a limit on tool calls that are held back in silence | ported (0063) |
+| 0039 | `thinking_mode` | ported (0063) |
+| 0055 | `reasoning_content`; efforts `minimal`, `medium`, `ultra`; `thinking: {"type": ...}` | ported (0063) |
+| 0040, 0057 | JSON objects and lists in tool arguments stream while they are written, if a grammar keeps them valid | ported for tools with `strict: true` (0070). With a forced call of another tool they come whole |
+| `lite`'s thinking limit | 512 tokens | nothing to do: the engine keeps it |
+| 0044 | images are resized while they are decoded | replaced: decoded whole and resized with the model's own arithmetic, at most 256 MiB at a time (0066) |
+| 0049, 0050 | routes we do not serve, because they need no key | `/invocations` and `/ping` are not there, `/scale_elastic_ep` only answers 501; `/generative_scoring` ran the model without the key and now needs it (0071) |
+| 0034, 0054, 0061, 0062 | memory and speed of the Python server | not needed |
+| `VLLM_MAX_IMAGE_PIXELS` | downscales images over 16.8 million pixels at decoding | the Rust server refuses to start with it; left out |
+| counters | `vllm:spec_decode_num_draft_tokens_per_pos`, which Sonar reads | ported (0064) |
+| attention-sink detector (on in the releases, off in candidate 92) | `vllm:sink_*`, its part of the log line, `usage.sink_rejection`, logprobs of a token it replaced | the Rust server skipped all four fields without a word, and with them every logprob of a request while the detector is on. Ported (0071) |
+| CPU lists | the API server on its own cores | the Rust server had every core of the container; fixed (0068) |
+| memory | Python: 0062 gives it back after a long request | the Rust server's allocator kept freed memory; now it gives it back at once (0068) |
+| 0009 and the prompt | a response format's schema in the prompt, strict schemas refused as DeepSeek refuses them, `tool_choice: none` without tools, `</think>` for past turns without reasoning, no second blank line before calls, tools in front of the conversation | ported (0067) |
+| the end of the prompt | a chat that ends with the assistant's answer gets a new turn; `"prefix": true` on that answer lets the model continue it (DeepSeek's prefix completion), and goes on with the reasoning if there is nothing else yet | the Rust server let the model write after the closed answer, ignored `prefix` and closed the reasoning. Ported (0072) |
+| system messages later in a chat | stay where they are, also on `/v1/messages`, where Claude Code sends its reminders | the Rust server made developer messages of them on `/v1/messages`, which DeepSeek's format drops from earlier turns: the model never saw them. Fixed (0074), with `tool_removal` and the image tokens in `usage` |
+| custom tools and images in tool results on `/v1/responses` | a custom tool is a function with one text argument; a result may hold an image | the Rust server refused the whole request. Images: upstream's fix after v0.36.0 (#69671, patch 0075); custom tools: ported (0076), with their streamed events |
+| numbers, tools without parameters | `1e-05`; no `"parameters": null` | the Rust server wrote `0.00001` and the `null`; now as DeepSeek's encoder (0067). The Python server still writes `null` for a missing description or parameters |
+
+## What is lost
+
+Routes, counters, options and refused fields of both servers were compared on 1 January, and every field the engine sends.
+
+Closed with 0071: the sink counters and logprobs above, and requests on `/v1/messages` that the Rust server refused with 400 and the Python server takes: a temperature above 1, context edits other than "clear thinking, keep all"
+(the Python server takes and ignores them, and now this one too), tool names with other characters than letters, digits, `_` and `-` or over 128 long. `output_format` is honoured; the Python server ignored it.
+
+Left, with the Rust server:
+
+- `/v1/responses` gives no logprobs (`top_logprobs`, `include: message.output_text.logprobs`) and has no `enable_response_messages`.
+- No `mm_processor_kwargs` and `media_io_kwargs` per request, no `prompt_embeds`, no `/docs` page.
+- A forced call of a tool without `strict` gives lists and objects in its arguments in one piece, not while they are written.
+- Images of 192 million pixels are refused; those over 16.8 million are no longer shrunk before the model's own resizing.
+- The counter `vllm:tool_call_parser_invocations_total`.
+- An image whose blocks are cached is decoded and prepared again in every turn; the Python server sends the engine only its name. What that costs is measured with the engine (`answers.py`, "image …, time 2").
+
+Not lost: the cache of processed images (0 in our configuration), stored and background responses (they need a setting we do not set), Anthropic's server tools (refused by both), limits the engine keeps itself.
+
+## What the first steps showed
+
+**Prompts.** The Rust server gives the text of our Python encoder for 362 of 362 chats (`prompts.py`'s list, encoder and server on one x86 machine, 1 January). Before 0067, 108 of 285 comparisons on a Spark differed
+(`receipts/node/prompts-before-the-prompt-rules.txt`); most of those only because the Python side of that run refused tools. That comparison used the encoder alone.
+On a Spark, both servers of the image with 0067 to 0071 and token ids (`receipts/node/prompts.txt`): 377 the same, 21 different. 20 were chats that end with the assistant's answer, a rule that sits
+behind the encoder in our Python server; 0072 has it. The comparison also had a hole: it asked both servers for the token count of `/v1/messages`, which neither has without an engine, and counted two refusals as the same. The engine run showed what it hid (0074). Now it compares the prompts of 24 such requests and the image data, and a missing path counts as a difference.
+The other one is meant: for a tool with nothing but a name DeepSeek's encoder writes the name only, the Python server `null` for the rest. What the list calls `parameter` are defaults that the Rust server fills in later.
+
+With 0072 to 0076 (`170ec2c9f793bcc6`, 1 January) the list has 563 requests, `/v1/messages`, `/v1/responses` and image data included: 553 the same, no difference in the image data, 10 different:
+
+- Four are tools without a description, where the Python server writes `null` and DeepSeek nothing. Three of them are custom tools.
+- Two are `/v1/messages` that end with an answer to be continued. The Rust server lets the model continue it, as Anthropic documents it; the Python server closes the answer and starts a new turn.
+- A later system message with two blocks: the Rust server puts a blank line between them, the Python server nothing.
+- Claude Code's billing header in one block with other text: the Python server drops the text too.
+- `/v1/responses` with a schema: only the Rust server writes it into the prompt, as both do for chats.
+- `/v1/messages` with a schema was not compared: the detour that gives the Python server's prompt without an engine fails for it.
+
+What the Python server leaves to the GPU, the normalisation of the pixels, was done for it as DeepSeek does it: the Rust server sends those numbers for every one of the 256 values. The GPU's sum may end one bf16 step beside
+them at 127, the grey of the padding. That is the one thing left that can explain why both servers word answers to images differently while each repeats its own.
+
+**Memory without an engine** (dgx1, image of revision 7, anonymous memory in MiB, `receipts/node/`):
+
+| | Python | Rust |
+|---|---:|---:|
+| after the start | 934 | 62 |
+| after a text of 982,474 tokens | 979 | 155 |
+| after eight texts of 900,000 characters at once, three times | 1,330 | 160 |
+| highest, with file pages | 2,411 | 194 |
+| time for 982,474 tokens | 1.31 s | 0.02 s |
+| longest wait for `/health` meanwhile | 50 ms | 10 ms |
+
+**The process beside it.** vLLM's Rust server does not replace a Python process, it adds one: the process that started it stays and waits. With the engine's configuration loaded such a launcher held 1,003 MiB (`../2026-10-29-headless-memory`), as much as the Python
+server (1,031 MiB with an engine on four Sparks). As vLLM ships it, the change therefore saves nothing on the head. With 0069 that process replaces itself with `spark_ds41/supervise.py` once both are up, which holds less than 20 MiB (`packages/spark_ds41/tests/test_supervise.py`).
+By calculation the head then has about 0.85 GiB more, 100 slots of 8.51 MiB. The other nodes have no such process: their worker runs in the launcher. To be measured with the engine.
+
+**Very large images** (x86, MiB in all, before and after 0066 and 0068): four of 48 million pixels at once 1,565 to 1,673, now 570; four of 132 million 3,513, now 840; afterwards about 400.
+
+**Tests of the Rust tree with all patches:** chat 637, server 954, parser 749, command line 170, engine link 199 (its test against messages that Python encodes needs `uv`; here a stand-in ran it with Python 3.14), metrics 29 passed.
+The engine runs use the candidate's own setting, where the sink detector is off; 0071's part for it is therefore only tested with such messages, not with an engine.

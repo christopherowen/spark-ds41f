@@ -1,0 +1,158 @@
+DIFFERS one line / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS one line / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS one line / tools, none: 31 / 312 tokens, from 26: [15146, 270, 22805, 868, 128803, 19923, 128804, 128821] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS one line / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS one line / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS one line / json: 53 / 31 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 19923, 128804, 128821]
+DIFFERS one line / schema: 65 / 31 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 19923, 128804, 128821]
+DIFFERS system / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS system / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS system / tools, none: 34 / 315 tokens, from 29: [868, 7153, 3107, 16, 128803, 19923, 128804, 128821] / [868, 7153, 3107, 339, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS system / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS system / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS system / json: 56 / 34 tokens, from 29: [868, 7153, 3107, 339, 372, 17038, 29478, 979, 3476, 74366, 29851] / [868, 7153, 3107, 16, 128803, 19923, 128804, 128821]
+DIFFERS system / schema: 68 / 34 tokens, from 29: [868, 7153, 3107, 339, 372, 17038, 29478, 979, 3476, 74366, 29851] / [868, 7153, 3107, 16, 128803, 19923, 128804, 128821]
+DIFFERS developer / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS developer / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS developer / tools, none: 31 / 316 tokens, from 26: [15146, 270, 22805, 868, 128803, 23166, 128804, 128821] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS developer / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS developer / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS developer / json: 53 / 31 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 23166, 128804, 128821]
+DIFFERS developer / schema: 65 / 31 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 23166, 128804, 128821]
+DIFFERS turns / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS turns / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS turns / tools, none: 43 / 325 tokens, from 26: [15146, 270, 22805, 868, 128803, 19, 13, 19, 33, 128804, 128822] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS turns / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS turns / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS turns / json: 65 / 43 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 19, 13, 19, 33, 128804, 128822]
+DIFFERS turns / schema: 77 / 43 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 19, 13, 19, 33, 128804, 128822]
+DIFFERS turns with reasoning / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS turns with reasoning / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS turns with reasoning / tools, none: 43 / 326 tokens, from 26: [15146, 270, 22805, 868, 128803, 19, 13, 19, 33, 128804, 128822] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS turns with reasoning / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS turns with reasoning / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS turns with reasoning / json: 65 / 43 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 19, 13, 19, 33, 128804, 128822]
+DIFFERS turns with reasoning / schema: 77 / 43 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 19, 13, 19, 33, 128804, 128822]
+DIFFERS turns with reasoning_content / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS turns with reasoning_content / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS turns with reasoning_content / tools, none: 43 / 326 tokens, from 26: [15146, 270, 22805, 868, 128803, 19, 13, 19, 33, 128804, 128822] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS turns with reasoning_content / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS turns with reasoning_content / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS turns with reasoning_content / json: 65 / 43 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 19, 13, 19, 33, 128804, 128822]
+DIFFERS turns with reasoning_content / schema: 77 / 43 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 19, 13, 19, 33, 128804, 128822]
+DIFFERS tool result / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS tool result / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS tool result / tools, none: 144 / 426 tokens, from 26: [15146, 270, 22805, 868, 128803, 57, 41630, 33, 128804, 128822, 271] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS tool result / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS tool result / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS tool result / json: 166 / 144 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 57, 41630, 33, 128804, 128822, 271]
+DIFFERS tool result / schema: 178 / 144 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 57, 41630, 33, 128804, 128822, 271]
+DIFFERS tool result last / plain: 149 / 150 tokens, from 32: [41630, 33, 128804, 128822, 271, 30, 128825, 10699, 1018, 30, 128825] / [41630, 33, 128804, 128821, 128822, 271, 30, 128825, 10699, 1018, 30]
+DIFFERS tool result last / think on: 149 / 150 tokens, from 32: [41630, 33, 128804, 128822, 271, 30, 128825, 10699, 1018, 30, 128825] / [41630, 33, 128804, 128821, 128822, 271, 30, 128825, 10699, 1018, 30]
+DIFFERS tool result last / effort low: 149 / 150 tokens, from 32: [41630, 33, 128804, 128822, 271, 30, 128825, 10699, 1018, 30, 128825] / [41630, 33, 128804, 128821, 128822, 271, 30, 128825, 10699, 1018, 30]
+DIFFERS tool result last / effort medium: 149 / 150 tokens, from 32: [41630, 33, 128804, 128822, 271, 30, 128825, 10699, 1018, 30, 128825] / [41630, 33, 128804, 128821, 128822, 271, 30, 128825, 10699, 1018, 30]
+DIFFERS tool result last / effort high: 149 / 150 tokens, from 32: [41630, 33, 128804, 128822, 271, 30, 128825, 10699, 1018, 30, 128825] / [41630, 33, 128804, 128821, 128822, 271, 30, 128825, 10699, 1018, 30]
+DIFFERS tool result last / effort max: 149 / 150 tokens, from 32: [41630, 33, 128804, 128822, 271, 30, 128825, 10699, 1018, 30, 128825] / [41630, 33, 128804, 128821, 128822, 271, 30, 128825, 10699, 1018, 30]
+DIFFERS tool result last / thinking_mode thinking: 149 / 150 tokens, from 32: [41630, 33, 128804, 128822, 271, 30, 128825, 10699, 1018, 30, 128825] / [41630, 33, 128804, 128821, 128822, 271, 30, 128825, 10699, 1018, 30]
+DIFFERS tool result last / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS tool result last / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS tool result last / tools, none: 149 / 431 tokens, from 26: [15146, 270, 22805, 868, 128803, 57, 41630, 33, 128804, 128822, 271] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS tool result last / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS tool result last / thinking enabled: 149 / 150 tokens, from 32: [41630, 33, 128804, 128822, 271, 30, 128825, 10699, 1018, 30, 128825] / [41630, 33, 128804, 128821, 128822, 271, 30, 128825, 10699, 1018, 30]
+DIFFERS tool result last / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS tool result last / json: 171 / 150 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 57, 41630, 33, 128804, 128821, 128822]
+DIFFERS tool result last / schema: 183 / 150 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 57, 41630, 33, 128804, 128821, 128822]
+DIFFERS tool result with reasoning / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS tool result with reasoning / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS tool result with reasoning / tools, none: 144 / 425 tokens, from 26: [15146, 270, 22805, 868, 128803, 57, 41630, 33, 128804, 128821, 12533] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS tool result with reasoning / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS tool result with reasoning / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS tool result with reasoning / json: 166 / 144 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 57, 41630, 33, 128804, 128821, 12533]
+DIFFERS tool result with reasoning / schema: 178 / 144 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 57, 41630, 33, 128804, 128821, 12533]
+DIFFERS parts / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS parts / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS parts / tools, none: 33 / 314 tokens, from 26: [15146, 270, 22805, 868, 128803, 791, 271, 23315, 128804, 128821] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS parts / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS parts / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS parts / json: 55 / 33 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 791, 271, 23315, 128804, 128821]
+DIFFERS parts / schema: 67 / 33 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 791, 271, 23315, 128804, 128821]
+DIFFERS special spellings / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS special spellings / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS special spellings / tools, none: 63 / 344 tokens, from 26: [15146, 270, 22805, 868, 128803, 53072, 818, 28217, 523, 5487, 226] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS special spellings / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS special spellings / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS special spellings / json: 85 / 63 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 53072, 818, 28217, 523, 5487, 226]
+DIFFERS special spellings / schema: 97 / 63 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 53072, 818, 28217, 523, 5487, 226]
+DIFFERS empty / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS empty / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS empty / tools, none: 30 / 311 tokens, from 26: [15146, 270, 22805, 868, 128803, 128804, 128821] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS empty / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS empty / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS empty / json: 52 / 30 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 128804, 128821]
+DIFFERS empty / schema: 64 / 30 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 128804, 128821]
+DIFFERS spaces / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS spaces / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS spaces / tools, none: 37 / 318 tokens, from 26: [15146, 270, 22805, 868, 128803, 223, 260, 271, 37496, 262, 204] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS spaces / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS spaces / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS spaces / json: 59 / 37 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 223, 260, 271, 37496, 262, 204]
+DIFFERS spaces / schema: 71 / 37 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 223, 260, 271, 37496, 262, 204]
+DIFFERS unicode / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS unicode / tools, think off: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS unicode / tools, none: 53 / 334 tokens, from 26: [15146, 270, 22805, 868, 128803, 25730, 105, 46088, 25730, 105, 46088] / [15146, 270, 22805, 86262, 372, 27193, 271, 3476, 611, 3278, 304]
+DIFFERS unicode / tools, required: 400 '{"error":{"message":"tool_choice=\\"required\\" requires --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}}' / 200 ''
+DIFFERS unicode / namespace: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS unicode / json: 75 / 53 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 25730, 105, 46088, 25730, 105, 46088]
+DIFFERS unicode / schema: 87 / 53 tokens, from 26: [15146, 270, 22805, 86262, 372, 17038, 29478, 979, 3476, 74366, 29851] / [15146, 270, 22805, 868, 128803, 25730, 105, 46088, 25730, 105, 46088]
+DIFFERS long line / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+DIFFERS minified JSON / tools: 400 '{"error":{"message":"\\"auto\\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}' / 200 ''
+both refuse: messages one line: 404 '{"detail":"Not Found"}' / ''
+both refuse: messages system: 404 '{"detail":"Not Found"}' / ''
+both refuse: messages system later: 404 '{"detail":"Not Found"}' / ''
+both refuse: messages system last: 404 '{"detail":"Not Found"}' / ''
+both refuse: messages thinking: 404 '{"detail":"Not Found"}' / ''
+both refuse: messages no thinking: 404 '{"detail":"Not Found"}' / ''
+both refuse: messages effort: 404 '{"detail":"Not Found"}' / ''
+both refuse: messages tool turn: 404 '{"detail":"Not Found"}' / ''
+parameter skip_clone: True / None in 169 chats, as in 'one line / plain'
+parameter stop_token_ids: [] / None in 169 chats, as in 'one line / plain'
+parameter presence_penalty: 0.0 / None in 169 chats, as in 'one line / plain'
+parameter repetition_penalty: 1.0 / None in 169 chats, as in 'one line / plain'
+parameter skip_reading_prefix_cache: False / None in 169 chats, as in 'one line / plain'
+parameter stop: [] / None in 169 chats, as in 'one line / plain'
+parameter ignore_eos: None / False in 169 chats, as in 'one line / plain'
+parameter top_p: 1.0 / None in 169 chats, as in 'one line / plain'
+parameter min_p: 0.0 / None in 169 chats, as in 'one line / plain'
+parameter temperature: 1.0 / None in 169 chats, as in 'one line / plain'
+parameter output_kind: 2 / None in 169 chats, as in 'one line / plain'
+parameter frequency_penalty: 0.0 / None in 169 chats, as in 'one line / plain'
+parameter bad_words: [] / None in 169 chats, as in 'one line / plain'
+parameter skip_special_tokens: False / None in 166 chats, as in 'one line / plain'
+parameter max_tokens: 1048545 / None in 16 chats, as in 'one line / plain'
+parameter max_tokens: 1048571 / None in 4 chats, as in 'one line / think off'
+parameter max_tokens: 1048542 / None in 8 chats, as in 'system / plain'
+parameter max_tokens: 1048567 / None in 8 chats, as in 'system / think off'
+parameter max_tokens: 1048533 / None in 24 chats, as in 'turns / plain'
+parameter max_tokens: 1048559 / None in 12 chats, as in 'turns / think off'
+parameter max_tokens: 1048432 / None in 16 chats, as in 'tool result / plain'
+parameter max_tokens: 1048458 / None in 4 chats, as in 'tool result / think off'
+parameter max_tokens: 1048453 / None in 4 chats, as in 'tool result last / think off'
+parameter max_tokens: 1048462 / None in 4 chats, as in 'tool result with reasoning / think off'
+parameter max_tokens: 1048543 / None in 8 chats, as in 'parts / plain'
+parameter max_tokens: 1048569 / None in 4 chats, as in 'parts / think off'
+parameter max_tokens: 1048513 / None in 8 chats, as in 'special spellings / plain'
+parameter max_tokens: 1048539 / None in 12 chats, as in 'special spellings / think off'
+parameter max_tokens: 1048546 / None in 8 chats, as in 'empty / plain'
+parameter max_tokens: 1048572 / None in 4 chats, as in 'empty / think off'
+parameter max_tokens: 1048565 / None in 4 chats, as in 'spaces / think off'
+parameter max_tokens: 1048523 / None in 8 chats, as in 'unicode / plain'
+parameter max_tokens: 1048549 / None in 4 chats, as in 'unicode / think off'
+parameter max_tokens: 1018545 / None in 1 chats, as in 'long line / plain'
+parameter max_tokens: 968812 / None in 1 chats, as in 'minified JSON / plain'
+parameter max_tokens: 1048161 / None in 1 chats, as in 'image heart.png'
+parameter max_tokens: 1047527 / None in 1 chats, as in 'image og.png'
+parameter max_tokens: 1047547 / None in 1 chats, as in 'image card.png'
+parameter max_tokens: 1048033 / None in 1 chats, as in 'image shapes.png'
+177 the same, 108 different
+rc 1
+/tmp/b:[0;36m(Rust pid=53)[0m [33mWARNING[0m [90m01-01 09:00:50[0m [90m[multimodal.rs:803][0m placeholder tokens did not resolve; disabling this modality for this model [3mmodel_id[0m[2m=[0m"/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f477ea07125394e8be834696f6f9b13cfe" [3mmodality[0m[2m=[0mvideo [3merror[0m[2m=[0mmodality video is not supported by model spec deepseek_v41

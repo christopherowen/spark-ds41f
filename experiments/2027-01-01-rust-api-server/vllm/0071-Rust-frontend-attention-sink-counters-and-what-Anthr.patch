@@ -1,0 +1,1234 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 12:33:48 +0000
+Subject: [PATCH 71/74] Rust frontend: attention-sink counters and what
+ Anthropic clients send
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: patches of ours add two fields to the engine's outputs and one to its
+statistics. The Rust frontend skipped them. It now exports the four vllm:sink_*
+counters with their part of the log line, reports usage.sink_rejection, and uses
+the logprobs that an output carries itself; the engine sends them so, and not
+in the batch, while sink rejection is on, and such a request got none.
+The Messages API takes what the Python server takes: a temperature above 1, any
+context edits (accepted, not applied) and any tool name. output_format, which the
+Python server ignores, works as output_config.format. /generative_scoring runs
+the model and now needs the API key; patch 0049 removed it from the Python server
+for that reason.
+Quality: logprobs with sink rejection on; text and tokens do not change.
+Tests: cargo test -p vllm-metrics -p vllm-engine-core-client -p vllm-llm
+-p vllm-server.
+Upstream status: local.
+---
+ rust/src/engine-core-client/src/metrics.rs    |   4 +
+ .../engine-core-client/src/protocol/output.rs |  72 +++++-
+ .../engine-core-client/src/protocol/stats.rs  |   5 +-
+ .../engine-core-client/src/tests/client.rs    |  17 ++
+ .../src/tests/python_compat.py                |  32 +++
+ rust/src/llm/src/log_stats.rs                 |  52 ++++-
+ rust/src/llm/src/output.rs                    |   7 +
+ rust/src/metrics/src/scheduler/mod.rs         |   6 +
+ rust/src/metrics/src/scheduler/sink.rs        | 209 ++++++++++++++++++
+ rust/src/remote-llm/src/lib.rs                |   3 +
+ rust/src/server/src/grpc/tests/remote_llm.rs  |   1 +
+ rust/src/server/src/middleware/auth.rs        |   4 +-
+ .../server/src/routes/anthropic/convert.rs    |  12 +-
+ rust/src/server/src/routes/anthropic/types.rs |  22 +-
+ .../server/src/routes/anthropic/validate.rs   |  35 +--
+ .../server/src/routes/generative_scoring.rs   |   1 +
+ .../server/src/routes/inference/generate.rs   |   2 +
+ .../src/routes/openai/chat_completions.rs     |   1 +
+ .../server/src/routes/openai/completions.rs   |   1 +
+ .../src/routes/openai/responses/convert.rs    |   1 +
+ .../server/src/routes/openai/utils/types.rs   |  71 ++++++
+ rust/src/server/src/routes/tests.rs           |   2 +
+ rust/src/server/src/routes/tests/anthropic.rs |  62 +++++-
+ 23 files changed, 554 insertions(+), 68 deletions(-)
+ create mode 100644 rust/src/metrics/src/scheduler/sink.rs
+
+diff --git a/rust/src/engine-core-client/src/metrics.rs b/rust/src/engine-core-client/src/metrics.rs
+index ac99fc4..1d24d19 100644
+--- a/rust/src/engine-core-client/src/metrics.rs
++++ b/rust/src/engine-core-client/src/metrics.rs
+@@ -147,6 +147,10 @@ impl SchedulerStatsRecorder {
+             );
+         }
+ 
++        if let Some(sink_stats) = &stats.sink_stats {
++            handles.sink.record(sink_stats);
++        }
++
+         if let Some(perf_stats) = &stats.perf_stats {
+             handles.perf.record(perf_stats);
+         }
+diff --git a/rust/src/engine-core-client/src/protocol/output.rs b/rust/src/engine-core-client/src/protocol/output.rs
+index 0a697e9..73005dc 100644
+--- a/rust/src/engine-core-client/src/protocol/output.rs
++++ b/rust/src/engine-core-client/src/protocol/output.rs
+@@ -17,7 +17,7 @@ use super::utility::UtilityOutput;
+ use crate::error::{Error, Result, ext_value_decode};
+ use crate::protocol::logprobs::{MaybeWireLogprobs, WireLogprobs};
+ use crate::protocol::sampling_mask::MaybeWireSamplingMask;
+-use crate::protocol::stats::{PrefillStats, SchedulerStats};
++use crate::protocol::stats::{PrefillStats, SchedulerStats, SinkStats};
+ use crate::protocol::tensor::WireNdArray;
+ use crate::protocol::{OpaqueValue, decode_msgpack, encode_msgpack};
+ 
+@@ -160,6 +160,16 @@ pub struct EngineCoreOutput {
+     /// output when `AuxOutputConfig.object_key_prefix` is set.
+     #[serde(default)]
+     pub aux_objects: Option<Vec<AuxObject>>,
++    /// The request's attention-sink events, set on its final output when the
++    /// engine's detector is on.
++    #[serde(default)]
++    pub sink_metrics: Option<Box<SinkStats>>,
++    /// The wire's `new_logprobs`: sample logprobs of an output whose rows are
++    /// not the sampler's, because sink rejection replaced or dropped some.
++    /// Decoding moves them into [`Self::new_logprobs`], where they take the
++    /// place of the batch's.
++    #[serde(default)]
++    pub own_logprobs: Option<Box<MaybeWireLogprobs>>,
+ }
+ 
+ /// One entry of an auxiliary-output object listing: token positions
+@@ -246,6 +256,9 @@ impl EngineCoreOutput {
+         if let Some(value) = &mut self.new_prompt_logprobs_tensors {
+             value.extract_aux_frames(aux_frames, threshold);
+         }
++        if let Some(value) = &mut self.own_logprobs {
++            value.extract_aux_frames(aux_frames, threshold);
++        }
+         if let Some(value) = &mut self.new_sampling_mask {
+             value.extract_aux_frames(aux_frames, threshold);
+         }
+@@ -263,6 +276,9 @@ impl EngineCoreOutput {
+         self.new_prompt_logprobs_tensors = (self.new_prompt_logprobs_tensors.take())
+             .map(|value| value.resolve(frames, "new_prompt_logprobs_tensors"))
+             .transpose()?;
++        if let Some(value) = self.own_logprobs.take() {
++            self.new_logprobs = Some(value.resolve(frames, "new_logprobs")?);
++        }
+         self.new_sampling_mask = (self.new_sampling_mask.take())
+             .map(|value| value.resolve(frames, "new_sampling_mask"))
+             .transpose()?;
+@@ -334,7 +350,9 @@ impl WireEngineCoreOutputs {
+         if let Some(packed) = self.packed_logprobs.take() {
+             let logprobs = packed.scatter(frames, self.outputs.len(), "packed_logprobs")?;
+             for (output, logprobs) in self.outputs.iter_mut().zip(logprobs) {
+-                output.new_logprobs = logprobs.map(MaybeWireLogprobs::Direct);
++                if output.new_logprobs.is_none() {
++                    output.new_logprobs = logprobs.map(MaybeWireLogprobs::Direct);
++                }
+             }
+         }
+         self.try_into()
+@@ -682,6 +700,8 @@ mod tests {
+                             error: None,
+                             watermarking: None,
+                             aux_objects: None,
++                            sink_metrics: None,
++                            own_logprobs: None,
+                         },
+                     ],
+                     scheduler_stats: None,
+@@ -803,6 +823,54 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn engine_core_outputs_read_sink_metrics_and_an_outputs_own_logprobs() {
++        use crate::protocol::logprobs::{Logprobs, PositionLogprobs, TokenLogprob};
++
++        let logprobs = |token_id| {
++            MaybeWireLogprobs::Direct(Logprobs {
++                positions: vec![PositionLogprobs {
++                    entries: vec![TokenLogprob {
++                        token_id,
++                        logprob: -0.5,
++                        rank: 1,
++                    }],
++                }],
++            })
++        };
++        let output = |request_id: &str| EngineCoreOutput {
++            request_id: request_id.into(),
++            new_token_ids: vec![1],
++            new_logprobs: Some(logprobs(7)),
++            ..Default::default()
++        };
++        let sink = SinkStats {
++            num_flagged_drafter: 2,
++            num_draft_cuts: 1,
++            ..Default::default()
++        };
++        let outputs = EngineCoreOutputs::RequestBatch(RequestBatchOutputs {
++            outputs: vec![
++                output("sampled"),
++                EngineCoreOutput {
++                    own_logprobs: Some(Box::new(logprobs(9))),
++                    sink_metrics: Some(Box::new(sink)),
++                    ..output("replaced")
++                },
++            ],
++            ..Default::default()
++        });
++
++        let frames = outputs.into_frames(1 << 20).unwrap();
++        let decoded = EngineCoreOutputs::from_frames(&frames).unwrap();
++        let batch = decoded.as_request_batch().unwrap();
++        assert_eq!(batch.outputs[0].new_logprobs, Some(logprobs(7)));
++        assert_eq!(batch.outputs[0].sink_metrics, None);
++        assert_eq!(batch.outputs[1].new_logprobs, Some(logprobs(9)));
++        assert_eq!(batch.outputs[1].own_logprobs, None);
++        assert_eq!(batch.outputs[1].sink_metrics.as_deref(), Some(&sink));
++    }
++
+     #[test]
+     fn engine_core_outputs_unpack_batched_sample_logprobs() {
+         use crate::protocol::logprobs::{Logprobs, PositionLogprobs, TokenLogprob};
+diff --git a/rust/src/engine-core-client/src/protocol/stats.rs b/rust/src/engine-core-client/src/protocol/stats.rs
+index bc44d3a..9e933da 100644
+--- a/rust/src/engine-core-client/src/protocol/stats.rs
++++ b/rust/src/engine-core-client/src/protocol/stats.rs
+@@ -9,7 +9,7 @@ pub use vllm_metrics::{
+     HiSparseStats, KvCacheEvictionEvent, KvConnectorStats, KvFetchReqsByStage, MooncakeRecord,
+     MooncakeStats, MooncakeTransferStats, MultiConnectorStats, NixlStats, OffloadingSample,
+     OffloadingStats, PerfStats, PrefixCacheStats, SimpleCpuOffloadData, SimpleCpuOffloadStats,
+-    SpecDecodingStats, UmbpOperationCounts, UmbpStats,
++    SinkStats, SpecDecodingStats, UmbpOperationCounts, UmbpStats,
+ };
+ 
+ use super::OpaqueValue;
+@@ -103,6 +103,9 @@ pub struct SchedulerStats {
+     pub kv_cache_eviction_events: Vec<KvCacheEvictionEvent>,
+     /// Speculative decoding scheduler stats, when enabled.
+     pub spec_decoding_stats: Option<SpecDecodingStats>,
++    /// Attention-sink events, when the engine's detector is on.
++    #[serde(default)]
++    pub sink_stats: Option<SinkStats>,
+     /// Connector-specific KV transfer stats.
+     pub kv_connector_stats: Option<KvConnectorStats>,
+     /// Connector-specific encoder cache transfer stats, passed through as the
+diff --git a/rust/src/engine-core-client/src/tests/client.rs b/rust/src/engine-core-client/src/tests/client.rs
+index 2915bee..11109db 100644
+--- a/rust/src/engine-core-client/src/tests/client.rs
++++ b/rust/src/engine-core-client/src/tests/client.rs
+@@ -4087,6 +4087,7 @@ fn python_msgpack_fixtures_match_rust_encoding_and_record_nixl_metrics() {
+         lines.next().expect("missing inline packed logprobs fixture line");
+     let multipart_packed_logprobs_frames =
+         lines.next().expect("missing multipart packed logprobs fixture line");
++    let sink_logprobs_frames = lines.next().expect("missing sink logprobs fixture line");
+ 
+     let request_bytes = hex::decode(request_hex).unwrap();
+     let multimodal_request_bytes = hex::decode(multimodal_request_hex).unwrap();
+@@ -4254,6 +4255,8 @@ fn python_msgpack_fixtures_match_rust_encoding_and_record_nixl_metrics() {
+                                 },
+                             ],
+                         ),
++                        sink_metrics: None,
++                        own_logprobs: None,
+                     },
+                 ],
+                 scheduler_stats: None,
+@@ -4368,6 +4371,20 @@ fn python_msgpack_fixtures_match_rust_encoding_and_record_nixl_metrics() {
+         KvConnectorStats::HiSparse(stats) if stats.host_to_device_bytes == [8192, 4096]
+     ));
+ 
++    let sink_logprobs_frames: Vec<_> = sink_logprobs_frames
++        .split(' ')
++        .map(|frame| bytes::Bytes::from(hex::decode(frame).unwrap()))
++        .collect();
++    let decoded = EngineCoreOutputs::from_frames(&sink_logprobs_frames).unwrap();
++    let output = &decoded.as_request_batch().unwrap().outputs[0];
++    let sink = output.sink_metrics.as_deref().unwrap();
++    assert_eq!((sink.num_flagged_rows(), sink.num_draft_cuts), (2, 1));
++    let logprobs = output.new_logprobs.as_ref().unwrap().as_direct().unwrap();
++    let sampled: Vec<_> = (logprobs.positions.iter())
++        .map(|position| (position.entries[0].token_id, position.entries[0].logprob))
++        .collect();
++    assert_eq!(sampled, [(1, -0.5), (4, -0.25)]);
++
+     let hf3fs_stats: KvConnectorStats =
+         rmp_serde::from_slice(&hex::decode(hf3fs_stats_hex).unwrap()).unwrap();
+     assert!(matches!(
+diff --git a/rust/src/engine-core-client/src/tests/python_compat.py b/rust/src/engine-core-client/src/tests/python_compat.py
+index cbf97cb..2f049a6 100755
+--- a/rust/src/engine-core-client/src/tests/python_compat.py
++++ b/rust/src/engine-core-client/src/tests/python_compat.py
+@@ -140,6 +140,8 @@ class EngineCoreOutput(
+     error: RequestError | None = None
+     watermarking: bool | None = None
+     aux_objects: list[tuple[str, int, int]] | None = None
++    sink_metrics: object | None = None
++    new_logprobs: object | None = None
+ 
+ 
+ class ExtendedEngineCoreOutput(EngineCoreOutput):
+@@ -442,6 +444,35 @@ inline_logprobs = engine_outputs_wire(
+     ),
+ )
+ 
++
++@dataclass
++class RequestSinkMetrics:
++    num_flagged_draft_zero: int = 0
++    num_flagged_drafter: int = 0
++    num_flagged_prompt: int = 0
++    num_draft_zero_rejections: int = 0
++    num_draft_cuts: int = 0
++    num_fallthroughs: int = 0
++
++
++# A final output whose tokens sink rejection replaced: the request's events, and
++# its own sample logprobs, which take the place of the batch's.
++sink_logprobs = engine_outputs_wire(
++    engine_output_wire("req-1")
++    + [None] * 7
++    + [0]
++    + [None] * 7
++    + [
++        msgspec.to_builtins(RequestSinkMetrics(num_flagged_drafter=2, num_draft_cuts=1)),
++        (
++            np.array([[1, 2], [4, 5]], dtype=np.int64),
++            np.array([[-0.5, -1.5], [-0.25, -2.5]], dtype=np.float32),
++            np.array([1, 2], dtype=np.int64),
++            None,
++        ),
++    ],
++)
++
+ multipart_logprobs = engine_outputs_wire(
+     engine_output_wire("req-1"),
+     packed_logprobs=(
+@@ -813,3 +844,4 @@ print(
+         )
+     )
+ )
++print(" ".join(frame.hex() for frame in encode_output_frames(sink_logprobs)))
+diff --git a/rust/src/llm/src/log_stats.rs b/rust/src/llm/src/log_stats.rs
+index e19f7cc..2a4b007 100644
+--- a/rust/src/llm/src/log_stats.rs
++++ b/rust/src/llm/src/log_stats.rs
+@@ -9,8 +9,8 @@ use tracing::{debug, info};
+ use vllm_engine_core_client::protocol::stats::KvFetchReqsByStage;
+ use vllm_metrics::{
+     EngineLabels, F64Gauge, KvFetchStageLabels, METRICS, PromptTokenSourceLabels,
+-    SchedulerLogStatsAccumulator, SchedulerLogStatsInterval, U64Counter, U64Gauge,
+-    WaitingReasonLabels,
++    SchedulerLogStatsAccumulator, SchedulerLogStatsInterval, SinkHandles, SinkStats, U64Counter,
++    U64Gauge, WaitingReasonLabels,
+ };
+ 
+ use crate::request_metrics::RequestSuccessCounters;
+@@ -34,6 +34,7 @@ struct EngineMetrics {
+     spec_decode_num_draft_tokens: U64Counter,
+     spec_decode_num_accepted_tokens: U64Counter,
+     spec_decode_num_verified_tokens: U64Counter,
++    sink: SinkHandles,
+     estimated_flops_per_gpu: U64Counter,
+     estimated_read_bytes_per_gpu: U64Counter,
+     estimated_write_bytes_per_gpu: U64Counter,
+@@ -64,6 +65,7 @@ struct CounterSnapshot {
+     spec_decode_num_draft_tokens: u64,
+     spec_decode_num_accepted_tokens: u64,
+     spec_decode_num_verified_tokens: u64,
++    sink: SinkStats,
+     estimated_flops_per_gpu: u64,
+     estimated_read_bytes_per_gpu: u64,
+     estimated_write_bytes_per_gpu: u64,
+@@ -148,6 +150,7 @@ fn resolve_engine_metrics(model_name: &str, engine_indices: &[u32]) -> Vec<Engin
+                     .get_or_create_owned(&el),
+                 num_preemptions: m.scheduler.state.num_preemptions.get_or_create_owned(&el),
+                 request_success: RequestSuccessCounters::resolve(model_name, engine),
++                sink: m.scheduler.sink.resolve(&el),
+                 spec_decode_num_drafts: m.scheduler.spec_decode.num_drafts.get_or_create_owned(&el),
+                 spec_decode_num_draft_tokens: m
+                     .scheduler
+@@ -311,6 +314,7 @@ async fn run_stats_logger(model_name: String, engine_indices: Vec<u32>, interval
+             kv_cache_usage * 100.0,
+         )
+         .unwrap();
++        write_sink_events(&mut msg, &curr.sink.since(&prev.sink));
+         if delta_external_queries > 0 {
+             write!(
+                 msg,
+@@ -370,6 +374,26 @@ async fn run_stats_logger(model_name: String, engine_indices: Vec<u32>, interval
+     }
+ }
+ 
++/// Append the attention-sink events of one interval, if there were any.
++fn write_sink_events(msg: &mut String, sink: &SinkStats) {
++    if *sink == SinkStats::default() {
++        return;
++    }
++    write!(
++        msg,
++        ", Sink rows: {} (draft zero {}, drafter {}, prompt {}; \
++         draft zero rejections {}, draft cuts {}, fallthroughs {})",
++        sink.num_flagged_rows(),
++        sink.num_flagged_draft_zero,
++        sink.num_flagged_drafter,
++        sink.num_flagged_prompt,
++        sink.num_draft_zero_rejections,
++        sink.num_draft_cuts,
++        sink.num_fallthroughs,
++    )
++    .unwrap();
++}
++
+ /// Read the current cumulative counter values for throughput computation.
+ fn read_counters(engines: &[EngineMetrics]) -> CounterSnapshot {
+     let mut snap = CounterSnapshot::default();
+@@ -386,6 +410,7 @@ fn read_counters(engines: &[EngineMetrics]) -> CounterSnapshot {
+         snap.spec_decode_num_draft_tokens += e.spec_decode_num_draft_tokens.get();
+         snap.spec_decode_num_accepted_tokens += e.spec_decode_num_accepted_tokens.get();
+         snap.spec_decode_num_verified_tokens += e.spec_decode_num_verified_tokens.get();
++        snap.sink = snap.sink.plus(&e.sink.read());
+         snap.estimated_flops_per_gpu += e.estimated_flops_per_gpu.get();
+         snap.estimated_read_bytes_per_gpu += e.estimated_read_bytes_per_gpu.get();
+         snap.estimated_write_bytes_per_gpu += e.estimated_write_bytes_per_gpu.get();
+@@ -595,6 +620,29 @@ mod tests {
+         assert_eq!(cache_hit_rate(0, 0), 0.0);
+     }
+ 
++    #[test]
++    fn sink_events_are_logged_only_when_there_are_some() {
++        let mut msg = String::new();
++        write_sink_events(&mut msg, &SinkStats::default());
++        assert_eq!(msg, "");
++        write_sink_events(
++            &mut msg,
++            &SinkStats {
++                num_flagged_draft_zero: 1,
++                num_flagged_drafter: 2,
++                num_flagged_prompt: 3,
++                num_draft_zero_rejections: 4,
++                num_draft_cuts: 5,
++                num_fallthroughs: 6,
++            },
++        );
++        assert_eq!(
++            msg,
++            ", Sink rows: 6 (draft zero 1, drafter 2, prompt 3; \
++             draft zero rejections 4, draft cuts 5, fallthroughs 6)"
++        );
++    }
++
+     #[test]
+     fn spec_decoding_log_stats_uses_interval_deltas() {
+         let raw_log_stats = SchedulerLogStatsInterval {
+diff --git a/rust/src/llm/src/output.rs b/rust/src/llm/src/output.rs
+index e87bb68..474a683 100644
+--- a/rust/src/llm/src/output.rs
++++ b/rust/src/llm/src/output.rs
+@@ -15,6 +15,7 @@ use vllm_engine_core_client::protocol::output::{
+     AuxObject, EngineCoreFinishReason, RequestError, RequestSpecDecodeMetrics, StopReason,
+ };
+ use vllm_engine_core_client::protocol::sampling_mask::SamplingMask;
++use vllm_engine_core_client::protocol::stats::SinkStats;
+ use vllm_engine_core_client::protocol::tensor::WireNdArray;
+ use vllm_engine_core_client::{
+     AbortCause, EngineCoreOutputStream, EngineCoreStreamDelivery, EngineCoreStreamOutput,
+@@ -46,6 +47,10 @@ pub struct PromptCacheUsage {
+     pub cached_token_count: usize,
+     /// Number of prompt tokens newly written to the local prefix cache.
+     pub cache_creation_token_count: usize,
++    /// The request's attention-sink events, on its final output when the
++    /// engine's detector is on. Not about the cache: this record is the one
++    /// that reaches every usage report from the engine's outputs.
++    pub sink_metrics: Option<SinkStats>,
+ }
+ 
+ impl PromptCacheUsage {
+@@ -57,6 +62,7 @@ impl PromptCacheUsage {
+         self.cached_token_count = self.cached_token_count.max(later.cached_token_count);
+         self.cache_creation_token_count =
+             self.cache_creation_token_count.max(later.cache_creation_token_count);
++        self.sink_metrics = later.sink_metrics.or(self.sink_metrics);
+     }
+ }
+ 
+@@ -422,6 +428,7 @@ impl GenerateOutputStream {
+                 .prefill_stats
+                 .as_ref()
+                 .map_or(0, |stats| stats.num_cache_creation_tokens as usize),
++            sink_metrics: raw.sink_metrics.as_deref().copied(),
+         };
+ 
+         // An engine error means the request was rejected before it ran.
+diff --git a/rust/src/metrics/src/scheduler/mod.rs b/rust/src/metrics/src/scheduler/mod.rs
+index 5dae03e..d8ce498 100644
+--- a/rust/src/metrics/src/scheduler/mod.rs
++++ b/rust/src/metrics/src/scheduler/mod.rs
+@@ -24,6 +24,7 @@ mod kv_connector;
+ mod log_stats;
+ mod perf;
+ mod prefix_cache;
++mod sink;
+ mod spec_decode;
+ mod state;
+ 
+@@ -49,6 +50,7 @@ pub use prefix_cache::{
+     BaseCacheStats, CacheHitSourceLabels, CachedTokensBySource, PrefixCacheHandles,
+     PrefixCacheMetrics, PrefixCacheStats,
+ };
++pub use sink::{SinkHandles, SinkMetrics, SinkRowLabels, SinkStats};
+ pub use spec_decode::{
+     EnginePositionLabels, SpecDecodeHandles, SpecDecodeMetrics, SpecDecodingStats,
+ };
+@@ -81,6 +83,7 @@ pub struct SchedulerMetrics {
+     pub engine_state: EngineStateMetrics,
+     pub prefix_cache: PrefixCacheMetrics,
+     pub spec_decode: SpecDecodeMetrics,
++    pub sink: SinkMetrics,
+     pub perf: PerfMetrics,
+     pub kv_cache_residency: KvCacheResidencyMetrics,
+     kv_connector: KvConnectorMetrics,
+@@ -101,6 +104,7 @@ impl SchedulerMetrics {
+             engine_state: EngineStateMetrics::register(registry),
+             prefix_cache: PrefixCacheMetrics::register(registry),
+             spec_decode: SpecDecodeMetrics::register(registry),
++            sink: SinkMetrics::register(registry),
+             perf: PerfMetrics::register(registry),
+             kv_cache_residency: KvCacheResidencyMetrics::register(registry, buckets),
+             kv_connector: KvConnectorMetrics::register(registry, buckets),
+@@ -139,6 +143,7 @@ impl SchedulerMetrics {
+             engine_sleep_state: self.engine_state.resolve(&labels),
+             prefix_cache: self.prefix_cache.resolve(&labels),
+             spec_decode: self.spec_decode.resolve(&labels),
++            sink: self.sink.resolve(&labels),
+             log_stats: self.log_stats.get_or_create_owned(&labels),
+             perf: self.perf.resolve(&labels),
+             kv_cache_residency: config
+@@ -159,6 +164,7 @@ pub struct SchedulerStatsHandles {
+     pub engine_sleep_state: EngineSleepStateHandles,
+     pub prefix_cache: PrefixCacheHandles,
+     pub spec_decode: SpecDecodeHandles,
++    pub sink: SinkHandles,
+     pub perf: PerfHandles,
+     /// Only with `--kv-cache-metrics`, without which the engine samples no
+     /// evictions.
+diff --git a/rust/src/metrics/src/scheduler/sink.rs b/rust/src/metrics/src/scheduler/sink.rs
+new file mode 100644
+index 0000000..8f43108
+--- /dev/null
++++ b/rust/src/metrics/src/scheduler/sink.rs
+@@ -0,0 +1,209 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++
++//! Attention-sink detector and rejection counters.
++
++use prometheus_client::encoding::EncodeLabelSet;
++use prometheus_client::metrics::family::Family;
++use prometheus_client::registry::Registry;
++use serde::{Deserialize, Serialize};
++
++use crate::{EngineLabels, U64Counter};
++
++#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
++pub struct SinkRowLabels {
++    pub model_name: String,
++    pub engine: u32,
++    pub row: &'static str,
++}
++
++/// Attention-sink events, of one scheduler interval (`SchedulerStats`) or of
++/// one request (its final `EngineCoreOutput`).
++///
++/// Mirrors Python's `SinkStats` and `RequestSinkMetrics` in
++/// `vllm/v1/metrics/stats.py`, dataclasses that arrive as maps.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct SinkStats {
++    pub num_flagged_draft_zero: u64,
++    pub num_flagged_drafter: u64,
++    pub num_flagged_prompt: u64,
++    pub num_draft_zero_rejections: u64,
++    pub num_draft_cuts: u64,
++    pub num_fallthroughs: u64,
++}
++
++impl SinkStats {
++    pub fn num_flagged_rows(&self) -> u64 {
++        self.num_flagged_draft_zero + self.num_flagged_drafter + self.num_flagged_prompt
++    }
++
++    /// The events of both.
++    pub fn plus(&self, other: &Self) -> Self {
++        self.zip(other, u64::wrapping_add)
++    }
++
++    /// The events counted since `earlier`.
++    pub fn since(&self, earlier: &Self) -> Self {
++        self.zip(earlier, u64::wrapping_sub)
++    }
++
++    fn zip(&self, other: &Self, combine: fn(u64, u64) -> u64) -> Self {
++        Self {
++            num_flagged_draft_zero: combine(
++                self.num_flagged_draft_zero,
++                other.num_flagged_draft_zero,
++            ),
++            num_flagged_drafter: combine(self.num_flagged_drafter, other.num_flagged_drafter),
++            num_flagged_prompt: combine(self.num_flagged_prompt, other.num_flagged_prompt),
++            num_draft_zero_rejections: combine(
++                self.num_draft_zero_rejections,
++                other.num_draft_zero_rejections,
++            ),
++            num_draft_cuts: combine(self.num_draft_cuts, other.num_draft_cuts),
++            num_fallthroughs: combine(self.num_fallthroughs, other.num_fallthroughs),
++        }
++    }
++}
++
++/// Attention-sink counters.
++pub struct SinkMetrics {
++    flagged_rows: Family<SinkRowLabels, U64Counter>,
++    draft_zero_rejections: Family<EngineLabels, U64Counter>,
++    draft_cuts: Family<EngineLabels, U64Counter>,
++    fallthroughs: Family<EngineLabels, U64Counter>,
++}
++
++impl SinkMetrics {
++    pub(super) fn register(registry: &mut Registry) -> Self {
++        let flagged_rows = Family::default();
++        registry.register(
++            "vllm:sink_flagged_rows",
++            "Sampled rows the attention-sink detector flagged, by row: \
++             draft_zero (the input is the token the request's previous step sampled), \
++             drafter (a drafter token) or prompt (a prompt token).",
++            flagged_rows.clone(),
++        );
++        let mut register = |name: &str, help: &str| {
++            let family = Family::<EngineLabels, U64Counter>::default();
++            registry.register(name, help, family.clone());
++            family
++        };
++        Self {
++            flagged_rows,
++            draft_zero_rejections: register(
++                "vllm:sink_draft_zero_rejections",
++                "Sunk draft zeros replaced by the next alternate of the draw that produced them (sink rejection).",
++            ),
++            draft_cuts: register(
++                "vllm:sink_draft_cuts",
++                "Verifications cut at a sunk drafter token (sink rejection).",
++            ),
++            fallthroughs: register(
++                "vllm:sink_fallthroughs",
++                "Sunk draft zeros past their alternates, committed as they were (sink rejection).",
++            ),
++        }
++    }
++
++    /// The handles of one engine, whose series start at zero.
++    pub fn resolve(&self, labels: &EngineLabels) -> SinkHandles {
++        let flagged = |row| {
++            self.flagged_rows.get_or_create_owned(&SinkRowLabels {
++                model_name: labels.model_name.clone(),
++                engine: labels.engine,
++                row,
++            })
++        };
++        SinkHandles {
++            flagged_draft_zero: flagged("draft_zero"),
++            flagged_drafter: flagged("drafter"),
++            flagged_prompt: flagged("prompt"),
++            draft_zero_rejections: self.draft_zero_rejections.get_or_create_owned(labels),
++            draft_cuts: self.draft_cuts.get_or_create_owned(labels),
++            fallthroughs: self.fallthroughs.get_or_create_owned(labels),
++        }
++    }
++}
++
++pub struct SinkHandles {
++    flagged_draft_zero: U64Counter,
++    flagged_drafter: U64Counter,
++    flagged_prompt: U64Counter,
++    draft_zero_rejections: U64Counter,
++    draft_cuts: U64Counter,
++    fallthroughs: U64Counter,
++}
++
++impl SinkHandles {
++    pub fn record(&self, stats: &SinkStats) {
++        self.flagged_draft_zero.inc_by(stats.num_flagged_draft_zero);
++        self.flagged_drafter.inc_by(stats.num_flagged_drafter);
++        self.flagged_prompt.inc_by(stats.num_flagged_prompt);
++        self.draft_zero_rejections.inc_by(stats.num_draft_zero_rejections);
++        self.draft_cuts.inc_by(stats.num_draft_cuts);
++        self.fallthroughs.inc_by(stats.num_fallthroughs);
++    }
++
++    /// The counts so far.
++    pub fn read(&self) -> SinkStats {
++        SinkStats {
++            num_flagged_draft_zero: self.flagged_draft_zero.get(),
++            num_flagged_drafter: self.flagged_drafter.get(),
++            num_flagged_prompt: self.flagged_prompt.get(),
++            num_draft_zero_rejections: self.draft_zero_rejections.get(),
++            num_draft_cuts: self.draft_cuts.get(),
++            num_fallthroughs: self.fallthroughs.get(),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::SinkStats;
++    use crate::Metrics;
++
++    #[test]
++    fn sink_series_start_at_zero_and_count_up() {
++        let metrics = Metrics::new();
++        let handles = metrics.scheduler.resolve_handles("model", 0, Default::default());
++        let lines = || {
++            let text = metrics.render().unwrap();
++            let mut lines: Vec<_> = text
++                .lines()
++                .filter(|line| line.starts_with("vllm:sink_"))
++                .map(str::to_owned)
++                .collect();
++            lines.sort();
++            lines.join("\n")
++        };
++        assert_eq!(
++            lines(),
++            r#"vllm:sink_draft_cuts_total{model_name="model",engine="0"} 0
++vllm:sink_draft_zero_rejections_total{model_name="model",engine="0"} 0
++vllm:sink_fallthroughs_total{model_name="model",engine="0"} 0
++vllm:sink_flagged_rows_total{model_name="model",engine="0",row="draft_zero"} 0
++vllm:sink_flagged_rows_total{model_name="model",engine="0",row="drafter"} 0
++vllm:sink_flagged_rows_total{model_name="model",engine="0",row="prompt"} 0"#
++        );
++
++        let stats = SinkStats {
++            num_flagged_draft_zero: 1,
++            num_flagged_drafter: 2,
++            num_flagged_prompt: 3,
++            num_draft_zero_rejections: 4,
++            num_draft_cuts: 5,
++            num_fallthroughs: 6,
++        };
++        handles.sink.record(&stats);
++        assert_eq!(handles.sink.read(), stats);
++        handles.sink.record(&stats);
++        assert_eq!(handles.sink.read().since(&stats), stats);
++        assert_eq!(stats.plus(&stats), handles.sink.read());
++        assert!(
++            lines().contains(r#"engine="0",row="drafter"} 4"#),
++            "{}",
++            lines()
++        );
++    }
++}
+diff --git a/rust/src/remote-llm/src/lib.rs b/rust/src/remote-llm/src/lib.rs
+index 5febc7d..1ac3bd0 100644
+--- a/rust/src/remote-llm/src/lib.rs
++++ b/rust/src/remote-llm/src/lib.rs
+@@ -312,6 +312,7 @@ async fn generate_outputs_from_proto(
+                     .unwrap_or_default() as usize,
+                 cache_creation_token_count: prompt_cache_creation_tokens.unwrap_or_default()
+                     as usize,
++                sink_metrics: None,
+             },
+             kv_transfer_params: transfer_params_from_json(
+                 "kv_transfer_params_json",
+@@ -616,6 +617,7 @@ mod tests {
+             PromptCacheUsage {
+                 cached_token_count: 2,
+                 cache_creation_token_count: 3,
++                sink_metrics: None,
+             }
+         );
+     }
+@@ -635,6 +637,7 @@ mod tests {
+             PromptCacheUsage {
+                 cached_token_count: 3,
+                 cache_creation_token_count: 0,
++                sink_metrics: None,
+             }
+         );
+     }
+diff --git a/rust/src/server/src/grpc/tests/remote_llm.rs b/rust/src/server/src/grpc/tests/remote_llm.rs
+index f34dec1..4d1a746 100644
+--- a/rust/src/server/src/grpc/tests/remote_llm.rs
++++ b/rust/src/server/src/grpc/tests/remote_llm.rs
+@@ -887,6 +887,7 @@ async fn remote_llm_request_and_finish_reason_parity_matches_local() {
+                 PromptCacheUsage {
+                     cached_token_count: 2,
+                     cache_creation_token_count: 3,
++                    sink_metrics: None,
+                 }
+             );
+         }
+diff --git a/rust/src/server/src/middleware/auth.rs b/rust/src/server/src/middleware/auth.rs
+index 081ceb1..1dc0730 100644
+--- a/rust/src/server/src/middleware/auth.rs
++++ b/rust/src/server/src/middleware/auth.rs
+@@ -13,7 +13,9 @@ use serde_json::json;
+ use crate::state::{ApiKeyHash, AppState, hash_api_key};
+ use crate::utils::Json;
+ 
+-const GUARDED_PREFIXES: &[&str] = &["/v1", "/v2", "/inference"];
++/// Python's prefixes, and the one other route here that runs the model on a
++/// client's text.
++const GUARDED_PREFIXES: &[&str] = &["/v1", "/v2", "/inference", "/generative_scoring"];
+ 
+ /// Authenticate guarded HTTP routes with an OpenAI-compatible bearer token.
+ ///
+diff --git a/rust/src/server/src/routes/anthropic/convert.rs b/rust/src/server/src/routes/anthropic/convert.rs
+index fe84e7e..28d3cb3 100644
+--- a/rust/src/server/src/routes/anthropic/convert.rs
++++ b/rust/src/server/src/routes/anthropic/convert.rs
+@@ -29,7 +29,7 @@ use crate::utils::{
+ };
+ 
+ pub(in crate::routes) fn prepare_messages_request(
+-    body: MessagesRequest,
++    mut body: MessagesRequest,
+     model: &LoraModelResolution,
+     mut request_context: ResolvedRequestContext,
+ ) -> Result<ChatRequest, ApiError> {
+@@ -39,6 +39,10 @@ pub(in crate::routes) fn prepare_messages_request(
+         None,
+         body.vllm_xargs.as_ref().map(VllmXargs::as_map),
+     );
++    if let Some(format) = body.output_format {
++        let config = body.input.output_config.get_or_insert_default();
++        config.format.get_or_insert(format);
++    }
+     let mut request = prepare_chat_request(body.input, model, request_context)?;
+     request.sampling_params.max_tokens = Some(body.max_tokens);
+     request.sampling_params.min_tokens = body.min_tokens;
+@@ -423,10 +427,8 @@ impl TryFrom<ClientTool> for ChatTool {
+                 "tool type '{kind}' is not supported; only custom tools are supported"
+             ));
+         }
+-        if tool.name.is_empty()
+-            || tool.name.len() > 128
+-            || !tool.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+-        {
++        // Any other name is a client's own business, as on the other routes.
++        if tool.name.is_empty() {
+             return Err(invalid_request!(param = "tools", "Invalid tool name"));
+         }
+         let mut input_schema = tool
+diff --git a/rust/src/server/src/routes/anthropic/types.rs b/rust/src/server/src/routes/anthropic/types.rs
+index 7ea9afc..0f091b2 100644
+--- a/rust/src/server/src/routes/anthropic/types.rs
++++ b/rust/src/server/src/routes/anthropic/types.rs
+@@ -21,7 +21,10 @@ pub(in crate::routes) struct MessagesInput {
+     pub(super) thinking: Option<ThinkingConfig>,
+     pub(super) tools: Option<Vec<ClientTool>>,
+     pub(super) tool_choice: Option<ToolChoice>,
+-    pub(super) context_management: Option<ContextManagementInput>,
++    /// Accepted and not applied, as in the Python server: the history the
++    /// client sent stays whole.
++    #[serde(rename = "context_management")]
++    pub(super) _context_management: Option<IgnoredAny>,
+     pub(super) output_config: Option<OutputConfig>,
+ }
+ 
+@@ -40,7 +43,8 @@ pub(in crate::routes) struct MessagesRequest {
+     pub(super) cache_salt: Option<String>,
+     pub(super) watermarking: Option<bool>,
+     pub(super) vllm_xargs: Option<VllmXargs>,
+-    pub(super) output_format: Option<IgnoredAny>,
++    /// The beta's name for `output_config.format`, which wins over it.
++    pub(super) output_format: Option<OutputFormat>,
+     /// KV transfer parameters for disaggregated serving.
+     pub(super) kv_transfer_params: Option<HashMap<String, Value>>,
+     /// Encoder cache transfer parameters for disaggregated serving.
+@@ -75,20 +79,6 @@ impl MessagesRequest {
+     }
+ }
+ 
+-#[derive(Debug, Deserialize)]
+-pub(super) struct ContextManagementInput {
+-    pub(super) edits: Option<Vec<ContextEdit>>,
+-}
+-
+-#[derive(Debug, Deserialize)]
+-#[serde(tag = "type", rename_all = "snake_case")]
+-pub(super) enum ContextEdit {
+-    #[serde(rename = "clear_thinking_20251015")]
+-    ClearThinking { keep: Option<Value> },
+-    #[serde(other)]
+-    Unsupported,
+-}
+-
+ #[derive(Debug, Deserialize)]
+ #[serde(tag = "role", rename_all = "lowercase", deny_unknown_fields)]
+ pub(super) enum InputMessage {
+diff --git a/rust/src/server/src/routes/anthropic/validate.rs b/rust/src/server/src/routes/anthropic/validate.rs
+index 161d2a0..9306fb1 100644
+--- a/rust/src/server/src/routes/anthropic/validate.rs
++++ b/rust/src/server/src/routes/anthropic/validate.rs
+@@ -1,11 +1,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
+-use serde_json::Value;
+-
+-use super::types::{
+-    ContextEdit, ContextManagementInput, MessagesInput, MessagesRequest, ThinkingConfig,
+-};
++use super::types::{MessagesInput, MessagesRequest, ThinkingConfig};
+ use crate::error::{ApiError, bail_invalid_request};
+ 
+ pub(super) fn validate_messages_request(request: &MessagesRequest) -> Result<(), ApiError> {
+@@ -23,24 +19,10 @@ pub(super) fn validate_messages_request(request: &MessagesRequest) -> Result<(),
+             "thinking.budget_tokens must be less than max_tokens"
+         );
+     }
+-    if request.temperature.is_some_and(|temperature| temperature > 1.0) {
+-        bail_invalid_request!(param = "temperature", "Temperature must be in [0, 1]");
+-    }
+-    reject_unsupported_fields(request)?;
+-    Ok(())
+-}
+-
+-fn reject_unsupported_fields(request: &MessagesRequest) -> Result<(), ApiError> {
+-    for (field, supplied) in [("output_format", request.output_format.is_some())] {
+-        if supplied {
+-            bail_invalid_request!(param = field, "{field} is not supported");
+-        }
+-    }
+     Ok(())
+ }
+ 
+ pub(super) fn validate_messages_input(input: &MessagesInput) -> Result<(), ApiError> {
+-    validate_context_edits(input.context_management.as_ref())?;
+     if input.model.is_empty() {
+         bail_invalid_request!(param = "model", "model must be non-empty");
+     }
+@@ -54,18 +36,3 @@ pub(super) fn validate_messages_input(input: &MessagesInput) -> Result<(), ApiEr
+     }
+     Ok(())
+ }
+-
+-fn validate_context_edits(context: Option<&ContextManagementInput>) -> Result<(), ApiError> {
+-    let edits = context.and_then(|context| context.edits.as_deref()).unwrap_or_default();
+-    // Keeping all thinking leaves the supplied history intact.
+-    if edits.iter().any(|edit| {
+-        !matches!(edit, ContextEdit::ClearThinking { keep }
+-            if keep.as_ref().and_then(Value::as_str) == Some("all"))
+-    }) {
+-        bail_invalid_request!(
+-            param = "context_management",
+-            "Context editing is not supported"
+-        );
+-    }
+-    Ok(())
+-}
+diff --git a/rust/src/server/src/routes/generative_scoring.rs b/rust/src/server/src/routes/generative_scoring.rs
+index 177ad9b..98556f1 100644
+--- a/rust/src/server/src/routes/generative_scoring.rs
++++ b/rust/src/server/src/routes/generative_scoring.rs
+@@ -176,6 +176,7 @@ pub async fn generative_scoring(
+             completion_tokens: Some(completion_tokens),
+             prompt_tokens_details: None,
+             completion_tokens_details: None,
++            sink_rejection: None,
+         },
+     })
+     .into_response())
+diff --git a/rust/src/server/src/routes/inference/generate.rs b/rust/src/server/src/routes/inference/generate.rs
+index 982dbcb..35aa56f 100644
+--- a/rust/src/server/src/routes/inference/generate.rs
++++ b/rust/src/server/src/routes/inference/generate.rs
+@@ -847,6 +847,7 @@ mod tests {
+         terminal.prompt_cache_usage = PromptCacheUsage {
+             cached_token_count: 2,
+             cache_creation_token_count: 0,
++            sink_metrics: None,
+         };
+         let outputs = vec![stream_output(Some(&[11, 22]), vec![33], None), terminal];
+ 
+@@ -1528,6 +1529,7 @@ mod tests {
+         output.usage.prompt_cache_usage = PromptCacheUsage {
+             cached_token_count: 3,
+             cache_creation_token_count: 1,
++            sink_metrics: None,
+         };
+ 
+         let response = collect_generate(
+diff --git a/rust/src/server/src/routes/openai/chat_completions.rs b/rust/src/server/src/routes/openai/chat_completions.rs
+index fc22a5d..e591392 100644
+--- a/rust/src/server/src/routes/openai/chat_completions.rs
++++ b/rust/src/server/src/routes/openai/chat_completions.rs
+@@ -1014,6 +1014,7 @@ mod tests {
+             prompt_cache_usage: vllm_llm::PromptCacheUsage {
+                 cached_token_count: cached_tokens,
+                 cache_creation_token_count: 0,
++                sink_metrics: None,
+             },
+         }
+         .into()
+diff --git a/rust/src/server/src/routes/openai/completions.rs b/rust/src/server/src/routes/openai/completions.rs
+index 2a225ac..55d0c51 100644
+--- a/rust/src/server/src/routes/openai/completions.rs
++++ b/rust/src/server/src/routes/openai/completions.rs
+@@ -1074,6 +1074,7 @@ mod tests {
+                         prompt_cache_usage: vllm_llm::PromptCacheUsage {
+                             cached_token_count: 3,
+                             cache_creation_token_count: 0,
++                            sink_metrics: None,
+                         },
+                     },
+                     finish_reason: FinishReason::Repetition(Some(StopReason::Text(
+diff --git a/rust/src/server/src/routes/openai/responses/convert.rs b/rust/src/server/src/routes/openai/responses/convert.rs
+index 2851e50..3f3e3e4 100644
+--- a/rust/src/server/src/routes/openai/responses/convert.rs
++++ b/rust/src/server/src/routes/openai/responses/convert.rs
+@@ -1153,6 +1153,7 @@ mod tests {
+                 prompt_cache_usage: vllm_llm::PromptCacheUsage {
+                     cached_token_count: 3,
+                     cache_creation_token_count: 4,
++                    sink_metrics: None,
+                 },
+             },
+             reasoning_tokens: 2,
+diff --git a/rust/src/server/src/routes/openai/utils/types.rs b/rust/src/server/src/routes/openai/utils/types.rs
+index 2dda68b..1a877f2 100644
+--- a/rust/src/server/src/routes/openai/utils/types.rs
++++ b/rust/src/server/src/routes/openai/utils/types.rs
+@@ -13,6 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize};
+ use serde_json::{Map, Value};
+ use vllm_chat::{AllowedToolsMode, ChatTool, InputAudioFormat};
+ use vllm_engine_core_client::protocol::multimodal::MmModality;
++use vllm_engine_core_client::protocol::stats::SinkStats;
+ use vllm_llm::{PromptCacheUsage, TokenUsage};
+ 
+ // ============================================================================
+@@ -1128,6 +1129,41 @@ pub struct Usage {
+     /// reasoning tokens: on chat without a reasoning parser, and always on
+     /// completions and generate.
+     pub completion_tokens_details: Option<CompletionTokenUsageInfo>,
++    /// The attention-sink events of the request's generation, when the
++    /// engine's detector is on.
++    #[serde(
++        skip_serializing_if = "Option::is_none",
++        serialize_with = "serialize_sink_usage"
++    )]
++    pub sink_rejection: Option<SinkStats>,
++}
++
++/// Serialize the events under the names of Python's `SinkUsageInfo`.
++fn serialize_sink_usage<S: serde::Serializer>(
++    stats: &Option<SinkStats>,
++    serializer: S,
++) -> Result<S::Ok, S::Error> {
++    #[derive(Serialize)]
++    struct SinkUsageInfo {
++        flagged_rows: u64,
++        flagged_draft_zero: u64,
++        flagged_drafter: u64,
++        flagged_prompt: u64,
++        draft_zero_rejections: u64,
++        draft_cuts: u64,
++        fallthroughs: u64,
++    }
++    stats
++        .map(|stats| SinkUsageInfo {
++            flagged_rows: stats.num_flagged_rows(),
++            flagged_draft_zero: stats.num_flagged_draft_zero,
++            flagged_drafter: stats.num_flagged_drafter,
++            flagged_prompt: stats.num_flagged_prompt,
++            draft_zero_rejections: stats.num_draft_zero_rejections,
++            draft_cuts: stats.num_draft_cuts,
++            fallthroughs: stats.num_fallthroughs,
++        })
++        .serialize(serializer)
+ }
+ 
+ impl Usage {
+@@ -1151,6 +1187,7 @@ impl Usage {
+                 PromptCacheUsage {
+                     cached_token_count,
+                     cache_creation_token_count,
++                    sink_metrics,
+                 },
+         } = usage;
+         Self {
+@@ -1163,6 +1200,7 @@ impl Usage {
+             }),
+             completion_tokens_details: reasoning_tokens
+                 .map(|reasoning_tokens| CompletionTokenUsageInfo { reasoning_tokens }),
++            sink_rejection: sink_metrics,
+         }
+     }
+ 
+@@ -1181,6 +1219,9 @@ impl Usage {
+         ) {
+             details.reasoning_tokens += other.reasoning_tokens;
+         }
++        if let Some(other) = &other.sink_rejection {
++            self.sink_rejection = Some(self.sink_rejection.unwrap_or_default().plus(other));
++        }
+         self.total_tokens = self.prompt_tokens + self.completion_tokens.unwrap_or_default();
+     }
+ 
+@@ -1218,6 +1259,7 @@ pub struct CompletionTokenUsageInfo {
+ #[cfg(test)]
+ mod usage_tests {
+     use serde_json::json;
++    use vllm_engine_core_client::protocol::stats::SinkStats;
+     use vllm_llm::{PromptCacheUsage, TokenUsage};
+ 
+     use super::Usage;
+@@ -1228,6 +1270,7 @@ mod usage_tests {
+         prompt_cache_usage: PromptCacheUsage {
+             cached_token_count: 3,
+             cache_creation_token_count: 1,
++            sink_metrics: None,
+         },
+     };
+ 
+@@ -1267,6 +1310,34 @@ mod usage_tests {
+         assert_eq!(json["prompt_tokens_details"]["cached_tokens"], 0);
+     }
+ 
++    /// Like Python's `UsageInfo`: absent with the detector off, and added up
++    /// over the choices.
++    #[test]
++    fn token_usage_reports_the_sink_events_of_all_choices() {
++        let plain = Usage::from_token_usage(USAGE, false, None);
++        assert!(serde_json::to_value(&plain).unwrap().get("sink_rejection").is_none());
++
++        let mut counted = USAGE;
++        counted.prompt_cache_usage.sink_metrics = Some(SinkStats {
++            num_flagged_drafter: 2,
++            num_flagged_prompt: 1,
++            num_draft_cuts: 1,
++            ..Default::default()
++        });
++        let choice = Usage::from_token_usage(counted, false, None);
++        let mut usage = choice.clone();
++        usage.add_choice(&plain);
++        usage.add_choice(&choice);
++        assert_eq!(
++            serde_json::to_value(&usage).unwrap()["sink_rejection"],
++            json!({
++                "flagged_rows": 6, "flagged_draft_zero": 0, "flagged_drafter": 4,
++                "flagged_prompt": 2, "draft_zero_rejections": 0, "draft_cuts": 2,
++                "fallthroughs": 0,
++            })
++        );
++    }
++
+     /// Like Python's `UsageInfo`, reasoning-token details are reported only
+     /// when counted (including a zero count), and `null` otherwise.
+     #[test]
+diff --git a/rust/src/server/src/routes/tests.rs b/rust/src/server/src/routes/tests.rs
+index 105de42..3b8309f 100644
+--- a/rust/src/server/src/routes/tests.rs
++++ b/rust/src/server/src/routes/tests.rs
+@@ -4154,6 +4154,8 @@ async fn request_id_header_echoes_incoming_header_when_enabled() {
+ #[serial]
+ async fn api_key_auth_rejects_missing_token_on_guarded_route() {
+     let (mut app, _engine_task) = test_app_with_api_keys(vec!["secret".to_string()]).await;
++    let (status, _) = post_json(&mut app, "/generative_scoring", json!({})).await;
++    assert_eq!(status, StatusCode::UNAUTHORIZED);
+     let response = app
+         .call(
+             Request::builder()
+diff --git a/rust/src/server/src/routes/tests/anthropic.rs b/rust/src/server/src/routes/tests/anthropic.rs
+index 1467d64..27c6150 100644
+--- a/rust/src/server/src/routes/tests/anthropic.rs
++++ b/rust/src/server/src/routes/tests/anthropic.rs
+@@ -5,6 +5,9 @@ use super::*;
+ use axum::response::Response;
+ use futures::StreamExt as _;
+ 
++use crate::lora::LoraModelResolution;
++use crate::routes::anthropic::prepare_messages_request;
++
+ fn messages_request() -> serde_json::Value {
+     json!({
+         "model": "Qwen/Qwen1.5-0.5B-Chat",
+@@ -135,8 +138,6 @@ async fn count_tokens_validates_input_and_ignores_generation_options() {
+         json!({"thinking": {"type": "enabled"}}),
+         json!({"thinking": {"type": "enabled", "budget_tokens": 1023}}),
+         json!({"output_config": {"effort": "none"}}),
+-        json!({"context_management": {"edits": [{"type": "clear_thinking_20251015"}]}}),
+-        json!({"context_management": {"edits": [{"type": "clear_tool_uses_20250919"}]}}),
+         json!({"messages": [{"role": "user", "content": [{"type": "thinking", "thinking": "reason"}]}]}),
+     ] {
+         let mut body = messages_request();
+@@ -154,13 +155,8 @@ async fn count_tokens_validates_input_and_ignores_generation_options() {
+             json!({"type": "enabled", "budget_tokens": 1024}),
+         ),
+         ("max_tokens", json!(DEFAULT_MOCK_MAX_MODEL_LEN + 1)),
+-        ("temperature", json!(1.5)),
+         ("top_p", json!(1.1)),
+         ("min_tokens", json!(1025)),
+-        (
+-            "output_format",
+-            json!({"type": "json_schema", "schema": {}}),
+-        ),
+     ] {
+         let mut body = messages_request();
+         body["max_tokens"] = json!(1024);
+@@ -173,6 +169,58 @@ async fn count_tokens_validates_input_and_ignores_generation_options() {
+     }
+ }
+ 
++/// What the Python server takes and this one used to refuse.
++#[test]
++fn messages_take_what_the_python_server_takes() {
++    let schema = json!({"type": "object", "properties": {"answer": {"const": 42}}});
++    let prepared = |fields: serde_json::Value| {
++        let mut body = messages_request();
++        body.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
++        let request = serde_json::from_value(body).unwrap();
++        let model = LoraModelResolution {
++            model_names: ServedModelNames::new(vec!["Qwen/Qwen1.5-0.5B-Chat".to_string()]),
++            lora_request: None,
++            variant: Default::default(),
++        };
++        prepare_messages_request(request, &model, Default::default()).unwrap()
++    };
++    assert_eq!(
++        prepared(json!({"temperature": 1.5})).sampling_params.temperature,
++        Some(1.5)
++    );
++    for edits in [
++        json!([{"type": "clear_thinking_20251015"}]),
++        json!([{"type": "clear_tool_uses_20250919", "trigger": {"type": "input_tokens", "value": 1}}]),
++        json!([{"type": "compact_20260112"}]),
++    ] {
++        prepared(json!({"context_management": {"edits": edits}}));
++    }
++    let long = "x".repeat(200);
++    for name in ["mcp.files/read", long.as_str()] {
++        let request = prepared(json!({"tools": [{"name": name, "input_schema": {}}]}));
++        assert_eq!(request.tool_context.initial_tools()[0].name, name);
++    }
++    let constraint = |fields| {
++        prepared(fields)
++            .sampling_params
++            .structured_outputs
++            .unwrap()
++            .constraint
++            .as_json()
++            .cloned()
++    };
++    let format = json!({"type": "json_schema", "schema": schema});
++    let other = json!({"type": "json_schema", "schema": {"type": "string"}});
++    assert_eq!(
++        constraint(json!({"output_format": format})),
++        Some(schema.clone())
++    );
++    assert_eq!(
++        constraint(json!({"output_format": other, "output_config": {"format": format}})),
++        Some(schema)
++    );
++}
++
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ #[serial]
+ async fn messages_forwards_json_schema_to_engine() {

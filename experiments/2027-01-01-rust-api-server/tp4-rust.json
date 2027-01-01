@@ -1,0 +1,54 @@
+{
+  "notes": "tp4 of candidate 92, with the Rust API server.",
+  "extends": {
+    "config": "experiments/2026-12-29-candidate-92/tp4.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/rust-api/vllm-rs",
+          "/vllm-rs",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model_variants.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model_variants.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/supervise.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/supervise.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2027-01-01-rust-api-server/overlay/vllm/v1/utils.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/v1/utils.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2027-01-01-rust-api-server/overlay/vllm/entrypoints/cli/serve.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/entrypoints/cli/serve.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2027-01-01-rust-api-server/overlay/vllm/v1/core/kv_cache_utils.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/v1/core/kv_cache_utils.py",
+          "ro"
+        ]
+      ]
+    },
+    "environment": {
+      "VLLM_USE_RUST_FRONTEND": "1",
+      "VLLM_RUST_FRONTEND_PATH": "/vllm-rs"
+    }
+  },
+  "unset": [
+    "environment.VLLM_MAX_IMAGE_PIXELS"
+  ]
+}
