@@ -360,7 +360,6 @@ def log_startup_memory_breakdown(
 
     gc.collect()
     trim_host_heap()
-    move_program_copies(worker.vllm_config)
 
     snapshot = MemorySnapshot(device=device)
     model_runner = getattr(worker, "model_runner", None)
