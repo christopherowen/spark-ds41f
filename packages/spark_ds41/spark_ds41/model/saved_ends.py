@@ -65,6 +65,9 @@ logger = init_logger(__name__)
 # Rows a hit leaves to compute. The last one gives the logits. With only one left the
 # scheduler would take the request for a decode and pad it with placeholder drafts.
 MIN_ROWS = 2
+# A turn may reopen its answer with a different assistant and thinking marker.
+# The alignment slack of the saved rows must not also cover a changed question.
+ANSWER_OPENING = 2
 # The compressor pairs rows. A request that starts on an odd position reads the row
 # before it from its donor's ring, which the donor overwrites as it goes on; one that
 # starts on an even position reads nothing.
@@ -97,6 +100,7 @@ class SavedEnd:
     floor: int
     tails: dict[int, tuple[int, list[Any]]]
     owner: str
+    prompt_end: int
     slot: int | None = None
     keys: dict[int, list[Any]] | None = None
     on_drive: bool = False
@@ -276,6 +280,7 @@ class SavedEnds:
                     self.forget(known)
                     break
                 # The request came from this end, or computed the same one again.
+                known.prompt_end = max(known.prompt_end, request.num_prompt_tokens)
                 self._ends.move_to_end(id(known))
                 return known
         tails = {}
@@ -289,7 +294,8 @@ class SavedEnds:
             held = manager.req_to_blocks[request_id][first : _ceil_div(end, size)]
             tails[gid] = (first, list(held))
         saved = SavedEnd(
-            (blocks, key), base, tokens, images, low, floor, tails, request_id
+            (blocks, key), base, tokens, images, low, floor, tails, request_id,
+            request.num_prompt_tokens,
         )
         self._ends[id(saved)] = saved
         self._by_key.setdefault(saved.key, []).append(saved)
@@ -595,7 +601,10 @@ class SavedEnds:
         for saved in reversed(self._ends.values()):
             if saved.floor != floor or saved.length < end:
                 continue
-            through = max(end, saved.base, saved.length - END_SLACK)
+            through = max(
+                end, saved.base, saved.length - END_SLACK,
+                saved.prompt_end - ANSWER_OPENING,
+            )
             if through > request.num_prompt_tokens:
                 continue
             blocks, key = saved.key
@@ -663,7 +672,10 @@ class SavedEnds:
                 if start > rebuilt_from and (
                     saved.floor > rebuilt_from
                     or saved.floor < rebuilt_from
-                    and start < saved.length - END_SLACK
+                    and (
+                        start < saved.length - END_SLACK
+                        or shared < saved.prompt_end - ANSWER_OPENING
+                    )
                 ):
                     # The donor's decoder rows began later than this request's would. Or
                     # earlier, and this is no next turn but another question, whose
