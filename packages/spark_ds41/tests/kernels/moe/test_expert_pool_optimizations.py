@@ -203,6 +203,7 @@ def test_short_single_pass_prefill_init_score_and_pump_dspark_window():
     """Short single-pass prefills use initial slot score 0.50 (< 1.0 decode-hot),
     while long/multi-wave prefills keep 0.20; pump_dspark_window drains only when idle."""
     pool = object.__new__(GlobalExpertSlotPool)
+    pool._pending_nowait_live_rows = 0
     S = 8
     pool.total_slots = S
     pool.device = torch.device("cuda")
@@ -453,6 +454,7 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
     """Two layers without a GPU. Layer 0 holds experts 0..15 in slots 0..15."""
     S, E = 16, 20
     pool = object.__new__(GlobalExpertSlotPool)
+    pool._pending_nowait_live_rows = 0
     pool.total_slots = S
     pool.device = torch.device("cpu")
     pool.fast_host_route = native is not None
