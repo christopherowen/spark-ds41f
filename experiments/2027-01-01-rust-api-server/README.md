@@ -169,6 +169,20 @@ In brackets: the long prompts of Python 2 came from the cache on the drive, whic
 
 The head's memory minus the peer's shows the server's part, because what the engine itself takes differs from start to start by 0.47 GiB on both nodes, with either server: the Rust server leaves 0.77 GiB more on pair A and 0.7 GiB more on pair B.
 
+**One Spark** (`tp1`, 5,903 slots, server `170ec2c9f793bcc6`). `serve.sh` ends `speed.py` after 700 seconds, which on one Spark is before its long prompts. They are not measured here, with either server:
+
+| Requests × prompt tokens | Python 1 | Rust 1 | Rust 2 |
+|---|---:|---:|---:|
+| 1 × 55, first token | 825.0 | 827.1 | 825.4 |
+| 1 × 55, tokens per second | 22.97 | 23.07 | 22.87 |
+| 8 × 55, first token | 1,785 | 1,789 | 1,774 |
+| 8 × 55, tokens per second | 58.18 | 58.16 | 58.35 |
+| 1 × 1,166 | 6,525 | 6,593 | 6,562 |
+| 8 × 1,186 | 12,646 | 12,684 | 12,658 |
+| lowest available memory up to there, GiB | 2.88 | 3.72 | 3.79 |
+
+The engine sets the pace here, and the server's part disappears in it. After a restart with the Rust server the prompts on the drive are still there: `KV offload: 5536 blocks (1.2 GiB a node) kept from before the restart`.
+
 **Answers.** 85 requests, greedy or seeded (`answers.py`): two starts of the same server give the same answers, all of them. Between the servers, on two and on four Sparks, these differ and nothing else:
 
 - Tool calls that the token limit cuts off: the Rust server gives the call as far as it got, the Python server nothing when not streamed, or a stray `<` as text.
