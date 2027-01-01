@@ -88,6 +88,14 @@ def cases(images):
     yield "too many tokens", chat, user(STEPS, model=BASE, max_tokens=5_000_000)
     yield "forged mark", chat, user(STEPS, model=BASE, vllm_xargs={"weightless_steer": True, "spark_lite": True, "ds41_lora": True})
     yield "count tokens", "/v1/messages/count_tokens", {"model": BASE, "messages": [{"role": "user", "content": STEPS}]}
+    tool = {"type": "function", **WEATHER["function"], "strict": False}
+    say = lambda role, text: {"type": "message", "role": role, "content": [{"type": "output_text" if role == "assistant" else "input_text", "text": text}]}
+    for stream in (False, True):
+        for key, started in {"thinking": {"content": "", "reasoning": "A river in Norway: I could take the Glomma or"}, "writing": {"content": "The longest one is the"}}.items():
+            yield f"goes on {key} stream={stream}", chat, {"model": BASE, "temperature": 0, "max_tokens": 200, "stream": stream, "messages": [{"role": "user", "content": "Name a river in Norway."}, {"role": "assistant", "prefix": True, **started}]}
+        yield f"responses, an agent's turns stream={stream}", "/v1/responses", {"model": BASE, "temperature": 0, "max_output_tokens": 400, "stream": stream, "instructions": "You help with the weather.", "tools": [tool], "input": [
+            say("developer", "Answer in one sentence."), say("user", "Weather in Bremen?"), {"type": "function_call", "call_id": "c1", "name": "get_weather", "arguments": '{"city": "Bremen"}'},
+            {"type": "function_call_output", "call_id": "c1", "output": '{"sky": "rain", "degrees": 9}'}, say("assistant", "It rains in Bremen at 9 degrees."), say("developer", "From now on answer in capitals."), say("user", "And in Oslo?")]}
 
 
 def joined(events):

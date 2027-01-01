@@ -106,7 +106,9 @@ def same_pictures(x, y):
         print("   places", places)
     for modality in x["kwargs_data"]:
         for one, two in zip(x["kwargs_data"][modality], y["kwargs_data"][modality], strict=True):
-            one, two = decode(one).get_data(), decode(two).get_data()
+            one, two = ({k: v for k, v in decode(i).get_data().items() if k not in ("patches_per_image", "types_per_image")} for i in (one, two))  # those two only split a batch again
+            if one["patches"].dtype == torch.uint8:  # raw pixels, which the GPU normalises: here as DeepSeek does it
+                one["patches"] = ((one["patches"].float() / 255 - 0.5) / 0.5).to(two["patches"].dtype)
             for key in {*one, *two}:
                 v, w = one.get(key), two.get(key)
                 if isinstance(v, torch.Tensor) and isinstance(w, torch.Tensor) and v.shape == w.shape:
@@ -128,12 +130,13 @@ messages = {
     "system later": dict(system="Be short.", messages=[say("user", "Hello"), say("assistant", "Hi"), say("system", "<system-reminder>x</system-reminder>"), say("user", "Go on")]),
     "system last": dict(messages=[say("user", "Hello"), say("system", "Now be long.")]),
     "system first": dict(messages=[say("system", "Be short."), say("user", "Hello")]),
-    "systems around tools": dict(system=[block(type="text", text="x-anthropic-billing-header: cc_version=1\nBe short."), block(type="text", text="And kind.")], tools=[TOOL], messages=[say("user", [block(type="text", text="<system-reminder>a</system-reminder>"), block(type="text", text="Wetter?")]),
+    "systems around tools": dict(system=[block(type="text", text="x-anthropic-billing-header: cc_version=1"), block(type="text", text="Be short."), block(type="text", text="And kind.")], tools=[TOOL], messages=[say("user", [block(type="text", text="<system-reminder>a</system-reminder>"), block(type="text", text="Wetter?")]),
         say("system", "Reminder one."), say("assistant", [block(type="text", text="Look."), block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln"))]), say("user", [block(type="tool_result", tool_use_id="t1", content="12 °C")]),
         say("system", [block(type="text", text="Reminder two."), block(type="text", text="Reminder three.")]), say("assistant", "12 degrees."), say("user", "Thanks"), say("system", "Reminder four.")]),
     "two calls": dict(tools=[TOOL], messages=[say("user", "Wetter?"), say("assistant", [block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln")), block(type="tool_use", id="t2", name="get_weather", input=dict(city="Oslo"))]),
         say("user", [block(type="tool_result", tool_use_id="t2", content="3 °C"), block(type="tool_result", tool_use_id="t1", content="12 °C", is_error=True)])]),
-    "prefill": dict(messages=[say("user", "Hello"), say("assistant", "Hi there, my")]), "prefill, thinking": dict(thinking=dict(type="enabled", budget_tokens=2000), messages=[say("user", "Hello"), say("assistant", "Hi there, my")]),
+    "header and text in one block (the Python server drops the text too)": dict(system=[block(type="text", text="x-anthropic-billing-header: cc_version=1\nBe short.")], messages=[say("user", "Hello")]),
+    "prefill (the Python server closes it and starts a new turn)": dict(messages=[say("user", "Hello"), say("assistant", "Hi there, my")]), "prefill, thinking (the same)": dict(thinking=dict(type="enabled", budget_tokens=2000), messages=[say("user", "Hello"), say("assistant", "Hi there, my")]),
     "ends with a call": dict(tools=[TOOL], messages=[say("user", "Wetter?"), say("assistant", [block(type="text", text="Look."), block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln"))])]),
     "tool removed": dict(tools=[TOOL, dict(TOOL, name="other")], messages=[say("user", "Hello"), say("system", [block(type="text", text="One less."), block(type="tool_removal", tool=dict(type="tool_reference", name="other"))]), say("user", "Go on")]),
     "tool choice any": dict(tools=[TOOL], tool_choice=dict(type="any"), messages=[say("user", "Hello")]), "tool choice none": dict(tools=[TOOL], tool_choice=dict(type="none"), messages=[say("user", "Hello")]), "tool choice tool": dict(tools=[TOOL], tool_choice=dict(type="tool", name="get_weather"), messages=[say("user", "Hello")]),
@@ -146,7 +149,7 @@ messages = {
         say("assistant", [block(type="thinking", thinking="look", signature="s"), block(type="text", text="One moment."), block(type="tool_use", id="t1", name="get_weather", input=dict(city="Köln"))]),
         say("user", [block(type="tool_result", tool_use_id="t1", content=[block(type="text", text="12 °C")]), block(type="text", text="and tomorrow?")])]),
 }
-cases += [(f"messages {n}", "/v1/messages/render", dict(body, model=model, max_tokens=100)) for n, body in messages.items()]
+cases += [(f"messages {n}", "/v1/messages/render", dict(body, model=model, max_tokens=4000)) for n, body in messages.items()]
 FUNCTION = dict(type="function", name="get_weather", description="Weather", strict=False, parameters=dict(type="object", properties=dict(city=dict(type="string"))))
 turn = lambda role, *texts: dict(type="message", role=role, content=[dict(type="output_text" if role == "assistant" else "input_text", text=t) for t in texts])
 calls = [dict(type="reasoning", id="r1", summary=[], content=[dict(type="reasoning_text", text="look")]), dict(type="function_call", call_id="c1", name="get_weather", arguments='{"city": "Köln"}'), dict(type="function_call_output", call_id="c1", output="12 °C")]
@@ -166,7 +169,13 @@ same = bad = 0
 params = {}
 for name, path, body in cases:
     pictures.clear()
-    (ca, ia, pa), (cb, ib, pb) = ask(a, "/v1/chat/completions/render", as_chat(body)) if "messages/" in path or "responses/" in path else ask(a, path, body), ask(b, path, body)
+    try:
+        first = (a, "/v1/chat/completions/render", as_chat(body)) if "messages/" in path or "responses/" in path else (a, path, body)
+    except Exception as e:  # its own code refuses the request or has moved: not compared, and so not the same
+        bad += 1
+        print(f"NOT COMPARED {name}: {type(e).__name__} {str(e)[:200]!r}")
+        continue
+    (ca, ia, pa), (cb, ib, pb) = ask(*first), ask(b, path, body)
     if any(pictures) and not same_pictures(*pictures):
         bad += 1
         print(f"OTHER IMAGE DATA {name}")
