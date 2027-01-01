@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 08:42:35 +0000
+Subject: [PATCH 66/66] Start the Rust frontend with our served names and on
+ its own CPUs
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: the process that starts the Rust API server hands it the table of
+spark_ds41.model_variants and the CPUs of the API server; without these it runs
+on every CPU of the container, the engine's too. The engine hashes the prompts
+of marked requests itself: the Rust server sends hashes that know nothing of the
+marks, and with them the served names would take each other's cached blocks.
+Quality: keeps the served names apart; nothing else changes.
+Tests: packages/spark_ds41/tests/test_rust_server.py.
+Upstream status: local.
+---
+ vllm/entrypoints/cli/serve.py  |  4 ++++
+ vllm/v1/core/kv_cache_utils.py | 20 ++++++++++++++------
+ vllm/v1/utils.py               | 11 +++++++++++
+ 3 files changed, 29 insertions(+), 6 deletions(-)
+
+diff --git a/vllm/entrypoints/cli/serve.py b/vllm/entrypoints/cli/serve.py
+index 0a14770..483bfec 100644
+--- a/vllm/entrypoints/cli/serve.py
++++ b/vllm/entrypoints/cli/serve.py
+@@ -380,9 +380,11 @@ def run_multi_api_server(args: argparse.Namespace):
+     zmq_listeners = bind_engine_zmq_listeners(vllm_config, num_api_servers)
+     addresses = zmq_listeners.addresses
+ 
++    from spark_ds41.model_variants import model_variants
+     from spark_ds41.worker.cpu_affinity import (
+         apply_role_cpu_affinity,
+         get_container_cpuset,
++        partition_cpu_affinity,
+     )
+ 
+     get_container_cpuset(record_env=True)
+@@ -417,6 +419,8 @@ def run_multi_api_server(args: argparse.Namespace):
+                 data_parallel_size=parallel_config.data_parallel_size,
+                 stats_update_address=stats_update_address,
+                 model_config=vllm_config.model_config,
++                model_variants=model_variants(vllm_config),
++                cpus=partition_cpu_affinity().api_server_cpus,
+             )
+         else:
+             # Start API server(s).
+diff --git a/vllm/v1/core/kv_cache_utils.py b/vllm/v1/core/kv_cache_utils.py
+index 94e2748..a889d9f 100644
+--- a/vllm/v1/core/kv_cache_utils.py
++++ b/vllm/v1/core/kv_cache_utils.py
+@@ -675,6 +675,15 @@ def _gen_prompt_embeds_extra_hash_keys(
+     return [("prompt_embeds", embeds_hash)]
+ 
+ 
++def _steering_keys(params: Any) -> list[Any]:
++    """Keys that keep the blocks of the served names apart (first block only)."""
++    return [
++        module.BLOCK_HASH_KEY
++        for module in (weightless, lite, lora_endpoint)
++        if module.is_marked(params)
++    ]
++
++
+ def generate_block_hash_extra_keys(
+     request: Request, start_token_idx: int, end_token_idx: int, start_mm_idx: int
+ ) -> tuple[tuple[Any, ...] | None, int]:
+@@ -708,12 +717,7 @@ def generate_block_hash_extra_keys(
+ 
+     steering_keys: list[Any] = []
+     if start_token_idx == 0:
+-        if weightless.is_marked(request.sampling_params):
+-            steering_keys.append(weightless.BLOCK_HASH_KEY)
+-        if lite.is_marked(request.sampling_params):
+-            steering_keys.append(lite.BLOCK_HASH_KEY)
+-        if lora_endpoint.is_marked(request.sampling_params):
+-            steering_keys.append(lora_endpoint.BLOCK_HASH_KEY)
++        steering_keys = _steering_keys(request.sampling_params)
+     extra_keys: list[Any] = (
+         lora_extra_keys
+         + mm_extra_keys
+@@ -1119,6 +1123,10 @@ def frontend_block_hashes(
+     block_hashes = request.block_hashes
+     if block_hashes is None:
+         return None
++    # A frontend knows nothing of these keys: with its hashes, the served names
++    # would take each other's blocks.
++    if _steering_keys(request.sampling_params):
++        return None
+     prompt_ids = request.prompt_token_ids
+     prompt_len = len(prompt_ids) if prompt_ids is not None else 0
+     # The engine hashes a block once its lookahead tokens exist too.
+diff --git a/vllm/v1/utils.py b/vllm/v1/utils.py
+index aa8a793..8e47832 100644
+--- a/vllm/v1/utils.py
++++ b/vllm/v1/utils.py
+@@ -511,6 +511,8 @@ class RustFrontendProcessManager:
+         stats_update_address: str | None = None,
+         grpc_sock: Any | None = None,
+         model_config: "ModelConfig | None" = None,
++        model_variants: dict[str, Any] | None = None,
++        cpus: Sequence[int] = (),
+     ):
+         import os
+         import subprocess
+@@ -567,6 +569,8 @@ class RustFrontendProcessManager:
+                 )
+ 
+         args_dict = rust_frontend_args(args, model_config)
++        if model_variants:
++            args_dict["model_variants"] = model_variants
+         args_json = json.dumps(args_dict, sort_keys=True)
+         cmd.extend(["--args-json", args_json])
+ 
+@@ -577,7 +581,11 @@ class RustFrontendProcessManager:
+         redacted_json = json.dumps(redact_sensitive_args(args_dict), sort_keys=True)
+         logger.info("Launching Rust frontend: %s", " ".join(cmd[:-1] + [redacted_json]))
+         self._listeners = [input_listener, output_listener]
++        # The server gets its CPUs from this thread, before it starts its own.
++        before = os.sched_getaffinity(0) if cpus else None
+         try:
++            if cpus:
++                os.sched_setaffinity(0, cpus)
+             self._proc = subprocess.Popen(cmd, pass_fds=inherited_fds)
+         except BaseException:
+             for listener in self._listeners:
+@@ -591,6 +599,9 @@ class RustFrontendProcessManager:
+             sock.close()
+             if grpc_sock is not None:
+                 grpc_sock.close()
++        finally:
++            if before is not None:
++                os.sched_setaffinity(0, before)
+ 
+         # Create a process wrapper with a sentinel fd for monitoring
+         self.processes: list[_SubprocessWrapper] = [

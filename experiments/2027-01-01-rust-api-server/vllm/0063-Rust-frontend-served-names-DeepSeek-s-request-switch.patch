@@ -1,0 +1,1760 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 08:42:35 +0000
+Subject: [PATCH 63/66] Rust frontend: served names, DeepSeek's request
+ switches and tool namespaces
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: the Rust API server needs what 0009, 0021, 0028, 0029, 0037, 0038,
+0039 and 0055 gave the Python one. --model-variants names the served names
+that run more than the stock model: a request by such a name carries the
+name's mark to the engine, takes its sampling defaults and its reasoning
+effort, and is answered by that name; marks a client sends itself are removed.
+Chat requests may say thinking {"type": ...}, thinking_mode, and the efforts
+minimal, medium and ultra; reasoning is also sent as reasoning_content; tools
+may have a namespace. A tool call that holds back more than 8 KiB between
+tags, 16 KiB that are no JSON or 256 KiB of JSON fails instead of running on in
+silence.
+Quality: none for requests that use none of it; the prompts of the others are
+those of the Python server (experiments/2027-01-01-rust-api-server/prompts.py).
+Tests: cargo test -p vllm-server -p vllm-chat -p vllm-parser -p vllm-cmd.
+Upstream status: local.
+---
+ rust/src/chat/src/renderer/deepseek.rs        |  11 +-
+ .../src/chat/src/renderer/deepseek_v41/mod.rs |  34 +-
+ .../chat/src/renderer/deepseek_v41/tests.rs   |  58 +++-
+ rust/src/cmd/src/cli.rs                       |  13 +-
+ rust/src/cmd/src/cli/tests.rs                 |  17 +-
+ .../tool/deepseek_dsml/deepseek_v41/tests.rs  |  48 ++-
+ rust/src/parser/src/tool/deepseek_dsml/mod.rs |  63 ++++
+ .../examples/external_engine_openai_qwen.rs   |   1 +
+ rust/src/server/src/config.rs                 |   3 +
+ rust/src/server/src/lib.rs                    |   5 +
+ rust/src/server/src/lora.rs                   |  10 +-
+ rust/src/server/src/model_variants.rs         | 282 +++++++++++++++++
+ rust/src/server/src/render.rs                 |   1 +
+ .../server/src/routes/anthropic/convert.rs    |  11 +-
+ .../server/src/routes/anthropic/response.rs   |  10 +-
+ .../src/routes/inference/generate/convert.rs  |   2 +
+ .../src/routes/openai/chat_completions.rs     |   7 +-
+ .../routes/openai/chat_completions/convert.rs |  81 ++++-
+ .../routes/openai/chat_completions/types.rs   |  23 ++
+ .../src/routes/openai/completions/convert.rs  |   5 +-
+ .../src/routes/openai/responses/convert.rs    |  17 +-
+ .../server/src/routes/openai/utils/types.rs   | 292 +++++++++++++++++-
+ rust/src/server/src/serve_tests.rs            |   1 +
+ rust/src/server/src/state.rs                  |  20 +-
+ 24 files changed, 983 insertions(+), 32 deletions(-)
+ create mode 100644 rust/src/server/src/model_variants.rs
+
+diff --git a/rust/src/chat/src/renderer/deepseek.rs b/rust/src/chat/src/renderer/deepseek.rs
+index 93cefba..743bc98 100644
+--- a/rust/src/chat/src/renderer/deepseek.rs
++++ b/rust/src/chat/src/renderer/deepseek.rs
+@@ -371,10 +371,11 @@ pub(super) fn resolve_reasoning(
+         DsDialect::V41 => {
+             let budget = match effort {
+                 EffortValue::String(effort) => match effort.as_str() {
+-                    "low" => 50,
+-                    "high" => 75,
+-                    "xhigh" => 75,
+-                    "max" => 100,
++                    // The DeepSeek API's aliases: minimal as low, medium as
++                    // high, ultra as max.
++                    "minimal" | "low" => 50,
++                    "medium" | "high" | "xhigh" => 75,
++                    "max" | "ultra" => 100,
+                     _ => return Err(invalid_v41_reasoning_effort()),
+                 },
+                 EffortValue::Number(budget) => budget
+@@ -406,7 +407,7 @@ fn reasoning_prompt(control: &ReasoningControl, dialect: DsDialect) -> Cow<'stat
+ 
+ fn invalid_v41_reasoning_effort() -> Error {
+     Error::InvalidReasoningEffort(
+-        "DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, or an integer within [1, 100] in chat_template_kwargs".to_string(),
++        "DeepSeek V4.1 reasoning_effort must be minimal, low, medium, high, xhigh, max, ultra, or an integer within [1, 100] in chat_template_kwargs".to_string(),
+     )
+ }
+ 
+diff --git a/rust/src/chat/src/renderer/deepseek_v41/mod.rs b/rust/src/chat/src/renderer/deepseek_v41/mod.rs
+index 963a5ba..6997b18 100644
+--- a/rust/src/chat/src/renderer/deepseek_v41/mod.rs
++++ b/rust/src/chat/src/renderer/deepseek_v41/mod.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
++use crate::error::invalid_reasoning_control;
++use std::borrow::Cow;
+ use std::collections::HashMap;
+ use std::sync::Arc;
+ 
+@@ -50,7 +52,7 @@ impl ChatRenderer for DeepSeekV41ChatRenderer {
+     fn render(&self, request: &ChatRequest) -> Result<RenderedPrompt> {
+         request.validate()?;
+         let reasoning = deepseek::resolve_reasoning(
+-            ReasoningControl::resolve(request, &self.default_template_kwargs)?,
++            resolve_control(request, &self.default_template_kwargs)?,
+             DsDialect::V41,
+         )?;
+         let (prompt, media_order) = deepseek::render_request_with_media_order(
+@@ -72,5 +74,35 @@ impl ChatRenderer for DeepSeekV41ChatRenderer {
+     }
+ }
+ 
++/// The reasoning controls of a request, with `thinking_mode`, the switch of the
++/// checkpoint's own template, before the other spellings.
++fn resolve_control(
++    request: &ChatRequest,
++    defaults: &HashMap<String, Value>,
++) -> Result<ReasoningControl> {
++    let options = &request.chat_options;
++    let kwargs = with_thinking_mode(&options.template_kwargs)?;
++    let control = ReasoningControl::from_kwargs(&kwargs, options.reasoning_effort.as_ref())?;
++    let defaults = with_thinking_mode(defaults)?;
++    Ok(control.fallback(ReasoningControl::from_template_kwargs(&defaults)?))
++}
++
++/// Translate `thinking_mode` into the `thinking` switch.
++fn with_thinking_mode(kwargs: &HashMap<String, Value>) -> Result<Cow<'_, HashMap<String, Value>>> {
++    let enabled = match kwargs.get("thinking_mode") {
++        None => return Ok(Cow::Borrowed(kwargs)),
++        Some(Value::String(mode)) if mode == "thinking" => true,
++        Some(Value::String(mode)) if mode == "chat" => false,
++        Some(mode) => {
++            return Err(invalid_reasoning_control!(
++                "DeepSeek V4.1 thinking_mode must be \"chat\" or \"thinking\", got {mode}"
++            ));
++        }
++    };
++    let mut kwargs = kwargs.clone();
++    kwargs.insert("thinking".to_string(), Value::Bool(enabled));
++    Ok(Cow::Owned(kwargs))
++}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/rust/src/chat/src/renderer/deepseek_v41/tests.rs b/rust/src/chat/src/renderer/deepseek_v41/tests.rs
+index 156ab7a..8e432e1 100644
+--- a/rust/src/chat/src/renderer/deepseek_v41/tests.rs
++++ b/rust/src/chat/src/renderer/deepseek_v41/tests.rs
+@@ -528,8 +528,8 @@ fn enabling_with_none_inherits_deployment_effort_and_reports_numeric_control() {
+ #[test]
+ fn rejects_undefined_effort_names_and_invalid_numeric_budgets() {
+     for effort in [
+-        json!("medium"),
+-        json!("minimal"),
++        json!("extreme"),
++        json!(""),
+         json!(-1),
+         json!(0),
+         json!(101),
+@@ -541,12 +541,6 @@ fn rejects_undefined_effort_names_and_invalid_numeric_budgets() {
+         let error = DeepSeekV41ChatRenderer::default().render(&request).unwrap_err();
+         assert!(error.kind().is_invalid_request());
+     }
+-    for effort in [EffortValue::from("minimal"), EffortValue::from("medium")] {
+-        let mut request = request();
+-        request.chat_options.reasoning_effort = Some(effort);
+-        let error = DeepSeekV41ChatRenderer::default().render(&request).unwrap_err();
+-        assert!(error.kind().is_invalid_request());
+-    }
+ }
+ 
+ #[test]
+@@ -697,3 +691,51 @@ fn joins_assistant_text_parts_with_reference_separator() {
+         answer two<｜end▁of▁sentence｜><｜User｜>next<｜Assistant｜></think>"#]]
+     .assert_eq(&render(&request));
+ }
++
++#[test]
++fn thinking_mode_is_the_switch_of_the_checkpoint() {
++    let prompt = |kwargs: Value, effort: Option<EffortValue>| {
++        let mut request = request();
++        request.chat_options.template_kwargs = serde_json::from_value(kwargs).unwrap();
++        request.chat_options.reasoning_effort = effort;
++        DeepSeekV41ChatRenderer::default()
++            .render(&request)
++            .map(|rendered| rendered.prompt.into_text().unwrap())
++    };
++    let on = prompt(json!({"thinking": true}), None).unwrap();
++    let off = prompt(json!({"thinking": false}), None).unwrap();
++    assert_ne!(on, off);
++    assert_eq!(
++        prompt(json!({"thinking_mode": "thinking"}), None).unwrap(),
++        on
++    );
++    assert_eq!(prompt(json!({"thinking_mode": "chat"}), None).unwrap(), off);
++    // It goes before the other spellings, and an effort cannot switch it.
++    assert_eq!(
++        prompt(json!({"thinking_mode": "chat", "thinking": true}), None).unwrap(),
++        off
++    );
++    assert_eq!(
++        prompt(json!({"thinking_mode": "chat"}), Some("high".into())).unwrap(),
++        off
++    );
++    assert_eq!(
++        prompt(json!({"thinking_mode": "thinking"}), Some("none".into())).unwrap(),
++        on
++    );
++    for wrong in [json!("auto"), json!(null), json!(true)] {
++        assert!(prompt(json!({"thinking_mode": wrong}), None).is_err());
++    }
++}
++
++#[test]
++fn effort_names_of_the_deepseek_api_are_aliases() {
++    let prompt = |effort: &str| {
++        let mut request = request();
++        request.chat_options.reasoning_effort = Some(effort.into());
++        render(&request)
++    };
++    for (alias, name) in [("minimal", "low"), ("medium", "high"), ("ultra", "max")] {
++        assert_eq!(prompt(alias), prompt(name), "{alias}");
++    }
++}
+diff --git a/rust/src/cmd/src/cli.rs b/rust/src/cmd/src/cli.rs
+index 934d3ad..5869a71 100644
+--- a/rust/src/cmd/src/cli.rs
++++ b/rust/src/cmd/src/cli.rs
+@@ -49,8 +49,9 @@ use vllm_server::{
+     CoordinatorMode, CorsConfig, CustomHistogramBuckets, DEFAULT_KEEP_ALIVE_TIMEOUT,
+     DEFAULT_LOG_STATS_INTERVAL, DEFAULT_MAX_COMPLETION_PROMPTS, DEFAULT_MAX_N_SEQUENCES,
+     DEFAULT_REQUEST_BODY_LIMIT_BYTES, DecisionsReadStrategy, DefaultMmLoras, EngineCoreConfig,
+-    FingerprintMode, HttpListenerMode, LlmSource, LoraModulePath, OutputLogConfig, OutputLogging,
+-    ParserSelection, ReasoningEffort, RenderConfig, RendererSelection, Server, ServerConfig,
++    FingerprintMode, HttpListenerMode, LlmSource, LoraModulePath, ModelVariants, OutputLogConfig,
++    OutputLogging, ParserSelection, ReasoningEffort, RenderConfig, RendererSelection, Server,
++    ServerConfig,
+ };
+ use vllm_text::backend::hf::{HfOverrides, ModelFileSources};
+ use vllm_tracing::{LogFormatter, LogLevel};
+@@ -753,6 +754,13 @@ pub struct SharedRuntimeArgs {
+     #[serde(default)]
+     pub tokens_only: bool,
+ 
++    /// Served model names that select a variant of the base model, as JSON:
++    /// `{"name": {"mark": "key", "sampling_defaults": {...}, "reasoning_effort": "low"}}`.
++    /// The requests of a variant carry its mark in `extra_args` to the engine.
++    #[arg(long, value_parser = parse_json::<ModelVariants>, default_value = "{}", value_name = "JSON")]
++    #[serde(default)]
++    pub model_variants: ModelVariants,
++
+     /// Send an SSE keep-alive comment line every this many seconds when a
+     /// streaming response is idle (queued, prefill, or between tokens), to
+     /// prevent reverse proxies/tunnels with read timeouts from closing the
+@@ -1219,6 +1227,7 @@ impl SharedRuntimeArgs {
+             chat_template_content_format: self.chat_template_content_format,
+             max_logprobs: self.max_logprobs,
+             api_server_options: self.api_server_options(),
++            model_variants: self.model_variants.clone(),
+             fingerprint_mode: self.fingerprint_mode_config(),
+             cors: self.cors_config(),
+             access_log: self.access_log_config(),
+diff --git a/rust/src/cmd/src/cli/tests.rs b/rust/src/cmd/src/cli/tests.rs
+index d7e6800..e578846 100644
+--- a/rust/src/cmd/src/cli/tests.rs
++++ b/rust/src/cmd/src/cli/tests.rs
+@@ -477,6 +477,9 @@ fn serve_args_forward_python_flags_with_separator() {
+                         log_error_stack: None,
+                         enable_scale_out: None,
+                         tokens_only: false,
++                        model_variants: ModelVariants(
++                            {},
++                        ),
+                         sse_keep_alive_interval: 0,
+                         fingerprint_mode: Full,
+                         fingerprint_value: None,
+@@ -3839,7 +3842,7 @@ fn args_json_rejection_names_argument_path() {
+     let reject =
+         |field: &str| read_args_json(&format!(r#"{{"model_tag":"m",{field}}}"#)).unwrap_err();
+     expect!["--limit-mm-per-prompt: unknown variant `mm_embeds`, expected one of `image`, `audio`, `video`"].assert_eq(&reject(r#""limit_mm_per_prompt":{"mm_embeds":1}"#));
+-    expect!["--reasoning-effort-map: unknown variant `extreme`, expected one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`"].assert_eq(&reject(r#""reasoning_effort_map":{"extreme":"x"}"#));
++    expect!["--reasoning-effort-map: unknown variant `extreme`, expected one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`"].assert_eq(&reject(r#""reasoning_effort_map":{"extreme":"x"}"#));
+     expect![
+         "--default-mm-loras: unknown variant `smell`, expected one of `image`, `audio`, `video`"
+     ]
+@@ -4451,6 +4454,9 @@ fn serve_args_accept_handshake_aliases() {
+                         log_error_stack: None,
+                         enable_scale_out: None,
+                         tokens_only: false,
++                        model_variants: ModelVariants(
++                            {},
++                        ),
+                         sse_keep_alive_interval: 0,
+                         fingerprint_mode: Full,
+                         fingerprint_value: None,
+@@ -4780,6 +4786,9 @@ fn serve_frontend_config_uses_dp_address_as_advertised_host() {
+                         Debug,
+                     ),
+                 },
++                model_variants: ModelVariants(
++                    {},
++                ),
+                 fingerprint_mode: Full,
+                 cors: CorsConfig {
+                     allow_origins: [],
+@@ -4947,6 +4956,9 @@ fn serve_frontend_config_keeps_tcp_transport_for_non_local_only_topology() {
+                         Debug,
+                     ),
+                 },
++                model_variants: ModelVariants(
++                    {},
++                ),
+                 fingerprint_mode: Full,
+                 cors: CorsConfig {
+                     allow_origins: [],
+@@ -5220,6 +5232,9 @@ fn frontend_config_uses_external_coordinator_when_coordinator_address_is_present
+                         Debug,
+                     ),
+                 },
++                model_variants: ModelVariants(
++                    {},
++                ),
+                 fingerprint_mode: Full,
+                 cors: CorsConfig {
+                     allow_origins: [],
+diff --git a/rust/src/parser/src/tool/deepseek_dsml/deepseek_v41/tests.rs b/rust/src/parser/src/tool/deepseek_dsml/deepseek_v41/tests.rs
+index 0d51b74..cfb2598 100644
+--- a/rust/src/parser/src/tool/deepseek_dsml/deepseek_v41/tests.rs
++++ b/rust/src/parser/src/tool/deepseek_dsml/deepseek_v41/tests.rs
+@@ -10,7 +10,7 @@ use xgrammar_structural_tag::{
+     FunctionDefinition, FunctionToolParam, ToolChoice, ToolParam, build_structural_tag,
+ };
+ 
+-use super::super::test_utils::{collect_stream, tokenizer};
++use super::super::test_utils::{DsmlParserTestExt as _, collect_stream, tokenizer};
+ use super::DeepSeekV41ToolParser;
+ use crate::tool::test_utils::split_by_chars;
+ use crate::tool::{Tool, ToolParser, ToolParserContext};
+@@ -171,3 +171,49 @@ fn structural_tag_respects_parameter_schemas_and_strict() {
+         }
+     }
+ }
++
++/// What the parser says to a call that opens with `head` and goes on with
++/// `piece` until it has held `bytes` bytes.
++fn hold(head: &str, piece: &str, bytes: usize) -> Result<(), String> {
++    let mut parser = DeepSeekV41ToolParser::create(ToolParserContext {
++        tools: &tools(),
++        tokenizer: Arc::new(tokenizer()),
++    })
++    .unwrap();
++    let mut feed =
++        |text: &str| parser.parse_chunk(text).map(drop).map_err(|error| error.to_string());
++    feed("<｜DSML｜ calls>\n")?;
++    feed(head)?;
++    let piece = piece.repeat(1024 / piece.len());
++    for _ in 0..bytes / piece.len() {
++        feed(&piece)?;
++    }
++    Ok(())
++}
++
++#[test]
++fn a_call_that_holds_too_much_fails() {
++    const INVOKE: &str = "<｜DSML｜ invoke name=\"lookup\">\n";
++    let value =
++        |name: &str| format!("{INVOKE}<｜DSML｜ parameter name=\"{name}\" string=\"false\">");
++    let text = format!("{INVOKE}<｜DSML｜ parameter name=\"query\" string=\"true\">");
++    // Text streams as it arrives, whatever its length.
++    hold(&text, "again ", 1 << 20).unwrap();
++    // Between tags there is only white space, and a tag has an end.
++    for head in ["", INVOKE, "<｜DSML｜ invoke name=\""] {
++        let piece = if head.ends_with('\n') || head.is_empty() {
++            " "
++        } else {
++            "again "
++        };
++        hold(head, piece, 4 << 10).unwrap();
++        hold(head, piece, 16 << 10).unwrap_err();
++    }
++    // JSON is held until it is complete, up to a limit.
++    let list = format!("{}[", value("items"));
++    hold(&list, "1, ", 200 << 10).unwrap();
++    hold(&list, "1, ", 300 << 10).unwrap_err();
++    // What is no JSON fails early.
++    hold(&value("items"), "again ", 8 << 10).unwrap();
++    hold(&value("items"), "again ", 40 << 10).unwrap_err();
++}
+diff --git a/rust/src/parser/src/tool/deepseek_dsml/mod.rs b/rust/src/parser/src/tool/deepseek_dsml/mod.rs
+index 08c5137..2453b28 100644
+--- a/rust/src/parser/src/tool/deepseek_dsml/mod.rs
++++ b/rust/src/parser/src/tool/deepseek_dsml/mod.rs
+@@ -120,6 +120,14 @@ fn dsml_marker(dsml: Option<&MarkerToken>, spelling: &str) -> Marker {
+     Marker::text(before).then_token(dsml).then_text(after)
+ }
+ 
++/// The most bytes held back between tags: a model that loops there would run on
++/// without a word to the client.
++const MAX_HELD_MARKUP_BYTES: usize = 8 << 10;
++/// From this size on, a held value has to be the beginning of a JSON text.
++const MIN_CHECKED_VALUE_BYTES: usize = 16 << 10;
++/// The most bytes of one held value.
++const MAX_HELD_VALUE_BYTES: usize = 256 << 10;
++
+ #[derive(Debug)]
+ enum DsmlMode {
+     Text,
+@@ -219,6 +227,8 @@ struct DeepSeekDsmlToolParser {
+     emitted_invoke_count: usize,
+     tool_parameters: ToolSchemas,
+     markers: DsmlMarkers,
++    /// Held bytes at which a buffered value is checked again.
++    next_value_check: usize,
+ }
+ 
+ impl DeepSeekDsmlToolParser {
+@@ -230,6 +240,7 @@ impl DeepSeekDsmlToolParser {
+             emitted_invoke_count: 0,
+             tool_parameters: ToolSchemas::from_tools(tools),
+             markers: DsmlMarkers::new(tokens, tokenizer),
++            next_value_check: MIN_CHECKED_VALUE_BYTES,
+         }
+     }
+ 
+@@ -338,6 +349,45 @@ impl DeepSeekDsmlToolParser {
+             let _ = self.buffer.drain_prefix(consumed_len);
+         }
+ 
++        self.check_held()
++    }
++
++    /// Fail a call that holds back more than a sound one would.
++    fn check_held(&mut self) -> Result<()> {
++        let held = self.buffer.text.len();
++        match &self.mode {
++            DsmlMode::ToolBlock
++            | DsmlMode::Invoke {
++                body: InvokeBody::Parameters,
++                ..
++            } if held > MAX_HELD_MARKUP_BYTES => {
++                return Err(parsing_failed!(
++                    "DeepSeek DSML tool call has {held} bytes without a tag"
++                ));
++            }
++            DsmlMode::Invoke {
++                body: InvokeBody::BufferedParameter { conversion, .. },
++                ..
++            } => {
++                if held > MAX_HELD_VALUE_BYTES {
++                    return Err(parsing_failed!(
++                        "DeepSeek DSML parameter value exceeds {MAX_HELD_VALUE_BYTES} bytes"
++                    ));
++                }
++                if matches!(conversion, ValueConversion::Json) && held >= self.next_value_check {
++                    // Checked from the start each time the value has doubled.
++                    self.next_value_check = 2 * held;
++                    if !is_json_beginning(&self.buffer.text) {
++                        return Err(parsing_failed!(
++                            "DeepSeek DSML parameter value of {held} bytes is not JSON"
++                        ));
++                    }
++                }
++                return Ok(());
++            }
++            _ => {}
++        }
++        self.next_value_check = MIN_CHECKED_VALUE_BYTES;
+         Ok(())
+     }
+ 
+@@ -357,6 +407,19 @@ impl DeepSeekDsmlToolParser {
+     }
+ }
+ 
++/// Whether `text` is JSON so far, perhaps with the beginning of a closing tag.
++fn is_json_beginning(text: &str) -> bool {
++    let text = text.rfind("</").map_or(text, |tag| {
++        if text.len() - tag < 64 {
++            &text[..tag]
++        } else {
++            text
++        }
++    });
++    serde_json::from_str::<serde::de::IgnoredAny>(text)
++        .map_or_else(|error| error.is_eof(), |_| true)
++}
++
+ /// Parse a DSML event for the current parser mode.
+ fn parse_next_dsml_event(input: &mut DsmlInput<'_>, mode: &mut DsmlMode) -> ModalResult<DsmlEvent> {
+     match mode {
+diff --git a/rust/src/server/examples/external_engine_openai_qwen.rs b/rust/src/server/examples/external_engine_openai_qwen.rs
+index 5542a4f..b89197e 100644
+--- a/rust/src/server/examples/external_engine_openai_qwen.rs
++++ b/rust/src/server/examples/external_engine_openai_qwen.rs
+@@ -87,6 +87,7 @@ async fn main() -> Result<()> {
+         chat_template_content_format: ChatTemplateContentFormatOption::Auto,
+         max_logprobs: None,
+         api_server_options: ApiServerOptions::default(),
++        model_variants: Default::default(),
+         fingerprint_mode: Default::default(),
+         cors: CorsConfig::default(),
+         access_log: AccessLogConfig::default(),
+diff --git a/rust/src/server/src/config.rs b/rust/src/server/src/config.rs
+index 7a2b102..fbf8ce5 100644
+--- a/rust/src/server/src/config.rs
++++ b/rust/src/server/src/config.rs
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
++use crate::model_variants::ModelVariants;
+ use std::collections::HashMap;
+ use std::fmt;
+ use std::num::{NonZeroU32, NonZeroUsize};
+@@ -436,6 +437,8 @@ pub struct ServerConfig {
+     pub max_logprobs: Option<i32>,
+     /// HTTP/API-server behavior switches.
+     pub api_server_options: ApiServerOptions,
++    /// Served names that select a variant of the base model.
++    pub model_variants: ModelVariants,
+     /// What `system_fingerprint` reports on chat and completion responses.
+     pub fingerprint_mode: FingerprintMode,
+     /// CORS settings applied to every HTTP response.
+diff --git a/rust/src/server/src/lib.rs b/rust/src/server/src/lib.rs
+index 7486c38..e54eb3b 100644
+--- a/rust/src/server/src/lib.rs
++++ b/rust/src/server/src/lib.rs
+@@ -12,6 +12,7 @@ mod lora;
+ mod middleware;
+ mod mm_wire;
+ mod model_names;
++mod model_variants;
+ mod render;
+ mod routes;
+ mod runtime;
+@@ -43,6 +44,7 @@ use hyper::server::conn::http1;
+ use hyper_util::rt::{TokioIo, TokioTimer};
+ use hyper_util::server::graceful::GracefulShutdown;
+ use hyper_util::service::TowerToHyperService;
++pub use model_variants::{ModelVariant, ModelVariants, VariantSamplingDefaults};
+ pub use render::{RenderConfig, serve_render};
+ pub use routes::openai::utils::types::ReasoningEffort;
+ use thiserror_ext::AsReport as _;
+@@ -250,7 +252,10 @@ async fn build_state(
+         None => None,
+     };
+ 
++    (config.model_variants.validate(&served_model_names))
++        .map_err(|error| anyhow::anyhow!("invalid --model-variants: {error}"))?;
+     let mut state = AppState::new(served_model_names, chat)
++        .with_model_variants(config.model_variants.clone())
+         .with_model_path(config.model.clone())
+         .with_api_server_options(config.api_server_options)
+         .with_api_keys(config.api_keys.clone())
+diff --git a/rust/src/server/src/lora.rs b/rust/src/server/src/lora.rs
+index f57882d..6f01f89 100644
+--- a/rust/src/server/src/lora.rs
++++ b/rust/src/server/src/lora.rs
+@@ -18,6 +18,7 @@ use vllm_engine_core_client::protocol::multimodal::MmModality;
+ 
+ use crate::config::{DefaultMmLoras, LoraModulePath};
+ use crate::model_names::ServedModelNames;
++use crate::model_variants::VariantSelection;
+ use crate::state::AppState;
+ 
+ const RUNTIME_LORA_ALLOWED_PATH_PREFIXES_ENV: &str = "VLLM_RUNTIME_LORA_ALLOWED_PATH_PREFIXES";
+@@ -129,6 +130,8 @@ impl LoadedLora {
+ pub(crate) struct LoraModelResolution {
+     pub model_names: ServedModelNames,
+     pub lora_request: Option<LoraRequest>,
++    /// What the model name selects besides an adapter.
++    pub variant: VariantSelection,
+ }
+ 
+ impl LoraModelResolution {
+@@ -138,7 +141,11 @@ impl LoraModelResolution {
+         self.lora_request
+             .as_ref()
+             .map(|request| request.lora_name.clone())
+-            .unwrap_or_else(|| self.model_names.primary().to_string())
++            .unwrap_or_else(|| {
++                (self.variant.response_model())
++                    .unwrap_or_else(|| self.model_names.primary())
++                    .to_string()
++            })
+     }
+ }
+ 
+@@ -323,6 +330,7 @@ impl LoraManager {
+         LoraModelResolution {
+             model_names,
+             lora_request,
++            variant: VariantSelection::default(),
+         }
+     }
+ 
+diff --git a/rust/src/server/src/model_variants.rs b/rust/src/server/src/model_variants.rs
+new file mode 100644
+index 0000000..27e300d
+--- /dev/null
++++ b/rust/src/server/src/model_variants.rs
+@@ -0,0 +1,282 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++
++//! Served model names that select a variant of the base model.
++//!
++//! The engine runs the variant for requests that carry its mark in
++//! `SamplingParams.extra_args`, and keeps their prefix-cache blocks apart. Only
++//! the server sets a mark: one that a caller sends is dropped.
++
++use std::collections::{BTreeMap, BTreeSet};
++use std::num::NonZeroU32;
++use std::sync::Arc;
++
++use serde::{Deserialize, Serialize};
++use serde_json::Value;
++use vllm_chat::ChatOptions;
++use vllm_text::SamplingParams;
++
++use crate::error::{ApiError, bail_invalid_request};
++
++/// What a request to one served name gets that the base model does not.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct ModelVariant {
++    /// The `extra_args` key that marks the requests for the engine.
++    pub mark: String,
++    /// Sampling defaults that go before the deployment's.
++    #[serde(default)]
++    pub sampling_defaults: VariantSamplingDefaults,
++    /// The effort of chats that choose neither an effort nor a thinking mode.
++    #[serde(default)]
++    pub reasoning_effort: Option<String>,
++}
++
++/// The sampling parameters a variant may set a default for.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields, default)]
++pub struct VariantSamplingDefaults {
++    pub temperature: Option<f32>,
++    pub top_p: Option<f32>,
++    pub top_k: Option<u32>,
++    pub min_p: Option<f32>,
++}
++
++// The values come from JSON, which has no NaN.
++impl Eq for VariantSamplingDefaults {}
++
++/// The variants a server offers, by served model name.
++#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(transparent)]
++pub struct ModelVariants(Arc<BTreeMap<String, ModelVariant>>);
++
++impl ModelVariants {
++    /// Check the variants against the served base names, of which each must be
++    /// one.
++    pub fn validate(&self, served: &[String]) -> Result<(), String> {
++        let mut marks = BTreeSet::new();
++        for (name, variant) in self.0.iter() {
++            if !served.contains(name) {
++                return Err(format!("model variant `{name}` is not a served model name"));
++            }
++            if variant.mark.is_empty() || !marks.insert(&variant.mark) {
++                return Err(format!("model variant `{name}` needs a mark of its own"));
++            }
++        }
++        Ok(())
++    }
++
++    /// The variant that `model` selects; an absent or empty name selects the
++    /// primary model, as everywhere.
++    pub(crate) fn select(&self, model: Option<&str>, primary: &str) -> VariantSelection {
++        let requested = model.filter(|name| !name.is_empty());
++        let name = requested.unwrap_or(primary);
++        let response_model = (self.0.contains_key(name)
++            || (requested.is_some() && self.0.contains_key(primary)))
++        .then(|| name.to_string());
++        VariantSelection {
++            variants: self.clone(),
++            selected: self.0.get(name).cloned(),
++            response_model,
++        }
++    }
++}
++
++/// The outcome of [`ModelVariants::select`] for one request.
++#[derive(Debug, Clone, Default)]
++pub(crate) struct VariantSelection {
++    variants: ModelVariants,
++    selected: Option<ModelVariant>,
++    /// The name responses report when it is not the primary one.
++    response_model: Option<String>,
++}
++
++impl VariantSelection {
++    /// The name to report as `model`, if the variant decides it.
++    pub fn response_model(&self) -> Option<&str> {
++        self.response_model.as_deref()
++    }
++
++    /// Refuse what a variant cannot do.
++    pub fn check(&self, use_beam_search: bool) -> Result<(), ApiError> {
++        if use_beam_search && self.selected.is_some() {
++            let name = self.response_model.as_deref().unwrap_or_default();
++            bail_invalid_request!(
++                param = "model",
++                "The model `{name}` is served by chat completions, completions, responses and messages, without beam search."
++            );
++        }
++        Ok(())
++    }
++
++    /// Fill in the variant's defaults and set its mark, after dropping any
++    /// mark the caller sent.
++    pub fn apply_to_sampling(&self, params: &mut SamplingParams, n: NonZeroU32) {
++        if let Some(args) = &mut params.vllm_xargs {
++            args.retain(|key, _| !self.variants.0.values().any(|variant| variant.mark == *key));
++            if args.is_empty() {
++                params.vllm_xargs = None;
++            }
++        }
++        let Some(variant) = &self.selected else {
++            return;
++        };
++        let defaults = variant.sampling_defaults;
++        // Greedy sampling would make every one of several choices the same.
++        let temperature =
++            defaults.temperature.filter(|temperature| *temperature != 0.0 || n.get() == 1);
++        params.temperature = params.temperature.or(temperature);
++        params.top_p = params.top_p.or(defaults.top_p);
++        params.top_k = params.top_k.or(defaults.top_k);
++        params.min_p = params.min_p.or(defaults.min_p);
++        params
++            .vllm_xargs
++            .get_or_insert_default()
++            .insert(variant.mark.clone(), Value::Bool(true));
++    }
++
++    /// Fill in the variant's reasoning effort, unless the request chose how to
++    /// think: by an effort, by a template switch, or as `explicit` says.
++    pub fn apply_to_chat(&self, options: &mut ChatOptions, explicit: bool) {
++        const SWITCHES: [&str; 4] = [
++            "thinking",
++            "enable_thinking",
++            "thinking_mode",
++            "reasoning_effort",
++        ];
++        let Some(effort) = self.selected.as_ref().and_then(|v| v.reasoning_effort.as_deref())
++        else {
++            return;
++        };
++        if explicit
++            || options.reasoning_effort.is_some()
++            || SWITCHES.iter().any(|key| options.template_kwargs.contains_key(*key))
++        {
++            return;
++        }
++        options.reasoning_effort = Some(effort.into());
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use serde_json::json;
++
++    use super::*;
++
++    fn variants() -> ModelVariants {
++        serde_json::from_value(json!({
++            "base-lite": {"mark": "lite", "sampling_defaults": {"temperature": 0.0}, "reasoning_effort": "low"},
++            "base-steered": {"mark": "steer", "sampling_defaults": {"temperature": 0.3, "top_p": 0.95}},
++        }))
++        .unwrap()
++    }
++
++    fn sampling(select: Option<&str>, body: Value, n: u32) -> Value {
++        let mut params = SamplingParams {
++            temperature: body["temperature"].as_f64().map(|t| t as f32),
++            vllm_xargs: serde_json::from_value(body["xargs"].clone()).unwrap(),
++            ..Default::default()
++        };
++        let n = NonZeroU32::new(n).unwrap();
++        variants().select(select, "base").apply_to_sampling(&mut params, n);
++        json!([params.temperature, params.vllm_xargs])
++    }
++
++    #[test]
++    fn a_name_sets_its_own_mark_and_defaults() {
++        assert_eq!(sampling(None, json!({}), 1), json!([null, null]));
++        assert_eq!(sampling(Some("base"), json!({}), 1), json!([null, null]));
++        assert_eq!(
++            sampling(Some("base-lite"), json!({}), 1),
++            json!([0.0, {"lite": true}])
++        );
++        assert_eq!(
++            sampling(Some("base-lite"), json!({}), 2),
++            json!([null, {"lite": true}])
++        );
++        assert_eq!(
++            sampling(
++                Some("base-lite"),
++                json!({"temperature": 1.0, "xargs": {"a": 1}}),
++                1
++            ),
++            json!([1.0, {"a": 1, "lite": true}])
++        );
++    }
++
++    #[test]
++    fn a_mark_from_the_caller_is_dropped() {
++        let forged = json!({"xargs": {"lite": true, "steer": true}});
++        assert_eq!(
++            sampling(Some("base"), forged.clone(), 1),
++            json!([null, null])
++        );
++        assert_eq!(
++            sampling(Some("base-lite"), forged, 1),
++            json!([0.0, {"lite": true}])
++        );
++    }
++
++    #[test]
++    fn responses_report_the_variant_by_its_name() {
++        let variants = variants();
++        let model = |model, primary| {
++            variants.select(model, primary).response_model().map(ToString::to_string)
++        };
++        assert_eq!(model(Some("base"), "base"), None);
++        assert_eq!(
++            model(Some("base-lite"), "base"),
++            Some("base-lite".to_string())
++        );
++        assert_eq!(model(None, "base-lite"), Some("base-lite".to_string()));
++        assert_eq!(model(Some("base"), "base-lite"), Some("base".to_string()));
++    }
++
++    #[test]
++    fn the_effort_is_a_default_only() {
++        let effort = |options: ChatOptions, explicit| {
++            let mut options = options;
++            variants()
++                .select(Some("base-lite"), "base")
++                .apply_to_chat(&mut options, explicit);
++            options.reasoning_effort
++        };
++        assert_eq!(effort(ChatOptions::default(), false), Some("low".into()));
++        assert_eq!(effort(ChatOptions::default(), true), None);
++        let high = ChatOptions {
++            reasoning_effort: Some("high".into()),
++            ..Default::default()
++        };
++        assert_eq!(effort(high, false), Some("high".into()));
++        for key in [
++            "thinking",
++            "enable_thinking",
++            "thinking_mode",
++            "reasoning_effort",
++        ] {
++            let options = ChatOptions {
++                template_kwargs: [(key.to_string(), json!(null))].into(),
++                ..Default::default()
++            };
++            assert_eq!(effort(options, false), None, "{key}");
++        }
++    }
++
++    #[test]
++    fn variants_are_checked_at_the_start() {
++        let served = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
++        assert!(variants().validate(&served(&["base", "base-lite", "base-steered"])).is_ok());
++        assert!(variants().validate(&served(&["base"])).is_err());
++        let twice: ModelVariants =
++            serde_json::from_value(json!({"a": {"mark": "m"}, "b": {"mark": "m"}})).unwrap();
++        assert!(twice.validate(&served(&["a", "b"])).is_err());
++    }
++
++    #[test]
++    fn beam_search_is_refused_for_variants() {
++        assert!(variants().select(Some("base"), "base").check(true).is_ok());
++        assert!(variants().select(Some("base-lite"), "base").check(false).is_ok());
++        assert!(variants().select(Some("base-lite"), "base").check(true).is_err());
++    }
++}
+diff --git a/rust/src/server/src/render.rs b/rust/src/server/src/render.rs
+index dc0651b..bcd8a31 100644
+--- a/rust/src/server/src/render.rs
++++ b/rust/src/server/src/render.rs
+@@ -186,6 +186,7 @@ impl RenderContext for RenderState {
+         LoraModelResolution {
+             model_names: self.model_names(),
+             lora_request: None,
++            variant: Default::default(),
+         }
+     }
+ }
+diff --git a/rust/src/server/src/routes/anthropic/convert.rs b/rust/src/server/src/routes/anthropic/convert.rs
+index e3cf85f..fe84e7e 100644
+--- a/rust/src/server/src/routes/anthropic/convert.rs
++++ b/rust/src/server/src/routes/anthropic/convert.rs
+@@ -2,6 +2,7 @@
+ // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
+ use std::collections::HashMap;
++use std::num::NonZeroU32;
+ 
+ use serde_json::{Value, json};
+ use thiserror_ext::AsReport as _;
+@@ -52,6 +53,7 @@ pub(in crate::routes) fn prepare_messages_request(
+         ),
+         body.kv_transfer_params.as_ref(),
+     );
++    model.variant.apply_to_sampling(&mut request.sampling_params, NonZeroU32::MIN);
+     request.decode_options.stop_strings = body.stop_sequences;
+     request.decode_options.min_tokens = body.min_tokens.unwrap_or(0);
+     request.intermediate = body.stream == Some(true);
+@@ -83,6 +85,7 @@ pub(super) fn prepare_chat_request(
+         }
+         None => (None, None),
+     };
++    let explicit_thinking = input.thinking.is_some();
+     let reasoning_effort = effort.map(EffortValue::from);
+     let (reasoning_effort, thinking_token_budget) = match input.thinking {
+         Some(ThinkingConfig::Disabled | ThinkingConfig::BetweenTools) => {
+@@ -122,7 +125,7 @@ pub(super) fn prepare_chat_request(
+     let continuation = matches!(messages.last(), Some(ChatMessage::Assistant { content })
+         if content.iter().any(|b| matches!(b, AssistantContentBlock::Text { text } if !text.is_empty()))
+             && !content.has_tool_calls());
+-    Ok(ChatRequest {
++    let mut request = ChatRequest {
+         request_id: request_context.request_id,
+         messages,
+         sampling_params: SamplingParams {
+@@ -153,7 +156,11 @@ pub(super) fn prepare_chat_request(
+         session_id: request_context.session_id,
+         lora_request: model.lora_request.clone(),
+         return_prompt_text: false,
+-    })
++    };
++    model
++        .variant
++        .apply_to_chat(&mut request.chat_options, explicit_thinking || continuation);
++    Ok(request)
+ }
+ 
+ /// Move each added tool to the message that adds it, and return the tools left
+diff --git a/rust/src/server/src/routes/anthropic/response.rs b/rust/src/server/src/routes/anthropic/response.rs
+index 7de2451..2843488 100644
+--- a/rust/src/server/src/routes/anthropic/response.rs
++++ b/rust/src/server/src/routes/anthropic/response.rs
+@@ -122,7 +122,15 @@ pub(super) fn stop_delta(
+             (Some(MessagesStopReason::ToolUse), None)
+         }
+         FinishReason::Stop(_) => (Some(MessagesStopReason::EndTurn), None),
+-        FinishReason::Abort | FinishReason::Repetition(_) => (None, None),
++        // The Messages API has no reason of its own for this stop.
++        FinishReason::Repetition(reason) => {
++            let sequence = match reason {
++                Some(StopReason::Text(text)) => text.clone(),
++                _ => "repetition_detected".to_string(),
++            };
++            (Some(MessagesStopReason::StopSequence), Some(sequence))
++        }
++        FinishReason::Abort => (None, None),
+     };
+     Ok(StopDelta {
+         stop_reason: reason,
+diff --git a/rust/src/server/src/routes/inference/generate/convert.rs b/rust/src/server/src/routes/inference/generate/convert.rs
+index e517871..3e6ba0e 100644
+--- a/rust/src/server/src/routes/inference/generate/convert.rs
++++ b/rust/src/server/src/routes/inference/generate/convert.rs
+@@ -100,6 +100,7 @@ pub(super) fn prepare_generate_request(
+         sampling_params.vllm_xargs,
+         request.ec_transfer_params.as_ref(),
+     );
++    lora_resolution.variant.apply_to_sampling(&mut sampling_params, n);
+ 
+     let text_request = TextRequest {
+         request_id: ctx.request_id.clone(),
+@@ -155,6 +156,7 @@ mod tests {
+         LoraModelResolution {
+             model_names: ServedModelNames::new(names.iter().map(|s| s.to_string()).collect()),
+             lora_request: None,
++            variant: Default::default(),
+         }
+     }
+ 
+diff --git a/rust/src/server/src/routes/openai/chat_completions.rs b/rust/src/server/src/routes/openai/chat_completions.rs
+index 35ead7c..fc22a5d 100644
+--- a/rust/src/server/src/routes/openai/chat_completions.rs
++++ b/rust/src/server/src/routes/openai/chat_completions.rs
+@@ -368,7 +368,8 @@ async fn collect_chat_completion(
+                 audio: None,
+                 function_call: None,
+                 tool_calls,
+-                reasoning: if include_reasoning { reasoning } else { None },
++                reasoning_content: reasoning.clone().filter(|_| include_reasoning),
++                reasoning: reasoning.filter(|_| include_reasoning),
+             },
+             logprobs,
+             finish_reason: Some(finish_reason),
+@@ -812,11 +813,13 @@ impl PendingChatChunk {
+     /// Take the currently buffered OpenAI delta payload and leave this pending
+     /// chunk empty for the next decoded update.
+     fn take_delta(&mut self) -> ChatMessageDelta {
++        let reasoning = self.delta.reasoning.take();
+         ChatMessageDelta {
+             role: self.delta.role.take(),
+             content: self.delta.content.take(),
+             tool_calls: self.delta.tool_calls.take(),
+-            reasoning: self.delta.reasoning.take(),
++            reasoning_content: reasoning.clone(),
++            reasoning,
+         }
+     }
+ }
+diff --git a/rust/src/server/src/routes/openai/chat_completions/convert.rs b/rust/src/server/src/routes/openai/chat_completions/convert.rs
+index a6a7dda..2a1fde1 100644
+--- a/rust/src/server/src/routes/openai/chat_completions/convert.rs
++++ b/rust/src/server/src/routes/openai/chat_completions/convert.rs
+@@ -86,6 +86,7 @@ pub(super) fn prepare_chat_request(
+     lora_resolution.model_names.check(request.model.as_deref())?;
+     validate::validate_request(&request)?;
+     let n = resolve_n(request.n)?;
++    lora_resolution.variant.check(request.use_beam_search)?;
+     let beam_search = resolve_beam_search(request.use_beam_search, n, request.length_penalty);
+ 
+     let prompt_truncation = resolve_generation_prompt_truncation(
+@@ -105,7 +106,19 @@ pub(super) fn prepare_chat_request(
+         &messages,
+     )?;
+ 
+-    let template_kwargs = request.chat_template_kwargs.unwrap_or_default();
++    let mut template_kwargs = request.chat_template_kwargs.unwrap_or_default();
++    let explicit_thinking = request.thinking.is_some() || request.continue_final_message;
++    if let Some(thinking) = request.thinking
++        && !["thinking", "enable_thinking"]
++            .iter()
++            .any(|key| template_kwargs.contains_key(*key))
++    {
++        // Both spellings, so that an effort beside the switch cannot turn
++        // thinking back on.
++        for key in ["thinking", "enable_thinking"] {
++            template_kwargs.insert(key.to_string(), thinking.is_enabled().into());
++        }
++    }
+     let response_format =
+         request.response_format.as_ref().map(serde_json::to_value).transpose().map_err(
+             |error| {
+@@ -167,7 +180,7 @@ pub(super) fn prepare_chat_request(
+     #[expect(deprecated)]
+     let max_tokens = request.max_completion_tokens.or(request.max_tokens);
+ 
+-    let chat_request = ChatRequest {
++    let mut chat_request = ChatRequest {
+         request_id: request_id.clone(),
+         messages,
+         sampling_params: SamplingParams {
+@@ -233,6 +246,9 @@ pub(super) fn prepare_chat_request(
+         lora_request: lora_resolution.lora_request.clone(),
+         return_prompt_text: request.return_prompt_text.unwrap_or(false),
+     };
++    let variant = &lora_resolution.variant;
++    variant.apply_to_sampling(&mut chat_request.sampling_params, n);
++    variant.apply_to_chat(&mut chat_request.chat_options, explicit_thinking);
+ 
+     Ok(PreparedRequest {
+         request_id,
+@@ -556,6 +572,7 @@ mod tests {
+         LoraModelResolution {
+             model_names: ServedModelNames::new(names.iter().map(|s| s.to_string()).collect()),
+             lora_request: None,
++            variant: Default::default(),
+         }
+     }
+ 
+@@ -604,6 +621,65 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn the_thinking_switch_sets_both_template_spellings() {
++        let kwargs = |body: serde_json::Value| {
++            let mut value = json!({"messages": [{"role": "user", "content": "hello"}]});
++            value.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
++            let request: ChatCompletionRequest = serde_json::from_value(value).unwrap();
++            let context = request_context(&HeaderMap::new(), None);
++            let prepared = prepare_chat_request(request, &served(&["m"]), context).unwrap();
++            serde_json::to_value(prepared.chat_request.chat_options.template_kwargs).unwrap()
++        };
++        assert_eq!(kwargs(json!({})), json!({}));
++        for (kind, on) in [("enabled", true), ("disabled", false)] {
++            assert_eq!(
++                kwargs(json!({"thinking": {"type": kind}})),
++                json!({"thinking": on, "enable_thinking": on})
++            );
++        }
++        // The template's own switch goes first.
++        let both =
++            json!({"thinking": {"type": "disabled"}, "chat_template_kwargs": {"thinking": true}});
++        assert_eq!(kwargs(both), json!({"thinking": true}));
++    }
++
++    #[test]
++    fn a_variant_marks_its_chats_and_answers_by_its_name() {
++        let variants: crate::ModelVariants = serde_json::from_value(
++            json!({"m-lite": {"mark": "lite", "sampling_defaults": {"temperature": 0.0}, "reasoning_effort": "low"}}),
++        )
++        .unwrap();
++        let prepare = |body: serde_json::Value| {
++            let mut value = json!({"messages": [{"role": "user", "content": "hello"}]});
++            value.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
++            let request: ChatCompletionRequest = serde_json::from_value(value).unwrap();
++            let mut resolution = served(&["m", "m-lite"]);
++            resolution.variant = variants.select(request.model.as_deref(), "m");
++            let context = request_context(&HeaderMap::new(), None);
++            prepare_chat_request(request, &resolution, context)
++        };
++        let lite = prepare(json!({"model": "m-lite"})).unwrap();
++        assert_eq!(lite.response_model, "m-lite");
++        let chat = lite.chat_request;
++        assert_eq!(chat.sampling_params.temperature, Some(0.0));
++        assert_eq!(
++            serde_json::to_value(&chat.sampling_params.vllm_xargs).unwrap(),
++            json!({"lite": true})
++        );
++        assert_eq!(chat.chat_options.reasoning_effort, Some("low".into()));
++        let switched = prepare(json!({"model": "m-lite", "thinking": {"type": "enabled"}}));
++        assert_eq!(
++            switched.unwrap().chat_request.chat_options.reasoning_effort,
++            None
++        );
++
++        let stock = prepare(json!({"model": "m", "vllm_xargs": {"lite": true}})).unwrap();
++        assert_eq!(stock.response_model, "m");
++        assert_eq!(stock.chat_request.sampling_params.vllm_xargs, None);
++        assert!(prepare(json!({"model": "m-lite", "use_beam_search": true})).is_err());
++    }
++
+     #[test]
+     fn chat_http_reasoning_effort_rejects_model_extensions_at_top_level() {
+         for effort in [json!(37), json!("custom")] {
+@@ -1688,6 +1764,7 @@ mod tests {
+             function_call: None,
+             tool_calls: Vec::new(),
+             reasoning: Some("inner".to_string()),
++            reasoning_content: Some("inner".to_string()),
+         };
+         let message_json = serde_json::to_value(message).expect("message serializes");
+ 
+diff --git a/rust/src/server/src/routes/openai/chat_completions/types.rs b/rust/src/server/src/routes/openai/chat_completions/types.rs
+index 8a09ba1..e4c3060 100644
+--- a/rust/src/server/src/routes/openai/chat_completions/types.rs
++++ b/rust/src/server/src/routes/openai/chat_completions/types.rs
+@@ -105,6 +105,9 @@ pub struct ChatCompletionRequest {
+     /// xhigh, max)
+     pub reasoning_effort: Option<ReasoningEffort>,
+ 
++    /// The DeepSeek API's switch: `{"type": "enabled"}` or `"disabled"`.
++    pub thinking: Option<ThinkingSwitch>,
++
+     /// Whether to enable parallel function calling during tool use
+     pub parallel_tool_calls: Option<bool>,
+ 
+@@ -306,6 +309,7 @@ impl Default for ChatCompletionRequest {
+             tools: None,
+             tool_choice: None,
+             reasoning_effort: None,
++            thinking: None,
+             thinking_token_budget: None,
+             include_reasoning: true,
+             parallel_tool_calls: None,
+@@ -436,6 +440,9 @@ pub(super) struct ChatCompletionMessage {
+     #[serde(skip_serializing_if = "Vec::is_empty")]
+     pub tool_calls: Vec<ToolCall>,
+     pub reasoning: Option<String>,
++    /// The name DeepSeek's API and its clients use for `reasoning`.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub reasoning_content: Option<String>,
+ }
+ 
+ /// Mirrors the Python vLLM `ChatCompletionStreamResponse` class.
+@@ -497,6 +504,20 @@ pub(super) struct ChatCompletionStreamChoice {
+     pub weight_versions: Option<Vec<WeightVersionSpan>>,
+ }
+ 
++/// DeepSeek's top-level thinking switch.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(tag = "type", rename_all = "lowercase")]
++pub enum ThinkingSwitch {
++    Enabled,
++    Disabled,
++}
++
++impl ThinkingSwitch {
++    pub fn is_enabled(self) -> bool {
++        self == Self::Enabled
++    }
++}
++
+ /// Mirrors the Python vLLM `DeltaMessage` class.
+ #[serde_with::skip_serializing_none]
+ #[derive(Debug, Clone, Default, Serialize)]
+@@ -505,6 +526,8 @@ pub(super) struct ChatMessageDelta {
+     pub content: Option<String>,
+     pub tool_calls: Option<Vec<ToolCallDelta>>,
+     pub reasoning: Option<String>,
++    /// The name DeepSeek's API and its clients use for `reasoning`.
++    pub reasoning_content: Option<String>,
+ }
+ 
+ #[cfg(test)]
+diff --git a/rust/src/server/src/routes/openai/completions/convert.rs b/rust/src/server/src/routes/openai/completions/convert.rs
+index 5f1d393..bc7d7a8 100644
+--- a/rust/src/server/src/routes/openai/completions/convert.rs
++++ b/rust/src/server/src/routes/openai/completions/convert.rs
+@@ -98,6 +98,7 @@ pub(super) fn prepare_completion_request(
+         );
+     };
+     let n = resolve_n(request.n)?;
++    lora_resolution.variant.check(request.use_beam_search)?;
+     let beam_search = resolve_beam_search(request.use_beam_search, n, request.length_penalty);
+ 
+     let prompt_truncation = resolve_generation_prompt_truncation(
+@@ -158,7 +159,7 @@ pub(super) fn prepare_completion_request(
+         }
+         prompts = render_completion_suffix(prompts, suffix, processors.chat_processor())?;
+     }
+-    let text_request = TextRequest {
++    let mut text_request = TextRequest {
+         request_id: request_id.clone(),
+         // Set per prompt below.
+         prompt: Prompt::default(),
+@@ -220,6 +221,7 @@ pub(super) fn prepare_completion_request(
+         lora_request: lora_resolution.lora_request.clone(),
+         arrival_time: None,
+     };
++    lora_resolution.variant.apply_to_sampling(&mut text_request.sampling_params, n);
+     // Like Python, each prompt of a batch is its own engine request, with the
+     // prompt index appended to the request ID.
+     let batched = prompts.len() > 1;
+@@ -375,6 +377,7 @@ mod tests {
+         LoraModelResolution {
+             model_names: ServedModelNames::new(names.iter().map(|s| s.to_string()).collect()),
+             lora_request: None,
++            variant: Default::default(),
+         }
+     }
+ 
+diff --git a/rust/src/server/src/routes/openai/responses/convert.rs b/rust/src/server/src/routes/openai/responses/convert.rs
+index e1c7a86..2851e50 100644
+--- a/rust/src/server/src/routes/openai/responses/convert.rs
++++ b/rust/src/server/src/routes/openai/responses/convert.rs
+@@ -12,6 +12,7 @@
+ //! tool-search) output items become tool-response messages.
+ 
+ use std::collections::{HashSet, VecDeque};
++use std::num::NonZeroU32;
+ 
+ use itertools::Itertools as _;
+ use serde_json::Value;
+@@ -176,6 +177,7 @@ pub(crate) fn prepare_responses_request(
+ 
+     let tool_choice_echo = echo_tool_choice(&tool_context);
+ 
++    let explicit_reasoning = reasoning.is_some();
+     let reasoning_effort = reasoning.as_ref().and_then(|reasoning| reasoning.effort);
+ 
+     // Map the flat Responses `text.format` shape onto the nested
+@@ -225,7 +227,7 @@ pub(crate) fn prepare_responses_request(
+     let truncation = truncation.unwrap_or_default();
+     let prompt_truncation = response_prompt_truncation(truncation)?;
+ 
+-    let chat_request = ChatRequest {
++    let mut chat_request = ChatRequest {
+         request_id: request_id.clone(),
+         messages,
+         sampling_params: SamplingParams {
+@@ -289,6 +291,14 @@ pub(crate) fn prepare_responses_request(
+         lora_request: lora_resolution.lora_request.clone(),
+         return_prompt_text: false,
+     };
++    let variant = &lora_resolution.variant;
++    variant.apply_to_sampling(&mut chat_request.sampling_params, NonZeroU32::MIN);
++    let continues = chat_request.chat_options.generation_prompt_mode
++        == GenerationPromptMode::ContinueFinalAssistant;
++    variant.apply_to_chat(
++        &mut chat_request.chat_options,
++        explicit_reasoning || continues,
++    );
+ 
+     let meta = ResponseMeta {
+         model: response_model,
+@@ -969,6 +979,7 @@ mod tests {
+         let served = LoraModelResolution {
+             model_names: ServedModelNames::new(vec!["test-model".to_string()]),
+             lora_request: None,
++            variant: Default::default(),
+         };
+ 
+         let prepared = prepare_responses_request(request, &served, Default::default())
+@@ -1024,6 +1035,7 @@ mod tests {
+         let served = LoraModelResolution {
+             model_names: ServedModelNames::new(vec!["test-model".to_string()]),
+             lora_request: None,
++            variant: Default::default(),
+         };
+ 
+         let prepared = prepare_responses_request(request, &served, Default::default())
+@@ -1060,6 +1072,7 @@ mod tests {
+         let served = LoraModelResolution {
+             model_names: ServedModelNames::new(vec!["test-model".to_string()]),
+             lora_request: None,
++            variant: Default::default(),
+         };
+ 
+         let Err(error) = prepare_responses_request(request, &served, Default::default()) else {
+@@ -1080,6 +1093,7 @@ mod tests {
+         let served = LoraModelResolution {
+             model_names: ServedModelNames::new(vec!["test-model".to_string()]),
+             lora_request: None,
++            variant: Default::default(),
+         };
+         let prepare = |tool_choice: Option<Value>| {
+             let mut request = json!({
+@@ -1225,6 +1239,7 @@ mod tests {
+         let served = LoraModelResolution {
+             model_names: ServedModelNames::new(vec!["test-model".to_string()]),
+             lora_request: None,
++            variant: Default::default(),
+         };
+         let request = serde_json::from_value(request).expect("deserialize request");
+         prepare_responses_request(request, &served, Default::default())
+diff --git a/rust/src/server/src/routes/openai/utils/types.rs b/rust/src/server/src/routes/openai/utils/types.rs
+index e9ae3c7..2dda68b 100644
+--- a/rust/src/server/src/routes/openai/utils/types.rs
++++ b/rust/src/server/src/routes/openai/utils/types.rs
+@@ -118,6 +118,7 @@ pub enum ReasoningEffort {
+     High,
+     XHigh,
+     Max,
++    Ultra,
+ }
+ 
+ impl ReasoningEffort {
+@@ -130,6 +131,7 @@ impl ReasoningEffort {
+             Self::High => "high",
+             Self::XHigh => "xhigh",
+             Self::Max => "max",
++            Self::Ultra => "ultra",
+         }
+     }
+ }
+@@ -163,6 +165,68 @@ impl StringOrArray {
+     }
+ }
+ 
++#[cfg(test)]
++mod namespace_tests {
++    use serde_json::{Value, json};
++
++    use super::{Tool, ToolCall, ToolChoice};
++
++    /// `input` as a `T` after the namespace is part of the function's name.
++    fn read<T: serde::de::DeserializeOwned + serde::Serialize>(input: Value) -> Value {
++        serde_json::to_value(serde_json::from_value::<T>(input).unwrap()).unwrap()
++    }
++
++    #[test]
++    fn a_namespace_becomes_part_of_the_name() {
++        let crm = json!({"name": "crm", "description": "Customers."});
++        for tool in [
++            json!({"type": "function", "namespace": crm, "function": {"name": "find", "description": "Find one."}}),
++            json!({"type": "function", "function": {"name": "find", "description": "Find one.", "namespace": crm}}),
++            json!({"namespace": crm, "function": {"name": "crm::find", "description": "Customers.\nFind one."}}),
++        ] {
++            let function = &read::<Tool>(tool)["function"];
++            assert_eq!(function["name"], "crm::find");
++            assert_eq!(function["description"], "Customers.\nFind one.");
++        }
++        let bare = read::<Tool>(json!({"namespace": "crm", "function": {"name": "find"}}));
++        assert_eq!(
++            bare["function"],
++            json!({"name": "crm::find", "parameters": null})
++        );
++        let described = read::<Tool>(json!({"namespace": crm, "function": {"name": "find"}}));
++        assert_eq!(described["function"]["description"], "Customers.\n");
++        for none in [
++            json!(null),
++            json!(""),
++            json!(7),
++            json!({}),
++            json!({"description": "x"}),
++        ] {
++            let tool = read::<Tool>(json!({"namespace": none, "function": {"name": "find"}}));
++            assert_eq!(tool["function"]["name"], "find", "{none}");
++        }
++    }
++
++    #[test]
++    fn calls_and_choices_name_the_same_function() {
++        let call = json!({"id": "1", "type": "function", "namespace": "crm", "function": {"name": "find", "arguments": "{}"}});
++        assert_eq!(
++            read::<ToolCall>(call)["function"],
++            json!({"name": "crm::find", "arguments": "{}"})
++        );
++        for choice in [
++            json!({"type": "function", "namespace": "crm", "function": {"name": "find"}}),
++            json!({"type": "function", "function": {"name": "find", "namespace": "crm"}}),
++        ] {
++            assert_eq!(
++                read::<ToolChoice>(choice),
++                json!({"type": "function", "function": {"name": "crm::find"}})
++            );
++        }
++        assert_eq!(read::<ToolChoice>(json!("auto")), json!("auto"));
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use serde_json::{Value, json};
+@@ -422,7 +486,224 @@ impl StreamOptions {
+ // Tools and Function Calling
+ // ============================================================================
+ 
++/// The namespace of a tool: its name alone, or with a description.
++#[derive(Debug, Clone, Deserialize)]
++#[serde(untagged)]
++enum Namespace {
++    Name(String),
++    Described {
++        name: Option<String>,
++        description: Option<String>,
++    },
++    /// Anything else names no namespace.
++    Other(serde::de::IgnoredAny),
++}
++
++/// What a namespace changes in a function.
++trait InNamespace {
++    fn name(&mut self) -> &mut String;
++    /// The description, where the function has one to the model.
++    fn description(&mut self) -> Option<&mut Option<String>> {
++        None
++    }
++}
++
++impl InNamespace for Function {
++    fn name(&mut self) -> &mut String {
++        &mut self.name
++    }
++
++    fn description(&mut self) -> Option<&mut Option<String>> {
++        Some(&mut self.description)
++    }
++}
++
++impl InNamespace for FunctionChoice {
++    fn name(&mut self) -> &mut String {
++        &mut self.name
++    }
++}
++
++impl InNamespace for FunctionCallResponse {
++    fn name(&mut self) -> &mut String {
++        &mut self.name
++    }
++}
++
++impl Namespace {
++    /// Put `function` into the namespace, unless its name already has one.
++    fn apply(self, function: &mut impl InNamespace) {
++        let (name, description) = match self {
++            Self::Name(name) => (Some(name), None),
++            Self::Described { name, description } => (name, description),
++            Self::Other(_) => return,
++        };
++        let Some(name) = name.filter(|name| !name.is_empty()) else {
++            return;
++        };
++        let own = function.name();
++        if !own.is_empty() && !own.contains("::") {
++            own.insert_str(0, &format!("{name}::"));
++        }
++        if let Some(description) = description.filter(|text| !text.is_empty())
++            && let Some(own) = function.description()
++        {
++            let prefix = format!("{description}\n");
++            let text = own.get_or_insert_default();
++            if !text.starts_with(&prefix) {
++                text.insert_str(0, &prefix);
++            }
++        }
++    }
++}
++
++/// [`Tool`] as a client sends it: with a namespace beside the function or in it.
++#[derive(Deserialize)]
++struct ToolInput {
++    #[serde(rename = "type", default = "default_function_tool_type")]
++    tool_type: String,
++    function: Function,
++    defer_loading: Option<bool>,
++    namespace: Option<Namespace>,
++}
++
++impl From<ToolInput> for Tool {
++    fn from(input: ToolInput) -> Self {
++        let mut function = input.function;
++        if let Some(namespace) = input.namespace {
++            namespace.apply(&mut function);
++        }
++        Self {
++            tool_type: input.tool_type,
++            function,
++            defer_loading: input.defer_loading,
++        }
++    }
++}
++
++/// [`Function`] as a client sends it.
++#[derive(Deserialize)]
++struct FunctionInput {
++    name: String,
++    description: Option<String>,
++    parameters: Option<Map<String, Value>>,
++    strict: Option<bool>,
++    defer_loading: Option<bool>,
++    namespace: Option<Namespace>,
++}
++
++impl From<FunctionInput> for Function {
++    fn from(input: FunctionInput) -> Self {
++        let mut function = Self {
++            name: input.name,
++            description: input.description,
++            parameters: input.parameters,
++            strict: input.strict,
++            defer_loading: input.defer_loading,
++        };
++        if let Some(namespace) = input.namespace {
++            namespace.apply(&mut function);
++        }
++        function
++    }
++}
++
++/// [`ToolCall`] as a client sends it back.
++#[derive(Deserialize)]
++struct ToolCallInput {
++    id: String,
++    #[serde(rename = "type")]
++    tool_type: String,
++    function: FunctionCallResponse,
++    namespace: Option<Namespace>,
++}
++
++impl From<ToolCallInput> for ToolCall {
++    fn from(input: ToolCallInput) -> Self {
++        let mut function = input.function;
++        if let Some(namespace) = input.namespace {
++            namespace.apply(&mut function);
++        }
++        Self {
++            id: input.id,
++            tool_type: input.tool_type,
++            function,
++        }
++    }
++}
++
++/// [`FunctionCallResponse`] as a client sends it back.
++#[derive(Deserialize)]
++struct FunctionCallInput {
++    name: String,
++    arguments: Option<String>,
++    namespace: Option<Namespace>,
++}
++
++impl From<FunctionCallInput> for FunctionCallResponse {
++    fn from(input: FunctionCallInput) -> Self {
++        let mut function = Self {
++            name: input.name,
++            arguments: input.arguments,
++        };
++        if let Some(namespace) = input.namespace {
++            namespace.apply(&mut function);
++        }
++        function
++    }
++}
++
++/// [`FunctionChoice`] as a client sends it.
++#[derive(Deserialize)]
++struct FunctionChoiceInput {
++    name: String,
++    namespace: Option<Namespace>,
++}
++
++impl From<FunctionChoiceInput> for FunctionChoice {
++    fn from(input: FunctionChoiceInput) -> Self {
++        let mut choice = Self { name: input.name };
++        if let Some(namespace) = input.namespace {
++            namespace.apply(&mut choice);
++        }
++        choice
++    }
++}
++
++/// [`ToolChoiceObject`] as a client sends it.
++#[derive(Deserialize)]
++#[serde(tag = "type", rename_all = "snake_case")]
++enum ToolChoiceObjectInput {
++    Function {
++        function: FunctionChoice,
++        namespace: Option<Namespace>,
++    },
++    AllowedTools {
++        allowed_tools: AllowedTools,
++    },
++}
++
++impl From<ToolChoiceObjectInput> for ToolChoiceObject {
++    fn from(input: ToolChoiceObjectInput) -> Self {
++        match input {
++            ToolChoiceObjectInput::Function {
++                mut function,
++                namespace,
++            } => {
++                if let Some(namespace) = namespace {
++                    namespace.apply(&mut function);
++                }
++                Self::Function { function }
++            }
++            ToolChoiceObjectInput::AllowedTools { allowed_tools } => {
++                Self::AllowedTools { allowed_tools }
++            }
++        }
++    }
++}
++
+ #[derive(Debug, Clone, Deserialize, Serialize)]
++#[serde(from = "ToolInput")]
+ pub struct Tool {
+     #[serde(rename = "type")]
+     #[serde(default = "default_function_tool_type")]
+@@ -440,6 +721,7 @@ fn default_function_tool_type() -> String {
+ 
+ #[serde_with::skip_serializing_none]
+ #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
++#[serde(from = "FunctionInput")]
+ pub struct Function {
+     pub name: String,
+     pub description: Option<String>,
+@@ -474,6 +756,7 @@ impl From<Function> for ChatTool {
+ }
+ 
+ #[derive(Debug, Clone, Deserialize, Serialize)]
++#[serde(from = "ToolCallInput")]
+ pub struct ToolCall {
+     pub id: String,
+     #[serde(rename = "type")]
+@@ -482,9 +765,9 @@ pub struct ToolCall {
+ }
+ 
+ #[derive(Debug, Clone, Deserialize, Serialize)]
++#[serde(from = "FunctionCallInput")]
+ pub struct FunctionCallResponse {
+     pub name: String,
+-    #[serde(default)]
+     pub arguments: Option<String>,
+ }
+ 
+@@ -524,7 +807,11 @@ pub enum ToolChoice {
+ 
+ /// Object form of [`ToolChoice`].
+ #[derive(Debug, Clone, Deserialize, Serialize)]
+-#[serde(tag = "type", rename_all = "snake_case")]
++#[serde(
++    from = "ToolChoiceObjectInput",
++    tag = "type",
++    rename_all = "snake_case"
++)]
+ pub enum ToolChoiceObject {
+     Function { function: FunctionChoice },
+     AllowedTools { allowed_tools: AllowedTools },
+@@ -538,6 +825,7 @@ impl Default for ToolChoice {
+ 
+ /// Function choice specification for `ToolChoiceObject::Function`.
+ #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
++#[serde(from = "FunctionChoiceInput")]
+ pub struct FunctionChoice {
+     pub name: String,
+ }
+diff --git a/rust/src/server/src/serve_tests.rs b/rust/src/server/src/serve_tests.rs
+index 66995ba..04e0e45 100644
+--- a/rust/src/server/src/serve_tests.rs
++++ b/rust/src/server/src/serve_tests.rs
+@@ -148,6 +148,7 @@ fn server_config(model_dir: &Path, socket: &Path) -> ServerConfig {
+             server_dev_mode: true,
+             ..ApiServerOptions::default()
+         },
++        model_variants: Default::default(),
+         fingerprint_mode: Default::default(),
+         cors: CorsConfig::default(),
+         access_log: AccessLogConfig::default(),
+diff --git a/rust/src/server/src/state.rs b/rust/src/server/src/state.rs
+index 65c21c2..e6f8362 100644
+--- a/rust/src/server/src/state.rs
++++ b/rust/src/server/src/state.rs
+@@ -21,6 +21,7 @@ use crate::lora::{
+     LoadLoraError, LoadedLora, LoraDisabledError, LoraManager, LoraModelResolution, UnloadLoraError,
+ };
+ use crate::model_names::ServedModelNames;
++use crate::model_variants::ModelVariants;
+ use crate::routes::decisions::NextTokenReads;
+ use crate::runtime::build_request_runtime;
+ use crate::server_info::{ServerInfoConfigFormat, ServerInfoSnapshot};
+@@ -42,6 +43,8 @@ pub struct AppState {
+     pub chat: ChatLlm,
+     /// HTTP/API-server behavior switches.
+     pub api_server_options: ApiServerOptions,
++    /// Served names that select a variant of the base model.
++    model_variants: ModelVariants,
+     /// `system_fingerprint` of chat and completion responses, fixed at
+     /// startup.
+     pub system_fingerprint: Option<String>,
+@@ -89,6 +92,7 @@ impl AppState {
+             served_model_names,
+             chat,
+             api_server_options: ApiServerOptions::default(),
++            model_variants: ModelVariants::default(),
+             system_fingerprint: None,
+             cors: CorsConfig::default(),
+             access_log: AccessLogConfig::default(),
+@@ -104,6 +108,12 @@ impl AppState {
+         }
+     }
+ 
++    /// Set the served names that select a variant of the base model.
++    pub fn with_model_variants(mut self, variants: ModelVariants) -> Self {
++        self.model_variants = variants;
++        self
++    }
++
+     /// Set HTTP/API-server behavior switches.
+     pub fn with_api_server_options(mut self, options: ApiServerOptions) -> Self {
+         self.api_server_options = options;
+@@ -253,9 +263,15 @@ impl AppState {
+         model_name: Option<&str>,
+         media_modalities: impl IntoIterator<Item = MmModality>,
+     ) -> LoraModelResolution {
+-        self.lora_manager
++        let mut resolution = self
++            .lora_manager
+             .resolve_model(self.base_model_names(), model_name, media_modalities)
+-            .await
++            .await;
++        if resolution.lora_request.is_none() {
++            resolution.variant =
++                self.model_variants.select(model_name, resolution.model_names.primary());
++        }
++        resolution
+     }
+ 
+     /// Load one dynamic LoRA adapter and register it as a public model name.

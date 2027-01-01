@@ -1,0 +1,487 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 08:42:35 +0000
+Subject: [PATCH 65/66] Rust frontend: send requests that arrive together at an
+ idle engine together
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: the Rust API server's half of 0014. While the engine is idle, a
+rendered request waits for those still rendering, 20 ms at most. The engine's
+half takes in what arrives within 0.4 ms of each other, so the requests need
+not say how many they are.
+Quality: request batching order only.
+Tests: cargo test -p vllm-engine-core-client idle_burst.
+Upstream status: local.
+---
+ rust/src/engine-core-client/Cargo.toml        |   1 +
+ rust/src/engine-core-client/src/client.rs     |  12 +
+ rust/src/engine-core-client/src/client/imp.rs |  10 +
+ .../engine-core-client/src/client/state.rs    |   5 +
+ rust/src/engine-core-client/src/idle_burst.rs | 237 ++++++++++++++++++
+ rust/src/engine-core-client/src/lib.rs        |   1 +
+ rust/src/server/src/middleware/idle_burst.rs  |  35 +++
+ rust/src/server/src/middleware/mod.rs         |   2 +
+ rust/src/server/src/routes.rs                 |   4 +
+ rust/src/server/src/utils/json.rs             |   1 +
+ 10 files changed, 308 insertions(+)
+ create mode 100644 rust/src/engine-core-client/src/idle_burst.rs
+ create mode 100644 rust/src/server/src/middleware/idle_burst.rs
+
+diff --git a/rust/src/engine-core-client/Cargo.toml b/rust/src/engine-core-client/Cargo.toml
+index 127604f..9456fd2 100644
+--- a/rust/src/engine-core-client/Cargo.toml
++++ b/rust/src/engine-core-client/Cargo.toml
+@@ -41,6 +41,7 @@ vllm-metrics.workspace = true
+ zeromq.workspace = true
+ 
+ [dev-dependencies]
++tokio = { workspace = true, features = ["test-util"] }
+ anyhow.workspace = true
+ clap.workspace = true
+ expect-test.workspace = true
+diff --git a/rust/src/engine-core-client/src/client.rs b/rust/src/engine-core-client/src/client.rs
+index be8e76a..5fb3315 100644
+--- a/rust/src/engine-core-client/src/client.rs
++++ b/rust/src/engine-core-client/src/client.rs
+@@ -2,6 +2,7 @@
+ // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
+ use std::collections::BTreeMap;
++use std::future::Future;
+ use std::num::NonZeroU32;
+ use std::sync::Arc;
+ use std::time::Duration;
+@@ -18,6 +19,7 @@ use crate::client::imp::{ClientInner, run_abort_loop, run_output_dispatcher_loop
+ use crate::client::readiness::{RecheckGuard, run_readiness_loop};
+ use crate::coordinator::CoordinatorHandle;
+ use crate::error::{Error, Result, bail_invalid_client_config};
++use crate::idle_burst;
+ use crate::kv_events::{KvEventRelays, SequencedKvEventBatch};
+ use crate::metrics::EngineSleepState;
+ use crate::prompt_block_hasher::PromptBlockHasher;
+@@ -802,6 +804,14 @@ impl EngineCoreClient {
+         self.submit(req, Some(observer)).await
+     }
+ 
++    /// Serve a request with `serve`. If it arrives at idle engines together
++    /// with others, their requests go to the engines together: see
++    /// [`idle_burst`].
++    pub async fn with_idle_burst<F: Future>(&self, serve: F) -> F::Output {
++        let inner = self.inner.clone();
++        idle_burst::scope(move || inner.join_idle_burst(), serve).await
++    }
++
+     async fn submit(
+         &self,
+         mut req: EngineCoreRequest,
+@@ -822,6 +832,8 @@ impl EngineCoreClient {
+             "sending add request"
+         );
+ 
++        idle_burst::rendered().await;
++
+         let request_id = req.request_id.clone();
+         let lora_name = req.lora_request.as_ref().map(|lora| lora.lora_name.clone());
+         let data_parallel_rank = req.data_parallel_rank;
+diff --git a/rust/src/engine-core-client/src/client/imp.rs b/rust/src/engine-core-client/src/client/imp.rs
+index 1a06876..9af7879 100644
+--- a/rust/src/engine-core-client/src/client/imp.rs
++++ b/rust/src/engine-core-client/src/client/imp.rs
+@@ -26,6 +26,7 @@ use crate::client::state::{
+ use crate::client::stream::{EngineCoreOutputStream, EngineCoreStreamOutput};
+ use crate::client::{AbortCause, AbortRequest};
+ use crate::error::{client_closed, dispatcher_closed, unexpected_dispatcher_output};
++use crate::idle_burst::{IdleBurst, Ticket};
+ use crate::metrics::{EngineSleepState, IterationMetricHandles, SchedulerStatsRecorder};
+ use crate::protocol::output::{EngineCoreOutput, EngineCoreOutputs};
+ use crate::protocol::request::{EngineCoreRequest, EngineCoreRequestType};
+@@ -57,6 +58,8 @@ pub(crate) struct ClientInner {
+     scheduler_stats_recorder: Option<SchedulerStatsRecorder>,
+     iteration_metrics: BTreeMap<u32, IterationMetricHandles>,
+     request_reg: Mutex<RequestRegistry>,
++    /// The requests that render while the engines are idle.
++    idle_burst: Arc<IdleBurst>,
+     utility_reg: Mutex<UtilityRegistry>,
+     health_error: ArcSwapOption<Error>,
+     health_tx: watch::Sender<bool>,
+@@ -106,6 +109,7 @@ impl ClientInner {
+             scheduler_stats_recorder,
+             iteration_metrics,
+             request_reg: Mutex::new(RequestRegistry::new(engines)),
++            idle_burst: Default::default(),
+             utility_reg: Mutex::new(UtilityRegistry::default()),
+             health_error: ArcSwapOption::empty(),
+             health_tx: watch::Sender::new(true),
+@@ -262,6 +266,12 @@ impl ClientInner {
+         }
+     }
+ 
++    /// A place in the open burst for a request that starts to render.
++    pub fn join_idle_burst(&self) -> Option<Ticket> {
++        let idle = self.request_reg.lock().is_empty();
++        self.idle_burst.join(idle)
++    }
++
+     /// Return the first persistent health error observed by the client, if any.
+     pub fn health_error(&self) -> Option<Arc<Error>> {
+         self.health_error.load_full()
+diff --git a/rust/src/engine-core-client/src/client/state.rs b/rust/src/engine-core-client/src/client/state.rs
+index f3eaa3e..235f844 100644
+--- a/rust/src/engine-core-client/src/client/state.rs
++++ b/rust/src/engine-core-client/src/client/state.rs
+@@ -164,6 +164,11 @@ impl RequestRegistry {
+         }
+     }
+ 
++    /// Whether no request is active.
++    pub fn is_empty(&self) -> bool {
++        self.requests.is_empty()
++    }
++
+     /// Register a newly added request. Create the per-request output channel
+     /// bound to its `request_id` and return the selected engine id.
+     ///
+diff --git a/rust/src/engine-core-client/src/idle_burst.rs b/rust/src/engine-core-client/src/idle_burst.rs
+new file mode 100644
+index 0000000..04c3f6f
+--- /dev/null
++++ b/rust/src/engine-core-client/src/idle_burst.rs
+@@ -0,0 +1,237 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++
++//! Keeps requests together that arrive together at an idle engine.
++//!
++//! An idle engine starts its first step with the first request it sees. The
++//! others of a burst, a moment later because their prompts took longer to
++//! render, would then wait for that step. So while the engine is idle, a
++//! rendered request waits for those that are still rendering, up to
++//! [`MAX_WAIT`]. A request that comes alone, or to a busy engine, never waits.
++
++use std::cell::RefCell;
++use std::future::Future;
++use std::sync::Arc;
++use std::time::Duration;
++
++use parking_lot::Mutex;
++use tokio::sync::Notify;
++use tokio::time::Instant;
++
++/// The longest a rendered request waits for the others of its burst.
++const MAX_WAIT: Duration = Duration::from_millis(20);
++
++#[derive(Debug, Default)]
++struct State {
++    /// Counts the bursts sent, so that a late request knows its burst is gone.
++    burst: u64,
++    /// Requests of the open burst that are still rendering.
++    rendering: usize,
++    /// When the open burst is sent at the latest: set by its first rendered
++    /// request.
++    deadline: Option<Instant>,
++}
++
++impl State {
++    fn send(&mut self, sent: &Notify) {
++        self.burst += 1;
++        self.rendering = 0;
++        self.deadline = None;
++        sent.notify_waiters();
++    }
++}
++
++/// The open burst of one engine client.
++#[derive(Debug, Default)]
++pub(crate) struct IdleBurst {
++    state: Mutex<State>,
++    sent: Notify,
++}
++
++impl IdleBurst {
++    /// Join the burst with a request that starts to render. `None` when there
++    /// is none to join: the engine is busy and no burst is open.
++    pub(crate) fn join(self: &Arc<Self>, engine_is_idle: bool) -> Option<Ticket> {
++        let mut state = self.state.lock();
++        if !engine_is_idle && state.rendering == 0 {
++            return None;
++        }
++        state.rendering += 1;
++        Some(Ticket {
++            burst: Some(state.burst),
++            owner: self.clone(),
++        })
++    }
++
++    /// One request of `burst` no longer renders. Returns until when the burst
++    /// waits for the others, unless it is sent.
++    fn leave(&self, burst: u64) -> Option<Instant> {
++        let mut state = self.state.lock();
++        if state.burst != burst {
++            return None;
++        }
++        state.rendering -= 1;
++        if state.rendering == 0 {
++            state.send(&self.sent);
++            return None;
++        }
++        Some(*state.deadline.get_or_insert_with(|| Instant::now() + MAX_WAIT))
++    }
++
++    fn send(&self, burst: u64) {
++        let mut state = self.state.lock();
++        if state.burst == burst {
++            state.send(&self.sent);
++        }
++    }
++}
++
++/// A rendering request's place in a burst, given back when dropped.
++#[derive(Debug)]
++pub(crate) struct Ticket {
++    /// `None` once given back.
++    burst: Option<u64>,
++    owner: Arc<IdleBurst>,
++}
++
++impl Drop for Ticket {
++    fn drop(&mut self) {
++        // A request that failed or was cancelled while rendering. The others
++        // have set the deadline already, if any of them waits.
++        if let Some(burst) = self.burst {
++            self.owner.leave(burst);
++        }
++    }
++}
++
++impl Ticket {
++    /// Wait until the burst is sent, now that this request is rendered.
++    async fn rendered(mut self) {
++        let Some(burst) = self.burst.take() else {
++            return;
++        };
++        let mut sent = std::pin::pin!(self.owner.sent.notified());
++        // Listen before leaving, so that no sending is missed.
++        sent.as_mut().enable();
++        if let Some(deadline) = self.owner.leave(burst)
++            && tokio::time::timeout_at(deadline, sent).await.is_err()
++        {
++            self.owner.send(burst);
++        }
++    }
++}
++
++/// How a request that is being served joins a burst.
++struct Slot {
++    join: Box<dyn Fn() -> Option<Ticket> + Send>,
++    ticket: RefCell<Option<Ticket>>,
++}
++
++tokio::task_local! {
++    static SLOT: Slot;
++}
++
++/// Serve a request with `serve`, in which [`begin`] joins a burst by `join`.
++pub(crate) async fn scope<F: Future>(
++    join: impl Fn() -> Option<Ticket> + Send + 'static,
++    serve: F,
++) -> F::Output {
++    let slot = Slot {
++        join: Box::new(join),
++        ticket: RefCell::new(None),
++    };
++    SLOT.scope(slot, serve).await
++}
++
++/// The request of this task has arrived whole and starts to render.
++pub fn begin() {
++    let _ = SLOT.try_with(|slot| {
++        // Taken out first: to replace a ticket drops it, and that may not
++        // happen inside the borrow.
++        let ticket = (slot.join)();
++        drop(slot.ticket.replace(ticket));
++    });
++}
++
++/// The request of this task is rendered: wait for the others of its burst.
++pub(crate) async fn rendered() {
++    let ticket = SLOT.try_with(|slot| slot.ticket.take()).ok().flatten();
++    if let Some(ticket) = ticket {
++        ticket.rendered().await;
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use futures::FutureExt as _;
++
++    use super::*;
++
++    #[tokio::test(start_paused = true)]
++    async fn a_burst_is_sent_with_its_last_request() {
++        let burst = Arc::new(IdleBurst::default());
++        let [a, b, c] = [(); 3].map(|()| burst.join(true).unwrap());
++        let (mut a, mut b) = (Box::pin(a.rendered()), Box::pin(b.rendered()));
++        assert!(a.as_mut().now_or_never().is_none());
++        assert!(b.as_mut().now_or_never().is_none());
++        assert!(c.rendered().now_or_never().is_some());
++        assert!(a.now_or_never().is_some());
++        assert!(b.now_or_never().is_some());
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn a_request_alone_never_waits() {
++        let burst = Arc::new(IdleBurst::default());
++        for _ in 0..3 {
++            assert!(burst.join(true).unwrap().rendered().now_or_never().is_some());
++        }
++        assert!(burst.join(false).is_none());
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn a_request_that_fails_holds_nobody_up() {
++        let burst = Arc::new(IdleBurst::default());
++        let [a, b] = [(); 2].map(|()| burst.join(true).unwrap());
++        let mut a = Box::pin(a.rendered());
++        assert!(a.as_mut().now_or_never().is_none());
++        drop(b);
++        assert!(a.now_or_never().is_some());
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn a_slow_request_holds_the_others_up_for_a_moment_only() {
++        let burst = Arc::new(IdleBurst::default());
++        let [a, b, slow] = [(); 3].map(|()| burst.join(true).unwrap());
++        let start = Instant::now();
++        tokio::join!(a.rendered(), b.rendered());
++        let waited = start.elapsed();
++        assert!(waited >= MAX_WAIT && waited < MAX_WAIT * 2, "{waited:?}");
++        // Its burst is gone, and it does not disturb the next one.
++        let next = burst.join(true).unwrap();
++        assert!(slow.rendered().now_or_never().is_some());
++        let other = burst.join(false).unwrap();
++        let mut next = Box::pin(next.rendered());
++        assert!(next.as_mut().now_or_never().is_none());
++        drop(other);
++        assert!(next.now_or_never().is_some());
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn a_served_request_joins_when_it_begins() {
++        let burst = Arc::new(IdleBurst::default());
++        let other = burst.join(true).unwrap();
++        let joined = burst.clone();
++        let mut served = Box::pin(scope(move || joined.join(true), async {
++            begin();
++            rendered().await;
++            // A request with several prompts sends the others right away.
++            rendered().await;
++        }));
++        assert!(served.as_mut().now_or_never().is_none());
++        drop(other);
++        assert!(served.now_or_never().is_some());
++        // Outside of a served request there is no burst.
++        begin();
++        assert!(rendered().now_or_never().is_some());
++    }
++}
+diff --git a/rust/src/engine-core-client/src/lib.rs b/rust/src/engine-core-client/src/lib.rs
+index 00a42e0..f76ecfa 100644
+--- a/rust/src/engine-core-client/src/lib.rs
++++ b/rust/src/engine-core-client/src/lib.rs
+@@ -4,6 +4,7 @@
+ mod client;
+ mod coordinator;
+ mod error;
++pub mod idle_burst;
+ pub mod kv_events;
+ mod metrics;
+ pub mod mock_engine;
+diff --git a/rust/src/server/src/middleware/idle_burst.rs b/rust/src/server/src/middleware/idle_burst.rs
+new file mode 100644
+index 0000000..889d68c
+--- /dev/null
++++ b/rust/src/server/src/middleware/idle_burst.rs
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++
++use std::sync::Arc;
++
++use axum::extract::{MatchedPath, Request, State};
++use axum::middleware::Next;
++use axum::response::Response;
++
++use crate::state::AppState;
++
++/// The routes whose requests go to the engine.
++const GENERATING: &[&str] = &[
++    "/v1/chat/completions",
++    "/v1/completions",
++    "/v1/responses",
++    "/v1/messages",
++    "/inference/v1/generate",
++];
++
++/// Send requests that arrive together at an idle engine to it together, so that
++/// one of them doesn't make the others wait for a step of its own.
++pub async fn keep_bursts_together(
++    State(state): State<Arc<AppState>>,
++    req: Request,
++    next: Next,
++) -> Response {
++    let generating = (req.extensions().get::<MatchedPath>())
++        .is_some_and(|path| GENERATING.contains(&path.as_str()));
++    if generating && state.has_engine_core_client() {
++        state.engine_core_client().with_idle_burst(next.run(req)).await
++    } else {
++        next.run(req).await
++    }
++}
+diff --git a/rust/src/server/src/middleware/mod.rs b/rust/src/server/src/middleware/mod.rs
+index 15965a3..a7be588 100644
+--- a/rust/src/server/src/middleware/mod.rs
++++ b/rust/src/server/src/middleware/mod.rs
+@@ -6,6 +6,7 @@ mod auth;
+ mod body_guard;
+ mod cors;
+ mod error_log;
++mod idle_burst;
+ mod load;
+ mod metrics;
+ mod offload;
+@@ -16,6 +17,7 @@ pub use access_log::log_access;
+ pub use auth::authenticate_api_key;
+ pub use cors::{cors_layer, strip_cors_on_no_origin};
+ pub use error_log::log_error_response;
++pub use idle_burst::keep_bursts_together;
+ pub use load::track_server_load;
+ pub use metrics::track_http_metrics;
+ pub(crate) use offload::request_runtime_layer;
+diff --git a/rust/src/server/src/routes.rs b/rust/src/server/src/routes.rs
+index f187e7a..3af6206 100644
+--- a/rust/src/server/src/routes.rs
++++ b/rust/src/server/src/routes.rs
+@@ -315,6 +315,10 @@ fn build_router_with_gates(state: Arc<AppState>, mut gates: RouteGates) -> Route
+     let enable_access_log = state.access_log.enabled;
+     let mut router = router
+         .with_state(state.clone())
++        .layer(from_fn_with_state(
++            state.clone(),
++            middleware::keep_bursts_together,
++        ))
+         .layer(middleware::request_body_layer(
+             state.api_server_options.request_body_limit_bytes,
+         ))
+diff --git a/rust/src/server/src/utils/json.rs b/rust/src/server/src/utils/json.rs
+index 859195c..64b1d2d 100644
+--- a/rust/src/server/src/utils/json.rs
++++ b/rust/src/server/src/utils/json.rs
+@@ -77,6 +77,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Json<T> {
+             return Err(JsonRejection::from(MissingJsonContentType::default()).into());
+         }
+         let bytes = Bytes::from_request(req, state).await.map_err(JsonRejection::from)?;
++        vllm_engine_core_client::idle_burst::begin();
+         Self::from_bytes(&bytes)
+     }
+ }

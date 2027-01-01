@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# serve.sh PROFILE OUTDIR: one start of the engine with PROFILE (tp4-rust, tp4-python, ...), on dgx1, in the checkout that `cluster sync` put at the same commit on every node of the shape.
+# Records the answers (answers.py), the speed (speed.py), the memory on every node and what each process of the engine keeps, then stops the engine. About 12 minutes.
+# The nodes' ~/spark-hold.json must name $HOLDER. MORE is a command that runs before the stop, with the URL as its last argument.
+set -uo pipefail
+name=$1 out=$(realpath -m "$2")/$1; here=$(cd "$(dirname "$0")" && pwd); cd "$(git -C "$here" rev-parse --show-toplevel)" || exit 1
+E=${here#"$PWD/"} profile=${here#"$PWD/"}/$name.json url=http://127.0.0.1:8000
+[[ -e $out ]] && { echo "$out is there from before"; exit 1; }
+nodes=(dgx1 dgx2 dgx3 dgx4); case $name in tp1*) nodes=(dgx1);; tp2*) nodes=(dgx1 dgx2);; tp3*) nodes=(dgx1 dgx2 dgx3);; esac
+on() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$1" "${@:2}"; }
+for h in "${nodes[@]}"; do
+    on $h "grep -qF '${HOLDER:?}' ~/spark-hold.json && [ -z \"\$(docker ps -q)\" ] && [ ! -e ~/spark-request.json ]" || { echo "$h: not held by $HOLDER, asked for, or a container runs"; exit 1; }
+    [[ $name != *rust* ]] || on $h 'test -x ~/rust-api/vllm-rs' || { echo "$h has no vllm-rs"; exit 1; }
+    on $h 'for i in $(seq 90); do [ $(awk "/MemAvailable/{print \$2}" /proc/meminfo) -gt $((108 * 1048576)) ] && exit 0; sleep 2; done; exit 1' || { echo "$h: less than 108 GiB available"; exit 1; }
+done
+mkdir -p "$out"; echo "$(date -u +%FT%TZ) $name at $(git rev-parse HEAD)" | tee "$out/summary.txt"
+watch='while sleep 0.5; do awk -v t=$(date +%s.%1N) "/MemAvailable/{m=\$2}/SwapTotal/{s=\$2}/SwapFree/{print t,m,s-\$2}" /proc/meminfo; done'
+for h in "${nodes[@]}"; do timeout 2400 ssh -n -o BatchMode=yes $h "$watch" > "$out/$h.memory" & pids+=($!); done
+bin/spark --cluster-config "$profile" cluster start --apply --change-shape --unqualified-shape > "$out/start.txt" 2>&1; code=$?
+echo "start exit $code $(date -u +%T)" | tee -a "$out/summary.txt"
+container=$(docker ps --format '{{.Names}}' | head -1)
+processes() { # what the processes of the engine keep on the head, MiB
+    for pid in $(docker top "$container" -eo pid 2> /dev/null | tail -n +2); do
+        sudo -n awk -v pid=$pid -v name="$(ps -o args= -p $pid | cut -c1-60)" '/^Pss_Anon/{a=$2}/^Anonymous/{b=$2}/^Rss/{r=$2}END{if(b>20000)printf "%8.0f MiB of its own, %8.0f MiB resident  %s  %s\n",b/1024,r/1024,pid,name}' /proc/$pid/smaps_rollup 2> /dev/null
+    done
+}
+low() { for h in "${nodes[@]}"; do awk -v h=$h -v a=$1 '$1>=a&&(!l||$2<l){l=$2}END{printf "%s %.2f  ",h,l/1048576}' "$out/$h.memory"; done; echo; }
+if [[ $code == 0 ]]; then
+    served=$(date +%s)
+    echo "--- processes after the start" | tee -a "$out/summary.txt"; processes | tee -a "$out/summary.txt"
+    timeout 700 python3 "$here/answers.py" ask $url "$out/answers.json" experiments/2026-09-25-vision/fixtures > "$out/answers.txt" 2>&1; echo "answers exit $? $(date -u +%T)" | tee -a "$out/summary.txt"
+    timeout 700 python3 "$here/speed.py" $url "$out/speed.json" docs 2>&1 | tee "$out/speed.txt"
+    curl -s $url/metrics | grep -E "^vllm:" > "$out/metrics.txt"
+    [[ -z ${MORE:-} ]] || (timeout 1200 bash -c "$MORE $url" 2>&1 | tee "$out/more.txt")
+    echo "--- processes at the end" | tee -a "$out/summary.txt"; processes | tee -a "$out/summary.txt"
+    echo "lowest available GiB since serving: $(low $served)" | tee -a "$out/summary.txt"
+fi
+echo "lowest available GiB in all: $(low 0)" | tee -a "$out/summary.txt"
+[[ -z $container ]] || docker logs --timestamps "$container" > "$out/head.log" 2>&1
+grep -hE "Traceback|ERROR|panicked|Launching Rust" "$out/head.log" | cut -c1-300 | head -12
+bin/spark --cluster-config "$profile" cluster stop --apply --remove --parallel > "$out/stop.txt" 2>&1 || tail -n 5 "$out/stop.txt"
+kill "${pids[@]}" 2> /dev/null; wait 2> /dev/null
+echo "$(date -u +%T) $name done, exit $code"; exit $code
