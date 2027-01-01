@@ -14,14 +14,18 @@ wait now goes by what a split costs: 10 ms with an engine on one node, whose
 fastest first token takes several hundred milliseconds; otherwise 4 us per token
 of the prompt, 1 ms at least and 5 at most, which is about 1% of the time such a
 prompt takes. Still at an idle engine only, and 20 ms in all at most.
+
+A burst with fewer requests than the one before waits at least 2 ms after its first
+rendered request, until it is as large, as the Python server does since candidate 92
+revision 10b.
 Quality: tokens do not change.
 Tests: cargo test -p vllm-engine-core-client idle_burst.
 Upstream status: local.
 ---
  rust/src/engine-core-client/src/client.rs     |   4 +-
  rust/src/engine-core-client/src/client/imp.rs |   2 +-
- rust/src/engine-core-client/src/idle_burst.rs | 138 ++++++++++++++----
- 3 files changed, 111 insertions(+), 33 deletions(-)
+ rust/src/engine-core-client/src/idle_burst.rs | 170 ++++++++++++++----
+ 3 files changed, 143 insertions(+), 33 deletions(-)
 
 diff --git a/rust/src/engine-core-client/src/client.rs b/rust/src/engine-core-client/src/client.rs
 index d93c8806..dbc99e4f 100644
@@ -52,7 +56,7 @@ index 9af78790..12d09563 100644
              health_error: ArcSwapOption::empty(),
              health_tx: watch::Sender::new(true),
 diff --git a/rust/src/engine-core-client/src/idle_burst.rs b/rust/src/engine-core-client/src/idle_burst.rs
-index 230a012e..89ce066d 100644
+index 230a012e..0047c10d 100644
 --- a/rust/src/engine-core-client/src/idle_burst.rs
 +++ b/rust/src/engine-core-client/src/idle_burst.rs
 @@ -7,8 +7,8 @@
@@ -66,7 +70,7 @@ index 230a012e..89ce066d 100644
  //!
  //! The requests of a burst are still sent one by one, so each says how many
  //! there are (`idle_burst_size`), and the engine waits for the rest.
-@@ -26,11 +26,31 @@ use tokio::time::Instant;
+@@ -26,11 +26,36 @@ use tokio::time::Instant;
  /// The longest a rendered request waits for the others of its burst.
  const MAX_WAIT: Duration = Duration::from_millis(20);
  
@@ -92,6 +96,11 @@ index 230a012e..89ce066d 100644
 +/// A long prompt may be cached, and then its first token does not take long.
 +const MOST_QUIET_FOR_TOKENS: Duration = Duration::from_millis(5);
 +
++/// A burst with fewer requests than the one before may be that one's clients coming
++/// back. It waits at least this long after its first rendered request, unless it
++/// gets as large before.
++const REFILL: Duration = Duration::from_millis(2);
++
 +/// How long nobody may arrive after a prompt of so many tokens.
 +fn quiet_for(prompt_tokens: usize) -> Duration {
 +    let tokens = u32::try_from(prompt_tokens).unwrap_or(u32::MAX);
@@ -101,12 +110,14 @@ index 230a012e..89ce066d 100644
  #[derive(Debug, Default)]
  struct State {
      /// Counts the bursts sent, so that a late request knows its burst is gone.
-@@ -45,19 +65,36 @@ struct State {
+@@ -45,19 +70,38 @@ struct State {
      /// When the open burst is sent at the latest: set by its first rendered
      /// request.
      deadline: Option<Instant>,
 +    /// The longest [`quiet_for`] of the rendered requests.
 +    quiet: Duration,
++    /// How many requests the burst before had.
++    previous: u32,
      /// Gets `rendered` when the open burst is sent. Each burst has its own.
      size: Arc<AtomicU32>,
  }
@@ -139,7 +150,7 @@ index 230a012e..89ce066d 100644
      /// Join the burst with a request that starts to render. `None` when there
      /// is none to join: the engine is busy and no burst is open.
      pub(crate) fn join(self: &Arc<Self>, engine_is_idle: bool) -> Option<Ticket> {
-@@ -74,12 +111,16 @@ impl IdleBurst {
+@@ -74,12 +118,16 @@ impl IdleBurst {
          })
      }
  
@@ -159,18 +170,31 @@ index 230a012e..89ce066d 100644
              if state.rendering == 0 {
                  self.changed.notify_waiters();
              }
-@@ -96,7 +137,9 @@ impl IdleBurst {
+@@ -96,7 +144,14 @@ impl IdleBurst {
          let now = Instant::now();
          let latest = *state.deadline.get_or_insert(now + MAX_WAIT);
          let until = match state.last_arrival {
 -            Some(arrival) if state.rendering == 0 => latest.min(arrival + QUIET),
 +            Some(arrival) if state.rendering == 0 => {
-+                latest.min(arrival + state.quiet.max(self.least_quiet))
++                let quiet = arrival + state.quiet.max(self.least_quiet);
++                if state.rendered < state.previous {
++                    latest.min(quiet.max(latest - MAX_WAIT + REFILL))
++                } else {
++                    latest.min(quiet)
++                }
 +            }
              _ => latest,
          };
          if now < until {
-@@ -125,7 +168,7 @@ impl Drop for Ticket {
+@@ -105,6 +160,7 @@ impl IdleBurst {
+         state.size.store(state.rendered, Ordering::Relaxed);
+         *state = State {
+             burst: burst + 1,
++            previous: state.rendered,
+             ..State::default()
+         };
+         self.changed.notify_waiters();
+@@ -125,7 +181,7 @@ impl Drop for Ticket {
      fn drop(&mut self) {
          // A request that failed or was cancelled while rendering.
          if let Some(burst) = self.burst {
@@ -179,7 +203,7 @@ index 230a012e..89ce066d 100644
          }
      }
  }
-@@ -133,11 +176,11 @@ impl Drop for Ticket {
+@@ -133,11 +189,11 @@ impl Drop for Ticket {
  impl Ticket {
      /// Wait until the burst is sent, now that this request is rendered. Returns
      /// how many requests it has: 0 for one that came too late for its burst.
@@ -193,7 +217,7 @@ index 230a012e..89ce066d 100644
          loop {
              let mut changed = std::pin::pin!(self.owner.changed.notified());
              // Listen before looking, so that no change is missed.
-@@ -184,9 +227,9 @@ pub fn begin() {
+@@ -184,9 +240,9 @@ pub fn begin() {
  
  /// The request of this task is rendered: wait for the others of its burst.
  /// Returns how many requests go together, 0 if it waits for none.
@@ -205,7 +229,7 @@ index 230a012e..89ce066d 100644
          None => 0,
      }
  }
-@@ -201,7 +244,7 @@ mod tests {
+@@ -201,7 +257,7 @@ mod tests {
      async fn waits(tickets: impl IntoIterator<Item = Ticket>) -> Vec<Duration> {
          let start = Instant::now();
          futures::future::join_all(tickets.into_iter().map(|ticket| async move {
@@ -214,7 +238,7 @@ index 230a012e..89ce066d 100644
              start.elapsed()
          }))
          .await
-@@ -209,7 +252,7 @@ mod tests {
+@@ -209,7 +265,7 @@ mod tests {
  
      #[tokio::test(start_paused = true)]
      async fn a_burst_is_sent_together_once_nobody_arrives() {
@@ -223,7 +247,7 @@ index 230a012e..89ce066d 100644
          let [a, b] = [(); 2].map(|()| burst.join(true).unwrap());
          let late = async {
              // Not rendering at the same time as the others, and the engine has
-@@ -218,7 +261,7 @@ mod tests {
+@@ -218,7 +274,7 @@ mod tests {
              burst.join(false).unwrap()
          };
          let start = Instant::now();
@@ -232,7 +256,7 @@ index 230a012e..89ce066d 100644
          assert_eq!(size, 3);
          assert_eq!(first[0], first[1]);
          assert!(
-@@ -232,7 +275,7 @@ mod tests {
+@@ -232,7 +288,7 @@ mod tests {
  
      #[tokio::test(start_paused = true)]
      async fn a_request_alone_waits_for_a_moment_only() {
@@ -241,7 +265,7 @@ index 230a012e..89ce066d 100644
          for _ in 0..3 {
              let waited = waits(burst.join(true)).await[0];
              assert!(waited >= QUIET && waited <= QUIET * 2, "{waited:?}");
-@@ -240,13 +283,46 @@ mod tests {
+@@ -240,13 +296,65 @@ mod tests {
          // One that rendered for longer has waited enough.
          let long = burst.join(true).unwrap();
          tokio::time::sleep(QUIET).await;
@@ -283,6 +307,25 @@ index 230a012e..89ce066d 100644
 +        );
 +    }
 +
++    #[tokio::test(start_paused = true)]
++    async fn a_burst_smaller_than_the_last_waits_for_its_clients_to_come_back() {
++        let burst = Arc::new(IdleBurst::new(4));
++        let all = |n: usize| (0..n).map(|_| burst.join(true).unwrap()).collect::<Vec<_>>();
++        waits(all(3)).await;
++        // One of the three is late, by more than `QUIET`.
++        let first = all(2);
++        let late = async {
++            tokio::time::advance(QUIET * 3 / 2).await;
++            burst.join(false).unwrap().rendered(0).await
++        };
++        assert_eq!(tokio::join!(waits(first), late).1, 3);
++        // Two of them are gone: the first lone request waits for them, the next does not.
++        for least in [REFILL, QUIET] {
++            let waited = waits(all(1)).await[0];
++            assert!(waited >= least && waited <= least + QUIET, "{waited:?}");
++        }
++    }
++
      #[tokio::test(start_paused = true)]
      async fn a_request_that_fails_holds_nobody_up() {
 -        let burst = Arc::new(IdleBurst::default());
@@ -290,7 +333,7 @@ index 230a012e..89ce066d 100644
          let [a, b] = [(); 2].map(|()| burst.join(true).unwrap());
          let fails = async {
              tokio::time::sleep(QUIET * 3).await;
-@@ -260,12 +336,12 @@ mod tests {
+@@ -260,12 +368,12 @@ mod tests {
          // The engine does not wait for it either.
          let [a, b, c] = [(); 3].map(|()| burst.join(true).unwrap());
          drop(b);
@@ -305,7 +348,7 @@ index 230a012e..89ce066d 100644
          let [a, b, slow] = [(); 3].map(|()| burst.join(true).unwrap());
          let waited = waits([a, b]).await;
          assert_eq!(waited[0], waited[1]);
-@@ -275,8 +351,8 @@ mod tests {
+@@ -275,8 +383,8 @@ mod tests {
          );
          // Its burst is gone, and it does not disturb the next one.
          let next = burst.join(true).unwrap();
@@ -316,7 +359,7 @@ index 230a012e..89ce066d 100644
          assert!(next.as_mut().now_or_never().is_none());
          assert_eq!(next.await, 1);
          assert!(burst.join(false).is_none());
-@@ -285,8 +361,8 @@ mod tests {
+@@ -285,8 +393,8 @@ mod tests {
      /// Cancelled while it waits, as when a client goes away.
      #[tokio::test(start_paused = true)]
      async fn a_burst_that_everybody_left_is_closed_by_the_next_request() {
@@ -327,7 +370,7 @@ index 230a012e..89ce066d 100644
          assert!(gone.as_mut().now_or_never().is_none());
          drop(gone);
          let waited = waits(burst.join(false)).await[0];
-@@ -296,20 +372,20 @@ mod tests {
+@@ -296,20 +404,20 @@ mod tests {
  
      #[tokio::test(start_paused = true)]
      async fn a_served_request_joins_when_it_begins() {
