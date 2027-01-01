@@ -2,12 +2,39 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('collective_probe', ROOT / 'scripts/probe_collectives.py')
 assert spec is not None and spec.loader is not None
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
+
+
+class CommunicatorPolicyTest(unittest.TestCase):
+    def comm(self, **changes):
+        fields = dict(pynccl_comm=None, _roce_only_policy=True,
+                      roce_ar_comm=SimpleNamespace(disabled=False, direct_mesh=object()))
+        return SimpleNamespace(**{**fields, **changes})
+
+    def test_roce_only_requires_its_active_mesh_and_absent_pynccl(self):
+        env = {'VLLM_DISABLE_PYNCCL': '1', 'SPARKNET_ROCE_DIRECT_MESH_MB': '544'}
+        self.assertEqual(probe.communicator_policy(self.comm(), env), 'roce-only')
+        for changes in (
+            {'_roce_only_policy': False}, {'pynccl_comm': SimpleNamespace(disabled=False)},
+            {'roce_ar_comm': None},
+            {'roce_ar_comm': SimpleNamespace(disabled=True, direct_mesh=object())},
+            {'roce_ar_comm': SimpleNamespace(disabled=False, direct_mesh=None)},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(RuntimeError):
+                probe.communicator_policy(self.comm(**changes), env)
+
+    def test_other_profiles_still_require_pynccl(self):
+        for nccl in (None, SimpleNamespace(disabled=True)):
+            with self.assertRaisesRegex(RuntimeError, 'PyNCCL communicator is unavailable'):
+                probe.communicator_policy(self.comm(pynccl_comm=nccl), {})
+        self.assertEqual(probe.communicator_policy(
+            self.comm(pynccl_comm=SimpleNamespace(disabled=False)), {}), 'pynccl')
 
 
 class PackedShapeTest(unittest.TestCase):
@@ -104,7 +131,8 @@ class _FakeTensor:
 
 
 class ProbeLifecycleAndTimingTest(unittest.TestCase):
-    def _run_probe(self, *, roce: bool = True, attr_name: str = 'roce_ar_comm', benchmark: bool = True):
+    def _run_probe(self, *, roce: bool = True, attr_name: str = 'roce_ar_comm', benchmark: bool = True,
+                   roce_only: bool = False, eager_rs: bool = False):
         import contextlib
         import io
         import json
@@ -177,6 +205,10 @@ class ProbeLifecycleAndTimingTest(unittest.TestCase):
         fake_dist.all_reduce = lambda tensor: setattr(tensor, 'values', [float(total) for _ in tensor.values])
         fake_dist.broadcast = lambda tensor, src=0: None
         fake_dist.barrier = lambda group=None: events.append(f'barrier:{group}')
+        if roce_only:
+            def refused(*args, **kwargs):
+                raise AssertionError('RoCE-only probe reached the torch GPU process group')
+            fake_dist.all_reduce = fake_dist.broadcast = refused
 
         fake_torch = types.ModuleType('torch')
         fake_torch.bfloat16 = bf16
@@ -204,6 +236,12 @@ class ProbeLifecycleAndTimingTest(unittest.TestCase):
             max_gather_bytes = 2097152
             dispatch_max_bytes = 1048576
 
+            should_allreduce = staticmethod(lambda _input: True)
+            should_all_gather = staticmethod(lambda _input, dim=0: True)
+            # Matches the real runtime: a tiled large transfer is admissible
+            # eagerly and becomes unsupported only while capture is active.
+            should_reduce_scatter = staticmethod(lambda _input, dim=0: not (eager_rs and active_capture))
+
             @staticmethod
             def stats():
                 return {
@@ -217,6 +255,7 @@ class ProbeLifecycleAndTimingTest(unittest.TestCase):
         class _FakeAdapter:
             disabled = False
             _runtime = _FakeRuntime()
+            direct_mesh = object()
 
             @staticmethod
             def check_health():
@@ -227,7 +266,8 @@ class ProbeLifecycleAndTimingTest(unittest.TestCase):
                 events.append('adapter.close')
 
         communicator = types.SimpleNamespace(
-            pynccl_comm=types.SimpleNamespace(disabled=False),
+            pynccl_comm=None if roce_only else types.SimpleNamespace(disabled=False),
+            _roce_only_policy=roce_only,
         )
         if roce:
             setattr(communicator, attr_name, _FakeAdapter())
@@ -265,6 +305,8 @@ class ProbeLifecycleAndTimingTest(unittest.TestCase):
 
         def _reduce_scatter(scattered: _FakeTensor, dim: int = 0) -> _FakeTensor:
             del dim
+            if eager_rs and active_capture:
+                raise AssertionError('oversized DirectMesh reduce-scatter was captured')
             chunk = len(scattered.values) // world_size
             out = _FakeTensor([0.0] * chunk, (scattered.shape[0] // world_size, *scattered.shape[1:]), scattered.dtype)
 
@@ -283,6 +325,7 @@ class ProbeLifecycleAndTimingTest(unittest.TestCase):
             all_reduce=_all_reduce,
             all_gather=_all_gather,
             reduce_scatter=_reduce_scatter,
+            broadcast=lambda tensor, src=0: tensor,
         )
 
         fake_vllm = types.ModuleType('vllm')
@@ -333,6 +376,8 @@ class ProbeLifecycleAndTimingTest(unittest.TestCase):
             argv.append('--benchmark')
 
         env = {'SPARKNET_ROCE_TOPOLOGY': 'ring4'} if roce else {}
+        if roce_only:
+            env.update(VLLM_DISABLE_PYNCCL='1', SPARKNET_ROCE_DIRECT_MESH_MB='544')
         modules = {
             'torch': fake_torch,
             'torch.distributed': fake_dist,
@@ -362,6 +407,24 @@ class ProbeLifecycleAndTimingTest(unittest.TestCase):
         events, lines = self._run_probe(roce=True, attr_name='roce_ar_comm', benchmark=False)
         self.assertEqual(lines[-1]['passed'], True)
         self.assertIn('adapter.close', events)
+
+    def test_roce_only_checks_graph_collectives_without_torch_gpu_fallback(self):
+        events, lines = self._run_probe(roce_only=True, benchmark=False)
+        self.assertTrue(lines[-1]['passed'])
+        self.assertEqual(lines[-1]['communicator_policy'], 'roce-only')
+        self.assertEqual(len(lines[-1]['checks']), 2)
+        self.assertTrue(all(c['graph_replays'] == 4 for c in lines[-1]['checks']))
+        self.assertIn('adapter.check_health', events)
+
+    def test_large_roce_only_reduce_scatter_keeps_eager_checks_and_other_graphs(self):
+        events, lines = self._run_probe(roce_only=True, eager_rs=True, benchmark=False)
+        self.assertTrue(lines[-1]['passed'])
+        for row in lines[-1]['checks']:
+            self.assertTrue(row['eager'])
+            self.assertEqual(row['graph_replays'], 4)
+            self.assertEqual(row['graph_operations'], ['all_reduce', 'all_gather'])
+            self.assertEqual(row['eager_only_operations'], ['reduce_scatter'])
+        self.assertIn('adapter.check_health', events)
 
     def test_benchmark_wakes_proxies_outside_timed_window_and_cleans_up_once_before_passed(self):
         events, lines = self._run_probe(roce=True, attr_name='roce_ar_comm', benchmark=True)

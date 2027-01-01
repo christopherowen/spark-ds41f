@@ -60,6 +60,24 @@ def transport_identity(env) -> str:
     return f'oneshot-{topology}' if topology else 'nccl-ring'
 
 
+def communicator_policy(communicator, env) -> str:
+    """Require the backend selected by the profile, including RoCE-only arms."""
+    nccl = communicator.pynccl_comm
+    roce_only = (env.get("VLLM_DISABLE_PYNCCL", "0").strip() == "1"
+                 and int(env.get("SPARKNET_ROCE_DIRECT_MESH_MB", "0")) > 0)
+    if roce_only:
+        adapter = getattr(communicator, "roce_ar_comm", None)
+        if (not getattr(communicator, "_roce_only_policy", False)
+                or adapter is None or adapter.disabled
+                or getattr(adapter, "direct_mesh", None) is None
+                or nccl is not None):
+            raise RuntimeError("RoCE-only probe requires active DirectMesh and no PyNCCL")
+        return "roce-only"
+    if nccl is None or nccl.disabled:
+        raise RuntimeError("PyNCCL communicator is unavailable")
+    return "pynccl"
+
+
 def packed_shape(elements: int, itemsize: int) -> tuple[int, int]:
     """Preserve total payload, using model-width rows or single-pack rows.
 
@@ -73,6 +91,21 @@ def packed_shape(elements: int, itemsize: int) -> tuple[int, int]:
         raise ValueError('probe payload must contain positive whole 16-byte packs (BF16/FP32)')
     width = 5120 if elements % 5120 == 0 else 16 // itemsize
     return elements // width, width
+
+
+def graph_operations(policy, adapter, local, scattered):
+    """DirectMesh handles larger eager payloads but is not graph-capturable.
+
+    Called inside capture: the runtime admits tiled eager reduce-scatter beyond
+    its graph limits. Keep every payload in eager correctness and ask the
+    capture-aware predicates before recording each operation.
+    """
+    if policy != "roce-only":
+        return (True, True, True)
+    runtime = adapter._runtime
+    return (runtime.should_allreduce(local),
+            runtime.should_all_gather(local, dim=0),
+            runtime.should_reduce_scatter(scattered, dim=0))
 
 
 def correctness_shapes(itemsize: int, limits=()) -> list[tuple[int, int]]:
@@ -154,9 +187,7 @@ def main() -> None:
         raise RuntimeError("oneshot collectives requested but unavailable; refusing a fallback-only pass")
     if roce_topology not in (None, "direct") and getattr(adapter._runtime, "topology", None) != roce_topology:
         raise RuntimeError(f"the image does not contain the requested {roce_topology} transport")
-    nccl = communicator.pynccl_comm
-    if nccl is None or nccl.disabled:
-        raise RuntimeError("PyNCCL communicator is unavailable")
+    policy = communicator_policy(communicator, os.environ)
 
     def wake_transport() -> None:
         if roce_enabled:
@@ -172,12 +203,21 @@ def main() -> None:
     if dispatch_setting is not None and (adapter is None or
             adapter._runtime.stats().get('dispatch_max_bytes') != int(dispatch_setting)):
         raise RuntimeError('image did not apply the requested independent dispatch limit')
-    # Exercise the torch NCCL group as well as vLLM's separate PyNCCL group.
+    # RoCE-only profiles deliberately have no PyNCCL fallback: exercise their
+    # selected TP communicator. Other profiles also check the torch NCCL group.
     total = args.world_size * (args.world_size + 1) // 2
-    control = torch.tensor([args.rank + 1], device=device, dtype=torch.float32)
-    dist.all_reduce(control)
+    control = torch.full((1, 4), args.rank + 1, device=device, dtype=torch.float32)
+    if policy == "roce-only":
+        control = group.all_reduce(control)
+        synchronize()
+    else:
+        dist.all_reduce(control)
     torch.testing.assert_close(control, torch.full_like(control, total), rtol=0, atol=0)
-    dist.broadcast(control, src=0)
+    if policy == "roce-only":
+        control = group.broadcast(control, src=0)
+        synchronize()
+    else:
+        dist.broadcast(control, src=0)
     torch.testing.assert_close(control, torch.full_like(control, total), rtol=0, atol=0)
 
     checks = []
@@ -197,33 +237,49 @@ def main() -> None:
             local = pattern + args.rank + 1
             scattered = torch.cat([local + 8 * peer for peer in range(args.world_size)])
 
-            def collect():
-                return (group.all_reduce(local), group.all_gather(local, dim=0),
-                        group.reduce_scatter(scattered, dim=0))
+            operations = (lambda: group.all_reduce(local),
+                          lambda: group.all_gather(local, dim=0),
+                          lambda: group.reduce_scatter(scattered, dim=0))
+
+            def collect(enabled=(True, True, True)):
+                return tuple(operation() if active else None
+                             for operation, active in zip(operations, enabled))
 
             def verify(outputs, increment=0):
                 ar, ag, rs = outputs
                 synchronize()
-                torch.testing.assert_close(ar, pattern * args.world_size + total + increment * args.world_size,
-                                           rtol=0, atol=0)
-                torch.testing.assert_close(ag, torch.cat([pattern + peer + 1 + increment
-                                                         for peer in range(args.world_size)]), rtol=0, atol=0)
+                if ar is not None:
+                    torch.testing.assert_close(ar, pattern * args.world_size + total + increment * args.world_size,
+                                               rtol=0, atol=0)
+                if ag is not None:
+                    torch.testing.assert_close(ag, torch.cat([pattern + peer + 1 + increment
+                                                             for peer in range(args.world_size)]), rtol=0, atol=0)
                 expected = pattern * args.world_size + total + (8 * args.rank + increment) * args.world_size
-                torch.testing.assert_close(rs, expected, rtol=0, atol=0)
+                if rs is not None:
+                    torch.testing.assert_close(rs, expected, rtol=0, atol=0)
 
             # Warm every size before capture so connection setup is outside it.
             verify(collect())
             graph = torch.cuda.CUDAGraph()
             with graph_capture(device=device) as context:
                 with torch.cuda.graph(graph, stream=context.stream):
-                    outputs = collect()
+                    eligible = graph_operations(policy, adapter, local, scattered)
+                    outputs = collect(eligible)
+            if not any(eligible):
+                graph = None
             for step in range(1, 5):
                 local.add_(1)
                 scattered.add_(1)
-                graph.replay()
-                verify(outputs, step)
+                if graph is not None:
+                    graph.replay()
+                    verify(outputs, step)
+                if not all(eligible):
+                    verify(collect(tuple(not active for active in eligible)), step)
+            names = ('all_reduce', 'all_gather', 'reduce_scatter')
             checks.append({"dtype": str(dtype), "elements_per_rank": length,
-                           "eager": True, "graph_replays": 4})
+                           "eager": True, "graph_replays": 4 if graph is not None else 0,
+                           "graph_operations": [name for name, active in zip(names, eligible) if active],
+                           "eager_only_operations": [name for name, active in zip(names, eligible) if not active]})
             del graph, outputs, local, scattered, pattern
 
     numerical_checks = []
@@ -364,7 +420,7 @@ def main() -> None:
         adapter.close()
     destroy_distributed_environment()
     print(json.dumps({"rank": args.rank, "world_size": args.world_size,
-                      "transport": deployment_transport,
+                      "transport": deployment_transport, "communicator_policy": policy,
                       "proxy": proxy_stats,
                       "passed": True, "checks": checks, "numerical_checks": numerical_checks, "timings": timings}), flush=True)
 
