@@ -4211,8 +4211,14 @@ class GlobalExpertSlotPool:
                 prompt_memory.unmap_tails(rows)
             if self.mapped_slots > mapped:
                 self._release_memory(mapped, rows)
-            elif self.mapped_slots < mapped:
-                self._take_memory_back(mapped, rows)
+            else:
+                if self.mapped_slots < mapped:
+                    self._take_memory_back(mapped, rows)
+                # The slots may have lent this much already, to images or to a shorter step.
+                # Then the buffers have none of it yet.
+                with on_one_cpu():
+                    prompt_memory.map_tails(rows)
+                self._lent_to_step = False
             self._spare_buffer_rows = False
             self.watch_prompt_cache(rows, prompt=True)
             return

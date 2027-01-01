@@ -509,6 +509,19 @@ def test_an_image_has_room_beside_slots_that_lend_memory(monkeypatch):
     pool.before_images()
     assert pool.mapped_slots == slots - lent and prompt_memory.mapped_tail_bytes() > 0
     torch.cuda.synchronize()  # the buffer is filled again
+    # Two Sparks, 2027-01-01: the images of two steps took all that the slots lend. The long step
+    # after them found nothing to lend, its buffers got no memory, and the engine ended.
+    _small_steps(pool, cache.MEMORY_BACK_STEPS)
+    assert pool.mapped_slots == slots and prompt_memory.mapped_tail_bytes() == 0
+    rest[0] = 2 * gib
+    pool.before_images()
+    pool.prepare_memory(1042, prompt_under_way=False)
+    pool.before_images()
+    assert pool.mapped_slots == slots - lent and prompt_memory.mapped_tail_bytes() == 0
+    pool.prepare_memory(7294, prompt_under_way=False)
+    assert pool.mapped_slots == slots - lent and prompt_memory.mapped_tail_bytes() > 0
+    buffer[:7294].copy_(torch.ones(7294, 5120, device="cuda"))  # the engine's failed copy
+    torch.cuda.synchronize()
     del buffer
 
 
