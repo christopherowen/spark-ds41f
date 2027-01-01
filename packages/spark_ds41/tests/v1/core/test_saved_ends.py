@@ -591,12 +591,35 @@ def test_resetting_the_cache_forgets_everything():
 
 
 def test_the_table_is_bounded():
-    engine = Engine(num_blocks=4000)
+    engine = Engine(num_blocks=16_000)
     for seed in range(MAX_ENDS):
         engine.run(engine.request(words(20, 100 + seed)))
     assert len(engine.ends._ends) == MAX_ENDS
     watched = {b.block_id for s in engine.ends._ends.values() for _, t in s.tails.values() for b in t}
     assert watched == set(engine.pool._reuse_watchers) == set(engine.ends._by_block)
+
+
+def test_a_conversation_goes_on_after_two_hundred_others():
+    engine, prompt, answer = Engine(num_blocks=16_000), words(900), words(60, 2)
+    engine.run(engine.request(prompt, answer))
+    for seed in range(200):
+        engine.run(engine.request(words(20, 100 + seed)))
+    (start,) = engine.run(engine.request(prompt + answer + words(40, 3)))
+    assert start == (len(prompt) + len(answer) - 1) // 2 * 2
+
+
+def test_chats_with_one_opening_each_go_on_from_their_own_end():
+    engine, opening, answer = Engine(num_blocks=4000), words(100), words(20, 2)
+    chats = [opening + words(60, 10 + seed) for seed in range(30)]
+    # Differs from the first in one token, far below its end.
+    chats.append(chats[0][:130] + [3] + chats[0][131:])
+    for chat in chats:
+        engine.run(engine.request(chat, answer))
+    for chat in chats:
+        (start,) = engine.run(engine.request(chat + answer + words(40, 3)))
+        assert start == (len(chat) + len(answer) - 1) // 2 * 2
+    # Shares every token but one with an end, and may use nothing of it.
+    assert engine.run(engine.request(chats[1][:130] + [3] + chats[1][131:])) == [0]
 
 
 def test_a_failed_request_leaves_no_end():

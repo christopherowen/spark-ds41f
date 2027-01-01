@@ -104,7 +104,8 @@ def test_a_kept_row_comes_back_bit_for_bit(dtype):
             was[block, first : first + STATE] = ring.kv_cache[block, first : first + STATE]
             assert torch.equal(ring.kv_cache, was)  # and nothing else changed
 
-    runner.execute_model(step(hidden, {"e": 2}, restored_prompt_row=PromptRow("e", 255, 511, ())))
+    repeat = PromptRow("e", MAX_ENDS - 1, 511, ())
+    runner.execute_model(step(hidden, {"e": 2}, restored_prompt_row=repeat))
     assert torch.equal(runner.restored[-1][1], sent[8])
     assert torch.equal(runner.restored[-1][2], columns[8])
 
