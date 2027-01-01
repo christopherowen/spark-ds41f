@@ -34,6 +34,31 @@ The fault in 1 is in candidate 92 with the Python server too, whenever memory is
 
 `tests/test_prompt_memory.py`: one test per fault. Both fail without the change; with it all 76 tests of that file and of `test_expert_pool_prefill_plan.py` pass (dgx2, image `r11c`).
 
+## Results
+
+`speed.py`, one start each, image `r11c`, at the same time on two Sparks. Seconds to the first token of six prompts of 1,164 tokens in a row:
+
+| Run | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---:|---:|---:|---:|---:|---:|
+| dgx4, Rust server, without (from above) | 7.34 | 7.35 | 6.78 | 7.33 | 6.72 | 7.47 |
+| dgx4, with the two commits | 7.36 | 6.61 | 6.49 | 6.51 | 6.50 | 6.82 |
+| dgx3, without, which never had it | 7.35 | 6.65 | 6.51 | 6.51 | 6.51 | 6.84 |
+
+No slot stayed without its memory in the run with the change; the two nodes are now the same. The rest of that run, medians:
+
+| Requests × prompt tokens | dgx4, with | dgx3, without |
+|---|---:|---:|
+| 1 × 55, first token, ms | 819 | 832 |
+| 1 × 55, tokens per second | 22.94 | 22.89 |
+| 8 × 55, tokens per second | 58.68 | 58.95 |
+| 8 × 1,175, first token, s | 12.47 to 12.83, once 21.47 | 12.46 to 12.82 |
+| 8 × 8,578 | 32.1 to 38.3 | 29.7 to 46.1 |
+| 1 × 36,270 | 12.1 to 12.7 | 12.2 to 12.8 |
+| 4 × 35,734 | 58.8, 59.1 | 58.7, 54.1 |
+| lowest available memory, GiB | 3.34 | 3.57 |
+
+The 21.47 s are another fault, a group of eight of which one got the first step alone ([record](../2027-01-01-rust-api-server/README.md), patch 0077).
+
 ## Commands
 
 ```
