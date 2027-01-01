@@ -434,6 +434,17 @@ def test_only_the_very_same_prompt_skips_the_model_pass():
         engine.skipped.clear()
 
 
+def test_an_exact_short_prompt_wins_a_tie_on_the_last_pair():
+    engine, opening = Engine(), words(98)
+    engine.run(engine.request(opening + [2, 3]))
+    prompt = opening + [2, 4]
+    assert engine.run(engine.request(prompt)) == [98]
+    assert not engine.skipped
+    again = engine.request(prompt)
+    assert engine.run(again) == [98]
+    assert engine.skipped == [again.request_id]
+
+
 def test_a_prompt_that_shares_its_step_runs_the_model():
     engine, prompt = Engine(), words(1000)
     engine.run(engine.request(prompt))

@@ -626,13 +626,26 @@ class SavedEnds:
             known = self._by_key.get((blocks, self._key(request, blocks)), ())
             tokens: list[int] = []
             images = _images(request, blocks * self.unit) if known else ()
+            certain = 0
             for saved in known:
-                if len(tokens) < len(saved.tokens):
+                if saved.low > cap:
+                    continue
+                if len(tokens) < len(saved.tokens) and len(tokens) < length - saved.base:
                     tokens = list(
                         request.all_token_ids[
                             saved.base : saved.base + len(saved.tokens)
                         ]
                     )
+                # With no hashed blocks a resident hit cannot lose a page in
+                # _hit_blocks. To beat it the next end must share another pair.
+                # An exact prompt that would win a tie shares that pair too.
+                if not blocks and (
+                    len(saved.tokens) < certain + ROW_PAIR
+                    or len(tokens) < certain + ROW_PAIR
+                    or saved.tokens[certain] != tokens[certain]
+                    or saved.tokens[certain + 1] != tokens[certain + 1]
+                ):
+                    continue
                 # A hit shares every token below ``low``. The last of them alone rules
                 # out nearly every other text, however long an opening they share.
                 at = saved.low - saved.base
@@ -661,6 +674,8 @@ class SavedEnds:
                 rank = (start, same)
                 if start >= max(saved.low, 1):
                     usable.append((*rank, not saved.away, saved))
+                    if not blocks and not saved.away and start > certain:
+                        certain = start
             # An end kept under one whole block less may reach further than these.
             above = (blocks + 1) * self.unit if blocks else 0
             ready = [end for end in usable if end[0] >= above]
