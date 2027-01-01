@@ -55,8 +55,8 @@ def cpu_list_bytes(cpu: int | None = None) -> int:
 
 
 @contextlib.contextmanager
-def on_one_cpu():
-    """Keep this thread, and no other, on the CPU it is on, and yield that CPU.
+def on_one_cpu(cpu: int | None = None):
+    """Keep this thread, and no other, on the CPU it is on, or on ``cpu``, and yield that CPU.
 
     Memory that is freed and taken again in here leaves the CPU's list as it was. The driver
     frees and allocates in the calling thread. A thread that starts in here would keep the one
@@ -69,9 +69,10 @@ def on_one_cpu():
     if not allowed:
         yield None
         return
-    cpu = _libc.sched_getcpu()
-    if cpu not in allowed:
-        cpu = min(allowed)
+    if cpu is None:
+        cpu = _libc.sched_getcpu()
+        if cpu not in allowed:
+            cpu = min(allowed)
     os.sched_setaffinity(0, {cpu})
     try:
         yield cpu
