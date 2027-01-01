@@ -53,6 +53,8 @@ def cases(images):
         for key, more in {"auto": {"tool_choice": "auto"}, "required": {"tool_choice": "required"}, "named": {"tool_choice": {"type": "function", "function": {"name": "get_weather"}}}}.items():
             yield f"tools {key} stream={stream}", chat, user(ASK_WEATHER, model=BASE, tools=[WEATHER], stream=stream, max_tokens=500, **more)
         yield f"tools namespace stream={stream}", chat, user("Use the tool: find the customer Ada Lovelace.", model=BASE, tools=[SPACED, WEATHER], stream=stream, max_tokens=300)
+        for limit in (40, 70, 100):
+            yield f"tools cut off at {limit} stream={stream}", chat, user(ASK_WEATHER, model=BASE, tools=[WEATHER], stream=stream, max_tokens=limit, thinking={"type": "disabled"})
         yield f"json schema stream={stream}", chat, user("Describe a fictional engineer.", model=BASE, stream=stream, max_tokens=400, response_format={"type": "json_schema", "json_schema": {"name": "person", "schema": PERSON}})
         yield f"messages tools stream={stream}", "/v1/messages", user(ASK_WEATHER, model=BASE, stream=stream, max_tokens=500, tools=[{"name": "get_weather", "description": "The weather in a city today.", "input_schema": WEATHER["function"]["parameters"]}])
         yield f"responses stream={stream}", "/v1/responses", {"model": BASE, "input": STEPS, "temperature": 0, "max_output_tokens": 200, "stream": stream}
