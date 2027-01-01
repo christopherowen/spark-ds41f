@@ -62,6 +62,35 @@ The blocks went back eight times in the 13 minutes, 2.6 to 3.8 GiB each time, in
 | 4 × 35,734 | 15,558 | 15,401 | 15,460 |
 | 1 × 1,046,941 | 158,676 | 157,107 | 157,744 |
 
+### 11,050 slots
+
+Image `r11c`, which has both checks, on two pairs of Sparks. The load ends with images. Lowest available memory while serving, GiB:
+
+| | head | peer |
+|---|---:|---:|
+| dgx1, dgx2 | 2.77 | 3.37 |
+| dgx3, dgx4 | 3.30 | 3.18 |
+
+Both stay above the 2.6 GiB we ask for, 2 GiB being the guard's limit. Candidate 92 therefore gets 11,050 slots on two Sparks instead of 10,900.
+
+| Requests × prompt tokens | dgx1, dgx2 | dgx3, dgx4 |
+|---|---:|---:|
+| 1 × 55, first token, ms | 144.3 | 145.8 |
+| 1 × 55, tokens per second | 46.25 | 46.43 |
+| 8 × 55, first token | 351.1 | 348.5 |
+| 8 × 55, tokens per second | 137.38 | 136.79 |
+| 1 × 1,164 | 1,268 | 1,282 |
+| 8 × 1,175 | 3,034 | 3,054 |
+| 8 × 8,578 | 10,822 | 10,990 |
+| 1 × 36,270 | 6,024 | 6,022 |
+| 4 × 35,734 | 15,443 | 15,439 |
+| 1 × 1,046,941 | 157,439 | 157,849 |
+| after it, tokens per second | 33.82 | 33.74 |
+
+All 85 answers at temperature 0 are the same on both pairs, and the same as with 10,950 slots.
+
+150 more slots are 1.4% more, and the speed is that of 10,950 within the spread of the runs, but for prompts of about 1,170 tokens, which are 1 to 3% faster.
+
 A first version stopped the start: its method had the name of a field that the pool already has (`_prompt_need`). The package's own tests showed it, in 22 failures.
 
 ## Commands
@@ -70,4 +99,5 @@ On dgx1, in a checkout of `exp/2027-01-01-candidate-92-rust-server` and under a 
 
     E=experiments/2027-01-01-rust-api-server
     MORE="$E/full.sh OUT/tp2-r11-cache-10950" $E/serve.sh tp2-r11-cache-10950 OUT
+    MORE="$E/full.sh OUT/tp2-r11-11050" $E/serve.sh tp2-r11-11050 OUT      # dgx1, dgx2; tp2b-r11-11050 on dgx3, dgx4
 
