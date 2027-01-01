@@ -1,0 +1,22 @@
+{
+  "notes": "tp2-r11 with a log line before and after every prompt step.",
+  "extends": {
+    "config": "experiments/2027-01-01-rust-api-server/tp2-r11.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/expert_slots/cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

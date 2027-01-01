@@ -4278,6 +4278,11 @@ class GlobalExpertSlotPool:
             self._prompt_rows = self._peak_rows = rows
             self._cached = True
             self._make_room(need)
+            torch.cuda.reset_peak_memory_stats(self.device)
+            r = torch.cuda.memory_reserved(self.device)
+            self._probe = (r, r - torch.cuda.memory_allocated(self.device), _mem_available_bytes())
+            logger.info("PROBE before %d rows: need %d MiB, %d MiB unused, %.2f GiB available, peaks %s", rows, need >> 20, self._probe[1] >> 20, self._probe[2] / 2**30,
+                        {k: v >> 20 for k, v in self._prompt_peaks.items()})
         elif self._cached and self._make_room(0):
             self._cached = False  # until the next prompt step there is nothing more to give
             self._prompt_rows = 0
@@ -4299,6 +4304,9 @@ class GlobalExpertSlotPool:
         if self._peak_rows:
             band = self._peak_rows.bit_length()
             peak = torch.cuda.max_memory_allocated(self.device) - self._prompt_used
+            grew = torch.cuda.max_memory_reserved(self.device) - self._probe[0]
+            logger.info("PROBE after %d rows: in use at most %d MiB more, PyTorch took %d MiB from the driver beside %d MiB unused, available %.2f -> %.2f GiB",
+                        self._peak_rows, peak >> 20, grew >> 20, self._probe[1] >> 20, self._probe[2] / 2**30, _mem_available_bytes() / 2**30)
             self._prompt_peaks[band] = max(self._prompt_peaks.get(band, 0), peak)
             self._peak_rows = 0
         torch.cuda.reset_peak_memory_stats(self.device)
