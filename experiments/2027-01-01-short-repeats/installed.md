@@ -134,3 +134,89 @@ of 115.9 GiB available. The runtime package digest is
 Both installed Python files matched the baked sources. The runtime
 loaded the prebuilt Engram ABI 10 and expert ABI 15 readers. All 180
 focused cases passed with 14 warnings in 42.53 s.
+
+## Decision
+
+Keep revision 10 on the candidate. The [two installed boots](results/installed-results.json)
+reproduce the returning-chat benefit and the corrected replay behavior.
+Both used the same image on all four nodes with no code mounted.
+The pinned Sonar client was `d430736ed3af6821bf131b711add441b155a8d68`.
+The engine reported ready after 80.8 and 79.7 s with warm JIT directories.
+All four memory guards were active.
+
+Both boots matched the prompt hashes, scored control responses, aged
+responses and all 96 scored pressure probes of both repaired 2,048 boots.
+Token IDs and reported chosen-token log probabilities agreed on the
+matched histories. The separate standard determinism checks passed.
+All eight true continuations in each age check retained the answer,
+including after 288 intervening requests. No changed question borrowed
+the previous reply's decoder history in these checks. The unmodified
+256 build had 14 violations on late edits on each boot. A true return
+with retained history can still differ from a fresh reconstruction.
+
+The timed mixes each used 16 clients. Average the three chat means
+equally. Aggregate throughput counts all generated tokens during the
+returning rounds, including unrelated requests. Board energy covers
+the full capacity workload across all four ranks, excluding startup
+and the separate age probe. The right column compares the means of
+both installed boots with those of the repaired 256 boots.
+
+| Metric | Repaired 256, first / second | Installed 2,048, first / second | Change |
+| --- | ---: | ---: | ---: |
+| Mean first token on returns, ms | 530.96 / 534.91 | 386.51 / 383.54 | −27.75% |
+| Worst chat mix p99, ms | 783.1 / 785.2 | 704.2 / 788.9 | −4.80% |
+| Generated tokens/s | 127.08 / 127.01 | 164.43 / 164.08 | +29.29% |
+| Median stream decode, tokens/s | 10.25 / 10.34 | 13.56 / 13.47 | +31.31% |
+| Timed pressure probes, ms | 188.22 / 188.97 | 139.46 / 138.87 | −26.21% |
+| Board energy, kJ | 128.94 / 129.62 | 112.89 / 113.62 | −12.39% |
+| Local device reads, GiB | 3.32 / 3.43 | 3.30 / 3.39 | −0.72% |
+| Short repeat first token, ms | 64.83 / 65.05 | 65.10 / 77.71 | +9.96% |
+| New suffix first token, ms | 149.45 / 178.08 | 164.96 / 174.94 | +3.78% |
+
+Every cross-boot pairing reduced mean return latency by 144.45–151.38 ms
+(27.20–28.30%). The two repeat spreads were 3.96 and 2.97 ms.
+Throughput rose 37.00–37.42 tokens/s, with spreads of 0.07 and 0.36.
+Energy fell 15.32–16.73 kJ, with spreads of 0.68 and 0.73 kJ.
+The worst p99, device reads and both short-prompt first-token means
+did not separate from repeat variation. The ranges use all four observed
+pairings. Two restarts do not characterize rare stalls.
+
+| Chats and unrelated requests per chat | First token, ms | p99, ms | Near prior answer, first / second |
+| --- | ---: | ---: | ---: |
+| 128 and one | 380.39 / 374.33 | 704.2 / 788.9 | 220 / 220 of 256 |
+| 128 and two | 403.02 / 404.45 | 578.9 / 585.8 | 225 / 224 of 256 |
+| 256 and one | 376.13 / 371.83 | 585.0 / 575.1 | 434 / 440 of 512 |
+
+In total, 879 and 884 of 1,024 returns reached within eight tokens of
+the previous answer's end, up from 63 on both repaired 256 boots.
+Each installed run recorded 7,950 successes, zero preemptions and zero
+swap growth. Minimum available memory was 11.51 and 11.42 GiB.
+Maximum observed temperatures were 84.7 and 84.8 °C. Draft acceptance
+was 76.69% and 76.75%. The [row allocation estimate](../2027-01-01-end-retention-92/capacity.md)
+rises by 38.5 MiB per rank before scheduler metadata.
+
+Relative to the original uncorrected 256, return latency fell 28.32%,
+aggregate throughput rose 29.57% and energy fell 11.89%. Relative to
+the repaired 2,048 scan, mean return latency was 0.55% higher, throughput
+0.16% higher and energy 0.68% higher. None of these three differences
+cleared both spreads. In the 128-chat mix with two unrelated requests,
+mean and p99 rose 1.57% and 1.96% against that scan. Both cleared the
+spreads. The new-suffix mean rose 15.81% against the 2,048 scan.
+
+The [arrival records](results/traffic-endings.json) show why the short
+results need context. The first installed repeat sample had 24 groups
+of four, finishing in 92.86 ms on average. The next had 48 pairs and
+took 115.51 ms. Both repaired 256 runs grouped all four. New suffixes
+arrived in singles and triples on the first installed boot and pairs
+on the second. Most arrived in fours on both 2,048 scan boots. Every
+repeat reused 228 tokens and every new suffix reused 200. The text
+digests matched across all eight boots. For these records, apply
+`details` from `summarize_repeats.py` to the `common-repeat` and
+`common-new` rows of each capacity capture. The [controlled replays](README.md#paired-results-and-choice)
+measure synchronized traffic separately. Variable grouping remains a
+latency risk.
+
+The isolated engine was stopped and removed on all four nodes after
+each boot. The final state matched the initial idle snapshot. The
+reservation was released at 11:26 UTC on 1 January. No release or
+promoted profile was changed.

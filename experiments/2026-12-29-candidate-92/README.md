@@ -24,9 +24,15 @@ longest possible prefix. The usual page, image, replay and tie checks
 still apply. When a turn reopens an answer, the alignment allowance
 can no longer hide a changed question. There is one limit on every shape.
 
-The [capacity results](../2027-01-01-short-repeats/sweep.md) predate
-the indexing changes. Verify the installed revision on the four-node
-ring before carrying these changes forward.
+The [installed image](receipts/image-r10.json) passed two warm starts
+on the four-node ring. Both matched the scored checks and aged replies
+from the repaired 2,048 runs. The [installed comparison](../2027-01-01-short-repeats/installed.md#decision)
+measured 385 ms to first token on returning chats against 533 ms on
+the repaired 256 scan. Four-board energy fell 12.4% on the full workload.
+Short repeats varied with arrival grouping. The [original sweep](../2027-01-01-short-repeats/sweep.md)
+isolates capacity before indexing. The installed comparison also
+includes revision 9's gather changes. The remaining shapes still need
+qualification before a freeze.
 
 ## Revision 9
 
