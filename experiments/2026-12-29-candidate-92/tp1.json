@@ -7,7 +7,7 @@
   "set": {
     "upstreams_config": "experiments/2026-12-29-candidate-92/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-candidate-92-r11d",
+      "image": "spark-ds41f:exp-candidate-92-r11e",
       "expected_labels": {
         "local.spark-ds41f.spark_ds41.tree": "a4253d5ab45d811ea9f9cde8578a52c5ef1fedb39e89b1d0a3a90aaf88b83893",
         "local.spark-ds41f.sparknet.tree": "e967324542a81bbd44ba5a83fb3cb29fb8b8d2ef",
@@ -42,7 +42,7 @@
       "adaptive_verification_row_cost": 0.2
     },
     "expert_offload": {
-      "global_slots": 5903,
+      "global_slots": 6003,
       "slot_memory": "device",
       "prefill_scratch_in_slots": true,
       "prefill_memory_slots": 563,
