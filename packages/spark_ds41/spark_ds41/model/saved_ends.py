@@ -174,6 +174,7 @@ class SavedEnds:
         # values still gives partial hits in their original insertion order.
         self._by_key: dict[Any, dict[Tail, SavedEnd]] = {}
         self._by_block: dict[int, list[SavedEnd]] = {}
+        self._by_owner: dict[str, list[SavedEnd]] = {}
         # Running requests whose prompt end was looked at.
         self._past_prompt: set[str] = set()
         self.rings = [
@@ -303,6 +304,7 @@ class SavedEnds:
         )
         self._ends[id(saved)] = saved
         self._by_key.setdefault(saved.key, {})[tokens, images] = saved
+        self._by_owner.setdefault(request_id, []).append(saved)
         self._watch(saved)
         while len(self._ends) > MAX_ENDS:
             self.forget(next(iter(self._ends.values())))
@@ -350,6 +352,10 @@ class SavedEnds:
         del same[saved.tokens, saved.images]
         if not same:
             del self._by_key[saved.key]
+        owned = self._by_owner[saved.owner]
+        owned.remove(saved)
+        if not owned:
+            del self._by_owner[saved.owner]
         self._unwatch(saved)
 
     def _on_reuse(self, block: Any) -> None:
@@ -374,9 +380,7 @@ class SavedEnds:
         self._release_slot(request_id)
 
         doomed: dict[int, SavedEnd] = {
-            id(saved): saved
-            for saved in self._ends.values()
-            if saved.owner == request_id
+            id(saved): saved for saved in self._by_owner.get(request_id, ())
         }
         for block_id in evicted_block_ids:
             for saved in self._by_block.get(block_id, ()):
@@ -471,8 +475,8 @@ class SavedEnds:
         request_id = request.request_id
         ends = [
             saved
-            for saved in self._ends.values()
-            if saved.owner == request_id and saved.keys is None
+            for saved in self._by_owner.get(request_id, ())
+            if saved.keys is None
         ]
         if not ends:
             return
@@ -845,7 +849,7 @@ class SavedEnds:
         self._whole.pop(request_id, None)
         self._served.discard(request_id)
         if request.status == RequestStatus.FINISHED_ERROR:
-            for saved in [s for s in self._ends.values() if s.owner == request_id]:
+            for saved in tuple(self._by_owner.get(request_id, ())):
                 self.forget(saved)
         elif request.status in (
             RequestStatus.FINISHED_STOPPED,
