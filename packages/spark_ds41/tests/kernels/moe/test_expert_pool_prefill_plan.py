@@ -323,6 +323,18 @@ def test_without_memory_slots_a_prompt_step_has_room_before_the_guards_limit(mon
     used[0] = held[0] - mib  # all of it in use: nothing to give
     step(700, 100 * mib)
     assert len(given) == 2
+    # An image: what it has in use is not counted as the last prompt step's.
+    used[0], held[0] = 0, 2 * gib
+    peaks = dict(pool._prompt_peaks)
+    pool.before_images()
+    assert given[2:] == [(6 * gib, least + cache.IMAGE_MEMORY)] and held[0] == 0
+    peak[0] = 3 * gib
+    pool.after_images()
+    assert pool._prompt_rows == 0  # the next step finds no blocks, whatever its length
+    step(700, 100 * mib)
+    step(1, prompt=False)
+    pool._note_prompt_peak()
+    assert pool._prompt_peaks == peaks | {10: 100 * mib} and len(given) == 3
 
 
 def test_the_need_of_a_prompt_step_comes_from_steps_no_shorter():

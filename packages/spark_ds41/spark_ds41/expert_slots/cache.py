@@ -2546,6 +2546,8 @@ COUNT_TAKES = 480 << 20
 MEMORY_MARGIN = 440 << 20
 # Without ``prefill_memory_slots``: PyTorch's unused blocks go back only if they are this much.
 CACHE_WORTH_RETURNING = 64 << 20
+# And an image takes this much while the vision tower is in memory: 2.97 GiB on each of two Sparks.
+IMAGE_MEMORY = 3 << 30
 # And what the first requests take for good, until both processes have grown by as much: the
 # engine 110 MiB of its own, the driver 290 for the programs that they load, and both processes
 # some to get ready. Only the processes' own memory tells when it has happened.
@@ -2684,7 +2686,7 @@ class GlobalExpertSlotPool:
         self._cache_step: tuple[int, int] | None = None
         self._cache_need = self._cache_rows = 0
         # See ``watch_prompt_cache``.
-        self._prompt_rows = self._prompt_used = 0
+        self._prompt_rows = self._peak_rows = self._prompt_used = 0
         self._prompt_peaks: dict[int, int] = {}
         self.half_life_steps = float(half_life_steps)
         self._decay = (
@@ -4252,27 +4254,49 @@ class GlobalExpertSlotPool:
         """
         if not self._allocated:
             return
-        need = 0
         if prompt:
-            used = torch.cuda.memory_allocated(self.device)
-            if self._prompt_rows:
-                band = self._prompt_rows.bit_length()
-                peak = torch.cuda.max_memory_allocated(self.device) - self._prompt_used
-                self._prompt_peaks[band] = max(self._prompt_peaks.get(band, 0), peak)
+            self._note_prompt_peak()
+            need = 0 if rows == self._prompt_rows else self._prompt_memory_need(rows)
+            self._prompt_rows = self._peak_rows = rows
+            self._cached = True
+            self._make_room(need)
+        elif self._cached and self._make_room(0):
+            self._cached = False  # until the next prompt step there is nothing more to give
+            self._prompt_rows = 0
+
+    def before_images(self) -> None:
+        """The vision tower and its buffers take ``IMAGE_MEMORY`` beside what PyTorch keeps."""
+        if self.memory_slots == 0 and self._allocated:
+            self._note_prompt_peak()
+            self._make_room(IMAGE_MEMORY)
+
+    def after_images(self) -> None:
+        """Their memory is free again, and PyTorch's other unused blocks went with it."""
+        if self.memory_slots == 0 and self._allocated:
             torch.cuda.reset_peak_memory_stats(self.device)
-            if rows != self._prompt_rows:
-                need = self._prompt_memory_need(rows)
-            self._prompt_rows, self._prompt_used, self._cached = rows, used, True
-        elif not self._cached:
-            return
+            self._prompt_rows = 0
+
+    def _note_prompt_peak(self) -> None:
+        """What the last prompt step had in use at most, by the size of the step."""
+        if self._peak_rows:
+            band = self._peak_rows.bit_length()
+            peak = torch.cuda.max_memory_allocated(self.device) - self._prompt_used
+            self._prompt_peaks[band] = max(self._prompt_peaks.get(band, 0), peak)
+            self._peak_rows = 0
+        torch.cuda.reset_peak_memory_stats(self.device)
+        self._prompt_used = torch.cuda.memory_allocated(self.device)
+
+    def _make_room(self, need: int) -> bool:
+        """Is less available than the guard, other processes and ``need`` bytes may take? Then
+        PyTorch gives its unused blocks back."""
         limit = self.guard_bytes + COUNT_TAKES + MEMORY_MARGIN + need
         available = _mem_available_bytes()
         if available >= limit:
-            return
-        self._cached = prompt  # without a prompt step there is nothing more to give
+            return False
         unused = torch.cuda.memory_reserved(self.device) - torch.cuda.memory_allocated(self.device)
         if unused >= CACHE_WORTH_RETURNING:
             self._give_cache_back(available, limit)
+        return True
 
     def _prompt_memory_need(self, rows: int) -> int:
         """The most that a prompt step of about ``rows`` tokens has had in use, or a longer one.
