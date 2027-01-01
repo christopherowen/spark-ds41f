@@ -19,7 +19,7 @@ for h in "${nodes[@]}"; do
     on $h 'for i in $(seq 90); do [ $(awk "/MemAvailable/{print \$2}" /proc/meminfo) -gt $((108 * 1048576)) ] && exit 0; sleep 2; done; exit 1' || { echo "$h: less than 108 GiB available"; exit 1; }
 done
 mkdir -p "$out"; echo "$(date -u +%FT%TZ) $name at $(git rev-parse HEAD)" | tee "$out/summary.txt"
-watch='while sleep 0.5; do awk -v t=$(date +%s.%1N) "/MemAvailable/{m=\$2}/SwapTotal/{s=\$2}/SwapFree/{print t,m,s-\$2}" /proc/meminfo; done'
+watch='while sleep 0.5; do awk -v t=$(date +%s.%1N) "/MemAvailable/{m=\$2}/SwapTotal/{s=\$2}/SwapFree/{f=\$2}/^ *count:/{c+=\$2; if (\$2>x) x=\$2}END{print t,m,s-f,c*64,x*64}" /proc/meminfo /proc/zoneinfo; done'  # KiB: available, swapped, free but on the lists of the CPUs, the longest of these lists
 for h in "${nodes[@]}"; do timeout 2400 ssh -n -o BatchMode=yes $h "$watch" > "$out/$h.memory" & pids+=($!); done
 bin/spark --cluster-config "$profile" cluster start --apply --change-shape --unqualified-shape > "$out/start.txt" 2>&1; code=$?
 echo "start exit $code $(date -u +%T)" | tee -a "$out/summary.txt"
