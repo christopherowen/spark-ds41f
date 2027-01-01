@@ -2529,6 +2529,10 @@ BORROW_MIN_ROWS = 1024
 # Such a step below ``prompt_memory.BODY_ROWS`` takes 0.5 to 0.8 GiB for its hidden states. The
 # last of the ``prefill_memory_slots`` lend it this much.
 STEP_MEMORY = 900 << 20
+# The memory of slots can go only from where a part of it ends. Below what the next such step takes,
+# this many parts of this many slots end, for the time when not all slots have memory again.
+STEP_PARTS = 8
+STEP_PART_SLOTS = 8
 # ``prefill_memory_slots`` get their memory back after this many small steps without a prompt
 # under way: as many of them as leave ``memory_beside_slots`` available. The others look again
 # that many steps later, and stop the GPU for it once this many more fit.
@@ -4460,7 +4464,9 @@ class GlobalExpertSlotPool:
             prompt_memory.unmap_tails(rows)
             self._spare_buffer_rows = False
             self._lent_to_step = False
-            for end in (slots - self._step_slots(), slots):  # the last ones apart, for a step
+            last = slots - self._step_slots()  # the last ones apart, for a step
+            parts = range(last - STEP_PARTS * STEP_PART_SLOTS, last, STEP_PART_SLOTS)
+            for end in (*parts, last, slots):
                 if end > self.mapped_slots:
                     for array in self._mapped_arrays:
                         array.map_tail(array.nbytes // self.total_slots * end)

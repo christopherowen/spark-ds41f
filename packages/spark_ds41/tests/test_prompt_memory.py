@@ -445,6 +445,30 @@ def test_a_step_below_the_body_after_a_long_prompt_uses_slots_memory(rows):
     del buffer
 
 
+def test_a_step_after_a_short_return_takes_what_a_step_needs():
+    """One Spark, 2027-01-01: 5 of 53 slots stayed without memory. The next prompt of 1,164 tokens
+    found no end near what it takes, emptied all 563 and took 0.8 s longer to read experts again."""
+    slots, lent = 200, 160
+    pool = _pool_of_slots(15 << 20, slots, lent)
+    fit = {"slots": slots}
+    pool._slots_that_fit = lambda cpu: fit["slots"]
+    _small_steps(pool, cache.MEMORY_BACK_STEPS)
+    step = pool._step_slots()
+    for short in (5, 2, 5, 0, 20, 30, 12, 0):
+        before = pool.mapped_slots
+        pool.prepare_memory(1164, prompt_under_way=False)
+        assert step <= before - pool.mapped_slots < step + cache.STEP_PART_SLOTS
+        fit["slots"] = slots - short
+        _small_steps(pool, cache.MEMORY_BACK_STEPS)
+        assert pool.mapped_slots == slots - short
+        for array in pool._mapped_arrays:  # an address without memory fails here
+            size = array.nbytes // slots * pool.mapped_slots
+            torch.as_tensor(array, device="cuda")[:size].fill_(1)
+        torch.cuda.synchronize()
+    pool.prepare_memory(4096, prompt_under_way=False)  # a long prompt still takes all of them
+    assert pool.mapped_slots == slots - lent
+
+
 def test_a_smaller_prompt_after_a_long_chunk_releases_unused_blocks(monkeypatch):
     sizes = cluster_features.ChunkSizes(32768, 61440, 32816, 61488)
     monkeypatch.setattr(cluster_features, "get_chunk_sizes", lambda: sizes)
