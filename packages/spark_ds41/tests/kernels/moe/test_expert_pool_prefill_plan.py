@@ -327,11 +327,11 @@ def test_without_memory_slots_a_prompt_step_has_room_before_the_guards_limit(mon
 
 def test_the_need_of_a_prompt_step_comes_from_steps_no_shorter():
     pool = _bare_pool()
-    assert pool._prompt_need(16432) == 0
+    assert pool._prompt_memory_need(16432) == 0
     pool._prompt_peaks = {10: 300}
-    assert [pool._prompt_need(r) for r in (5, 1023, 1024, 4000)] == [300, 300, 600, 1200]
+    assert [pool._prompt_memory_need(r) for r in (5, 1023, 1024, 4000)] == [300, 300, 600, 1200]
     pool._prompt_peaks[15] = 2000
-    assert [pool._prompt_need(r) for r in (1023, 1024, 16432)] == [300, 2000, 2000]
+    assert [pool._prompt_memory_need(r) for r in (1023, 1024, 16432)] == [300, 2000, 2000]
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
