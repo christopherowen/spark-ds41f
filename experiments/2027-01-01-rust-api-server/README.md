@@ -189,7 +189,7 @@ These are medians of six runs, and they hide two things that only the single run
 
 - On another Spark the same image took 7.3 instead of 6.5 s for 1 × 1,166. The times come in two groups, and every second prompt was in the slow one. Two faults in how a prompt borrows memory from the expert slots, one of them only with the Rust server
   ([record](../2027-01-01-one-spark-prompt-loans/README.md)).
-- In 4 of 18 groups of 8 × 1,186 all eight waited about 21 instead of 12.6 s: one request had the first step alone, 7 to 9 s, and the seven others came after it. With the Python server that happened in none of 12. 0077 and `scheduler/burst.py` were meant to fix it, **and do not**: with both, 2 of 6 groups were still split (19.3 and 22.6 s). The cause is open ([record](../2027-01-01-two-spark-lending/README.md), on its own branch).
+- In 4 of 18 groups of 8 × 1,186 all eight waited about 21 instead of 12.6 s: one request had the first step alone, 7 to 9 s, and the seven others came after it. With the Python server that happened in none of 12. 0077 and `scheduler/burst.py` were meant to fix it, **and did not**: with both, 2 of 6 groups were still split (19.3 and 22.6 s). The size that 0077 sends never reached the engine's loop: the receiving thread drops it when it makes a `Request` of the message, and the loop asked the wrong object and always got 0. 0080 keeps it ([record](../2027-01-01-two-spark-lending/README.md), on its own branch until its runs are done). Not shown with an engine yet.
 
 The engine sets the pace here, and the server's part disappears in it. After a restart with the Rust server the prompts on the drive are still there: `KV offload: 5536 blocks (1.2 GiB a node) kept from before the restart`.
 

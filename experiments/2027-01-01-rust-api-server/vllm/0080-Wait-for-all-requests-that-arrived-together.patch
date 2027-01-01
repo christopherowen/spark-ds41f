@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 18:15:43 +0000
+Subject: [PATCH] Wait for all requests that arrived together
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062) and 0063..0079.
+Rationale: each request of a group says how many there are (0014, 0077), so that
+the engine's first step has all of them. The size never got to the code that
+waits. The receiving thread turns the message into a Request, which has no such
+field, and queues it in a pair with its wave; the loop asked the pair and always
+got 0. It is now kept on the Request and read there. The loop also waits for a
+group of known size when it was not idle because finished requests are still
+saved. The report that an idle time is over stood behind a return in 0014 and
+never ran; it is back at the end of _process_input_queue.
+Quality: request batching order only.
+Tests: packages/spark_ds41/tests/v1/core/test_idle_burst_coalesce.py.
+Upstream status: local.
+---
+ vllm/v1/engine/core.py | 16 ++++++++++------
+ 1 file changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
+index 268b07eb..6a71cd1a 100644
+--- a/vllm/v1/engine/core.py
++++ b/vllm/v1/engine/core.py
+@@ -1481,6 +1481,8 @@ class EngineCore:
+             # grammar compilation is async. Scheduler always checks grammar
+             # compilation status before scheduling request.
+             self.structured_output_manager.grammar_init(req)
++        # The input queue holds `req`, not `request`, and the busy loop reads the size there.
++        req.idle_burst_size = request.idle_burst_size
+         return req, request.current_wave
+ 
+     def _eep_scale_up_before_kv_init(self):
+@@ -2110,7 +2112,7 @@ class EngineCoreProc(EngineCore):
+                     req = self.input_queue.get(block=block)
+                 if req[0] == EngineCoreRequestType.ADD:
+                     idle_admitted += 1
+-                    bs = int(getattr(req[1], "idle_burst_size", 0) or 0)
++                    bs = req[1][0].idle_burst_size
+                     if bs > idle_expected_burst:
+                         idle_expected_burst = bs
+                 self._handle_client_request(*req)
+@@ -2128,7 +2130,9 @@ class EngineCoreProc(EngineCore):
+         arr_bs = int(getattr(self, "_last_admitted_burst_size", 0) or 0)
+         if arr_bs > idle_expected_burst:
+             idle_expected_burst = arr_bs
+-        if woke_from_idle and idle_admitted >= 1:
++        # Requests that arrived together go into one step, also when this engine was not
++        # idle itself: it has work while finished requests are still saved.
++        if idle_admitted >= 1 and (woke_from_idle or idle_expected_burst > 1):
+             from spark_ds41.scheduler.burst import drain_idle_burst_queue
+ 
+             drain_idle_burst_queue(
+@@ -2141,6 +2145,9 @@ class EngineCoreProc(EngineCore):
+                 expected_burst_size=idle_expected_burst,
+             )
+ 
++        if self._reported_idle and self.has_work():
++            self._report_idle(False)
++
+     def _admit_arrivals(self) -> int:
+         """Handle every client request that has arrived, without blocking."""
+         admitted = 0
+@@ -2149,16 +2156,13 @@ class EngineCoreProc(EngineCore):
+             req = self.input_queue.get_nowait()
+             if req[0] == EngineCoreRequestType.ADD:
+                 admitted += 1
+-                bs = int(getattr(req[1], "idle_burst_size", 0) or 0)
++                bs = req[1][0].idle_burst_size
+                 if bs > max_burst:
+                     max_burst = bs
+             self._handle_client_request(*req)
+         self._last_admitted_burst_size = max_burst
+         return admitted
+ 
+-        if self._reported_idle and self.has_work():
+-            self._report_idle(False)
+-
+     def _report_idle(self, idle: bool) -> None:
+         """Send stat loggers the scheduler stats when the engine stops or
+         resumes stepping."""
