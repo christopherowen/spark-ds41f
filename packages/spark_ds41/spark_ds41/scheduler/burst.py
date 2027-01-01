@@ -162,9 +162,12 @@ def drain_idle_burst_queue(
 ) -> None:
     """Drain burst stragglers when ADD requests wake an idle EngineCore.
 
-    When ``expected_burst_size > 0`` (stamped by ``IdleBurstCoalescer.flush``),
-    returns immediately in 0.000 ms once ``idle_admitted >= expected_burst_size``
-    so completed bursts (including ``c=1``) never pay a trailing timeout sleep.
+    When ``expected_burst_size > 0`` (stamped by ``IdleBurstCoalescer.flush`` and by the
+    Rust API server), returns immediately in 0.000 ms once ``idle_admitted >= expected_burst_size``
+    so completed bursts (including ``c=1``) never pay a trailing timeout sleep. Until then it
+    waits for the rest up to the deadline, however far apart they come: the Rust server sends
+    them from several threads, and on one Spark the thread that receives them shares the
+    interpreter with the one that reads experts while nothing runs.
     """
     if not (woke_from_idle and idle_admitted >= 1 and is_running()):
         return
@@ -180,7 +183,7 @@ def drain_idle_burst_queue(
         if rem <= 0.0:
             break
         try:
-            req = input_queue.get(timeout=min(quiet_gap_s, rem))
+            req = input_queue.get(timeout=rem if expected > admitted else min(quiet_gap_s, rem))
         except queue.Empty:
             break
         if len(req) >= 2 and getattr(req[0], "name", None) == "ADD":

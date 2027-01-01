@@ -171,15 +171,15 @@ The head's memory minus the peer's shows the server's part, because what the eng
 
 **One Spark** (`tp1`, 5,903 slots, server `170ec2c9f793bcc6`). `serve.sh` ends `speed.py` after 700 seconds, which on one Spark is before its long prompts. They are not measured here, with either server:
 
-| Requests × prompt tokens | Python 1 | Rust 1 | Rust 2 |
-|---|---:|---:|---:|
-| 1 × 55, first token | 825.0 | 827.1 | 825.4 |
-| 1 × 55, tokens per second | 22.97 | 23.07 | 22.87 |
-| 8 × 55, first token | 1,785 | 1,789 | 1,774 |
-| 8 × 55, tokens per second | 58.18 | 58.16 | 58.35 |
-| 1 × 1,166 | 6,525 | 6,593 | 6,562 |
-| 8 × 1,186 | 12,646 | 12,684 | 12,658 |
-| lowest available memory up to there, GiB | 2.88 | 3.72 | 3.79 |
+| Requests × prompt tokens | Python 1 | Python 2 | Rust 1 | Rust 2 |
+|---|---:|---:|---:|---:|
+| 1 × 55, first token | 825.0 | 826.7 | 827.1 | 825.4 |
+| 1 × 55, tokens per second | 22.97 | 23.06 | 23.07 | 22.87 |
+| 8 × 55, first token | 1,785 | 1,775 | 1,789 | 1,774 |
+| 8 × 55, tokens per second | 58.18 | 58.58 | 58.16 | 58.35 |
+| 1 × 1,166 | 6,525 | 6,504 | 6,593 | 6,562 |
+| 8 × 1,186 | 12,646 | 12,681 | 12,684 | 12,658 |
+| lowest available memory up to there, GiB | 2.88 | 2.83 | 3.72 | 3.79 |
 
 The engine sets the pace here, and the server's part disappears in it. After a restart with the Rust server the prompts on the drive are still there: `KV offload: 5536 blocks (1.2 GiB a node) kept from before the restart`.
 
