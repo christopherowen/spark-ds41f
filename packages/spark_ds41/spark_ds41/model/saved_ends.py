@@ -83,6 +83,7 @@ SPARE_BLOCKS = 64
 NOWHERE = 1 << 62
 # An image's first position, the one past its last, and which image it is.
 Image = tuple[int, int, str]
+Tail = tuple[tuple[int, ...], tuple[Image, ...]]
 
 
 @dataclass(eq=False, slots=True)
@@ -94,7 +95,7 @@ class SavedEnd:
 
     key: Any
     base: int
-    tokens: list[int]
+    tokens: tuple[int, ...]
     images: tuple[Image, ...]
     low: int
     floor: int
@@ -115,7 +116,7 @@ def _ceil_div(value: int, size: int) -> int:
     return -(-value // size)
 
 
-def _common_prefix(left: list[int], right: list[int]) -> int:
+def _common_prefix(left: tuple[int, ...], right: tuple[int, ...]) -> int:
     for index, (a, b) in enumerate(zip(left, right)):
         if a != b:
             return index
@@ -169,7 +170,9 @@ class SavedEnds:
             if isinstance(m, SlidingWindowManager) or gid in self.decoder
         }
         self._ends: OrderedDict[int, SavedEnd] = OrderedDict()
-        self._by_key: dict[Any, list[SavedEnd]] = {}
+        # Within a block prefix, save an identical end by key. Iterating the
+        # values still gives partial hits in their original insertion order.
+        self._by_key: dict[Any, dict[Tail, SavedEnd]] = {}
         self._by_block: dict[int, list[SavedEnd]] = {}
         # Running requests whose prompt end was looked at.
         self._past_prompt: set[str] = set()
@@ -271,14 +274,15 @@ class SavedEnds:
         if key is None and blocks:
             return None
         base = blocks * self.unit
-        tokens = list(request.all_token_ids[base:end])
+        tokens = tuple(request.all_token_ids[base:end])
         images = _images(request, base)
-        for known in self._by_key.get((blocks, key), ()):
-            if known.tokens == tokens and known.images == images:
-                if known.away:
-                    # Memory has it again, in this request's blocks.
-                    self.forget(known)
-                    break
+        bucket = self._by_key.get((blocks, key))
+        known = bucket.get((tokens, images)) if bucket else None
+        if known is not None:
+            if known.away:
+                # Memory has it again, in this request's blocks.
+                self.forget(known)
+            else:
                 # The request came from this end, or computed the same one again.
                 known.prompt_end = max(known.prompt_end, request.num_prompt_tokens)
                 self._ends.move_to_end(id(known))
@@ -298,7 +302,7 @@ class SavedEnds:
             request.num_prompt_tokens,
         )
         self._ends[id(saved)] = saved
-        self._by_key.setdefault(saved.key, []).append(saved)
+        self._by_key.setdefault(saved.key, {})[tokens, images] = saved
         self._watch(saved)
         while len(self._ends) > MAX_ENDS:
             self.forget(next(iter(self._ends.values())))
@@ -343,7 +347,7 @@ class SavedEnds:
             self._free_slots.append(saved.slot)
             saved.slot = None
         same = self._by_key[saved.key]
-        same.remove(saved)
+        del same[saved.tokens, saved.images]
         if not same:
             del self._by_key[saved.key]
         self._unwatch(saved)
@@ -383,7 +387,7 @@ class SavedEnds:
             key = self._key(request, blocks)
             if key is None:
                 continue
-            for saved in self._by_key.get((blocks, key), ()):
+            for saved in self._by_key.get((blocks, key), {}).values():
                 doomed[id(saved)] = saved
 
         zero_key = self._key(request, 0)
@@ -392,10 +396,10 @@ class SavedEnds:
             all_tokens = getattr(request, "all_token_ids", ())
             req_len = len(all_tokens)
             req_images = _images(request, 0)
-            tokens: list[int] = []
-            for saved in zero_ends:
+            tokens: tuple[int, ...] = ()
+            for saved in zero_ends.values():
                 if len(tokens) < len(saved.tokens):
-                    tokens = list(all_tokens[: len(saved.tokens)])
+                    tokens = tuple(all_tokens[: len(saved.tokens)])
                 shared = min(
                     _common_prefix(tokens, saved.tokens),
                     _first_other_image(req_images, saved.images),
@@ -425,7 +429,7 @@ class SavedEnds:
                     self.pool._maybe_evict_cached_block(blk)
                     if bhash is not None and bhash_tokens:
                         anchor = (int(bhash_tokens) // self.unit, bytes(bhash)[:-4])
-                        for anchored in self._by_key.get(anchor, ()):
+                        for anchored in self._by_key.get(anchor, {}).values():
                             if id(anchored) not in doomed:
                                 doomed[id(anchored)] = anchored
                                 pending_ends.append(anchored)
@@ -610,7 +614,7 @@ class SavedEnds:
             blocks, key = saved.key
             if self._key(request, blocks) != key:
                 continue
-            tokens = list(request.all_token_ids[saved.base:through])
+            tokens = tuple(request.all_token_ids[saved.base:through])
             if tokens != saved.tokens[: through - saved.base]:
                 continue
             if _first_other_image(_images(request, saved.base), saved.images) >= through:
@@ -632,15 +636,15 @@ class SavedEnds:
         rebuilt_from = self.replay_floor(request)
         usable: list[tuple] = []
         for blocks in range(cap // self.unit, -1, -1):
-            known = self._by_key.get((blocks, self._key(request, blocks)), ())
-            tokens: list[int] = []
+            known = self._by_key.get((blocks, self._key(request, blocks)))
+            tokens: tuple[int, ...] = ()
             images = _images(request, blocks * self.unit) if known else ()
             certain = 0
-            for saved in known:
+            for saved in known.values() if known else ():
                 if saved.low > cap:
                     continue
                 if len(tokens) < len(saved.tokens) and len(tokens) < length - saved.base:
-                    tokens = list(
+                    tokens = tuple(
                         request.all_token_ids[
                             saved.base : saved.base + len(saved.tokens)
                         ]
