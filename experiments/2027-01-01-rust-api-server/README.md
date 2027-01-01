@@ -41,7 +41,8 @@ mount the server, `spark_ds41/supervise.py` and three changed Python files (`ove
 | 0029 | a limit on tool calls that are held back in silence | ported (0063) |
 | 0039 | `thinking_mode` | ported (0063) |
 | 0055 | `reasoning_content`; efforts `minimal`, `medium`, `ultra`; `thinking: {"type": ...}` | ported (0063) |
-| 0040, 0057 | JSON objects and lists in tool arguments stream while they are written | not ported: they come whole. The answer is the same |
+| 0040, 0057 | JSON objects and lists in tool arguments stream while they are written, if a grammar keeps them valid | ported for tools with `strict: true` (0070). With a forced call of another tool they come whole |
+| `lite`'s thinking limit | 512 tokens | nothing to do: the engine keeps it |
 | 0044 | images are resized while they are decoded | replaced: decoded whole and resized with the model's own arithmetic, at most 256 MiB at a time (0066) |
 | 0049, 0050 | routes we do not serve | `/invocations` and elastic scaling are not there |
 | 0034, 0054, 0061, 0062 | memory and speed of the Python server | not needed |
@@ -74,4 +75,4 @@ By calculation the head then has about 0.85 GiB more, 100 slots of 8.51 MiB. The
 
 **Very large images** (x86, MiB in all, before and after 0066 and 0068): four of 48 million pixels at once 1,565 to 1,673, now 570; four of 132 million 3,513, now 840; afterwards about 400.
 
-**Tests of the Rust tree with all patches:** chat 636, server 951, parser 747 passed.
+**Tests of the Rust tree with all patches:** chat 636, server 951, parser 749, command line 170 passed.
