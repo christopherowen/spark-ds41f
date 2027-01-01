@@ -5,6 +5,8 @@ Base `27ac0fb9353bb75ec6f557bd417147266b9a7c9f`, the repaired 2,048-entry arm of
 Compare short exact repeats at 256, 2,048 and 2,304 entries. Keep the 231-token
 prompt length, a shared 200-token opening, one cache namespace, 96 returns
 and a four-token answer. Keep scores and timing requests separate.
+See the [original sixteen boots](sweep.md) for all sizes and the split
+that prompted this experiment.
 
 Separate the scheduler work done once per request from the effect of running
 four clients in a closed loop. A client starts a replacement as soon as its
@@ -144,3 +146,37 @@ owners, slot numbers and saved-end order. The runs included 14,347
 positive hits, 3,108 with a last row and 5,638 watched page reuses.
 Both histories used the simulated pool. Real drive transfers and
 inference are checked separately.
+
+Before the diagnostic boot the [history check](results/simulation.txt)
+repeated on another node and the [unpinned costs](results/costs.txt)
+included 4,096. The [170 tests](results/focused.txt) at `05cad469085`
+ran in the same pinned image as the original sweep. Use the
+[original container command](../2027-01-01-end-retention-92/README.md)
+with this revision's package, including the saved ends, CED prefix
+restore, CED prefix window, ends on drive, shared window, poisoned
+slots and prompt row tests.
+
+## What remains on a miss
+
+The [first](results/dgx4-miss.txt) and [reverse](results/dgx2-miss.txt)
+checks time `find` alone. After the second 1,664 boot, on the same cores
+as before, an edit to token 90 left no reusable end. Each of the earlier
+prompts still shared the token just before its minimum allowable hit and
+the first 90 tokens. Rejecting that early change took 1,781–1,798 µs at
+2,048 versus 215–224 µs at 256. At token 200 a new ending cost 190 µs
+versus 45–46 µs. A new salt took 1.33 µs at both sizes. All results are
+medians of three medians of 96 lookups.
+
+The separate experiment at `00a01aa197d` considers the two neighbours
+of a short query in sorted token order. Every common prefix occupies
+a contiguous range, so no other entry can have a longer token match.
+This upper bound can only reduce the possible hit. Check the same
+images, replay floors and earliest-inserted ties in the usual order.
+The costs of maintaining the sorted list, and of a miss, both matter.
+This variant is absent from every timed deployment in the table above.
+
+```sh
+exp=experiments/2027-01-01-short-repeats
+nice -n 10 taskset -c 3 python3 -B "$exp/miss_cost.py" 2304 2048 256
+nice -n 10 taskset -c 3 python3 -B "$exp/miss_cost.py" 256 2048 2304
+```
