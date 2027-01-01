@@ -392,3 +392,42 @@ def test_a_burst_of_known_size_waits_for_the_rest_up_to_the_deadline():
     assert seen == ["b1"] and 0.9 * burst.ANNOUNCED_S < took < 2 * burst.ANNOUNCED_S
     seen, took = drain(0, 0.001)  # of unknown size: the quiet gap ends it
     assert seen == [] and took < 0.01
+
+
+def test_a_burst_waits_for_its_rest_while_finished_requests_are_still_saved():
+    """Such an engine has work, so it was never idle, and it stepped with the first request."""
+    from vllm.v1.engine import EngineCoreRequestType
+    from vllm.v1.engine.core import EngineCoreProc
+
+    add = EngineCoreRequestType.ADD
+
+    class Saving:
+        _process_input_queue = EngineCoreProc._process_input_queue
+        _admit_arrivals = EngineCoreProc._admit_arrivals
+
+        def __init__(self):
+            self._deferred_inputs = []
+            self.input_queue: queue.Queue = queue.Queue()
+            self.handled: list[str] = []
+
+        def has_work(self):
+            return True
+
+        def is_running(self):
+            return True
+
+        def _handle_client_request(self, req_type, payload):
+            self.handled.append(payload.name)
+
+    def step_with(size: int) -> list[str]:
+        proc = Saving()
+        requests = [SimpleNamespace(name=f"b{k}", idle_burst_size=size) for k in range(3)]
+        proc.input_queue.put((add, requests[0]))
+        late = threading.Timer(0.02, lambda: [proc.input_queue.put((add, r)) for r in requests[1:]])
+        late.start()
+        proc._process_input_queue()
+        late.join()
+        return proc.handled
+
+    assert step_with(3) == ["b0", "b1", "b2"]
+    assert step_with(0) == ["b0"]  # a request to a busy engine waits for nobody

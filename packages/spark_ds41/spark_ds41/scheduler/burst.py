@@ -167,19 +167,16 @@ def drain_idle_burst_queue(
     expected_burst_size: int = 0,
     quiet_gap_s: float = QUIET_S,
 ) -> None:
-    """Drain burst stragglers when ADD requests wake an idle EngineCore.
+    """Drain burst stragglers when ADD requests wake an idle EngineCore, or come as a burst of
+    known size to one that only ends finished requests.
 
     When ``expected_burst_size > 0`` (stamped by ``IdleBurstCoalescer.flush`` and by the
     Rust API server), returns immediately in 0.000 ms once ``idle_admitted >= expected_burst_size``
     so completed bursts (including ``c=1``) never pay a trailing timeout sleep. Until then it
-    waits for the rest, however far apart they come: the Rust server sends them from several
-    threads, and on one Spark the thread that receives them shares the interpreter with the one
-    that reads experts while nothing runs. A step without them costs far more than the wait: on
-    one Spark all eight of a group got their first token 7 to 10 s later.
+    waits for the rest, however far apart they come. A step without them costs far more than
+    the wait: on one Spark all eight of a group got their first token 7 to 10 s later.
     """
-    if not (woke_from_idle and idle_admitted >= 1 and is_running()):
-        return
-    if expected_burst_size > 0 and idle_admitted >= expected_burst_size:
+    if not (woke_from_idle or expected_burst_size > 1) or idle_admitted < 1 or not is_running():
         return
     start = time.monotonic()
     admitted = idle_admitted
@@ -204,8 +201,10 @@ def drain_idle_burst_queue(
         if isinstance(extra, int) and extra > 0:
             admitted += extra
     waited = time.monotonic() - start
-    if expected > 1 and (admitted < expected or waited > 0.005):
+    if expected > 1:
         logger.info(
-            "%d of %d requests that arrived together were here after %.1f ms",
-            admitted, expected, 1e3 * waited,
+            "%d of %d requests that arrived together were here after %.1f ms, %d at first; "
+            "the engine %s",
+            admitted, expected, 1e3 * waited, idle_admitted,
+            "was idle" if woke_from_idle else "still ended finished requests",
         )
