@@ -17,6 +17,7 @@ import urllib.parse
 N = 18
 URL = urllib.parse.urlsplit(sys.argv[2])
 SOURCE = "\n\n".join(open(p, encoding="utf-8").read() for p in sorted(glob.glob(f"{sys.argv[1]}/**/*.md", recursive=True)))
+assert len(SOURCE) > 100_000, f"{sys.argv[1]} has only {len(SOURCE)} characters of Markdown: the prompts would be short or alike"
 SALT = f"{int(time.time()) % 1_000_000:06d}"
 
 

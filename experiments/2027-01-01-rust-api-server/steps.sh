@@ -8,7 +8,7 @@ for step in $steps; do echo "--- $step $(date -u +%T)"; case $step in
     full) "$here/full.sh" "$out" "$url" ;;
     decode) SHORT=1 python3 "$here/speed.py" "$url" "$out/speed.json" docs 2>&1 | tee "$out/speed.txt"; (exit ${PIPESTATUS[0]}) ;;
     images) python3 "$here/images.py" "$url" ;;
-    bursts) python3 "$here/bursts.py" packages "$url" ;;
+    bursts) python3 "$here/bursts.py" docs "$url" ;;
     heap) nodes=$(hostname); [[ $(basename "$out") != tp2* ]] || nodes="dgx1 dgx2"
         for h in $nodes; do ssh -n -o BatchMode=yes "$h" 'own() { sudo -n awk "/^Pss_Anon/{print int(\$2/1024)}" /proc/$1/smaps_rollup; }; free() { awk "/MemAvailable/{print int(\$2/1024)}" /proc/meminfo; }; a=$(free)
             for pid in $(pgrep VLLM); do b=$(own $pid); r=$(sudo -n timeout 40 gdb -p $pid -batch -ex "set sysroot /proc/$pid/root" -ex "call (int)malloc_trim(0)" 2>&1 | grep -E "^\\$|rror|No symbol" | tail -n 1 | cut -c1-90)
