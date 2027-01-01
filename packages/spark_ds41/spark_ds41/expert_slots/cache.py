@@ -4179,13 +4179,15 @@ class GlobalExpertSlotPool:
             if long_chunk_next:
                 away = max(away, self._memory_slots_before_long)
             mapped = self.total_slots - away
+            # The decoder can return slots while the buffers still cover the
+            # whole long chunk. Even a step that borrows more slots can need
+            # fewer rows. _take_memory_back already trims them on the way back.
+            if self._spare_buffer_rows and self.mapped_slots >= mapped:
+                prompt_memory.unmap_tails(rows)
             if self.mapped_slots > mapped:
                 self._release_memory(mapped, rows)
             elif self.mapped_slots < mapped:
                 self._take_memory_back(mapped, rows)
-            elif self._spare_buffer_rows:
-                torch.cuda.synchronize(self.device)
-                prompt_memory.unmap_tails(rows)
             self._spare_buffer_rows = False
             return
         if rows >= BORROW_MIN_ROWS and beside_slots:

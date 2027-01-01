@@ -445,6 +445,35 @@ def test_a_step_below_the_body_after_a_long_prompt_uses_slots_memory(rows):
     del buffer
 
 
+def test_a_smaller_prompt_after_a_long_chunk_releases_unused_blocks(monkeypatch):
+    sizes = cluster_features.ChunkSizes(32768, 61440, 32816, 61488)
+    monkeypatch.setattr(cluster_features, "get_chunk_sizes", lambda: sizes)
+    slot = 4 << 20
+    pool = _pool_of_slots(slot, 16, 4)
+    pool._chunk_row_marks = sizes.row_marks()
+    pool._memory_slots_by_mark = list(range(4, 12))
+    slots = cache._MappedDeviceArray(16 * slot, [i * slot for i in range(5, 13)], 0)
+    slots.map_to(pool.mapped_slots * slot)
+    pool._mapped_arrays = [slots]
+    x = prompt_memory.chunk_buffer(61488, 1024, dtype=torch.bfloat16, device="cuda", fill=7)
+    (buffer,) = prompt_memory._buffers
+    array = buffer.array()
+    prompt_memory.unmap_tails()
+    pool.prepare_memory(55275, prompt_under_way=False, prompt=True)
+    first = array.end
+    pool.end_long_chunk(55275)
+    assert pool.mapped_slots == 12 and array.end == first
+
+    # This prompt still needs more than a usual chunk. It borrows one
+    # more slot, but the buffers left over from 55,275 rows are too large.
+    pool.prepare_memory(36341, prompt_under_way=False, prompt=True)
+    assert pool.mapped_slots == 11 and slots.end == 11 * slot
+    assert array.end == array.end_for(36912 * 2048) < first
+    assert (x[:36341] == 7).all()
+    pool.prepare_memory(61440, prompt_under_way=True, prompt=True)
+    assert (x[:61440] == 7).all()
+
+
 @compares_free_memory
 def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
     """Once 526 slots stayed without 6.66 GiB of memory because 0.03 GiB was missing."""
