@@ -1,0 +1,31 @@
+diff --git a/packages/spark_ds41/spark_ds41/scheduler/burst.py b/packages/spark_ds41/spark_ds41/scheduler/burst.py
+index 6b5689a6f38..b4309a8b785 100644
+--- a/packages/spark_ds41/spark_ds41/scheduler/burst.py
++++ b/packages/spark_ds41/spark_ds41/scheduler/burst.py
+@@ -32,0 +33,18 @@ IDLE_COLLECTION_S = 0.002
++# Counts only for the interleaved diagnostic. Precompute balanced blocks
++# with a private PRNG so the engine's and sampler's streams are untouched.
++import itertools
++import os
++import random
++
++_rng = random.Random(39137)
++_windows = itertools.cycle([us for _ in range(256)
++                            for us in _rng.sample([400, 1000, 2000, 4000], 4)])
++_events = None
++
++
++def _record(stamp, usec, initial, admitted):
++    global _events
++    if _events is None:
++        _events = os.open("/cache/collect-us-0101.tsv", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
++    os.write(_events, f"{stamp} {usec} {initial} {admitted}\n".encode())
++
+@@ -176,0 +195,2 @@ def drain_idle_burst_queue(
++    stamp = time.time_ns()
++    usec = next(_windows)
+@@ -179 +199 @@ def drain_idle_burst_queue(
+-    collect_until = start + IDLE_COLLECTION_S
++    collect_until = start + usec / 1e6
+@@ -204,0 +225 @@ def drain_idle_burst_queue(
++    _record(stamp, usec, idle_admitted, admitted)

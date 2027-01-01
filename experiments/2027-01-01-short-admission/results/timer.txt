@@ -1,0 +1,33 @@
+/opt/spark-ds41f/candidate/vllm/vllm/entrypoints/cli/serve.py:77:            uvloop.run(serve_grpc(args))
+/opt/spark-ds41f/candidate/vllm/vllm/entrypoints/cli/serve.py:171:            uvloop.run(run_server(args))
+859:    def _admit_arrivals(self) -> None:
+899:            self._admit_arrivals()
+921:                self._admit_arrivals()
+1522:    _reported_idle = False
+1543:        executor_fail_callback = lambda: self.input_queue.put_nowait(
+1904:                engine_core.input_queue.put_nowait((EngineCoreRequestType.WAKEUP, None))
+2113:                    bs = int(getattr(req[1], "idle_burst_size", 0) or 0)
+2127:        idle_admitted += self._admit_arrivals()
+2137:                self._admit_arrivals,
+2144:    def _admit_arrivals(self) -> int:
+2152:                bs = int(getattr(req[1], "idle_burst_size", 0) or 0)
+2159:        if self._reported_idle and self.has_work():
+2165:        if idle == self._reported_idle:
+2167:        self._reported_idle = idle
+2646:                    self.input_queue.put_nowait((request_type, request))
+asyncio.unix_events _UnixSelectorEventLoop
+timer 0 median 1.6 early 0
+timer 400 median 1053.5 early 0
+timer 500 median 1053.5 early 0
+timer 600 median 1053.3 early 0
+timer 1000 median 1053.3 early 0
+timer 1500 median 2053.3 early 0
+idle submit median 1054.3 under 400 us 0
+uvloop Loop
+timer 0 median 0.6 early 0
+timer 400 median 0.6 early 100
+timer 500 median 0.6 early 100
+timer 600 median 1052.7 early 0
+timer 1000 median 1052.7 early 0
+timer 1500 median 2053.1 early 0
+idle submit median 2.8 under 400 us 100

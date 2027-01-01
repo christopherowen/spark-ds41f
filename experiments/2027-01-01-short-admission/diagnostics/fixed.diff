@@ -1,0 +1,25 @@
+diff --git a/packages/spark_ds41/spark_ds41/scheduler/burst.py b/packages/spark_ds41/spark_ds41/scheduler/burst.py
+index 5ca281219ba..6b5689a6f38 100644
+--- a/packages/spark_ds41/spark_ds41/scheduler/burst.py
++++ b/packages/spark_ds41/spark_ds41/scheduler/burst.py
+@@ -27,0 +28,4 @@ QUIET_S = 0.0004
++# One collection interval per idle wake when the sender gave no group size.
++# A second connection can still be in the HTTP parser when the first ADD
++# wakes the engine. A short gap between frames alone misses that next ADD.
++IDLE_COLLECTION_S = 0.002
+@@ -173 +177,3 @@ def drain_idle_burst_queue(
+-    deadline = time.monotonic() + min(COALESCE_S, 0.010)
++    start = time.monotonic()
++    deadline = start + min(COALESCE_S, 0.010)
++    collect_until = start + IDLE_COLLECTION_S
+@@ -179 +185,2 @@ def drain_idle_burst_queue(
+-        rem = deadline - time.monotonic()
++        now = time.monotonic()
++        rem = deadline - now
+@@ -181,0 +189,3 @@ def drain_idle_burst_queue(
++        # Never renew the initial window. After it, only wait for the usual
++        # gap between frames. Known groups keep their existing timing.
++        gap = quiet_gap_s if expected else max(quiet_gap_s, collect_until - now)
+@@ -183 +193 @@ def drain_idle_burst_queue(
+-            req = input_queue.get(timeout=min(quiet_gap_s, rem))
++            req = input_queue.get(timeout=min(gap, rem))
