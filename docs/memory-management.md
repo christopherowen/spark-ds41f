@@ -332,10 +332,13 @@ rest holds expert slots between long prompts:
 
 - 526 of the 5,640 slots (about 8.6 GiB) have memory only between long prompts
   (`prefill_memory_slots`). Before a prompt step of 4,096 rows or more they give it up. They get it
-  back in the next idle time, 0.25 s without a step, or after 256 small steps of a long answer.
-- The return makes the GPU wait for 0.14 to 0.2 s. Until 2027-01-01 it came at the fourth small step,
-  so every answer to a prompt of 4,000 tokens or more stood still there
-  ([measured on two Sparks](../experiments/2027-01-01-two-spark-lending/README.md)).
+  back from the fourth small step on, or in the next idle time, 0.25 s without a step.
+- It comes back in parts of 256 MiB, one beside each step, from another thread. Until 2027-01-01 it
+  came at once, and every answer to a prompt of 4,000 tokens or more stood still for 0.14 to 0.2 s at
+  its fourth token ([measured on two Sparks](../experiments/2027-01-01-two-spark-lending/README.md)).
+  A part takes 6 to 7 ms, and a step beside it gets 1 ms longer.
+- The thread that frees the buffers leaves up to 0.8 GiB on the list of its CPU. Only a thread on
+  that CPU gets this memory, so the first parts are taken there, before the step.
 - Two Sparks do the same since 2027-01-01: 400 of 11,700 slots of half an expert lend 3.3 GiB. Images
   borrow there too: one takes 2.97 GiB, 361 of these slots.
 - The addresses never change, only the memory behind them, so captured CUDA graphs stay valid.

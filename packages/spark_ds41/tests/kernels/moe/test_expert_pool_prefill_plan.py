@@ -19,6 +19,14 @@ from tests.kernels.moe.test_deepseek_v41_expert_slots import _make_random_weight
 EXPERTS = 64
 
 
+def _small_steps(pool, n: int) -> None:
+    """``n`` steps, and those beside which the slots get the memory that the ``n`` planned."""
+    for _ in range(n):
+        pool.prepare_memory(1, prompt_under_way=False)
+    while pool._part is not None or pool._parts_back:
+        pool.prepare_memory(1, prompt_under_way=False)
+
+
 def _bare_pool(slots: int = 16, *, layers: int = 4) -> GlobalExpertSlotPool:
     """A pool without a GPU. Slot ``s`` holds expert ``s // layers`` of layer ``s % layers``."""
     pool = GlobalExpertSlotPool(
@@ -546,8 +554,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 pool.prepare_memory(1, prompt_under_way=False)
             assert pool.mapped_slots == slots - away
             pool.resume_first_fill()
-            for _ in range(cache.MEMORY_BACK_STEPS):
-                pool.prepare_memory(1, prompt_under_way=False)
+            _small_steps(pool, cache.MEMORY_BACK_STEPS)
             assert pool.mapped_slots == slots
             for lid in range(layers):
                 step(lid, before[lid])
@@ -586,15 +593,16 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                     a.missing_bytes(a.nbytes // slots * (slots - away // 2))
                     for a in pool._mapped_arrays
                 )
+                ends = sum(a.end for a in pool._mapped_arrays)
                 with monkeypatch.context() as patch:
                     patch.setattr(pool, "_processes_grow_to", 0)
                     patch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
                     patch.setattr(
                         cache, "_mem_available_bytes", lambda: pool.memory_to_leave + half
+                        + ends - sum(a.end for a in pool._mapped_arrays)
                     )
                     patch.setattr(cache.prompt_memory, "mapped_tail_bytes", lambda: 0)
-                    for _ in range(cache.MEMORY_BACK_STEPS):
-                        pool.prepare_memory(1, prompt_under_way=False)
+                    _small_steps(pool, cache.MEMORY_BACK_STEPS)
                 assert slots - away // 2 <= pool.mapped_slots < slots
                 for n in (rows, 1, rows // 2):  # with scratch in the slots, and without
                     for lid in range(layers):
@@ -602,16 +610,14 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 assert pool.lent_slots == 0
                 assert pool.slot_owner_layer[slots - away : pool.mapped_slots].max() >= 0
                 assert (pool.slot_owner_layer[pool.mapped_slots :] == -1).all()
-            for _ in range(cache.MEMORY_BACK_RETRY_STEPS):
-                pool.prepare_memory(1, prompt_under_way=False)
+            _small_steps(pool, cache.MEMORY_BACK_RETRY_STEPS)
             assert pool.mapped_slots == slots
             if lend:  # a prompt that borrows less
                 pool.prepare_memory(rows, prompt_under_way=False)
                 assert pool.mapped_slots < slots
                 for lid in range(layers):
                     step(lid, chunks[0][lid])
-                for _ in range(cache.MEMORY_BACK_STEPS):
-                    pool.prepare_memory(1, prompt_under_way=False)
+                _small_steps(pool, cache.MEMORY_BACK_STEPS)
                 assert pool.mapped_slots == slots
             for lid in range(layers):
                 step(lid, decode[lid])

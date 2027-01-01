@@ -243,6 +243,15 @@ def _pool_with_a_tail(nbytes: int):
     return pool
 
 
+def _take_back(pool) -> bool:
+    """All parts at once, as while nothing runs."""
+    took = pool._take_memory_back(pool.total_slots)
+    while pool._parts_back:
+        pool._start_part(beside=False)
+        pool._finish_part()
+    return took
+
+
 @compares_free_memory
 def test_long_prompts_leave_no_memory_on_other_cpus():
     """The thread may run on any CPU when a prompt starts and on another when it ends."""
@@ -264,7 +273,7 @@ def test_long_prompts_leave_no_memory_on_other_cpus():
             pool._release_memory(1, 32816)
             assert prompt_memory.mapped_tail_bytes() > 1600 << 20
             os.sched_setaffinity(0, {cpus[(i + 7) % len(cpus)]})
-            assert pool._take_memory_back(2)
+            assert _take_back(pool)
             assert os.sched_getaffinity(0) == {cpus[(i + 7) % len(cpus)]}
     finally:
         os.sched_setaffinity(0, allowed)
@@ -309,7 +318,7 @@ def test_the_slots_get_their_memory_back_if_the_scheduler_moves_the_thread(monke
 
     monkeypatch.setattr(prompt_memory, "map_tails", moved_before_the_buffers_take_their_memory)
     pool._release_memory(1, 32816)
-    assert pool._take_memory_back(2)
+    assert _take_back(pool)
     del buffers
 
 
@@ -328,7 +337,7 @@ def test_the_thread_gets_its_cpus_back_even_if_a_move_fails(monkeypatch):
         before, seen = cpus_of_all_threads(), []
         pool.memory_to_leave = 0
         pool._release_memory(1, 32816)
-        assert pool._take_memory_back(2)
+        assert _take_back(pool)
         assert not left_on_one_cpu(before)  # nor a thread that started meanwhile
 
         def fails(rows):
@@ -337,7 +346,7 @@ def test_the_thread_gets_its_cpus_back_even_if_a_move_fails(monkeypatch):
 
         monkeypatch.setattr(prompt_memory, "map_tails", fails)
         monkeypatch.setattr(prompt_memory, "unmap_tails", fails)
-        for move in (lambda: pool._release_memory(1, 32816), lambda: pool._take_memory_back(2)):
+        for move in (lambda: pool._release_memory(1, 32816), lambda: _take_back(pool)):
             with pytest.raises(RuntimeError, match="no memory"):
                 move()
             assert len(seen.pop()) == 1 and os.sched_getaffinity(0) == some
@@ -354,9 +363,9 @@ def test_the_slots_count_what_waits_for_their_cpu(monkeypatch):
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: room - (100 << 20))
     waits = {"bytes": 50 << 20}
     monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: waits["bytes"])
-    assert not pool._take_memory_back(2) and not pool._mapped_arrays[0].tail_mapped
+    assert not _take_back(pool) and not pool._mapped_arrays[0].tail_mapped
     waits["bytes"] = 150 << 20
-    assert pool._take_memory_back(2) and pool._mapped_arrays[0].tail_mapped
+    assert _take_back(pool) and pool._mapped_arrays[0].tail_mapped
 
 
 def _pool_of_slots(slot: int, slots: int, lent: int):
@@ -376,7 +385,13 @@ def _pool_of_slots(slot: int, slots: int, lent: int):
     pool._prompt_rows = pool._peak_rows = pool._prompt_used = pool._prompt_reserved = 0
     pool._prompt_peaks = {}
     pool.opened, pool.emptied = [], []
-    pool._open_slots = lambda first, end: pool.opened.append((first, end))
+
+    def open_slots(first: int, end: int) -> None:  # parts one after the other as one
+        if pool.opened and pool.opened[-1][1] == first and pool._slot_parts[-1] == end:
+            first = pool.opened.pop()[0]
+        pool.opened.append((first, end))
+
+    pool._open_slots = open_slots
     pool._empty_slots = lambda first, end: pool.emptied.append((first, end))
     pool._mapped_arrays = [
         cache._MappedDeviceArray(slots * size, [first * size], 0) for size in (slot - (1 << 20), 1 << 20)
@@ -406,7 +421,10 @@ def test_slot_returns_keep_chunk_cuts_and_drop_obsolete_partial_cuts():
 
 
 def _small_steps(pool, n: int) -> None:
+    """``n`` steps, and those beside which the slots get the memory that the ``n`` planned."""
     for _ in range(n):
+        pool.prepare_memory(1, prompt_under_way=False)
+    while pool._part is not None or pool._parts_back:
         pool.prepare_memory(1, prompt_under_way=False)
 
 
@@ -457,7 +475,7 @@ def test_a_step_after_a_short_return_takes_what_a_step_needs():
     slots, lent = 200, 160
     pool = _pool_of_slots(15 << 20, slots, lent)
     fit = {"slots": slots}
-    pool._slots_that_fit = lambda cpu: fit["slots"]
+    pool._slots_that_fit = lambda cpu, wanted=None: fit["slots"]
     _small_steps(pool, cache.MEMORY_BACK_STEPS)
     step = pool._step_slots()
     for short in (5, 2, 5, 0, 20, 30, 12, 0):
@@ -481,7 +499,7 @@ def test_an_image_has_room_beside_slots_that_lend_memory(monkeypatch):
     slot, slots, lent, gib = 15 << 20, 400, 300, 1 << 30
     pool = _pool_of_slots(slot, slots, lent)
     buffer = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
-    pool._slots_that_fit = lambda cpu: slots
+    pool._slots_that_fit = lambda cpu, wanted=None: slots
     _small_steps(pool, cache.MEMORY_BACK_STEPS)
     rest = [8 * gib]
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: rest[0] + (slots - pool.mapped_slots) * slot)
@@ -567,9 +585,17 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
     torch.cuda.synchronize()  # its first fill
     prompt_memory.unmap_tails()
 
-    room = {"available": 0}
+    def held() -> int:
+        return prompt_memory.mapped_tail_bytes() + sum(a.end for a in pool._mapped_arrays)
+
+    room = {"available": 0, "held": 0}
+
+    def leave(nbytes: int) -> None:  # what the slots and the buffers take from now on counts
+        room.update(available=nbytes, held=held())
+
     monkeypatch.setattr(
-        cache, "_mem_available_bytes", lambda: pool.memory_to_leave + room["available"]
+        cache, "_mem_available_bytes",
+        lambda: pool.memory_to_leave + room["available"] + room["held"] - held(),
     )
     monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
     before = free()
@@ -579,16 +605,16 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
         lends = prompt_memory.mapped_tail_bytes()
         assert lends > 500 << 20 and free() - before < lent * slot
         # All but 5 slots fit, with what the prompt's buffers give back.
-        room["available"] = (lent - 5) * slot + (4 << 20) - lends
+        leave((lent - 5) * slot + (4 << 20) - lends)
         _small_steps(pool, cache.MEMORY_BACK_STEPS)
         back = pool.mapped_slots
         assert slots - 6 <= back <= slots - 5 and opened[-1] == (first, back)
         assert prompt_memory.mapped_tail_bytes() == 0
-        for array, held in zip(pool._mapped_arrays, memory):
-            held[: array.nbytes // slots * back].fill_(1)  # an address without memory fails here
+        for array, slot_rows in zip(pool._mapped_arrays, memory):
+            slot_rows[: array.nbytes // slots * back].fill_(1)  # an address without memory fails here
         torch.cuda.synchronize()
         # Nothing moves, and the GPU does not stop, until enough of the others fit.
-        room["available"] = 2 << 20
+        leave(2 << 20)
         with monkeypatch.context() as patch:
             patch.setattr(torch.cuda, "synchronize", lambda *a: pytest.fail("stopped the GPU"))
             _small_steps(pool, 3 * cache.MEMORY_BACK_RETRY_STEPS)
@@ -598,7 +624,7 @@ def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
     assert emptied == [(first, back)]  # the slots after these hold nothing
     _small_steps(pool, cache.MEMORY_BACK_STEPS)
     assert pool.mapped_slots > first
-    room["available"] = lent * slot
+    leave(lent * slot)
     _small_steps(pool, cache.MEMORY_BACK_RETRY_STEPS)
     assert pool.mapped_slots == slots and opened[-1][1] == slots
     assert all(array.missing_bytes(array.size) == 0 for array in pool._mapped_arrays)
@@ -615,21 +641,62 @@ def test_the_slots_get_their_memory_back_while_nothing_runs(monkeypatch):
     buffer = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
     pool.prepare_memory(20000, prompt_under_way=True, prompt=True)
     buffer[19000:20000] = 7  # read for the next chunk
-    pool._return_memory_while_idle()
+    assert not pool._return_memory_while_idle()
     assert pool.mapped_slots == slots - lent and (buffer[19000:20000] == 7).all()
     pool.prepare_memory(20000, prompt_under_way=False, prompt=True)
-    _small_steps(pool, 40)  # a short answer
+    for _ in range(cache.MEMORY_BACK_STEPS - 1):  # a short answer
+        pool.prepare_memory(1, prompt_under_way=False)
     assert pool.mapped_slots == slots - lent and not pool.opened
-    pool._return_memory_while_idle()
-    assert pool.mapped_slots == slots and pool.opened == [(slots - lent, slots)]
+    parts = 1
+    while pool._return_memory_while_idle():  # a request could come after each part
+        assert slots - lent < pool.mapped_slots < slots
+        parts += 1
+    assert parts >= 3 and pool.mapped_slots == slots and pool.opened == [(slots - lent, slots)]
     assert prompt_memory.mapped_tail_bytes() == 0
-    pool._return_memory_while_idle()
-    assert len(pool.opened) == 1
-    pool.prepare_memory(20000, prompt_under_way=False, prompt=True)
-    buffer[:20000] = 1
-    _small_steps(pool, cache.MEMORY_BACK_STEPS)  # a long answer
-    assert pool.mapped_slots == slots
+    assert not pool._return_memory_while_idle() and len(pool.opened) == 1
     del buffer
+
+
+def test_the_slots_get_their_memory_back_beside_the_steps(monkeypatch):
+    """A part beside each step, and the next prompt may come at any time."""
+    slot, slots, lent = 15 << 20, 100, 60
+    pool = _pool_of_slots(slot, slots, lent)
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: 1 << 40)
+    waits = {"bytes": 0}
+    monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: waits["bytes"])
+    buffer = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+    slot_rows = torch.as_tensor(pool._mapped_arrays[0], device="cuda")
+    for steps_between in (*range(1, 7), 40):
+        pool.prepare_memory(20000, prompt_under_way=False, prompt=True)
+        assert pool.mapped_slots == slots - lent and pool._part is None and not pool._parts_back
+        buffer[:20000] = 1  # an address without memory fails here
+        waits["bytes"] = cache.BACK_PART_BYTES if steps_between % 2 else 0
+        by_this_thread, seen = [], []
+        for step in range(cache.MEMORY_BACK_STEPS - 1 + steps_between):
+            pool.prepare_memory(1, prompt_under_way=False)
+            seen.append(pool.mapped_slots)
+            slot_rows[: pool.mapped_slots * slot // len(pool._mapped_arrays)] = 2
+            if pool._part is not None:
+                by_this_thread.append(pool._part[0].ident is None)
+        torch.cuda.synchronize()
+        most = pool._step_slots(cache.BACK_PART_BYTES)
+        assert all(0 <= b - a <= most for a, b in zip(seen, seen[1:])), seen
+        assert seen[: cache.MEMORY_BACK_STEPS] == [slots - lent] * cache.MEMORY_BACK_STEPS
+        assert by_this_thread and set(by_this_thread) == {bool(steps_between % 2)}
+    assert seen[-1] == slots and pool._part is None and not pool._parts_back
+    # A failure in the thread reaches the next step.
+    pool.prepare_memory(20000, prompt_under_way=False, prompt=True)
+
+    def fails(nbytes):
+        raise RuntimeError("no memory")
+
+    monkeypatch.setattr(pool._mapped_arrays[0], "map_tail", fails)
+    for _ in range(cache.MEMORY_BACK_STEPS):
+        pool.prepare_memory(1, prompt_under_way=False)
+    with pytest.raises(RuntimeError, match="no memory"):
+        pool.prepare_memory(1, prompt_under_way=False)
+    assert pool.mapped_slots == slots - lent and not pool._parts_back
+    del buffer, slot_rows
 
 
 def test_an_image_after_a_long_prompt_gets_the_memory_of_its_buffers(monkeypatch):
@@ -785,27 +852,31 @@ def test_the_slots_bring_other_cpus_lists_back_if_that_decides(monkeypatch):
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: memory["shared"])
     monkeypatch.setattr(cache, "cpu_list_bytes", lists)
     monkeypatch.setattr(cache, "empty_cpu_lists", empty)
-    assert not pool._take_memory_back(2) and not emptied  # it would not be enough
+    assert not _take_back(pool) and not emptied  # it would not be enough
     memory["others"] = 60 << 20
-    assert pool._take_memory_back(2) and emptied == [60 << 20]
+    assert _take_back(pool) and emptied == [60 << 20]
     assert pool._mapped_arrays[0].tail_mapped and pool.mapped_slots == pool.total_slots
     pool._release_memory(1, 32816)
     memory.update(shared=room, others=60 << 20)
-    assert pool._take_memory_back(2) and len(emptied) == 1  # there was enough without them
+    assert _take_back(pool) and len(emptied) == 1  # there was enough without them
 
 
 def test_other_cpus_lists_come_back_for_some_of_the_slots_too(monkeypatch):
     slot, slots, lent = 15 << 20, 100, 40
     pool = _pool_of_slots(slot, slots, lent)
     memory = {"shared": pool.memory_to_leave + 20 * slot + (4 << 20), "others": 5 * slot}
-    emptied = []
+    emptied, had = [], [slots - lent]
 
     def empty():
         emptied.append(memory["others"])
         memory["shared"] += memory["others"]
         memory["others"] = 0
 
-    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: memory["shared"])
+    def available():  # each part leaves less for the next
+        taken = pool._mapped_arrays[0].end // (pool._mapped_arrays[0].nbytes // slots) - had[0]
+        return memory["shared"] - taken * slot
+
+    monkeypatch.setattr(cache, "_mem_available_bytes", available)
     monkeypatch.setattr(cache, "cpu_list_bytes", lambda cpu=None: memory["others"] if cpu is None else 0)
     monkeypatch.setattr(cache, "empty_cpu_lists", empty)
     _small_steps(pool, cache.MEMORY_BACK_STEPS)
@@ -813,6 +884,7 @@ def test_other_cpus_lists_come_back_for_some_of_the_slots_too(monkeypatch):
     assert emptied == [5 * slot] and slots - lent + 24 <= back <= slots - lent + 25
     # Later: a look brings them back only if enough slots then fit.
     memory.update(shared=pool.memory_to_leave, others=(cache.MEMORY_BACK_MIN_SLOTS - 1) * slot)
+    had[0] = back
     _small_steps(pool, 2 * cache.MEMORY_BACK_RETRY_STEPS)
     assert pool.mapped_slots == back and len(emptied) == 1
     memory["others"] = lent * slot
