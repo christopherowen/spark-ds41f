@@ -520,6 +520,11 @@ class VisionTowerOffloader:
                 self._materialize_depth -= 1
             return
 
+        from .cache import GlobalExpertSlotPool
+
+        pool = GlobalExpertSlotPool.get_active_pool()
+        if pool is not None:
+            pool.before_images()
         t0 = time.perf_counter()
         backing = torch.empty((self.body_bytes,), dtype=torch.uint8, device=self.device)
         try:
@@ -570,3 +575,5 @@ class VisionTowerOffloader:
             del backing
             if self.device.type == "cuda" and torch.cuda.is_available():
                 torch.cuda.empty_cache()
+            if pool is not None:
+                pool.after_images()
