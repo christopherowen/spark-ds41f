@@ -1,0 +1,23 @@
+{
+  "notes": "tp1-r11 with the cache.py of this branch, which also lends memory to images.",
+  "extends": {
+    "config": "experiments/2027-01-01-rust-api-server/tp1-r11.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/expert_slots/cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py",
+          "ro"
+        ]
+      ]
+    },
+    "expert_offload": {}
+  }
+}

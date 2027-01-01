@@ -1,0 +1,27 @@
+{
+  "notes": "The same, and the drafter's experts share the slots.",
+  "extends": {
+    "config": "experiments/2027-01-01-rust-api-server/tp2-r11-lend.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/expert_slots/cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py",
+          "ro"
+        ]
+      ]
+    },
+    "expert_offload": {
+      "global_slots": 12030,
+      "offload_dspark": true,
+      "dspark_slots": 64
+    }
+  }
+}
