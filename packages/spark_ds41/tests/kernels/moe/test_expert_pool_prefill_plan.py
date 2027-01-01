@@ -266,6 +266,74 @@ def test_the_cache_goes_back_before_the_guards_limit(monkeypatch):
     assert pool._cache_need == 200 * mib and len(given) == 2
 
 
+def test_without_memory_slots_a_prompt_step_has_room_before_the_guards_limit(monkeypatch):
+    """Two Sparks: each length of a chunk leaves PyTorch blocks of its own. They go back before
+    the step that could bring the memory to the guard, and never between equal chunks."""
+    gib, mib = 1 << 30, 1 << 20
+    least = 2 * gib + cache.COUNT_TAKES + cache.MEMORY_MARGIN
+    pool = _bare_pool()
+    assert pool.memory_slots == 0
+    pool.guard_bytes = 2 * gib
+    total, used, held, peak, given = 8 * gib, [0], [0], [0], []
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *_: used[0])
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda *_: peak[0])
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda *_: peak.__setitem__(0, used[0]))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *_: held[0])
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: total - held[0])
+
+    def back(available: int, limit: int) -> None:
+        given.append((available, limit))
+        held[0] = used[0]
+
+    pool._give_cache_back = back
+
+    def step(rows: int, takes: int = 0, new: int = 0, prompt: bool = True) -> None:
+        """One that has ``takes`` in use at most, ``new`` of it from the driver."""
+        pool.watch_prompt_cache(rows, prompt)
+        peak[0] = used[0] + takes
+        held[0] = max(held[0] + new, peak[0])
+
+    held[0] = 7 * gib
+    step(8, prompt=False)  # no prompt step yet: this is not theirs
+    step(900, 100 * mib)  # not before the pool has its memory
+    assert given == [] and pool._prompt_rows == 0
+    held[0] = 0
+    pool._allocated = True
+    step(16432, 2 * gib)
+    step(16432, 2 * gib)
+    step(9000, 2 * gib, new=gib)
+    step(4, prompt=False)
+    assert given == [] and held[0] == 3 * gib  # 5 available: enough for 2 more, and the rest
+    assert pool._prompt_peaks == {15: 2 * gib}
+    step(5000, gib, new=gib + 200 * mib)
+    assert given == [(5 * gib, least + 2 * gib)][: len(given)]
+    given.clear()
+    held[0] = 4 * gib
+    step(16432, 2 * gib)
+    assert given == [(4 * gib, least + 2 * gib)] and held[0] == 2 * gib
+    held[0] = 4 * gib
+    for _ in range(3):  # the chunks that follow find their blocks
+        step(16432, 2 * gib)
+    assert len(given) == 1
+    held[0] = total - least + mib  # another process took memory while the engine decodes
+    for _ in range(3):
+        step(4, prompt=False)
+    assert given[1:] == [(least - mib, least)]
+    held[0] = total - least + mib
+    used[0] = held[0] - mib  # all of it in use: nothing to give
+    step(700, 100 * mib)
+    assert len(given) == 2
+
+
+def test_the_need_of_a_prompt_step_comes_from_steps_no_shorter():
+    pool = _bare_pool()
+    assert pool._prompt_need(16432) == 0
+    pool._prompt_peaks = {10: 300}
+    assert [pool._prompt_need(r) for r in (5, 1023, 1024, 4000)] == [300, 300, 600, 1200]
+    pool._prompt_peaks[15] = 2000
+    assert [pool._prompt_need(r) for r in (1023, 1024, 16432)] == [300, 2000, 2000]
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_a_return_frees_only_what_nobody_uses():
     pool = _bare_pool()
