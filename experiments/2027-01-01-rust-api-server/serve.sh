@@ -36,7 +36,8 @@ if [[ $code == 0 ]]; then
     timeout 700 python3 "$here/answers.py" ask $url "$out/answers.json" experiments/2026-09-25-vision/fixtures > "$out/answers.txt" 2>&1; echo "answers exit $? $(date -u +%T)" | tee -a "$out/summary.txt"
     timeout 700 python3 "$here/speed.py" $url "$out/speed.json" docs 2>&1 | tee "$out/speed.txt"
     curl -s $url/metrics | grep -E "^vllm:" > "$out/metrics.txt"
-    [[ -z ${MORE:-} ]] || (timeout 1200 bash -c "$MORE $url" 2>&1 | tee "$out/more.txt")
+    if [[ -n ${MORE:-} ]]; then timeout 1200 bash -c "$MORE $url" 2>&1 | tee "$out/more.txt"; m=${PIPESTATUS[0]}; echo "more exit $m $(date -u +%T)" | tee -a "$out/summary.txt"; [[ $m == 0 ]] || code=3; fi
+    [[ -n $(docker ps -q) ]] || { echo "the engine stopped by itself: $(docker inspect -f '{{.State.ExitCode}} {{.State.FinishedAt}}' "$container" 2> /dev/null)" | tee -a "$out/summary.txt"; code=4; }
     echo "--- processes at the end" | tee -a "$out/summary.txt"; processes | tee -a "$out/summary.txt"
     echo "lowest available GiB since serving: $(low $served)" | tee -a "$out/summary.txt"
 fi
