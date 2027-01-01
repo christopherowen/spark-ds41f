@@ -202,9 +202,9 @@ LONG_CHUNK_EARLY_BYTES = 24 * 264
 class ChunkSizes:
     """How many tokens of a prompt one step takes.
 
-    A usual chunk is as long as ``long_prefill_token_threshold``. On one Spark whose expert slots
-    give their memory to long prompts (``prefill_memory_slots``), the last chunk of a prompt that is
-    alone in the engine is longer if that saves a chunk: each layer's experts are then read, and its
+    A usual chunk is as long as ``long_prefill_token_threshold``. Where expert slots give their
+    memory to long prompts (``prefill_memory_slots``), the last chunk of a prompt that is alone in
+    the engine is longer if that saves a chunk: each layer's experts are then read, and its
     weights passed over, once less. ``make_room_for_long_chunks`` gives the step the budget."""
 
     usual: int = 0
@@ -245,18 +245,12 @@ def get_chunk_sizes(vllm_config: Any = None) -> ChunkSizes:
     ):
         return ChunkSizes(usual_rows=most, most_rows=most)
     long = (most - decodes) // LONG_CHUNK_GRID * LONG_CHUNK_GRID
-    if long < usual + LONG_CHUNK_GRID or not _takes_long_chunks(config):
+    if long < usual + LONG_CHUNK_GRID or not _slots_give_memory(config):
         return ChunkSizes(usual=usual, usual_rows=most, most_rows=most)
     return ChunkSizes(usual=usual, long=long, usual_rows=usual + decodes, most_rows=most)
 
 
-def _takes_long_chunks(vllm_config: Any) -> bool:
-    """One Spark reads most experts of a layer again for each chunk. Two hold three of four, and
-    the slots that a long chunk takes cost more than the chunk it saves: 38,401 tokens took 6.9
-    instead of 6.5 s, and the text after them came a fifth slower."""
-    parallel = getattr(vllm_config, "parallel_config", None)
-    if int(getattr(parallel, "tensor_parallel_size", 1) or 1) != 1:
-        return False
+def _slots_give_memory(vllm_config: Any) -> bool:
     raw = get_additional_config(vllm_config).get("expert_offload")
     return isinstance(raw, Mapping) and _expert_offload_from_mapping(raw).prefill_memory_slots > 0
 
@@ -275,10 +269,10 @@ def _configure_chunk_sizes(vllm_config: Any) -> None:
 
 
 def make_room_for_long_chunks(vllm_config: Any) -> None:
-    """Raise the step budget by what the longest last chunk has more than a usual one, on one
-    Spark whose expert slots give their memory to long prompts. The profile's budget is that of a usual
+    """Raise the step budget by what the longest last chunk has more than a usual one, on a shape
+    whose expert slots give their memory to long prompts. The profile's budget is that of a usual
     chunk and the decodes beside it. Before vLLM derives anything from the budget."""
-    if not _takes_long_chunks(vllm_config):
+    if not _slots_give_memory(vllm_config):
         return
     scheduler = vllm_config.scheduler_config
     usual = int(scheduler.long_prefill_token_threshold or 0)
