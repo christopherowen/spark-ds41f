@@ -205,7 +205,7 @@ def test_memory_goes_and_comes_back():
     for _ in range(10):
         pool.prepare_memory(1, prompt_under_way=True)
     assert calls == []
-    for _ in range(4 + cache.MEMORY_BACK_RETRY_STEPS - 1):
+    for _ in range(cache.MEMORY_BACK_STEPS + cache.MEMORY_BACK_RETRY_STEPS - 1):
         pool.prepare_memory(1, prompt_under_way=False)
     assert calls == ["back"]
     pool.prepare_memory(1, prompt_under_way=False)
@@ -413,7 +413,7 @@ def test_a_long_chunk_takes_more_memory_than_a_usual_one():
     assert len(moves) == 3
     pool.prepare_memory(9000, prompt_under_way=True)
     assert moves[3:] == [(28, 9000)]
-    for _ in range(4):
+    for _ in range(cache.MEMORY_BACK_STEPS):
         pool.prepare_memory(1, prompt_under_way=False)
     assert moves[4:] == [(32, 0)]
     # The chunk before a long one gives a little more, for the rows that are read ahead.
@@ -546,7 +546,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 pool.prepare_memory(1, prompt_under_way=False)
             assert pool.mapped_slots == slots - away
             pool.resume_first_fill()
-            for _ in range(4):
+            for _ in range(cache.MEMORY_BACK_STEPS):
                 pool.prepare_memory(1, prompt_under_way=False)
             assert pool.mapped_slots == slots
             for lid in range(layers):
@@ -593,7 +593,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                         cache, "_mem_available_bytes", lambda: pool.memory_to_leave + half
                     )
                     patch.setattr(cache.prompt_memory, "mapped_tail_bytes", lambda: 0)
-                    for _ in range(4):
+                    for _ in range(cache.MEMORY_BACK_STEPS):
                         pool.prepare_memory(1, prompt_under_way=False)
                 assert slots - away // 2 <= pool.mapped_slots < slots
                 for n in (rows, 1, rows // 2):  # with scratch in the slots, and without
@@ -610,7 +610,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 assert pool.mapped_slots < slots
                 for lid in range(layers):
                     step(lid, chunks[0][lid])
-                for _ in range(4):
+                for _ in range(cache.MEMORY_BACK_STEPS):
                     pool.prepare_memory(1, prompt_under_way=False)
                 assert pool.mapped_slots == slots
             for lid in range(layers):
