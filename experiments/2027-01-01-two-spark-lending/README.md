@@ -19,7 +19,7 @@ Profile `../2027-01-01-rust-api-server/tp2-r11-lend.json`, code unchanged, dgx1 
 | 1 × 55 tokens, tokens per second | 46.21, 46.25 | 46.19 |
 | 8 × 55 tokens, tokens per second | 137.85, 137.38 | 138.05 |
 | First token, 1,046,941 tokens, s | 160.4, 157.4, 156.8 | **149.5** |
-| First token, 710 to 3,732 tokens, s | 0.82 to 1.36 | 0.73 to 1.22, 2 to 13% sooner |
+| First token, 710 to 3,732 tokens, s | 0.82 to 1.36 | 0.73 to 1.22, 2 to 12% sooner |
 | First token, 4,406 tokens, s | 1.37, 1.36, 1.39 | **1.60** |
 | First token, about 38,400 tokens, s | 6.50, 6.38, 6.39 | **6.93** |
 | 64 tokens after the 4,406, tokens per second | 47.9, 48.4, 44.8 | **38.5** |
