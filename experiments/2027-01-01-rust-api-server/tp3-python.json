@@ -1,6 +1,27 @@
 {
-  "notes": "tp3-chain of candidate 92, with the Python API server, as it is served.",
+  "notes": "tp3-chain of candidate 92, with the Python API server, as it is served. The two mounted files are new and unused here; the start check wants the package of the checkout.",
   "extends": {
     "config": "experiments/2026-12-29-candidate-92/tp3-chain.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model_variants.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model_variants.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/supervise.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/supervise.py",
+          "ro"
+        ]
+      ]
+    }
   }
 }
