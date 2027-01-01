@@ -180,3 +180,20 @@ exp=experiments/2027-01-01-short-repeats
 nice -n 10 taskset -c 3 python3 -B "$exp/miss_cost.py" 2304 2048 256
 nice -n 10 taskset -c 3 python3 -B "$exp/miss_cost.py" 256 2048 2304
 ```
+
+In the idle gap after the interrupted diagnostic, the
+[forward](results/dgx4-bound.txt) and [reverse](results/dgx2-bound.txt)
+runs at 2,048 reduced early rejection to 59–60 µs and a suffix change
+to 52–53 µs. At 256 with the same bound they cost 20 and 48 µs. A lookup
+still visits entries whose lower bound exceeds the maximum possible hit.
+At 2,048 an exact hit cost 30 µs and a private salt about 1.4 µs. The
+[18,000 histories](results/dgx3-bound.txt) matched again. These measurements
+do not include the cost of inserting and removing entries in token order.
+
+## Interrupted diagnostic
+
+The first attempt at `rtrace2048-1` started on all four nodes. Another
+request arrived during live verification, before any sample. The controller
+stopped all four nodes at 08:56 UTC on 1 January. The recorded idle state
+matched and all holds were released at 08:57 UTC. There are no timings
+or step observations from that attempt. Keep the retry under its own name.
