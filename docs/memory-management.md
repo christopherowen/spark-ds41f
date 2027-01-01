@@ -331,8 +331,13 @@ A long prompt needs large buffers, and a decode step uses the first few rows of 
 rest holds expert slots between long prompts:
 
 - 526 of the 5,640 slots (about 8.6 GiB) have memory only between long prompts
-  (`prefill_memory_slots`). Before a prompt step of 4,096 rows or more they give it up, and four
-  small steps after the prompt they get it back.
+  (`prefill_memory_slots`). Before a prompt step of 4,096 rows or more they give it up. They get it
+  back in the next idle time, 0.25 s without a step, or after 256 small steps of a long answer.
+- The return makes the GPU wait for 0.14 to 0.2 s. Until 2027-01-01 it came at the fourth small step,
+  so every answer to a prompt of 4,000 tokens or more stood still there
+  ([measured on two Sparks](../experiments/2027-01-01-two-spark-lending/README.md)).
+- Two Sparks do the same since 2027-01-01: 400 of 11,700 slots of half an expert lend 3.3 GiB. Images
+  borrow there too: one takes 2.97 GiB, 361 of these slots.
 - The addresses never change, only the memory behind them, so captured CUDA graphs stay valid.
 - All four moves of a long prompt together take about 0.5 s for 8.7 GiB with 64 KiB pages.
 - If too little is available afterwards, the slots stay without memory and the engine logs it. So
