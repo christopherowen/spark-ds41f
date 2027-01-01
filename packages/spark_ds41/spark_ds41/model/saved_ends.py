@@ -676,6 +676,8 @@ class SavedEnds:
                     usable.append((*rank, not saved.away, saved))
                     if not blocks and not saved.away and start > certain:
                         certain = start
+                        if same and start == cap - cap % ROW_PAIR:
+                            break
             # An end kept under one whole block less may reach further than these.
             above = (blocks + 1) * self.unit if blocks else 0
             ready = [end for end in usable if end[0] >= above]
