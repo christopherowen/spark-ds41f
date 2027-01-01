@@ -15,11 +15,30 @@ improved the precision of the first coefficients. The end-to-end checks
 did not establish a consistent gain in log probability accuracy or speed.
 The candidate retains image and adapter support with one implementation.
 
+## Revision 10
+
+The [saved-end experiment](../2027-01-01-short-repeats/README.md)
+retains up to 2,048 prompt and answer ends. It indexes identical tails
+and ends by owner. For short prompts a sorted token index bounds the
+longest possible prefix. The usual page, image, replay and tie checks
+still apply. When a turn reopens an answer, the alignment allowance
+can no longer hide a changed question. There is one limit on every shape.
+
+The [installed image](receipts/image-r10.json) passed two warm starts
+on the four-node ring. Both matched the scored checks and aged replies
+from the repaired 2,048 runs. The [installed comparison](../2027-01-01-short-repeats/installed.md#decision)
+measured 385 ms to first token on returning chats against 533 ms on
+the repaired 256 scan. Four-board energy fell 12.4% on the full workload.
+Short repeats varied with arrival grouping. The [original sweep](../2027-01-01-short-repeats/sweep.md)
+isolates capacity before indexing. The installed comparison also
+includes revision 9's gather changes. The remaining shapes still need
+qualification before a freeze.
+
 ## Revision 9
 
-**Not built and not run with the model yet.** The profiles name the image
-`spark-ds41f:exp-candidate-92-r9`, so a start is refused until it exists. The
-last built and checked revision is 8b at `a359b2e858f`.
+The image `spark-ds41f:exp-candidate-92-r9` was present on all four
+ring nodes as `sha256:2f1a3fe6425565374bdadfc5cd35c3ced4573ab4ba1d258ea8ee99e2055f8e69`
+when the next revision was prepared.
 
 This revision adds the [two-hop ring gather](../2026-12-31-two-hop-gather/README.md)
 to revision 8: two SparkNet patches, nothing else. Patch 0018 shortens the
@@ -32,8 +51,7 @@ time and a 64 KiB gather 24% less. In the engine this can save at most about
 0.6% of a prompt chunk, by calculation. It is not expected to show in tokens
 per second or in energy per token. Neither has been measured.
 
-Still to do: build the image, run the release tests, compare the smoke answers
-with revision 8, and run the prompt suite on `tp4-ring` in at least two starts.
+The component measurements alone do not qualify the installed engine.
 
 ## Revision 8
 

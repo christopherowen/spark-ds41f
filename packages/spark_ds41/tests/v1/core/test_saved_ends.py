@@ -434,6 +434,60 @@ def test_only_the_very_same_prompt_skips_the_model_pass():
         engine.skipped.clear()
 
 
+def test_an_exact_short_prompt_wins_a_tie_on_the_last_pair():
+    engine, opening = Engine(), words(98)
+    engine.run(engine.request(opening + [2, 3]))
+    prompt = opening + [2, 4]
+    assert engine.run(engine.request(prompt)) == [98]
+    assert not engine.skipped
+    again = engine.request(prompt)
+    assert engine.run(again) == [98]
+    assert engine.skipped == [again.request_id]
+
+
+def test_repeated_short_ends_keep_their_owner_and_separate_images_and_salts():
+    engine, prompt = Engine(num_blocks=1000), words(231)
+    ends = engine.ends
+    owners = []
+    for salt, name in (("x", "cat"), ("x", "dog"), ("y", "cat")):
+        tokens, images = place(prompt, (name, 12, 4))
+        first = engine.request(tokens, images=images, salt=salt)
+        assert engine.run(first) == [0]
+        owners.append(first.request_id)
+        for _ in range(2):
+            again = engine.request(tokens, images=images, salt=salt)
+            assert engine.run(again) == [228]
+            assert engine.skipped[-1] == again.request_id
+            assert again.request_id not in ends._by_owner
+        assert len(ends._ends) == 2 * len(owners)
+        assert len(ends._by_owner[first.request_id]) == 2
+    for saved in tuple(ends._by_owner[owners[0]]):
+        ends.forget(saved)
+        ends.forget(saved)
+    assert set(ends._by_owner) == set(owners[1:])
+    for salt, name, hit in (("x", "cat", 0), ("x", "dog", 228), ("y", "cat", 228)):
+        tokens, images = place(prompt, (name, 12, 4))
+        assert engine.run(engine.request(tokens, images=images, salt=salt)) == [hit]
+
+
+def test_short_neighbours_bound_a_hit_without_breaking_an_insertion_order_tie():
+    engine, opening = Engine(), words(200)
+    suffix = words(30, 2)
+    for token in (40, 10, 70):
+        engine.run(engine.request(opening + [token] + suffix))
+    for token in (7, 18, 60, 90):
+        request = engine.request(opening + [token] + suffix)
+        ends = engine.ends
+        assert ends.find(request)[1] == 200
+        # Only the first donor in insertion order wins, even for an end
+        # lexicographically closer to the query.
+        assert next(reversed(ends._ends.values())).tokens[200] == 40
+        assert ends.find(request, 135)[1] == 134
+        assert ends.find(request, 92) is None
+    assert engine.manager.reset_prefix_cache()
+    assert not engine.ends._short
+
+
 def test_a_prompt_that_shares_its_step_runs_the_model():
     engine, prompt = Engine(), words(1000)
     engine.run(engine.request(prompt))
@@ -550,6 +604,20 @@ def test_a_turn_that_reopens_the_answer_differently():
     assert engine.run(engine.request(follow)) == [768]
 
 
+def test_an_edit_before_the_answer_opening_rebuilds_its_own_decoder_rows():
+    for length in (478, 511, 515, 516, 869, 959):
+        engine, prompt = Engine(), words(length)
+        engine.run(engine.request(prompt, words(24, 29)))
+        # The last word before the two answer-opening tokens changed.
+        # The new question adds eight tokens, so its replay begins later.
+        edited = engine.request(prompt[:-3] + words(11, 42))
+        end = (length - 3) // BLOCK * BLOCK
+        assert not engine.ends.continues(edited, length - REPLAY, end)
+        (start,) = engine.run(edited)
+        assert start <= edited.num_prompt_tokens - REPLAY
+        assert engine.cached_from[edited.request_id] is None
+
+
 def test_another_question_of_another_length():
     """No answer may depend on which question came first, so it rebuilds its own decoder
     rows. The next question of its length goes on where the two part."""
@@ -612,23 +680,56 @@ def test_resetting_the_cache_forgets_everything():
     assert engine.manager.reset_prefix_cache()
     ends = engine.ends
     assert not ends._ends and not ends._by_key and not ends._by_block
+    assert not ends._by_owner
     assert not engine.pool._reuse_watchers
     assert engine.run(engine.request(prompt)) == [0]
 
 
 def test_the_table_is_bounded():
-    engine = Engine(num_blocks=4000)
+    engine = Engine(num_blocks=16_000)
     for seed in range(MAX_ENDS):
         engine.run(engine.request(words(20, 100 + seed)))
     assert len(engine.ends._ends) == MAX_ENDS
+    assert {s for group in engine.ends._by_owner.values() for s in group} == set(
+        engine.ends._ends.values()
+    )
     watched = {b.block_id for s in engine.ends._ends.values() for _, t in s.tails.values() for b in t}
     assert watched == set(engine.pool._reuse_watchers) == set(engine.ends._by_block)
+
+
+def test_a_conversation_goes_on_after_two_hundred_others():
+    engine, prompt, answer = Engine(num_blocks=16_000), words(900), words(60, 2)
+    engine.run(engine.request(prompt, answer))
+    for seed in range(200):
+        engine.run(engine.request(words(20, 100 + seed)))
+    (start,) = engine.run(engine.request(prompt + answer + words(40, 3)))
+    assert start == (len(prompt) + len(answer) - 1) // 2 * 2
+
+
+def test_chats_with_one_opening_each_go_on_from_their_own_end():
+    engine, opening, answer = Engine(num_blocks=4000), words(100), words(20, 2)
+    chats = [opening + words(60, 10 + seed) for seed in range(30)]
+    # Differs from the first in one token, far below its end.
+    chats.append(chats[0][:130] + [3] + chats[0][131:])
+    for chat in chats:
+        engine.run(engine.request(chat, answer))
+    for chat in chats:
+        (start,) = engine.run(engine.request(chat + answer + words(40, 3)))
+        assert start == (len(chat) + len(answer) - 1) // 2 * 2
+    # A new question can reuse the matching prefix up to the changed token.
+    fork = engine.request(chats[1][:130] + [3] + chats[1][131:])
+    assert engine.run(fork) == [130]
+    assert engine.cached_from[fork.request_id] == len(chats[1]) - REPLAY
+    # A change before the retained window rules out every saved end.
+    early = engine.request(chats[1][:20] + [3] + chats[1][21:])
+    assert engine.run(early) == [0]
 
 
 def test_a_failed_request_leaves_no_end():
     engine, prompt = Engine(), words(700)
     engine.run(engine.request(prompt, words(60, 2), status=RequestStatus.FINISHED_ERROR))
     assert not engine.ends._ends
+    assert not engine.ends._by_owner
 
 
 def test_forgetting_a_faulted_requests_blocks_drops_donor_ends_and_keeps_others():

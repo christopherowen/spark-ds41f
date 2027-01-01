@@ -1,0 +1,27 @@
+{
+  "notes": "Installed candidate on the four-node ring with isolated cache writes and existing read-only weight packs. Use the image and pins of the deployment commit.",
+  "extends": {
+    "config": "experiments/2026-12-29-candidate-92/tp4.json"
+  },
+  "set": {
+    "deployment": {
+      "path": "{home}/spark-lab/agents/ends-capacity-0101/ring",
+      "repository": "../ring.git"
+    },
+    "container": {
+      "name": "spark-ds41f-ends-capacity",
+      "mounts": [
+        [
+          "{checkout}/cache/screen",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/projects/spark-ds41f/cache/spark-ds41f/engram-264-v1",
+          "/cache/spark-ds41f/engram-264-v1",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
