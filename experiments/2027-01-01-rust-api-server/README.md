@@ -42,7 +42,7 @@ mount the server, `spark_ds41/supervise.py` and three changed Python files (`ove
 | 0029 | a limit on tool calls that are held back in silence | ported (0063) |
 | 0039 | `thinking_mode` | ported (0063) |
 | 0055 | `reasoning_content`; efforts `minimal`, `medium`, `ultra`; `thinking: {"type": ...}` | ported (0063) |
-| 0040, 0057 | JSON objects and lists in tool arguments stream while they are written, if a grammar keeps them valid | ported for tools with `strict: true` (0070). With a forced call of another tool they come whole |
+| 0040, 0057 | JSON objects and lists in tool arguments stream while they are written, if a grammar keeps them valid | ported for tools with `strict: true` (0070) and, with 0079, for every call that a grammar covers: forced calls, `parallel_tool_calls: false`, an answer format next to tools |
 | `lite`'s thinking limit | 512 tokens | nothing to do: the engine keeps it |
 | 0044 | images are resized while they are decoded | replaced: decoded whole and resized with the model's own arithmetic, at most 256 MiB at a time (0066) |
 | 0049, 0050 | routes we do not serve, because they need no key | `/invocations` and `/ping` are not there, `/scale_elastic_ep` only answers 501; `/generative_scoring` ran the model without the key and now needs it (0071) |
@@ -65,11 +65,15 @@ Routes, counters, options and refused fields of both servers were compared on 1 
 Closed with 0071: the sink counters and logprobs above, and requests on `/v1/messages` that the Rust server refused with 400 and the Python server takes: a temperature above 1, context edits other than "clear thinking, keep all"
 (the Python server takes and ignores them, and now this one too), tool names with other characters than letters, digits, `_` and `-` or over 128 long. `output_format` is honoured; the Python server ignored it.
 
+Closed with 0078 and 0079, tested without an engine so far (`restored.py` checks both with one):
+
+- Logprobs on `/v1/responses` (`top_logprobs`, `include: message.output_text.logprobs`): upstream's code of 18 December (#74873 to #74875). `bytes` is the UTF-8 of each token as it decodes on its own, as in the Python server. Upstream later changed that to the raw bytes of tokens that hold part of a character (#74579); that needs a token decoder that v0.36.0 does not have, so it comes with the next vLLM.
+- Lists and objects in the arguments of a forced call stream while they are written.
+
 Left, with the Rust server:
 
-- `/v1/responses` gives no logprobs (`top_logprobs`, `include: message.output_text.logprobs`) and has no `enable_response_messages`. Upstream added the logprobs on 18 December (#74873 to #74875), after the branch of v0.36.0; they come with the next vLLM.
+- `/v1/responses` has no `enable_response_messages`.
 - No `mm_processor_kwargs` and `media_io_kwargs` per request, no `prompt_embeds`, no `/docs` page.
-- A forced call of a tool without `strict` gives lists and objects in its arguments in one piece, not while they are written.
 - Images of 192 million pixels are refused; those over 16.8 million are no longer shrunk before the model's own resizing.
 - The counter `vllm:tool_call_parser_invocations_total` (see "Counters").
 - An image whose blocks are cached is decoded and prepared again in every turn; the Python server sends the engine only its name. With the engine that costs nothing one can see: the second request with the same image took 1.70 s with Rust and 1.78 s with Python on four Sparks.
@@ -113,7 +117,8 @@ By calculation the head then has about 0.85 GiB more, 100 slots of 8.51 MiB. The
 
 **Very large images** (x86, MiB in all, before and after 0066 and 0068): four of 48 million pixels at once 1,565 to 1,673, now 570; four of 132 million 3,513, now 840; afterwards about 400.
 
-**Tests of the Rust tree with all patches:** chat 637, server 954, parser 749, command line 170, engine link 199 (its test against messages that Python encodes needs `uv`; here a stand-in ran it with Python 3.14), metrics 29 passed.
+**Tests of the Rust tree with all patches up to 0076:** chat 637, server 954, parser 749, command line 170, engine link 199 (its test against messages that Python encodes needs `uv`; here a stand-in ran it with Python 3.14), metrics 29 passed.
+With 0079: chat 651, server 964, parser 752, text 160, command line 156 and its others, all passed.
 The engine runs use the candidate's own setting, where the sink detector is off; 0071's part for it is therefore only tested with such messages, not with an engine.
 
 ## With the engine
@@ -134,6 +139,16 @@ The engine runs use the candidate's own setting, where the sink detector is off;
 | 1 × 36,184 | 2,345 | (314) | 2,246 | 2,364 |
 | 4 × 35,693 | 5,787 | (647) | 5,653 | 5,636 |
 | lowest available memory on the head, GiB | 11.13 | 12.32 | 11.98 | 11.93 |
+
+**Later builds seemed about 1% slower with one short request (46.2 to 46.5 tok/s); they are not.** They ran later in the day, and every version got slower over the day. So revision 9 (Python server), 10 (Python server, more saved ends) and 11 (Rust server) ran back to back in the evening, each with its own package and 10,900 slots, on two pairs in opposite orders (`tp2-asis.json`, `tp2b-asis.json`, commits on `exp/2027-01-01-two-spark-revisions`, 20:18 to 20:33 UTC):
+
+| Tokens per second | dgx1+2 (9, 10, 11) | dgx3+4 (11, 10, 9) |
+|---|---|---|
+| revision 9, one and eight requests of 55 tokens | 46.04, 138.43 | 46.04, 138.50 |
+| revision 10 | 45.90, 138.14 | 45.96, 137.77 |
+| revision 11 | 46.05, 138.52 | 45.95, 137.92 |
+
+Revision 11 is 0.1% and 0.2% from revision 9, as far as two runs of one version lie apart. One request by time of day, in UTC, all versions: 46.7 to 47.1 from 11:53 to 12:46, 46.4 to 46.5 from 13:53 to 14:06, 46.2 to 46.4 from 15:04 to 16:06, 45.9 to 46.05 from 20:22 to 20:33; revision 9 alone went from 46.94 to 46.04. With eight requests there is no such trend. What makes one request slower over a day is not known. So compare versions only back to back.
 
 In brackets: the long prompts of Python 2 came from the cache on the drive, which outlives the engine (`saved_slots.py`) when the next start has the same profile. That start therefore also used less memory. Later runs have new long texts in every start.
 
@@ -185,13 +200,13 @@ These are medians of six runs, and they hide two things that only the single run
 
 - On another Spark the same image took 7.3 instead of 6.5 s for 1 × 1,166. The times come in two groups, and every second prompt was in the slow one. Two faults in how a prompt borrows memory from the expert slots, one of them only with the Rust server
   ([record](../2027-01-01-one-spark-prompt-loans/README.md)).
-- In 4 of 18 groups of 8 × 1,186 all eight waited about 21 instead of 12.6 s: one request had the first step alone, 7 to 9 s, and the seven others came after it. With the Python server that happened in none of 12. 0077 and `scheduler/burst.py` fix it.
+- In 4 of 18 groups of 8 × 1,186 all eight waited about 21 instead of 12.6 s: one request had the first step alone, 7 to 9 s, and the seven others came after it. With the Python server that happened in none of 12. 0077 and `scheduler/burst.py` were meant to fix it, **and did not**: with both, 2 of 6 groups were still split (19.3 and 22.6 s). The size that 0077 sends never reached the engine's loop: the receiving thread drops it when it makes a `Request` of the message, and the loop asked the wrong object and always got 0. 0080 keeps it. With it the engine waits for all that are announced, and the groups were still split: the server had announced 2 or 3 of the 8 (6 of 36 groups; without 0080, 5 of 18). It closed a group after 1 ms without an arrival, and requests that one client starts together arrive up to 3.1 ms apart. 0081 makes that wait go by what a split costs ([record](../2027-01-01-two-spark-lending/README.md), on its own branch until its runs are done).
 
 The engine sets the pace here, and the server's part disappears in it. After a restart with the Rust server the prompts on the drive are still there: `KV offload: 5536 blocks (1.2 GiB a node) kept from before the restart`.
 
 **More expert slots with the memory.** On two Sparks the server's part, 0.75 GiB, would be 90 slots of 8.51 MiB. What limited the slots was another thing: PyTorch kept the blocks of every prompt length, 2.6 to 3.8 GiB under the heaviest load. Since they go back in time
-([record](../2027-01-01-two-spark-prompt-cache/README.md)), 11,050 slots pass that load (`full.sh`: short and long prompts, a full context, requests after it, images) with 2.77 GiB or more available on both nodes of two pairs; before, 10,900 were the most. 11,400 slots
-would take 2.9 GiB more per node, and 0.77 GiB are left above the guard's 2 GiB.
+([record](../2027-01-01-two-spark-prompt-cache/README.md)), 11,050 slots pass that load (`full.sh`: short and long prompts, a full context, requests after it, images) with 2.77 GiB or more available on both nodes of two pairs; before, 10,900 were the most. **A later run with the final image went down to 2.30 GiB**, under the 2.6 we ask for, so 11,050 is not safe as it was.
+More slots come from memory that does nothing between long prompts; that is being measured on `exp/2027-01-01-two-spark-lending`.
 
 **Answers.** 85 requests, greedy or seeded (`answers.py`): two starts of the same server give the same answers, all of them. Between the servers, on two and on four Sparks, these differ and nothing else:
 
