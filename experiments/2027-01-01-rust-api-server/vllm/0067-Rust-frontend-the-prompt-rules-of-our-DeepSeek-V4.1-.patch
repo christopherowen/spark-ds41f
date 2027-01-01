@@ -1,0 +1,858 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 12:33:47 +0000
+Subject: [PATCH 67/74] Rust frontend: the prompt rules of our DeepSeek V4.1
+ renderer
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: five rules of our Python renderer were not in the Rust one. A
+response format puts its schema into the first system message, as DeepSeek's API
+does, and a strict schema that the API refuses is refused. tool_choice none
+leaves the tools out of the prompt. A past turn without reasoning is written
+with </think> and not with an empty thinking block (patch 0009). Text that ends
+in the blank line in front of its calls is not given a second one. Tools go in
+front of the conversation, not into a system message in the middle of it.
+Numbers are written as Python writes them (1e-05), and a tool without parameters
+has none, as in DeepSeek's encoder.
+Quality: the prompts are those of the Python server. 362 chats give the text
+of our Python encoder.
+Tests: cargo test -p vllm-chat --lib deepseek;
+experiments/2027-01-01-rust-api-server/prompts.py.
+Upstream status: local.
+---
+ rust/src/chat/src/error.rs                    |   3 +
+ rust/src/chat/src/renderer/deepseek.rs        | 165 ++++++++++++----
+ .../src/renderer/deepseek_response_format.rs  | 184 ++++++++++++++++++
+ .../fixtures/test_output_developer_tools.txt  |   2 +-
+ .../chat/src/renderer/deepseek_v41/tests.rs   | 102 +++++++++-
+ .../chat/src/renderer/glm5_next/encoding.rs   |  52 +----
+ rust/src/chat/src/renderer/mod.rs             |   2 +
+ rust/src/chat/src/renderer/python_json.rs     |  57 ++++++
+ 8 files changed, 472 insertions(+), 95 deletions(-)
+ create mode 100644 rust/src/chat/src/renderer/deepseek_response_format.rs
+ create mode 100644 rust/src/chat/src/renderer/python_json.rs
+
+diff --git a/rust/src/chat/src/error.rs b/rust/src/chat/src/error.rs
+index f8969c0..e77f3b8 100644
+--- a/rust/src/chat/src/error.rs
++++ b/rust/src/chat/src/error.rs
+@@ -43,6 +43,8 @@ pub enum Error {
+     #[error("{0}")]
+     InvalidReasoningEffort(String),
+     #[error("{message}")]
++    InvalidResponseFormat { message: String },
++    #[error("{message}")]
+     InvalidReasoningControl { message: String },
+     #[error("chat role `{role}` is not supported by this chat renderer")]
+     UnsupportedChatRole { role: String },
+@@ -224,6 +226,7 @@ impl Error {
+                 ErrorKind::invalid_param("continue_final_message")
+             }
+             Self::InvalidReasoningEffort(_) => ErrorKind::invalid_param("reasoning_effort"),
++            Self::InvalidResponseFormat { .. } => ErrorKind::invalid_param("response_format"),
+             Self::OutputGrammarWithBeamSearch { param } => {
+                 ErrorKind::InvalidRequest { param: *param }
+             }
+diff --git a/rust/src/chat/src/renderer/deepseek.rs b/rust/src/chat/src/renderer/deepseek.rs
+index 743bc98..dce84ff 100644
+--- a/rust/src/chat/src/renderer/deepseek.rs
++++ b/rust/src/chat/src/renderer/deepseek.rs
+@@ -11,19 +11,21 @@ use std::collections::HashMap;
+ 
+ use llm_multimodal::DEEPSEEK_V41_IMAGE_PLACEHOLDER;
+ use serde::Serialize;
+-use serde_json::{Map, Value};
+-use serde_json_fmt::JsonFormat;
++use serde_json::{Map, Serializer, Value};
+ 
+ use vllm_text::Prompt;
+ use vllm_text::tokenizer::DynTokenizer;
+ 
+ use super::MediaPartSource;
++use super::deepseek_response_format::response_schema;
+ use super::prompt_writer::{PromptWriter, SpecialTokenizer, control};
++use super::python_json::PythonFormatter;
+ use crate::EffortValue;
+ use crate::error::{Error, Result, bail_invalid_messages};
+ use crate::reasoning::ReasoningControl;
+ use crate::request::{
+-    ChatContent, ChatContentPart, ChatMessage, ChatRequest, ChatTool, ResolvedToolContext,
++    ChatContent, ChatContentPart, ChatMessage, ChatRequest, ChatTool, ChatToolChoice,
++    ResolvedToolContext,
+ };
+ use crate::{AssistantContentBlock, AssistantMessageExt, AssistantToolCall};
+ 
+@@ -135,6 +137,8 @@ impl DsDialect {
+ struct RenderedToolSchema<'a> {
+     name: &'a str,
+     description: Option<&'a str>,
++    /// A tool sent without parameters has none in DeepSeek's encoding either.
++    #[serde(skip_serializing_if = "Value::is_null")]
+     parameters: &'a Value,
+     strict: Option<bool>,
+ }
+@@ -169,9 +173,19 @@ pub(super) fn render_request_with_media_order(
+         ThinkingMode::Chat
+     };
+     let reasoning_effort_prompt = reasoning_prompt(reasoning, dialect);
+-    let request_tools = request.initial_tools();
++    let tools_dropped = drops_request_tools(request, dialect);
++    let request_tools = if tools_dropped {
++        &[]
++    } else {
++        request.initial_tools()
++    };
++    let response_schema = match dialect {
++        DsDialect::V4 => None,
++        DsDialect::V41 => response_schema(request.chat_options.response_format.as_ref())?,
++    };
+     let tool_context = &request.tool_context;
+-    let synthetic_tool_system = needs_synthetic_tool_system(request, request_tools);
++    let synthetic_tool_system =
++        needs_synthetic_tool_system(request, request_tools, response_schema, dialect);
+     let drop_thinking = request.parse_template_bool("drop_thinking")?.unwrap_or(true)
+         && !rendered_tools_present(request, request_tools);
+     let drop_historical_developers = thinking_mode == ThinkingMode::Thinking && drop_thinking;
+@@ -179,7 +193,13 @@ pub(super) fn render_request_with_media_order(
+         // As deepseek-recipe: V4.1 lists deferred tools only once a tool
+         // search result references them, so at least one tool, request-level
+         // or message-scoped, must be listed.
+-        if !request.listed_tools().is_empty() && request.listed_tools().iter().all(is_deferred) {
++        let dropped = if tools_dropped {
++            request.initial_tools().len()
++        } else {
++            0
++        };
++        let listed = &request.listed_tools()[dropped..];
++        if !listed.is_empty() && listed.iter().all(is_deferred) {
+             return Err(Error::AllToolsDeferred);
+         }
+     }
+@@ -215,6 +235,7 @@ pub(super) fn render_request_with_media_order(
+             tool_context,
+             None,
+             request_tools,
++            response_schema,
+             dialect,
+             &mut media_order,
+         )?;
+@@ -242,17 +263,18 @@ pub(super) fn render_request_with_media_order(
+                 if dialect == DsDialect::V41 && current_render_index > 0 {
+                     out.control(SYSTEM_SP_TOKEN);
+                 }
+-                let tools = if !request_tools_attached {
++                let (tools, schema) = if !request_tools_attached {
+                     request_tools_attached = true;
+-                    request_tools
++                    (request_tools, response_schema)
+                 } else {
+-                    &[]
++                    (&[][..], None)
+                 };
+                 render_system_message(
+                     &mut out,
+                     tool_context,
+                     Some((message_index, content)),
+                     tools,
++                    schema,
+                     dialect,
+                     &mut media_order,
+                 )?;
+@@ -287,10 +309,10 @@ pub(super) fn render_request_with_media_order(
+                 // emitted whenever thinking is active and reasoning isn't
+                 // dropped - i.e. drop_thinking is off OR this turn lies
+                 // strictly after the last user turn.
++                let append_eos = !is_continued(request, message);
+                 let emit_thinking_block = thinking_mode == ThinkingMode::Thinking
+-                    && (!drop_thinking || current_render_index > last_user_render_index);
+-                let append_eos = !(message_index + 1 == request.messages.len()
+-                    && request.chat_options.continue_final_message());
++                    && (!drop_thinking || current_render_index > last_user_render_index)
++                    && opens_thinking(request, message, dialect);
+                 render_assistant_message(
+                     &mut out,
+                     emit_thinking_block,
+@@ -320,12 +342,13 @@ pub(super) fn render_request_with_media_order(
+             // Skip the opener only at the last rendered entry when
+             // add_generation_prompt is off. Inspect the next rendered
+             // entry, not the raw index: V4 merges trailing tool results.
+-            let should_write_transition = match next_rendered_entry(
++            let next = next_rendered_entry(
+                 request.messages.as_slice(),
+                 message_index,
+                 drop_historical_developers,
+                 last_user_like_message_index,
+-            ) {
++            );
++            let should_write_transition = match next {
+                 Some(ChatMessage::Assistant { .. }) => true,
+                 None => request.chat_options.add_generation_prompt(),
+                 Some(_) => false,
+@@ -333,9 +356,9 @@ pub(super) fn render_request_with_media_order(
+             if should_write_transition {
+                 write_assistant_transition(
+                     &mut out,
+-                    thinking_mode,
+-                    drop_thinking,
+-                    current_render_index >= last_user_render_index,
++                    thinking_mode == ThinkingMode::Thinking
++                        && (!drop_thinking || current_render_index >= last_user_render_index)
++                        && next.is_none_or(|next| opens_thinking(request, next, dialect)),
+                 );
+             }
+         }
+@@ -411,8 +434,46 @@ fn invalid_v41_reasoning_effort() -> Error {
+     )
+ }
+ 
+-/// Return whether request tools need a synthetic leading system entry.
+-fn needs_synthetic_tool_system(request: &ChatRequest, request_tools: &[ChatTool]) -> bool {
++/// Return whether `tool_choice: none` keeps the request's tools out of the
++/// prompt, as DeepSeek's API does for V4.1. Tools of single messages stay, as
++/// they are part of the chat history.
++fn drops_request_tools(request: &ChatRequest, dialect: DsDialect) -> bool {
++    dialect == DsDialect::V41 && matches!(request.tool_choice(), ChatToolChoice::None)
++}
++
++/// Return whether the final assistant message is continued: this one, and left
++/// open.
++fn is_continued(request: &ChatRequest, message: &ChatMessage) -> bool {
++    request.chat_options.continue_final_message()
++        && (request.messages.last()).is_some_and(|last| std::ptr::eq(last, message))
++}
++
++/// Return whether an assistant turn that keeps its thinking opens it. In V4.1
++/// a completed turn without reasoning is written like one whose reasoning was
++/// dropped, `</think>`: with an empty `<think></think>` in every turn of a
++/// client that does not send the reasoning back, the model stops thinking.
++fn opens_thinking(request: &ChatRequest, message: &ChatMessage, dialect: DsDialect) -> bool {
++    match message {
++        ChatMessage::Assistant { content } if dialect == DsDialect::V41 => {
++            content.has_reasoning() || is_continued(request, message)
++        }
++        _ => true,
++    }
++}
++
++/// Return whether request tools, or in V4.1 the schema of the response, need a
++/// synthetic leading system entry. V4.1 lists them in front of the
++/// conversation, not in a system message in the middle of it.
++fn needs_synthetic_tool_system(
++    request: &ChatRequest,
++    request_tools: &[ChatTool],
++    response_schema: Option<&Value>,
++    dialect: DsDialect,
++) -> bool {
++    if dialect == DsDialect::V41 {
++        return (!request_tools.is_empty() || response_schema.is_some())
++            && !matches!(request.messages.first(), Some(ChatMessage::System { .. }));
++    }
+     !request_tools.is_empty()
+         && !request
+             .messages
+@@ -628,6 +689,10 @@ fn write_updated_tool_schemas(
+         })
+         .flat_map(ChatContent::tool_references)
+         .filter_map(|name| request.tool(name))
++        .filter(|tool| {
++            !drops_request_tools(request, DsDialect::V41)
++                || !request.initial_tools().iter().any(|dropped| dropped.name == tool.name)
++        })
+         .collect::<Vec<_>>();
+     if tools.is_empty() {
+         return Ok(());
+@@ -643,12 +708,14 @@ fn write_updated_tool_schemas(
+     Ok(())
+ }
+ 
+-/// Render a system turn, optionally followed by the V4 tool preamble.
++/// Render a system turn, optionally followed by the tool preamble and by the
++/// schema the response has to follow.
+ fn render_system_message(
+     out: &mut PromptWriter<'_>,
+     tool_context: &ResolvedToolContext,
+     content: Option<(usize, &ChatContent)>,
+     tools: &[ChatTool],
++    response_schema: Option<&Value>,
+     dialect: DsDialect,
+     media_order: &mut Vec<MediaPartSource>,
+ ) -> Result<()> {
+@@ -666,6 +733,12 @@ fn render_system_message(
+         out.control("\n\n");
+         render_tools(out, tools, dialect)?;
+     }
++    if let Some(schema) = response_schema {
++        out.control(
++            "\n\n## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n",
++        );
++        out.ordinary(&json_dumps(schema)?);
++    }
+     Ok(())
+ }
+ 
+@@ -812,14 +885,9 @@ fn write_tool_result(
+ }
+ 
+ /// Append the assistant transition token after a user-like or system turn.
+-fn write_assistant_transition(
+-    out: &mut PromptWriter<'_>,
+-    thinking_mode: ThinkingMode,
+-    drop_thinking: bool,
+-    opens_thinking: bool,
+-) {
++fn write_assistant_transition(out: &mut PromptWriter<'_>, opens_thinking: bool) {
+     out.control(ASSISTANT_SP_TOKEN);
+-    if thinking_mode == ThinkingMode::Thinking && (!drop_thinking || opens_thinking) {
++    if opens_thinking {
+         out.control(THINKING_START_TOKEN);
+     } else {
+         out.control(THINKING_END_TOKEN);
+@@ -844,7 +912,9 @@ fn render_assistant_message(
+         out.control(THINKING_END_TOKEN);
+     }
+ 
+-    write_assistant_text(out, content);
++    // The blank line before the calls is part of the calls. A client that kept it
++    // with the text sends it back.
++    write_assistant_text(out, content, has_tool_calls && dialect == DsDialect::V41);
+ 
+     if has_tool_calls {
+         let tool_calls_tag = dialect.tool_calls_tag();
+@@ -987,31 +1057,40 @@ fn write_assistant_reasoning(out: &mut PromptWriter<'_>, content: &[AssistantCon
+ 
+ /// Write all visible assistant text blocks in encounter order, joined by a
+ /// blank line like any other content parts.
+-fn write_assistant_text(out: &mut PromptWriter<'_>, content: &[AssistantContentBlock]) {
+-    let texts = content.iter().filter_map(|block| match block {
+-        AssistantContentBlock::Text { text } => Some(text.as_str()),
+-        _ => None,
+-    });
+-    for (index, text) in texts.enumerate() {
+-        if index > 0 {
++fn write_assistant_text(
++    out: &mut PromptWriter<'_>,
++    content: &[AssistantContentBlock],
++    strip_blank_line: bool,
++) {
++    let mut texts = content
++        .iter()
++        .filter_map(|block| match block {
++            AssistantContentBlock::Text { text } => Some(text.as_str()),
++            _ => None,
++        })
++        .peekable();
++    let mut first = true;
++    while let Some(text) = texts.next() {
++        if !std::mem::take(&mut first) {
+             out.control("\n\n");
+         }
++        let text = match text.strip_suffix("\n\n") {
++            Some(stripped) if strip_blank_line && texts.peek().is_none() => stripped,
++            _ => text,
++        };
+         out.assistant(text);
+     }
+ }
+ 
+ /// Compact JSON serialization used by this renderer for exact prompt text.
+ fn json_dumps<T: Serialize>(value: &T) -> Result<String> {
+-    JsonFormat::new()
+-        .comma(", ")
+-        .expect("literal comma separator is valid JSON")
+-        .colon(": ")
+-        .expect("literal colon separator is valid JSON")
+-        .ascii(false)
+-        .format_to_string(value)
++    let mut json = Vec::new();
++    value
++        .serialize(&mut Serializer::with_formatter(&mut json, PythonFormatter))
+         .map_err(|error| {
+             Error::ChatTemplate(format!(
+                 "failed to serialize DeepSeek JSON payload: {error}"
+             ))
+-        })
++        })?;
++    Ok(String::from_utf8(json).expect("JSON serializer must write UTF-8"))
+ }
+diff --git a/rust/src/chat/src/renderer/deepseek_response_format.rs b/rust/src/chat/src/renderer/deepseek_response_format.rs
+new file mode 100644
+index 0000000..3fbe208
+--- /dev/null
++++ b/rust/src/chat/src/renderer/deepseek_response_format.rs
+@@ -0,0 +1,184 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++
++//! The schema DeepSeek's API writes into a V4.1 prompt for a response format.
++
++use std::collections::HashSet;
++
++use serde_json::{Map, Value, json};
++
++use crate::error::{Error, Result};
++
++/// The schema for the prompt: that of a JSON schema format, and
++/// `{"type": "json_object"}` in JSON mode. Text and structural tags have none.
++/// `strict: true` is checked as the API checks it.
++pub(super) fn response_schema(response_format: Option<&Value>) -> Result<Option<&Value>> {
++    static JSON_MODE: std::sync::LazyLock<Value> =
++        std::sync::LazyLock::new(|| json!({"type": "json_object"}));
++    let Some(response_format) = response_format else {
++        return Ok(None);
++    };
++    match response_format.get("type").and_then(Value::as_str) {
++        Some("json_object") => Ok(Some(&JSON_MODE)),
++        Some("json_schema") => {
++            let Some(wrapper) = response_format.get("json_schema") else {
++                return Ok(None);
++            };
++            let Some(schema) = wrapper.get("schema").filter(|schema| !schema.is_null()) else {
++                return Ok(None);
++            };
++            if wrapper.get("strict") == Some(&Value::Bool(true)) {
++                check_strict(schema, true)?;
++            }
++            Ok(schema.as_object().is_none_or(|schema| !schema.is_empty()).then_some(schema))
++        }
++        _ => Ok(None),
++    }
++}
++
++fn refuse<T>(message: impl Into<String>) -> Result<T> {
++    Err(Error::InvalidResponseFormat {
++        message: message.into(),
++    })
++}
++
++/// Refuse a `strict: true` schema that DeepSeek's API refuses.
++fn check_strict(schema: &Value, top: bool) -> Result<()> {
++    const NO_TYPE: &str = "Invalid json schema: one of `type`, `anyOf`, `$ref` field is required";
++    const NOT_ALL: &str = "Required properties must match all properties in the object";
++    let is_object = schema.get("type").and_then(Value::as_str) == Some("object");
++    if top && !is_object {
++        return refuse("The top level of the json schema must be an object.");
++    }
++    let Some(schema) = schema.as_object() else {
++        return refuse(NO_TYPE);
++    };
++    if !["type", "anyOf", "$ref"].iter().any(|key| schema.contains_key(*key)) {
++        return refuse(NO_TYPE);
++    }
++    match schema.get("additionalProperties") {
++        None | Some(Value::Bool(false)) => {}
++        Some(Value::Bool(true)) => return refuse("additionalProperties should not be true"),
++        Some(_) => return refuse("Invalid json schema: invalid type: map, expected a boolean"),
++    }
++    if is_object {
++        let properties = schema.get("properties").and_then(Value::as_object);
++        let Some(properties) = properties.filter(|properties| !properties.is_empty()) else {
++            return refuse("An object with no properties is not allowed.");
++        };
++        match schema.get("required") {
++            None | Some(Value::Null) => {}
++            Some(Value::Array(required)) => check_required(required, properties)?,
++            Some(_) => return refuse(NOT_ALL),
++        }
++        for child in properties.values() {
++            check_strict(child, false)?;
++        }
++    }
++    match schema.get("items") {
++        Some(items @ Value::Object(_)) => check_strict(items, false)?,
++        Some(Value::Array(_)) => return refuse(NO_TYPE),
++        _ => {}
++    }
++    for key in ["anyOf", "oneOf", "allOf"] {
++        for child in schema.get(key).and_then(Value::as_array).into_iter().flatten() {
++            check_strict(child, false)?;
++        }
++    }
++    for key in ["$defs", "definitions"] {
++        let definitions = schema.get(key).and_then(Value::as_object);
++        for child in definitions.into_iter().flat_map(Map::values) {
++            check_strict(child, false)?;
++        }
++    }
++    Ok(())
++}
++
++/// `required` has to name every property once.
++fn check_required(required: &[Value], properties: &Map<String, Value>) -> Result<()> {
++    let mut seen = HashSet::new();
++    for name in required {
++        let text = name.as_str().map_or_else(|| name.to_string(), str::to_owned);
++        if !name.is_string() || !properties.contains_key(&text) {
++            return refuse(format!("Required property '{text}' not found in object"));
++        }
++        if !seen.insert(text.clone()) {
++            return refuse(format!("Duplicate required property '{text}'"));
++        }
++    }
++    if seen.len() != properties.len() {
++        return refuse("Required properties must match all properties in the object");
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use serde_json::{Value, json};
++
++    use super::response_schema;
++
++    fn strict(schema: Value) -> Result<(), String> {
++        let format = json!({"type": "json_schema", "json_schema": {"name": "a", "strict": true, "schema": schema}});
++        response_schema(Some(&format)).map(|_| ()).map_err(|error| error.to_string())
++    }
++
++    #[test]
++    fn names_the_schema_of_each_format() {
++        let schema = json!({"properties": {"b": {}, "a": {}}, "type": "object"});
++        let format = json!({"type": "json_schema", "json_schema": {"name": "x", "schema": schema}});
++        assert_eq!(response_schema(Some(&format)).unwrap(), Some(&schema));
++        let json_mode = json!({"type": "json_object"});
++        assert_eq!(response_schema(Some(&json_mode)).unwrap(), Some(&json_mode));
++        for none in [
++            json!({"type": "text"}),
++            json!({"type": "structural_tag", "format": {}}),
++        ] {
++            assert_eq!(response_schema(Some(&none)).unwrap(), None);
++        }
++        assert_eq!(response_schema(None).unwrap(), None);
++    }
++
++    #[test]
++    fn refuses_the_strict_schemas_deepseek_refuses() {
++        let good = json!({
++            "type": "object", "additionalProperties": false, "required": ["a", "b"],
++            "properties": {"a": {"type": "array", "items": {"type": "string"}}, "b": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/c"}]}},
++            "$defs": {"c": {"type": "object", "properties": {"d": {"type": "integer"}}}}
++        });
++        assert_eq!(strict(good), Ok(()));
++        let property = json!({"type": "string"});
++        for (schema, message) in [
++            (
++                json!({"type": "array"}),
++                "The top level of the json schema must be an object.",
++            ),
++            (
++                json!({"type": "object", "properties": {}}),
++                "An object with no properties is not allowed.",
++            ),
++            (
++                json!({"type": "object", "properties": {"a": {}}}),
++                "Invalid json schema: one of `type`, `anyOf`, `$ref` field is required",
++            ),
++            (
++                json!({"type": "object", "properties": {"a": property}, "additionalProperties": true}),
++                "additionalProperties should not be true",
++            ),
++            (
++                json!({"type": "object", "properties": {"a": property}, "required": ["b"]}),
++                "Required property 'b' not found in object",
++            ),
++            (
++                json!({"type": "object", "properties": {"a": property}, "required": ["a", "a"]}),
++                "Duplicate required property 'a'",
++            ),
++            (
++                json!({"type": "object", "properties": {"a": property}, "required": []}),
++                "Required properties must match all properties in the object",
++            ),
++        ] {
++            assert_eq!(strict(schema), Err(message.to_string()));
++        }
++    }
++}
+diff --git a/rust/src/chat/src/renderer/deepseek_v41/fixtures/test_output_developer_tools.txt b/rust/src/chat/src/renderer/deepseek_v41/fixtures/test_output_developer_tools.txt
+index bd329b7..1762e8f 100644
+--- a/rust/src/chat/src/renderer/deepseek_v41/fixtures/test_output_developer_tools.txt
++++ b/rust/src/chat/src/renderer/deepseek_v41/fixtures/test_output_developer_tools.txt
+@@ -27,4 +27,4 @@ Otherwise, output directly after </think> with tool calls or final response.
+ {"name": "lookup", "parameters": {"type": "object"}}
+ 
+ You MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.
+-<｜Assistant｜><think></think>answer<｜end▁of▁sentence｜>
+\ No newline at end of file
++<｜Assistant｜></think>answer<｜end▁of▁sentence｜>
+\ No newline at end of file
+diff --git a/rust/src/chat/src/renderer/deepseek_v41/tests.rs b/rust/src/chat/src/renderer/deepseek_v41/tests.rs
+index 8e432e1..f029ac5 100644
+--- a/rust/src/chat/src/renderer/deepseek_v41/tests.rs
++++ b/rust/src/chat/src/renderer/deepseek_v41/tests.rs
+@@ -20,7 +20,7 @@ use crate::renderer::test_utils::{
+     tool_search_request,
+ };
+ use crate::request::{
+-    ChatContent, ChatContentPart, ChatMessage, ChatRequest, GenerationPromptMode,
++    ChatContent, ChatContentPart, ChatMessage, ChatRequest, ChatToolChoice, GenerationPromptMode,
+     ResolvedToolContext,
+ };
+ 
+@@ -739,3 +739,103 @@ fn effort_names_of_the_deepseek_api_are_aliases() {
+         assert_eq!(prompt(alias), prompt(name), "{alias}");
+     }
+ }
++
++fn call(text: &str) -> AssistantContentBlock {
++    AssistantContentBlock::ToolCall(AssistantToolCall {
++        id: "c1".to_string(),
++        name: "f".to_string(),
++        arguments: text.to_string(),
++    })
++}
++
++fn with_tool(request: &ChatRequest, choice: Option<ChatToolChoice>) -> ResolvedToolContext {
++    let tools = vec![tool("f", "A function", json!({"type": "object"}), false)];
++    ResolvedToolContext::new(&request.messages, tools, choice, true).unwrap()
++}
++
++fn text(text: &str) -> AssistantContentBlock {
++    AssistantContentBlock::Text {
++        text: text.to_string(),
++    }
++}
++
++/// As `_assistant_opens_thinking` of our Python encoder: a client that does not
++/// send the reasoning back gets `</think>`, not an empty thinking block.
++#[test]
++fn a_turn_without_reasoning_opens_no_thinking() {
++    let reasoning = AssistantContentBlock::Reasoning {
++        text: "look".to_string(),
++    };
++    let turns = |first: Vec<AssistantContentBlock>| {
++        let mut request = request();
++        request.tool_context = with_tool(&request, None);
++        request.messages.push(ChatMessage::assistant_blocks(first));
++        request.messages.push(ChatMessage::tool_response(ChatContent::from("12"), "c1"));
++        render(&request)
++    };
++    let without = turns(vec![text("One moment.\n\n"), call("{}")]);
++    assert!(
++        without.contains("question<｜Assistant｜></think>One moment.\n\n<｜DSML｜"),
++        "{without}"
++    );
++    let with = turns(vec![reasoning, text("One moment."), call("{}")]);
++    assert!(
++        with.contains("question<｜Assistant｜><think>look</think>One moment.\n\n<｜DSML｜"),
++        "{with}"
++    );
++    // The turn to be written thinks in both.
++    for prompt in [without, with] {
++        assert!(
++            prompt.ends_with("</tool_result><｜Assistant｜><think>"),
++            "{prompt}"
++        );
++    }
++
++    // A turn that is continued stays open.
++    let mut continued = request();
++    continued.messages.push(ChatMessage::assistant_blocks(vec![text("An")]));
++    continued.chat_options.generation_prompt_mode = GenerationPromptMode::ContinueFinalAssistant;
++    assert!(render(&continued).ends_with("<｜Assistant｜><think></think>An"));
++}
++
++#[test]
++fn the_response_schema_is_part_of_the_first_system_message() {
++    let schema = json!({"type": "object", "properties": {"b": {"type": "string"}, "a": {"maximum": 1e-05, "type": "number"}}});
++    let format = json!({"type": "json_schema", "json_schema": {"name": "x", "schema": schema}});
++    let block = "\n\n## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n\
++        {\"type\": \"object\", \"properties\": {\"b\": {\"type\": \"string\"}, \"a\": {\"maximum\": 1e-05, \"type\": \"number\"}}}";
++    let mut request = request();
++    let plain = render(&request);
++    request.chat_options.response_format = Some(format);
++    assert_eq!(
++        render(&request),
++        plain.replace("<｜User｜>", &format!("{block}<｜User｜>"))
++    );
++
++    // Behind the tools, and in front of the conversation when the only system
++    // message is in the middle of it.
++    request.tool_context = with_tool(&request, None);
++    request.messages.push(ChatMessage::system("Be short."));
++    let prompt = render(&request);
++    let tools = prompt.find("## Tools").unwrap();
++    let first_user = prompt.find("<｜User｜>").unwrap();
++    assert!(tools < prompt.find(block).unwrap() && prompt.find(block).unwrap() < first_user);
++    assert_eq!(prompt.matches("## Response Format").count(), 1);
++
++    request.chat_options.response_format = Some(json!({"type": "json_object"}));
++    assert!(render(&request).contains("to reply:\n{\"type\": \"json_object\"}<｜User｜>"));
++    request.chat_options.response_format = Some(json!({"type": "text"}));
++    assert!(!render(&request).contains("Response Format"));
++    request.chat_options.response_format = Some(
++        json!({"type": "json_schema", "json_schema": {"name": "x", "strict": true, "schema": {"type": "array"}}}),
++    );
++    assert!(DeepSeekV41ChatRenderer::default().render(&request).is_err());
++}
++
++#[test]
++fn tool_choice_none_leaves_the_tools_out() {
++    let mut request = request();
++    let plain = render(&request);
++    request.tool_context = with_tool(&request, Some(ChatToolChoice::None));
++    assert_eq!(render(&request), plain);
++}
+diff --git a/rust/src/chat/src/renderer/glm5_next/encoding.rs b/rust/src/chat/src/renderer/glm5_next/encoding.rs
+index b26e43a..e884fd9 100644
+--- a/rust/src/chat/src/renderer/glm5_next/encoding.rs
++++ b/rust/src/chat/src/renderer/glm5_next/encoding.rs
+@@ -3,11 +3,9 @@
+ 
+ use std::collections::{HashMap, HashSet};
+ use std::fmt::Write as _;
+-use std::io::{self, Write};
+ 
+ use serde::Serialize;
+-use serde_json::ser::{Formatter, Serializer};
+-use serde_json::{Value, json};
++use serde_json::{Serializer, Value, json};
+ use thiserror_ext::AsReport as _;
+ 
+ use crate::error::{
+@@ -15,6 +13,7 @@ use crate::error::{
+     chat_template_render,
+ };
+ use crate::renderer::prompt_writer::{PromptWriter, control};
++use crate::renderer::python_json::PythonFormatter;
+ use crate::renderer::{MediaPartSource, tool_call_arguments_or_empty};
+ use crate::request::{ChatContent, ChatContentPart, ChatMessage, ChatTool, GenerationPromptMode};
+ use crate::{AssistantContentBlock, AssistantMessageExt};
+@@ -587,53 +586,6 @@ pub(super) fn tools(listed: &[ChatTool], loaded: &[ChatTool]) -> Vec<Value> {
+         .collect()
+ }
+ 
+-struct PythonFormatter;
+-
+-impl Formatter for PythonFormatter {
+-    fn begin_array_value<W: ?Sized + Write>(
+-        &mut self,
+-        writer: &mut W,
+-        first: bool,
+-    ) -> io::Result<()> {
+-        if !first {
+-            writer.write_all(b", ")?;
+-        }
+-        Ok(())
+-    }
+-
+-    fn begin_object_key<W: ?Sized + Write>(
+-        &mut self,
+-        writer: &mut W,
+-        first: bool,
+-    ) -> io::Result<()> {
+-        if !first {
+-            writer.write_all(b", ")?;
+-        }
+-        Ok(())
+-    }
+-
+-    fn begin_object_value<W: ?Sized + Write>(&mut self, writer: &mut W) -> io::Result<()> {
+-        writer.write_all(b": ")
+-    }
+-
+-    fn write_f64<W: ?Sized + Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
+-        let magnitude = value.abs();
+-        if magnitude != 0.0 && !(1e-4..1e16).contains(&magnitude) {
+-            let scientific = format!("{value:e}");
+-            let (mantissa, exponent) = scientific.split_once('e').unwrap();
+-            let exponent: i32 = exponent.parse().unwrap();
+-            write!(writer, "{mantissa}e{exponent:+03}")
+-        } else {
+-            let decimal = value.to_string();
+-            writer.write_all(decimal.as_bytes())?;
+-            if !decimal.contains('.') {
+-                writer.write_all(b".0")?;
+-            }
+-            Ok(())
+-        }
+-    }
+-}
+-
+ fn json(value: &Value) -> Result<String> {
+     let mut bytes = Vec::new();
+     value
+diff --git a/rust/src/chat/src/renderer/mod.rs b/rust/src/chat/src/renderer/mod.rs
+index b391762..c8d29e7 100644
+--- a/rust/src/chat/src/renderer/mod.rs
++++ b/rust/src/chat/src/renderer/mod.rs
+@@ -12,6 +12,7 @@ use crate::error::Result;
+ use crate::request::ChatRequest;
+ 
+ mod deepseek;
++mod deepseek_response_format;
+ pub mod deepseek_v32;
+ pub mod deepseek_v4;
+ pub mod deepseek_v41;
+@@ -22,6 +23,7 @@ pub mod hf;
+ mod inkling;
+ mod kimi_k3;
+ mod prompt_writer;
++mod python_json;
+ mod qwen4;
+ mod selection;
+ #[cfg(test)]
+diff --git a/rust/src/chat/src/renderer/python_json.rs b/rust/src/chat/src/renderer/python_json.rs
+new file mode 100644
+index 0000000..836fab1
+--- /dev/null
++++ b/rust/src/chat/src/renderer/python_json.rs
+@@ -0,0 +1,57 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++
++//! JSON as Python's `json.dumps(value, ensure_ascii=False)` writes it: the
++//! separators and the spelling of numbers (`1e-05`, `1e+16`, `2.0`), which are
++//! part of the prompts the models were trained with.
++
++use std::io::{self, Write};
++
++use serde_json::ser::Formatter;
++
++pub(super) struct PythonFormatter;
++
++impl Formatter for PythonFormatter {
++    fn begin_array_value<W: ?Sized + Write>(
++        &mut self,
++        writer: &mut W,
++        first: bool,
++    ) -> io::Result<()> {
++        if !first {
++            writer.write_all(b", ")?;
++        }
++        Ok(())
++    }
++
++    fn begin_object_key<W: ?Sized + Write>(
++        &mut self,
++        writer: &mut W,
++        first: bool,
++    ) -> io::Result<()> {
++        if !first {
++            writer.write_all(b", ")?;
++        }
++        Ok(())
++    }
++
++    fn begin_object_value<W: ?Sized + Write>(&mut self, writer: &mut W) -> io::Result<()> {
++        writer.write_all(b": ")
++    }
++
++    fn write_f64<W: ?Sized + Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
++        let magnitude = value.abs();
++        if magnitude != 0.0 && !(1e-4..1e16).contains(&magnitude) {
++            let scientific = format!("{value:e}");
++            let (mantissa, exponent) = scientific.split_once('e').unwrap();
++            let exponent: i32 = exponent.parse().unwrap();
++            write!(writer, "{mantissa}e{exponent:+03}")
++        } else {
++            let decimal = value.to_string();
++            writer.write_all(decimal.as_bytes())?;
++            if !decimal.contains('.') {
++                writer.write_all(b".0")?;
++            }
++            Ok(())
++        }
++    }
++}

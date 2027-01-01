@@ -1,0 +1,42 @@
+{
+  "notes": "tp2-r11-lend-11700, and the drafter's experts share the slots.",
+  "extends": {
+    "config": "experiments/2027-01-01-rust-api-server/tp2-r11-lend-11700.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/expert_slots/cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/cluster_features.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/cluster_features.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/scheduler/burst.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/scheduler/burst.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2027-01-01-rust-api-server/overlay/vllm/v1/engine/core.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/v1/engine/core.py",
+          "ro"
+        ]
+      ]
+    },
+    "expert_offload": {
+      "global_slots": 12080,
+      "offload_dspark": true,
+      "dspark_slots": 64
+    }
+  }
+}
