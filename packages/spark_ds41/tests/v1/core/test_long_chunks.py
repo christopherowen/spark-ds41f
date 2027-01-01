@@ -93,15 +93,15 @@ def test_the_sizes_come_from_the_budget_and_the_threshold():
 
 
 @pytest.mark.parametrize(
-    ("features", "threshold", "most"),
+    ("features", "sparks", "threshold", "most"),
     [
-        (_SLOTS_GIVE_MEMORY, 32768, 61488),
-        ({"expert_offload": {"global_slots": 10240}}, 32768, 32816),  # two Sparks
-        ({}, 32768, 32816),  # three and more
-        (_SLOTS_GIVE_MEMORY, 0, 32816),
+        (_SLOTS_GIVE_MEMORY, 1, 32768, 61488),
+        (_SLOTS_GIVE_MEMORY, 2, 32768, 32816),  # the slots give memory to usual chunks only
+        ({}, 3, 32768, 32816),
+        (_SLOTS_GIVE_MEMORY, 1, 0, 32816),
     ],
 )
-def test_the_step_budget_gets_room_where_slots_give_memory(features, threshold, most):
+def test_the_step_budget_gets_room_on_one_spark(features, sparks, threshold, most):
     scheduler = SimpleNamespace(
         max_num_batched_tokens=32816,
         max_num_scheduled_tokens=None,
@@ -109,7 +109,10 @@ def test_the_step_budget_gets_room_where_slots_give_memory(features, threshold, 
         align_prefill_chunks=True,
     )
     config = SimpleNamespace(
-        max_decode_rows=48, additional_config=features, scheduler_config=scheduler
+        max_decode_rows=48,
+        additional_config=features,
+        parallel_config=SimpleNamespace(tensor_parallel_size=sparks),
+        scheduler_config=scheduler,
     )
     for _ in range(2):  # a second pass changes nothing
         make_room_for_long_chunks(config)

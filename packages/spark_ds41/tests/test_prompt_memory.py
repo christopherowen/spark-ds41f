@@ -371,6 +371,8 @@ def _pool_of_slots(slot: int, slots: int, lent: int):
     pool._slot_parts, pool._lent_to_step, pool._memory_was_short = [first], False, False
     pool.guard_bytes, pool.memory_to_leave = 2 << 30, cache.memory_beside_slots(2 << 30)
     pool._cached, pool._cache_step = False, None
+    pool._prompt_rows = pool._peak_rows = pool._prompt_used = pool._prompt_reserved = 0
+    pool._prompt_peaks = {}
     pool.opened, pool.emptied = [], []
     pool._open_slots = lambda first, end: pool.opened.append((first, end))
     pool._empty_slots = lambda first, end: pool.emptied.append((first, end))
