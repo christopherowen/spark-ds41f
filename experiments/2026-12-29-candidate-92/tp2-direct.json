@@ -7,7 +7,7 @@
   "set": {
     "upstreams_config": "experiments/2026-12-29-candidate-92/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-candidate-92-r10",
+      "image": "spark-ds41f:exp-candidate-92-r11",
       "expected_labels": {
         "local.spark-ds41f.spark_ds41.tree": "ec8db8afccd29eb9b73b6be2521d0a8b92417a4bc1210818e53bca23c8b5155a",
         "local.spark-ds41f.sparknet.tree": "e967324542a81bbd44ba5a83fb3cb29fb8b8d2ef",
@@ -27,7 +27,8 @@
     },
     "environment": {
       "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "2097152",
-      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "2097152"
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "2097152",
+      "VLLM_USE_RUST_FRONTEND": "1"
     },
     "usual_drafts": 5,
     "sizing": {
@@ -76,6 +77,7 @@
     "environment.NCCL_SHM_DISABLE",
     "environment.NCCL_SOCKET_IFNAME",
     "environment.TORCH_NCCL_ASYNC_ERROR_HANDLING",
-    "environment.VLLM_SHARE_PYNCCL_COMMS"
+    "environment.VLLM_SHARE_PYNCCL_COMMS",
+    "environment.VLLM_MAX_IMAGE_PIXELS"
   ]
 }
