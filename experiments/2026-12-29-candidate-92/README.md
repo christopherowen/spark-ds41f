@@ -15,6 +15,19 @@ improved the precision of the first coefficients. The end-to-end checks
 did not establish a consistent gain in log probability accuracy or speed.
 The candidate retains image and adapter support with one implementation.
 
+## Revision 11
+
+vLLM's Rust API server (`vllm-rs`) takes the requests on every shape, in place of the Python one
+([record](../2027-01-01-rust-api-server/README.md)). It is built from the same patched vLLM tree
+(`docker/Dockerfile`, stage `vllm-rs-builder`). Fourteen patches bring it our names, prompt rules,
+tool handling and counters, and replace the Python process that started it by one of less than 20 MiB.
+`VLLM_USE_RUST_FRONTEND` is set in every profile. `VLLM_MAX_IMAGE_PIXELS` is gone: the Rust server
+refuses it and bounds the memory of images itself.
+
+Against revision 9 with the Python server, first tokens came sooner for almost every size and never
+measurably later, decode speed was the same, and the head kept about 0.75 GiB more. Options that are
+lost are listed in the record; the patches that only change the Python server stay in the series but no longer run.
+
 ## Revision 10
 
 The [saved-end experiment](../2027-01-01-short-repeats/README.md)
