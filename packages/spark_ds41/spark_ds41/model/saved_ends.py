@@ -633,6 +633,14 @@ class SavedEnds:
                             saved.base : saved.base + len(saved.tokens)
                         ]
                     )
+                # A hit shares every token below ``low``. The last of them alone rules
+                # out nearly every other text, however long an opening they share.
+                at = saved.low - saved.base
+                if (
+                    tokens[at - 1 : at] != saved.tokens[at - 1 : at]
+                    or tokens[:at] != saved.tokens[:at]
+                ):
+                    continue
                 shared = min(
                     saved.base + _common_prefix(tokens, saved.tokens),
                     _first_other_image(images, saved.images),
