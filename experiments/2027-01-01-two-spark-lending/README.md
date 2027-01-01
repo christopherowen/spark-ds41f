@@ -1,6 +1,6 @@
 # Two Sparks: memory for long prompts that holds experts in between
 
-**Status, 1 January 2027: unfinished.** One start has run; the version below with 11,700 slots has not.
+**Status, 1 January 2027:** taken into revision 11 of candidate 92 with 11,700 slots, of which 400 lend (image r11e). The final runs are in its README.
 
 - **Base:** `9ae8b7aaf56`, revision 11 of candidate 92 (Rust API server, image `r11d`). **Branch:** `exp/2027-01-01-two-spark-lending`.
 - **Why:** a user reported room for 11,400 half experts on two Sparks. Revision 11 has 11,050, and its lowest point was 2.30 GiB, under the 2.6 we ask for. So the question is which memory does nothing most of the time.
@@ -94,4 +94,42 @@ Patch 0081 makes the wait go by what a split costs: 10 ms on one Spark, whose fa
 
 The first explanation here, a thread that reads experts at an idle engine and holds up the one that receives requests, does not fit: that log has no such reads between the groups.
 
+### Series 12 and 13: shown with 0081
+
+`bursts.py`, 18 groups of 8 × about 1,200 tokens per run, one after the other at an idle engine:
+
+| | One Spark, dgx3 | One Spark, dgx4 | Two Sparks |
+|---|---|---|---|
+| Image r11d, without 0080 and 0081 (series 12) | 3 of 18 late | 5 of 18 late | not run |
+| With 0080 only (series 11) | 6 of 36 on both | | not run |
+| With 0080 and 0081 (series 13) | **0 of 18** | **0 of 18** | 0 of 18, as without 0081 |
+
+On one Spark all 24 groups of the log were announced and taken as 8 of 8, and the last first token came after 12.0 to 12.8 s. A late group took 20 to 21.5 s.
+
+The longer wait costs one request nothing that can be measured: on one Spark the first token of a short prompt came after 731 and 733 ms, on two after 141.1 ms (141.7 without 0081). On two Sparks the last first token of a group came after 2.996 s (2.971 without).
+
+Lowest memory in series 13: 3.15 and 3.22 GiB with 6,003 slots on one Spark; 3.42 and 4.66 with 11,700 on two.
+
 **Also in 0014:** the two lines that report the end of an idle time (`_report_idle(False)`) stood behind a `return` and never ran. They only feed the iteration log (`enable_logging_iteration_details`); they are back where vLLM has them.
+
+## Series 15: where the answer stood still after a long prompt
+
+`varied.py` on two Sparks, 11,700 slots with lending against 11,050 without (65 prompts of 9 lengths): the first token of short prompts came 10 to 17% sooner, and decoding was 1 to 8% faster at most lengths. But the 32 tokens right after a prompt of 4,000, 16,000, 40,000 and 100,000 tokens took longer: 12, 21, 8 and 3%.
+
+`pause.py` shows why. Five prompts of each length, alone, the longest gap of each answer and the token after which it came:
+
+| Prompt | 11,700 slots, 400 lend: longest gaps, ms | Next 31 tokens | 11,050 without: longest gaps, ms | Next 31 tokens |
+|---|---|---:|---|---:|
+| 300 | 181@47 61@64 132@67 68@75 109@31 | 0.715 s | 199@55 64@64 134@67 68@75 121@31 | 0.730 s |
+| 4,000 | **145@4 142@4 177@4 159@4 157@4** | 0.788 s | 70@55 83@24 84@14 84@70 62@62 | 0.688 s |
+| 16,000 | **158@3 176@4 162@3 153@3 164@3** | 0.826 s | 68@79 146@23 75@67 68@60 71@32 | 0.715 s |
+| 40,000 | **161@4 160@4 166@4 197@4 159@4** | 0.864 s | 138@50 88@14 107@7 93@4 93@23 | 0.767 s |
+
+The slots took their memory back at the fourth small step after the prompt. For that the engine waits for the GPU, empties PyTorch's cache and maps 3.3 GiB. One Spark has done the same since 2026-12-26.
+
+**Now** (`exp/2027-01-01-idle-memory-return`) the memory comes back while nothing runs, after 0.25 s without a step, before the idle expert reads that fill the slots again. Only an answer that goes on for 256 steps gets it back in between: by then the pause costs about as much as the slots have saved. Two things follow from slots that stay lent longer:
+
+- An image right after a long prompt finds all lending slots empty, while the prompt's buffers still hold their memory. The buffers now give up their ends first.
+- A prompt of middle size in the same state first empties PyTorch's cache, so that its blocks do not come on top.
+
+Nothing comes back between two steps of one prompt, since the buffers hold rows for its next chunk.
