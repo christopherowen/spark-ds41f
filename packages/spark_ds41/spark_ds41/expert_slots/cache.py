@@ -4284,9 +4284,24 @@ class GlobalExpertSlotPool:
 
     def before_images(self) -> None:
         """The vision tower and its buffers take ``IMAGE_MEMORY`` beside what PyTorch keeps."""
-        if self.memory_slots == 0 and self._allocated:
+        if not self._allocated:
+            return
+        if self.memory_slots == 0:
             self._note_prompt_peak()
             self._make_room(IMAGE_MEMORY)
+            return
+        self.pause_first_fill()
+        limit = self.guard_bytes + COUNT_TAKES + MEMORY_MARGIN + IMAGE_MEMORY
+        if self.starting or _mem_available_bytes() >= limit:
+            return
+        self._cached, self._cache_step = False, None
+        with on_one_cpu():
+            torch.cuda.empty_cache()
+        # The slots lend the rest, as to a prompt step. They get it back after some small steps.
+        if _mem_available_bytes() < limit and self.mapped_slots > self.total_slots - self.memory_slots:
+            self._small_steps = 0
+            self._memory_was_short = False
+            self._lend_to_step(IMAGE_MEMORY)
 
     def after_images(self) -> None:
         """Their memory is free again, and PyTorch's other unused blocks went with it."""
@@ -4380,15 +4395,15 @@ class GlobalExpertSlotPool:
         self._unmap_slots(mapped, map_after=lambda: prompt_memory.map_tails(rows))
         self._lent_to_step = False
 
-    def _lend_to_step(self) -> None:
-        """Free ``STEP_MEMORY`` of the last slots, for what PyTorch takes during one step."""
-        keep = self.mapped_slots - self._step_slots()
+    def _lend_to_step(self, nbytes: int = STEP_MEMORY) -> None:
+        """Free ``nbytes`` of the last slots, for what PyTorch takes during one step."""
+        keep = self.mapped_slots - self._step_slots(nbytes)
         self._unmap_slots(max((p for p in self._slot_parts if p <= keep), default=self._slot_parts[0]))
         self._lent_to_step = True
 
-    def _step_slots(self) -> int:
+    def _step_slots(self, nbytes: int = STEP_MEMORY) -> int:
         slot_bytes = sum(array.nbytes for array in self._mapped_arrays) // self.total_slots
-        return -(-STEP_MEMORY // slot_bytes)
+        return -(-nbytes // slot_bytes)
 
     def _unmap_slots(self, keep: int, *, map_after: Callable[[], None] | None = None) -> None:
         """Free the memory of the slots from ``keep`` on, where a part of the mapping ends."""
@@ -4480,7 +4495,8 @@ class GlobalExpertSlotPool:
             self._lent_to_step = False
             last = slots - self._step_slots()  # the last ones apart, for a step
             parts = range(last - STEP_PARTS * STEP_PART_SLOTS, last, STEP_PART_SLOTS)
-            for end in (*parts, last, slots):
+            images = min(slots - self._step_slots(IMAGE_MEMORY), parts[0])
+            for end in (images, *parts, last, slots):
                 if end > self.mapped_slots:
                     for array in self._mapped_arrays:
                         array.map_tail(array.nbytes // self.total_slots * end)

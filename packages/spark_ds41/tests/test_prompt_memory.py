@@ -471,6 +471,43 @@ def test_a_step_after_a_short_return_takes_what_a_step_needs():
     assert pool.mapped_slots == slots - lent
 
 
+def test_an_image_has_room_beside_slots_that_lend_memory(monkeypatch):
+    """The slots leave about 3.5 GiB available, and the vision tower takes 3 of them: without a loan
+    the guard, at 2 GiB, would stop the engine."""
+    slot, slots, lent, gib = 15 << 20, 400, 300, 1 << 30
+    pool = _pool_of_slots(slot, slots, lent)
+    buffer = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+    pool._slots_that_fit = lambda cpu: slots
+    _small_steps(pool, cache.MEMORY_BACK_STEPS)
+    rest = [8 * gib]
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: rest[0] + (slots - pool.mapped_slots) * slot)
+    pool.before_images()
+    assert pool.mapped_slots == slots  # there is enough
+    rest[0] = 7 * gib // 2
+    least = pool.guard_bytes + cache.COUNT_TAKES + cache.MEMORY_MARGIN
+    for _ in range(2):
+        pool.before_images()
+        mapped = pool.mapped_slots
+        assert slots - mapped == pool._step_slots(cache.IMAGE_MEMORY)
+        assert cache._mem_available_bytes() - cache.IMAGE_MEMORY >= least
+        pool.after_images()
+        pool.before_images()  # a second image finds the room
+        pool.prepare_memory(1042, prompt_under_way=False)  # and so do the tokens of both
+        assert pool.mapped_slots == mapped
+        _small_steps(pool, cache.MEMORY_BACK_STEPS)
+        assert pool.mapped_slots == slots
+        for array in pool._mapped_arrays:  # an address without memory fails here
+            torch.as_tensor(array, device="cuda").fill_(1)
+        torch.cuda.synchronize()
+    pool.before_images()
+    pool.prepare_memory(8336, prompt_under_way=False)  # eight images are a long prompt
+    assert pool.mapped_slots == slots - lent and prompt_memory.mapped_tail_bytes() > 0
+    pool.before_images()
+    assert pool.mapped_slots == slots - lent and prompt_memory.mapped_tail_bytes() > 0
+    torch.cuda.synchronize()  # the buffer is filled again
+    del buffer
+
+
 def test_a_smaller_prompt_after_a_long_chunk_releases_unused_blocks(monkeypatch):
     sizes = cluster_features.ChunkSizes(32768, 61440, 32816, 61488)
     monkeypatch.setattr(cluster_features, "get_chunk_sizes", lambda: sizes)
