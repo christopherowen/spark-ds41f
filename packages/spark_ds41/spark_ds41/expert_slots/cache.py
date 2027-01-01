@@ -456,10 +456,24 @@ def alloc_device_aligned(
     return raw[:nbytes].view(dtype).view(shape)
 
 
+def _api_server_pid() -> int:
+    """The Python API server is the process that started this one. The Rust one is another child of
+    that process, which holds 1 GiB until both are up and then gives it back (``supervise``)."""
+    parent = os.getppid()
+    with contextlib.suppress(OSError):
+        for thread in os.listdir(f"/proc/{parent}/task"):
+            with open(f"/proc/{parent}/task/{thread}/children") as children:
+                for pid in children.read().split():
+                    with contextlib.suppress(OSError), open(f"/proc/{pid}/comm") as name:
+                        if name.read().strip() == "vllm-rs":
+                            return int(pid)
+    return parent
+
+
 def _processes_memory() -> int:
-    """The memory of this process and of the API server, which started it, without shared pages."""
+    """The memory of this process and of the API server, without shared pages."""
     kib = 0
-    for pid in ("self", os.getppid()):
+    for pid in ("self", _api_server_pid()):
         with contextlib.suppress(OSError), open(f"/proc/{pid}/status") as lines:
             kib += sum(int(line.split()[1]) for line in lines if line.startswith("RssAnon"))
     return kib << 10

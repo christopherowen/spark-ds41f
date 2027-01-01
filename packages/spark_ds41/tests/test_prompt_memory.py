@@ -3,6 +3,8 @@
 import ctypes
 import functools
 import os
+import subprocess
+import sys
 import time
 import traceback
 
@@ -568,6 +570,24 @@ def test_the_last_slots_get_no_memory_during_the_start(monkeypatch):
     assert pool.mapped_slots == slots - lent
     _small_steps(pool, 1)
     assert pool.mapped_slots == slots and pool.opened == [(slots - lent, slots)]
+
+
+def test_the_memory_of_the_process_that_waits_for_both_servers_does_not_count(monkeypatch, tmp_path):
+    """One Spark, 2027-01-01: its 1 GiB was gone right after the start. The slots left room for it
+    from then on, and 5 of 53 stayed without memory."""
+    monkeypatch.setattr(cache.os, "getppid", os.getpid)
+    assert cache._api_server_pid() == os.getpid()  # no Rust server: the parent is the Python one
+    alone = cache._processes_memory()
+    server = tmp_path / "vllm-rs"
+    server.symlink_to(sys.executable)
+    child = subprocess.Popen([server, "-I", "-S", "-c", "import time; time.sleep(60)"])
+    try:
+        assert cache._api_server_pid() == child.pid
+        assert cache._processes_memory() < alone * 0.75
+    finally:
+        child.kill()
+        child.wait()
+    assert cache._api_server_pid() == os.getpid()
 
 
 def test_the_slots_count_for_growth_until_it_has_happened(monkeypatch):
