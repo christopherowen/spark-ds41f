@@ -18,6 +18,7 @@ MODEL = "deepseek-v4.1-flash"
 SOURCE = "\n\n".join(open(p, encoding="utf-8").read() for p in sorted(glob.glob(f"{TEXTS}/**/*.md", recursive=True)))
 GROUPS = [  # streams, characters of each prompt, tokens of each answer, repeats
     (1, 0, 400, 4), (8, 0, 400, 4), (1, 4_000, 16, 6), (8, 4_000, 16, 6), (8, 30_000, 16, 4), (1, 130_000, 16, 4), (4, 130_000, 16, 2)]
+SALT = f"{int(time.time()) % 1_000_000:06d}"  # on three and four Sparks the cache of prompts is on the drive and outlives the engine
 count = 0
 
 
@@ -26,7 +27,8 @@ def prompt(size):
     global count
     count += 1
     start = count * 104_729 % max(1, len(SOURCE) - size)
-    return f"Run {count}.\n{SOURCE[start:start + size]}\n\nRun {count}: write a story about a lighthouse keeper who finds message number {count} in a bottle."
+    salt = f" {SALT}" if size else ""  # the short ones are the same in every run: what the model writes sets the decode speed
+    return f"Run {count}{salt}.\n{SOURCE[start:start + size]}\n\nRun {count}: write a story about a lighthouse keeper who finds message number {count} in a bottle."
 
 
 def one(body, barrier, results, k):
