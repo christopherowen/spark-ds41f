@@ -34,3 +34,72 @@ the final implementation with a repaired 256 control on two independent
 boots. Require the mixed-chat benefit to survive with no material loss in
 short-repeat or new-prompt latency, throughput, memory safety or energy.
 Keep split and grouped runs, including unfavorable cases.
+
+## Reproduction
+
+The original sweep runs on candidate 92 revision 8 with the replay repair.
+Use its [launch procedure](../2027-01-01-saved-end-capacity/README.md)
+and four-node profile for each of the following detached commits. The scan
+controls have the exact package trees of the original repaired arms.
+The indexed arms include three changes in order.
+
+1. `d720e2d20d3` keys the ends in each prefix bucket by the immutable tail
+   and image spans. The insertion order of other candidates stays intact.
+2. `3866b0532dd` looks up short exact hits directly, only when the page is
+   resident, its last row exists, its floor matches and its lower bound
+   permits the furthest start. All other lookups use the usual comparison.
+3. `1418ab0504a` tracks which ends each request owns through eviction, failed
+   requests and replacement. This avoids checking the entire table for
+   pending drive work at every finish.
+
+| Arm | Deployment commit |
+| --- | --- |
+| idx2048 | `05cad469085b2e350a842c5c2c2796a8f4261a16` |
+| idx2304 | `79bfb2a6f65e73dccf2228e0d9af787afe272849` |
+| idx256 | `9f3e5e8c5e6c5bfa95541bff1f579a236c1bd231` |
+| scan2048 | `adedb793c173bb7d13b127df6107298a88ee3459` |
+| scan2304 | `83bc08e49608093b9d0193f3bffecbb467678499` |
+| scan256 | `6dd5927de35e78ffc62701629c1a05da9286677f` |
+| trace2048 | `9e5d045f6b6309082c2b7c5d8a57e259533b4de5` |
+
+Run the trace separately. Time scan256, idx2048, scan2304, idx256, scan2048
+and idx2304, then repeat in reverse. Use warm JIT directories, separate
+output paths and a fresh engine at each launch. All use the same Sonar pin
+as the capacity sweep. After the determinism check, replace the age and
+capacity probes with these commands, then stop as in the original sweep.
+
+```sh
+exp=experiments/2027-01-01-short-repeats
+python3 -B "$exp/replay.py" "$capture/replay.jsonl"
+python3 -B "$exp/summarize_repeats.py" "$capture/replay.jsonl"
+```
+
+Each timed boot includes 2,112 distinct prompts that share an opening
+and six natural runs of 96 returning prompts. One serial run tests
+the single-request path. A barrier then holds clients until all four
+have finished the previous request. Release four together, then two
+or one first and the rest 6 ms later. Repeat those three patterns in
+reverse. The pause is outside Sonar's request timer and inside the
+workload timer. Never pool these throughputs with the natural runs.
+Check the scored request series separately, including a fresh copy
+in a private namespace for each prompt. Finish with 96 new suffixes.
+
+Run [compare_repeats.py](compare_repeats.py) with the capture root,
+including `traffic.txt` (trial,arm,warm), `traffic.json` (arm to revision),
+controller logs and the per-trial folders under `startup`. Join the
+trace's wall timestamps to the client intervals on the same host.
+The diagnostic build records the step width and the number of short
+exact hits. It also records when a single hit skips the model pass.
+Use its counts only, excluding its timings from every paired comparison.
+
+For the CPU comparison, check out `6f902123c78` and the three changes
+above in order on one idle host, reversing the revisions and the capacity
+order on another. Pin to CPU 3. Use a copy of the original scheduler
+file with the indexed arm to check complete histories independently.
+
+```sh
+exp=experiments/2027-01-01-short-repeats
+nice -n 10 taskset -c 3 python3 -B "$exp/cost.py" 2304 2048 256
+git show 27ac0fb9353:packages/spark_ds41/spark_ds41/model/saved_ends.py > old.py
+python3 -B "$exp/equivalence.py" old.py 150
+```
