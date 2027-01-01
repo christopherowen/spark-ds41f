@@ -644,8 +644,13 @@ def test_chats_with_one_opening_each_go_on_from_their_own_end():
     for chat in chats:
         (start,) = engine.run(engine.request(chat + answer + words(40, 3)))
         assert start == (len(chat) + len(answer) - 1) // 2 * 2
-    # Shares every token but one with an end, and may use nothing of it.
-    assert engine.run(engine.request(chats[1][:130] + [3] + chats[1][131:])) == [0]
+    # A new question can reuse the matching prefix up to the changed token.
+    fork = engine.request(chats[1][:130] + [3] + chats[1][131:])
+    assert engine.run(fork) == [130]
+    assert engine.cached_from[fork.request_id] == len(chats[1]) - REPLAY
+    # A change before the retained window rules out every saved end.
+    early = engine.request(chats[1][:20] + [3] + chats[1][21:])
+    assert engine.run(early) == [0]
 
 
 def test_a_failed_request_leaves_no_end():
