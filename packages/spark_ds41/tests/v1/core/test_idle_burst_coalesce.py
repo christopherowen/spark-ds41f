@@ -387,5 +387,8 @@ def test_a_burst_of_known_size_waits_for_the_rest_up_to_the_deadline():
         return seen, took
 
     assert drain(3, 0.002, 0.003)[0] == ["b1", "b2"]  # both gaps are longer than QUIET_S
+    assert drain(3, 0.015, 0.020)[0] == ["b1", "b2"]  # the receiving thread had to wait its turn
     seen, took = drain(3, 0.001)  # one of them never comes: its client went away
-    assert seen == ["b1"] and 0.009 < took < 0.05
+    assert seen == ["b1"] and 0.9 * burst.ANNOUNCED_S < took < 2 * burst.ANNOUNCED_S
+    seen, took = drain(0, 0.001)  # of unknown size: the quiet gap ends it
+    assert seen == [] and took < 0.01

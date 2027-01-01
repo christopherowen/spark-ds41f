@@ -2,6 +2,9 @@
 
 - ``COALESCE_S``: the longest a burst collects, from its first buffered request,
   before it is flushed to EngineCore.
+- ``ANNOUNCED_S``: the longest an idle EngineCore waits for requests that were announced
+  (``idle_burst_size``). They have been sent, so it only ends the wait for one whose client left
+  at that moment.
 - ``QUIET_S``: the hold after the in-flight idle renders reach zero, so concurrent
   HTTP requests still passing through request parsing/validation join the same wave
   before EngineCore wakes up.
@@ -18,13 +21,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import queue
 import time
 from collections.abc import Callable
 from typing import Any
 
 COALESCE_S = 0.020
+ANNOUNCED_S = 0.250
 QUIET_S = 0.0004
+
+logger = logging.getLogger(__name__)
 
 
 class IdleBurstCoalescer:
@@ -165,21 +172,22 @@ def drain_idle_burst_queue(
     When ``expected_burst_size > 0`` (stamped by ``IdleBurstCoalescer.flush`` and by the
     Rust API server), returns immediately in 0.000 ms once ``idle_admitted >= expected_burst_size``
     so completed bursts (including ``c=1``) never pay a trailing timeout sleep. Until then it
-    waits for the rest up to the deadline, however far apart they come: the Rust server sends
-    them from several threads, and on one Spark the thread that receives them shares the
-    interpreter with the one that reads experts while nothing runs.
+    waits for the rest, however far apart they come: the Rust server sends them from several
+    threads, and on one Spark the thread that receives them shares the interpreter with the one
+    that reads experts while nothing runs. A step without them costs far more than the wait: on
+    one Spark all eight of a group got their first token 7 to 10 s later.
     """
     if not (woke_from_idle and idle_admitted >= 1 and is_running()):
         return
     if expected_burst_size > 0 and idle_admitted >= expected_burst_size:
         return
-    deadline = time.monotonic() + min(COALESCE_S, 0.010)
+    start = time.monotonic()
     admitted = idle_admitted
     expected = expected_burst_size
     while is_running():
         if expected > 0 and admitted >= expected:
             break
-        rem = deadline - time.monotonic()
+        rem = start + (ANNOUNCED_S if expected > admitted else 0.010) - time.monotonic()
         if rem <= 0.0:
             break
         try:
@@ -195,3 +203,9 @@ def drain_idle_burst_queue(
         extra = admit_arrivals()
         if isinstance(extra, int) and extra > 0:
             admitted += extra
+    waited = time.monotonic() - start
+    if expected > 1 and (admitted < expected or waited > 0.005):
+        logger.info(
+            "%d of %d requests that arrived together were here after %.1f ms",
+            admitted, expected, 1e3 * waited,
+        )
