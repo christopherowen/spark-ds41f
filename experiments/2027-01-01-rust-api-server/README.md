@@ -136,6 +136,21 @@ The engine runs use the candidate's own setting, where the sink detector is off;
 
 In brackets: the long prompts of Python 2 came from the cache on the drive, which outlives the engine (`saved_slots.py`) when the next start has the same profile. That start therefore also used less memory. Later runs have new long texts in every start.
 
+**Three Sparks** (`tp3-chain`, order Rust, Python, Python, Rust, server `170ec2c9f793bcc6`):
+
+| Requests × prompt tokens | Python 1 | Python 2 | Rust 1 | Rust 2 |
+|---|---:|---:|---:|---:|
+| 1 × 55, first token | 107.5 | 108.2 | 104.3 | 106.1 |
+| 1 × 55, tokens per second | 67.61 | 67.29 | 67.30 | 67.45 |
+| 8 × 55, first token | 196.7 | 193.3 | 180.0 | 183.3 |
+| 8 × 55, tokens per second | 206.59 | 206.16 | 205.39 | 207.19 |
+| 1 × 1,166 | 362.9 | 356.8 | 350.3 | 354.3 |
+| 8 × 1,186 | 1,317.7 | 1,283.4 | 1,275.0 | 1,268.9 |
+| 8 × 8,541 | 5,363 | 5,320 | 5,213 | 5,293 |
+| 1 × 36,187 | 3,716 | 3,699 | 3,656 | 3,677 |
+| 4 × 35,696 | 9,549 | 9,482 | 9,437 | 9,446 |
+| lowest available memory on the head, GiB | 9.21 | 9.20 | 9.95 | 9.90 |
+
 **Two Sparks** (`tp2-direct`, 10,900 slots). Two pairs of Sparks; on the first pair Rust 1 and 2 ran before 0073, where one request of eight often missed the first step.
 
 | Requests × prompt tokens | Python, pair A | Python, pair B | Rust with 0073, pair A | Rust with 0073, pair B |
