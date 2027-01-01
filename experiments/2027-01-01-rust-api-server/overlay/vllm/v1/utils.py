@@ -568,9 +568,18 @@ class RustFrontendProcessManager:
                     "Python logging only, not to the Rust frontend's logs."
                 )
 
+        from vllm.entrypoints.serve.utils.sse_keep_alive import (
+            DEFAULT_SSE_KEEP_ALIVE_INTERVAL_S,
+        )
+
         args_dict = rust_frontend_args(args, model_config)
         if model_variants:
             args_dict["model_variants"] = model_variants
+        # As in the Python server, where 0 is the default of the option and not of
+        # the server.
+        args_dict.setdefault(
+            "sse_keep_alive_interval", int(DEFAULT_SSE_KEEP_ALIVE_INTERVAL_S)
+        )
         args_json = json.dumps(args_dict, sort_keys=True)
         cmd.extend(["--args-json", args_json])
 
