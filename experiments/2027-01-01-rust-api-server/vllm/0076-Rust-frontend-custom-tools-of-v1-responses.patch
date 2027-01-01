@@ -1,0 +1,1063 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 12:59:06 +0000
+Subject: [PATCH 76/76] Rust frontend: custom tools of /v1/responses
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: a request that lists a custom tool, whose input is text, was refused as
+a whole. As with the Python server, the model sees a function with one text
+argument, a grammar is written into its description, and a call comes back as
+custom_tool_call, streamed by response.custom_tool_call_input.delta and .done.
+Also in namespaces, in additional_tools, in the history and as the tool choice. A
+call cut off by the token limit gives the input read so far; the Python server
+sends the broken JSON again.
+Quality: the same prompt as the Python server for such requests.
+Tests: cargo test -p vllm-server responses.
+Upstream status: local.
+---
+ .../src/server/src/routes/openai/responses.rs |   3 +-
+ .../src/routes/openai/responses/convert.rs    | 109 +++++-
+ .../src/routes/openai/responses/streaming.rs  | 139 ++++++-
+ .../src/routes/openai/responses/tools.rs      | 353 +++++++++++++++---
+ .../src/routes/openai/responses/types.rs      |  72 +++-
+ 5 files changed, 597 insertions(+), 79 deletions(-)
+
+diff --git a/rust/src/server/src/routes/openai/responses.rs b/rust/src/server/src/routes/openai/responses.rs
+index bf90ff1..f76e286 100644
+--- a/rust/src/server/src/routes/openai/responses.rs
++++ b/rust/src/server/src/routes/openai/responses.rs
+@@ -443,7 +443,8 @@ fn record_sent_output(output: &mut UpdateOutput, event: &ResponseStreamEvent) {
+         ResponseStreamEvent::ReasoningTextDelta { delta, .. } => {
+             output.push_block_delta(AssistantBlockKind::Reasoning, delta);
+         }
+-        ResponseStreamEvent::FunctionCallArgumentsDelta { delta, .. } => {
++        ResponseStreamEvent::FunctionCallArgumentsDelta { delta, .. }
++        | ResponseStreamEvent::CustomToolCallInputDelta { delta, .. } => {
+             output.tool_arguments.push_str(delta);
+         }
+         _ => {}
+diff --git a/rust/src/server/src/routes/openai/responses/convert.rs b/rust/src/server/src/routes/openai/responses/convert.rs
+index 80cafa3..1dfc216 100644
+--- a/rust/src/server/src/routes/openai/responses/convert.rs
++++ b/rust/src/server/src/routes/openai/responses/convert.rs
+@@ -25,7 +25,10 @@ use vllm_chat::{
+ use vllm_text::output::TextDecodeOptions;
+ use vllm_text::{EffectiveSampling, SamplingParams};
+ 
+-use super::tools::{ResponsesToolNames, TOOL_SEARCH_NAME, ToolIdentity, hoist_additional_tools};
++use super::tools::{
++    ResponsesToolNames, TOOL_SEARCH_NAME, ToolIdentity, custom_input_arguments,
++    hoist_additional_tools,
++};
+ use super::types::{
+     InputTokensDetails, OutputTokensDetails, ResponseEchoFields, ResponseInputContentPart,
+     ResponseInputItem, ResponseInputReasoning, ResponseInputRole, ResponseItemStatus,
+@@ -175,7 +178,7 @@ pub(crate) fn prepare_responses_request(
+     )
+     .map_err(|error| chat_request_error("failed to resolve request tools", error))?;
+ 
+-    let tool_choice_echo = echo_tool_choice(&tool_context);
++    let tool_choice_echo = echo_tool_choice(&tool_context, &tool_names);
+ 
+     let explicit_reasoning = reasoning.is_some();
+     let reasoning_effort = reasoning.as_ref().and_then(|reasoning| reasoning.effort);
+@@ -362,7 +365,10 @@ fn normalize_tool_choice<'a>(
+         ResponseToolChoice::Value(ToolChoiceValue::None) => ChatToolChoice::None,
+         ResponseToolChoice::Value(ToolChoiceValue::Auto) => ChatToolChoice::Auto,
+         ResponseToolChoice::Value(ToolChoiceValue::Required) => ChatToolChoice::Required,
+-        ResponseToolChoice::Object(ResponseToolChoiceObject::Function(FunctionChoice { name })) => {
++        ResponseToolChoice::Object(
++            ResponseToolChoiceObject::Function(FunctionChoice { name })
++            | ResponseToolChoiceObject::Custom(FunctionChoice { name }),
++        ) => {
+             if tools_empty {
+                 bail_invalid_request!(
+                     param = "tool_choice",
+@@ -397,15 +403,21 @@ fn normalize_tool_choice<'a>(
+ 
+ /// Echoed tool choice in the response, after resolution: without tools the
+ /// resolved choice is always `none` (Python parity).
+-fn echo_tool_choice(tool_context: &ResolvedToolContext) -> ResponseToolChoice {
++fn echo_tool_choice(
++    tool_context: &ResolvedToolContext,
++    tool_names: &ResponsesToolNames,
++) -> ResponseToolChoice {
+     match &tool_context.tool_choice {
+         ChatToolChoice::None => ResponseToolChoice::Value(ToolChoiceValue::None),
+         ChatToolChoice::Auto => ResponseToolChoice::Value(ToolChoiceValue::Auto),
+         ChatToolChoice::Required => ResponseToolChoice::Value(ToolChoiceValue::Required),
+         ChatToolChoice::Function { name } => {
+-            ResponseToolChoice::Object(ResponseToolChoiceObject::Function(FunctionChoice {
+-                name: name.clone(),
+-            }))
++            let choice = FunctionChoice { name: name.clone() };
++            ResponseToolChoice::Object(if tool_names.is_custom(name) {
++                ResponseToolChoiceObject::Custom(choice)
++            } else {
++                ResponseToolChoiceObject::Function(choice)
++            })
+         }
+         ChatToolChoice::AllowedTools { mode, names } => {
+             ResponseToolChoice::Object(ResponseToolChoiceObject::AllowedTools {
+@@ -430,6 +442,11 @@ struct ConvertedInput {
+     loaded_tools: Vec<ResponsesTool>,
+ }
+ 
++/// The name the model called a tool of the history by.
++fn called_name(namespace: Option<&str>, name: &str) -> String {
++    ToolIdentity { namespace, name }.flat_name().into_owned()
++}
++
+ /// Convert the request input into chat messages.
+ ///
+ /// The names of the tools that `tool_search_output` items load are recorded
+@@ -489,22 +506,21 @@ fn convert_input(
+                 }
+             },
+             ResponseInputItem::FunctionCall(call) => {
+-                let name = match &call.namespace {
+-                    Some(namespace) => ToolIdentity {
+-                        namespace: Some(namespace),
+-                        name: &call.name,
+-                    }
+-                    .flat_name()
+-                    .into_owned(),
+-                    None => call.name,
+-                };
+                 assistant.push_block(AssistantContentBlock::ToolCall(AssistantToolCall {
+                     id: call.call_id,
+-                    name,
++                    name: called_name(call.namespace.as_deref(), &call.name),
+                     arguments: call.arguments,
+                 }));
+             }
+-            ResponseInputItem::FunctionCallOutput(output) => {
++            ResponseInputItem::CustomToolCall(call) => {
++                assistant.push_block(AssistantContentBlock::ToolCall(AssistantToolCall {
++                    id: call.call_id,
++                    name: called_name(call.namespace.as_deref(), &call.name),
++                    arguments: custom_input_arguments(&call.input),
++                }));
++            }
++            ResponseInputItem::FunctionCallOutput(output)
++            | ResponseInputItem::CustomToolCallOutput(output) => {
+                 assistant.flush(&mut messages);
+                 messages.push(ChatMessage::tool_response(
+                     convert_content_parts(output.output)?,
+@@ -1222,6 +1238,63 @@ mod tests {
+         prepare_responses_request(request, &served, Default::default())
+     }
+ 
++    #[test]
++    fn custom_tools_in_the_history_and_as_the_choice() {
++        let request = |choice: Value| {
++            prepare_json(json!({
++                "model": "test-model",
++                "tools": [
++                    {"type": "custom", "name": "exec"},
++                    {"type": "namespace", "name": "fs", "description": "Files.",
++                     "tools": [{"type": "custom", "name": "patch"}, {"type": "function", "name": "read"}]},
++                ],
++                "tool_choice": choice,
++                "input": [
++                    {"role": "user", "content": "Go"},
++                    {"type": "custom_tool_call", "call_id": "c1", "name": "patch", "namespace": "fs",
++                     "input": "a \"b\"\n"},
++                    {"type": "custom_tool_call_output", "call_id": "c1", "output": "done"},
++                ],
++            }))
++        };
++        let prepared = request(json!("auto")).expect("prepare request");
++        assert_eq!(
++            prepared.chat_request.messages[1..],
++            [
++                ChatMessage::assistant_blocks(vec![AssistantContentBlock::ToolCall(
++                    AssistantToolCall {
++                        id: "c1".to_string(),
++                        name: "fs__patch".to_string(),
++                        arguments: r#"{"input":"a \"b\"\n"}"#.to_string(),
++                    }
++                )]),
++                ChatMessage::tool_response("done", "c1"),
++            ]
++        );
++
++        for (choice, echo) in [
++            (
++                json!({"type": "custom", "name": "exec"}),
++                json!({"type": "custom", "name": "exec"}),
++            ),
++            (
++                json!({"type": "custom", "name": "patch"}),
++                json!({"type": "custom", "name": "fs__patch"}),
++            ),
++            (
++                json!({"type": "function", "name": "read"}),
++                json!({"type": "function", "name": "fs__read"}),
++            ),
++        ] {
++            let prepared = request(choice).expect("prepare request");
++            assert_eq!(
++                serde_json::to_value(&prepared.meta.tool_choice).unwrap(),
++                echo
++            );
++        }
++        assert!(request(json!({"type": "custom", "name": "other"})).is_err());
++    }
++
+     fn tool_search_tool() -> Value {
+         json!({"type": "tool_search", "execution": "client"})
+     }
+diff --git a/rust/src/server/src/routes/openai/responses/streaming.rs b/rust/src/server/src/routes/openai/responses/streaming.rs
+index 0454ebc..b805373 100644
+--- a/rust/src/server/src/routes/openai/responses/streaming.rs
++++ b/rust/src/server/src/routes/openai/responses/streaming.rs
+@@ -19,7 +19,7 @@ use vllm_chat::{
+     AssistantBlockKind, AssistantContentBlock, AssistantToolCall, ChatEvent, FinishReason,
+ };
+ 
+-use super::tools::{ResponsesToolNames, ToolIdentity};
++use super::tools::{CustomInput, ResponsesToolNames, ToolIdentity};
+ use super::types::{
+     AssistantRole, ResponseItemStatus, ResponseOutputContentPart, ResponseOutputItem,
+     ResponsesResponse, TextPart, ToolSearchExecution,
+@@ -107,6 +107,16 @@ pub(crate) enum ResponseStreamEvent {
+         name: String,
+         arguments: String,
+     },
++    CustomToolCallInputDelta {
++        item_id: String,
++        output_index: u32,
++        delta: String,
++    },
++    CustomToolCallInputDone {
++        item_id: String,
++        output_index: u32,
++        input: String,
++    },
+ }
+ 
+ impl ResponseStreamEvent {
+@@ -128,6 +138,8 @@ impl ResponseStreamEvent {
+             Self::ReasoningTextDone { .. } => "response.reasoning_text.done",
+             Self::FunctionCallArgumentsDelta { .. } => "response.function_call_arguments.delta",
+             Self::FunctionCallArgumentsDone { .. } => "response.function_call_arguments.done",
++            Self::CustomToolCallInputDelta { .. } => "response.custom_tool_call_input.delta",
++            Self::CustomToolCallInputDone { .. } => "response.custom_tool_call_input.done",
+         }
+     }
+ }
+@@ -203,6 +215,12 @@ enum OpenItem {
+         called_name: String,
+         arguments: String,
+     },
++    CustomToolCall {
++        item_id: String,
++        call_id: String,
++        called_name: String,
++        input: CustomInput,
++    },
+     ToolSearchCall {
+         item_id: String,
+         call_id: String,
+@@ -261,6 +279,8 @@ impl OutputItemStreamer {
+                 let mut events = self.close_current(None);
+                 events.push(if self.tool_names.is_tool_search(name) {
+                     self.open_tool_search_call(id)
++                } else if self.tool_names.is_custom(name) {
++                    self.open_custom_tool_call(id, name)
+                 } else {
+                     self.open_function_call(id, name)
+                 });
+@@ -411,6 +431,38 @@ impl OutputItemStreamer {
+         ResponseStreamEvent::OutputItemAdded { output_index, item }
+     }
+ 
++    fn open_custom_tool_call(&mut self, id: &str, name: &str) -> ResponseStreamEvent {
++        let item_id = format!("ctc_{}", Uuid::new_v4().simple());
++        let item = self.custom_tool_call(item_id.clone(), id.to_string(), name, String::new());
++        self.current = Some(OpenItem::CustomToolCall {
++            item_id,
++            call_id: id.to_string(),
++            called_name: name.to_string(),
++            input: CustomInput::default(),
++        });
++        ResponseStreamEvent::OutputItemAdded {
++            output_index: self.output_index(),
++            item,
++        }
++    }
++
++    fn custom_tool_call(
++        &self,
++        id: String,
++        call_id: String,
++        called_name: &str,
++        input: String,
++    ) -> ResponseOutputItem {
++        let ToolIdentity { namespace, name } = self.tool_names.decode(called_name);
++        ResponseOutputItem::CustomToolCall {
++            id,
++            call_id,
++            name: name.to_string(),
++            namespace: namespace.map(str::to_string),
++            input,
++        }
++    }
++
+     /// Open a tool search call item. Its arguments are sent whole when it
+     /// closes: the API has no argument delta event for it.
+     fn open_tool_search_call(&mut self, id: &str) -> ResponseStreamEvent {
+@@ -459,7 +511,7 @@ impl OutputItemStreamer {
+     }
+ 
+     /// Append a tool call's argument delta, returning the delta event of a
+-    /// function call.
++    /// function call or, if it adds to the input, of a custom tool's call.
+     fn tool_call_delta(&mut self, delta: String) -> Option<ResponseStreamEvent> {
+         match self.current.as_mut() {
+             Some(OpenItem::FunctionCall {
+@@ -472,6 +524,14 @@ impl OutputItemStreamer {
+                     delta,
+                 })
+             }
++            Some(OpenItem::CustomToolCall { item_id, input, .. }) => {
++                let delta = input.push(&delta);
++                (!delta.is_empty()).then(|| ResponseStreamEvent::CustomToolCallInputDelta {
++                    item_id: item_id.clone(),
++                    output_index: self.completed_items.len() as u32,
++                    delta,
++                })
++            }
+             Some(OpenItem::ToolSearchCall { arguments, .. }) => {
+                 arguments.push_str(&delta);
+                 None
+@@ -577,6 +637,33 @@ impl OutputItemStreamer {
+                 };
+                 (events, item)
+             }
++            OpenItem::CustomToolCall {
++                item_id,
++                call_id,
++                called_name,
++                input,
++            } => {
++                let (call_id, called_name) = match final_call {
++                    Some(call) => (call.id.clone(), call.name.clone()),
++                    None => (call_id, called_name),
++                };
++                let (input, rest) = input.finish(final_call.map(|call| call.arguments.as_str()));
++                let mut events = Vec::new();
++                if !rest.is_empty() {
++                    events.push(ResponseStreamEvent::CustomToolCallInputDelta {
++                        item_id: item_id.clone(),
++                        output_index,
++                        delta: rest,
++                    });
++                }
++                events.push(ResponseStreamEvent::CustomToolCallInputDone {
++                    item_id: item_id.clone(),
++                    output_index,
++                    input: input.clone(),
++                });
++                let item = self.custom_tool_call(item_id, call_id, &called_name, input);
++                (events, item)
++            }
+             OpenItem::ToolSearchCall {
+                 item_id,
+                 call_id,
+@@ -687,6 +774,54 @@ mod tests {
+         assert_eq!(payloads[1]["type"], "response.output_item.done");
+     }
+ 
++    #[test]
++    fn a_custom_tool_call_streams_its_input() {
++        let tools: Vec<ResponsesTool> = serde_json::from_value(serde_json::json!([{
++            "type": "namespace", "name": "fs", "description": "Files.",
++            "tools": [{"type": "custom", "name": "patch"}]
++        }]))
++        .unwrap();
++        let (_, tool_names) = ResponsesToolNames::convert(&tools);
++        let mut streamer = OutputItemStreamer::new(true, tool_names);
++        let call = AssistantToolCall {
++            id: "call_1".to_string(),
++            name: "fs__patch".to_string(),
++            arguments: r#"{"input": "a\nb"}"#.to_string(),
++        };
++        let mut events = streamer.on_event(&ChatEvent::ToolCallStart {
++            index: 0,
++            id: call.id.clone(),
++            name: call.name.clone(),
++        });
++        for delta in [r#"{"input"#, r#"": "a\"#, r#"nb"#, r#""}"#] {
++            events.extend(streamer.on_event(&ChatEvent::ToolCallArgumentsDelta {
++                index: 0,
++                delta: delta.to_string(),
++            }));
++        }
++        events.extend(streamer.on_event(&ChatEvent::ToolCallEnd { index: 0, call }));
++        events.extend(streamer.on_stream_end(Some(&FinishReason::Length)));
++        let lines: Vec<String> = events
++            .iter()
++            .map(|event| {
++                let mut event = serde_json::to_value(SequencedEvent::new(event, 0)).unwrap();
++                for id in ["/item_id", "/item/id"] {
++                    if let Some(id) = event.pointer_mut(id) {
++                        assert!(id.as_str().unwrap().starts_with("ctc_"));
++                        *id = "ctc_1".into();
++                    }
++                }
++                event.to_string()
++            })
++            .collect();
++        expect_test::expect![[r#"
++            {"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"type":"custom_tool_call","id":"ctc_1","call_id":"call_1","name":"patch","namespace":"fs","input":""}}
++            {"type":"response.custom_tool_call_input.delta","sequence_number":0,"item_id":"ctc_1","output_index":0,"delta":"a"}
++            {"type":"response.custom_tool_call_input.delta","sequence_number":0,"item_id":"ctc_1","output_index":0,"delta":"\nb"}
++            {"type":"response.custom_tool_call_input.done","sequence_number":0,"item_id":"ctc_1","output_index":0,"input":"a\nb"}
++            {"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"type":"custom_tool_call","id":"ctc_1","call_id":"call_1","name":"patch","namespace":"fs","input":"a\nb"}}"#]].assert_eq(&lines.join("\n"));
++    }
++
+     /// The item generation stopped in is `incomplete` when the token limit or
+     /// a stream failure cut it; items that finished before stay `completed`.
+     #[test]
+diff --git a/rust/src/server/src/routes/openai/responses/tools.rs b/rust/src/server/src/routes/openai/responses/tools.rs
+index 0c34d1e..d2258b3 100644
+--- a/rust/src/server/src/routes/openai/responses/tools.rs
++++ b/rust/src/server/src/routes/openai/responses/tools.rs
+@@ -16,19 +16,23 @@
+ //! items.
+ 
+ use std::borrow::Cow;
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
+ 
+ use itertools::Itertools as _;
+ use serde_json::{Value, json};
+ use vllm_chat::ChatTool;
+ 
+ use super::types::{
+-    NamespaceTool, NamespacedTool, ResponseInputItem, ResponsesInput, ResponsesTool, ToolSearchTool,
++    CustomTool, CustomToolFormat, NamespaceTool, NamespacedTool, ResponseInputItem, ResponsesInput,
++    ResponsesTool, ToolSearchTool,
+ };
+ use crate::error::{ApiError, bail_invalid_request};
+ 
+ const NAMESPACE_TOOL_SEPARATOR: &str = "__";
+ 
++/// The argument of the function a `custom` tool is shown as.
++const CUSTOM_INPUT: &str = "input";
++
+ /// Name of the function a `tool_search` tool is shown as.
+ pub(super) const TOOL_SEARCH_NAME: &str = "tool_search";
+ 
+@@ -66,14 +70,13 @@ fn merge_declared_tool(tools: &mut Vec<ResponsesTool>, declared: ResponsesTool)
+     match declared {
+         // Unnamed, so a second one is kept and rejected as a duplicate name.
+         ResponsesTool::ToolSearch(_) => tools.push(declared),
+-        ResponsesTool::Function(function) => {
+-            let existing = tools.iter_mut().find(|tool| {
+-                matches!(tool, ResponsesTool::Function(existing) if existing.name == function.name)
+-            });
+-            let function = ResponsesTool::Function(function);
++        ResponsesTool::Function(_) | ResponsesTool::Custom(_) => {
++            let existing = tools
++                .iter_mut()
++                .find(|tool| tool.name().is_some_and(|n| declared.name() == Some(n)));
+             match existing {
+-                Some(existing) => *existing = function,
+-                None => tools.push(function),
++                Some(existing) => *existing = declared,
++                None => tools.push(declared),
+             }
+         }
+         ResponsesTool::Namespace(NamespaceTool {
+@@ -83,11 +86,10 @@ fn merge_declared_tool(tools: &mut Vec<ResponsesTool>, declared: ResponsesTool)
+         }) => {
+             let mut new_functions = Vec::new();
+             for function in functions {
+-                let NamespacedTool::Function(declared) = &function;
+                 let existing = namespaces_named(tools, &name)
+                     .flat_map(|namespace| namespace.tools.iter_mut())
+                     .chain(&mut new_functions)
+-                    .find(|NamespacedTool::Function(existing)| existing.name == declared.name);
++                    .find(|existing| existing.name() == function.name());
+                 match existing {
+                     Some(existing) => *existing = function,
+                     None => new_functions.push(function),
+@@ -148,6 +150,9 @@ pub(crate) struct ResponsesToolNames {
+     /// Flat name of each namespaced function -> byte length of its namespace.
+     /// Like Python, a later function with the same flat name wins.
+     namespaced: HashMap<String, usize>,
++    /// Flat names of the `custom` tools, whose function calls are reported
++    /// with the text of their one argument.
++    custom: HashSet<String>,
+     /// Whether the request has a `tool_search` tool, whose function calls are
+     /// tool search calls.
+     tool_search: bool,
+@@ -189,19 +194,33 @@ impl ResponsesToolNames {
+                 ResponsesTool::Function(function) => {
+                     chat_tools.push(ChatTool::from(function.clone()));
+                 }
++                ResponsesTool::Custom(custom) => {
++                    if !declared.iter().any(|tool| tool.name == custom.name) {
++                        self.custom.insert(custom.name.clone());
++                    }
++                    chat_tools.push(custom_tool_function(custom));
++                }
+                 ResponsesTool::Namespace(namespace) => {
+-                    for NamespacedTool::Function(function) in &namespace.tools {
++                    for tool in &namespace.tools {
+                         let identity = ToolIdentity {
+                             namespace: Some(&namespace.name),
+-                            name: &function.name,
++                            name: tool.name(),
+                         };
+                         let flat_name = identity.flat_name().into_owned();
+                         if !declared.iter().any(|tool| tool.name == flat_name) {
+                             self.namespaced.insert(flat_name.clone(), namespace.name.len());
++                            if matches!(tool, NamespacedTool::Custom(_)) {
++                                self.custom.insert(flat_name.clone());
++                            }
+                         }
+                         chat_tools.push(ChatTool {
+                             name: flat_name,
+-                            ..ChatTool::from(function.clone())
++                            ..match tool {
++                                NamespacedTool::Function(function) => {
++                                    ChatTool::from(function.clone())
++                                }
++                                NamespacedTool::Custom(custom) => custom_tool_function(custom),
++                            }
+                         });
+                     }
+                 }
+@@ -219,6 +238,11 @@ impl ResponsesToolNames {
+         self.tool_search && called_name == TOOL_SEARCH_NAME
+     }
+ 
++    /// Whether a call of `called_name` is a call of a `custom` tool.
++    pub(super) fn is_custom(&self, called_name: &str) -> bool {
++        self.custom.contains(called_name)
++    }
++
+     /// The identity of a called tool name. Names of other tools pass through
+     /// without a namespace.
+     pub(super) fn decode<'a>(&self, called_name: &'a str) -> ToolIdentity<'a> {
+@@ -248,9 +272,7 @@ impl ResponsesToolNames {
+     ) -> Result<String, ApiError> {
+         let is_exact = self.namespaced.contains_key(&name)
+             || self.is_tool_search(&name)
+-            || tools.clone().into_iter().any(
+-                |tool| matches!(tool, ResponsesTool::Function(function) if function.name == name),
+-            );
++            || tools.clone().into_iter().any(|tool| tool.name() == Some(&name));
+         if is_exact {
+             return Ok(name);
+         }
+@@ -258,21 +280,19 @@ impl ResponsesToolNames {
+             .into_iter()
+             .filter_map(|tool| match tool {
+                 ResponsesTool::Namespace(namespace) => Some(namespace),
+-                ResponsesTool::Function(_) | ResponsesTool::ToolSearch(_) => None,
++                ResponsesTool::Function(_)
++                | ResponsesTool::Custom(_)
++                | ResponsesTool::ToolSearch(_) => None,
+             })
+             .flat_map(|namespace| {
+-                namespace
+-                    .tools
+-                    .iter()
+-                    .filter(|NamespacedTool::Function(function)| function.name == name)
+-                    .map(|_| {
+-                        ToolIdentity {
+-                            namespace: Some(&namespace.name),
+-                            name: &name,
+-                        }
+-                        .flat_name()
+-                        .into_owned()
+-                    })
++                namespace.tools.iter().filter(|tool| tool.name() == name).map(|_| {
++                    ToolIdentity {
++                        namespace: Some(&namespace.name),
++                        name: &name,
++                    }
++                    .flat_name()
++                    .into_owned()
++                })
+             })
+             .unique()
+             .collect_vec();
+@@ -292,6 +312,152 @@ impl ResponsesToolNames {
+     }
+ }
+ 
++impl ResponsesTool {
++    /// The name of a function or custom tool.
++    fn name(&self) -> Option<&str> {
++        match self {
++            Self::Function(function) => Some(&function.name),
++            Self::Custom(custom) => Some(&custom.name),
++            Self::Namespace(_) | Self::ToolSearch(_) => None,
++        }
++    }
++}
++
++impl NamespacedTool {
++    fn name(&self) -> &str {
++        match self {
++            Self::Function(function) => &function.name,
++            Self::Custom(custom) => &custom.name,
++        }
++    }
++}
++
++/// The function a `custom` tool is shown as: one text argument, and a grammar
++/// written into the description (Python's `custom_tool_as_function_dict`).
++fn custom_tool_function(tool: &CustomTool) -> ChatTool {
++    let guidance = match &tool.format {
++        Some(CustomToolFormat::Grammar { syntax, definition }) => Some(format!(
++            "The `{CUSTOM_INPUT}` argument must match this {syntax} grammar:\n{definition}"
++        )),
++        Some(CustomToolFormat::Text) | None => None,
++    };
++    let description = match (tool.description.as_deref(), guidance) {
++        (Some(description), Some(guidance)) if !description.is_empty() => {
++            Some(format!("{description}\n\n{guidance}"))
++        }
++        (_, Some(guidance)) => Some(guidance),
++        (description, None) => description.map(str::to_string),
++    };
++    ChatTool {
++        name: tool.name.clone(),
++        description,
++        parameters: json!({
++            "type": "object",
++            "properties": {
++                CUSTOM_INPUT: {
++                    "type": "string",
++                    "description": "The text payload for this tool.",
++                }
++            },
++            "required": [CUSTOM_INPUT],
++            "additionalProperties": false,
++        }),
++        strict: None,
++        defer_loading: tool.defer_loading,
++    }
++}
++
++/// The arguments of the function call that stands for a custom tool's call.
++pub(super) fn custom_input_arguments(input: &str) -> String {
++    json!({ CUSTOM_INPUT: input }).to_string()
++}
++
++/// The input of a custom tool's call whose arguments arrive in pieces.
++#[derive(Debug, Default)]
++pub(super) struct CustomInput {
++    arguments: String,
++    /// What the arguments gave so far, and where in them it ends.
++    text: String,
++    end: usize,
++}
++
++impl CustomInput {
++    /// Add a piece of the arguments, and return the input it adds.
++    pub(super) fn push(&mut self, piece: &str) -> String {
++        self.arguments.push_str(piece);
++        if self.end == 0 {
++            let Some(start) = custom_input_start(&self.arguments) else {
++                return String::new();
++            };
++            self.end = start;
++        }
++        let tail = &self.arguments[self.end..];
++        let whole = &tail[..whole_json_text(tail)];
++        let Ok(added) = serde_json::from_str::<String>(&format!("\"{whole}\"")) else {
++            return String::new();
++        };
++        self.end += whole.len();
++        self.text.push_str(&added);
++        added
++    }
++
++    /// The whole input, and the part that [`push`](Self::push) has not
++    /// returned. `arguments` are the parser's final ones, if the call ended.
++    /// Arguments without the expected field are the input themselves, as in
++    /// Python; those of a call that was cut off give what was read of it.
++    pub(super) fn finish(self, arguments: Option<&str>) -> (String, String) {
++        let arguments = arguments.unwrap_or(&self.arguments);
++        let input = match serde_json::from_str::<Value>(arguments) {
++            Ok(Value::Object(mut fields)) => match fields.remove(CUSTOM_INPUT) {
++                Some(Value::String(input)) => input,
++                _ => arguments.to_string(),
++            },
++            Err(_) if self.end > 0 => self.text.clone(),
++            _ => arguments.to_string(),
++        };
++        // What was sent cannot be taken back: an input that does not go on
++        // from it is sent whole.
++        let rest = input.strip_prefix(&self.text).unwrap_or(&input).to_string();
++        (input, rest)
++    }
++}
++
++/// Where the text of the input begins in the arguments of a custom tool's
++/// call: behind `{"input": "`.
++fn custom_input_start(arguments: &str) -> Option<usize> {
++    let mut rest = arguments;
++    for token in ["{", "\"input\"", ":", "\""] {
++        rest = rest.trim_ascii_start().strip_prefix(token)?;
++    }
++    Some(arguments.len() - rest.len())
++}
++
++/// How much of a JSON string's body is whole: up to its closing quote, and
++/// without an escape, or the first half of a surrogate pair, that may go on.
++fn whole_json_text(body: &str) -> usize {
++    let bytes = body.as_bytes();
++    let mut at = 0;
++    while let Some(&byte) = bytes.get(at) {
++        let len = match byte {
++            b'"' => break,
++            b'\\' if bytes.get(at + 1) == Some(&b'u') => {
++                let high = matches!(
++                    bytes.get(at + 2..at + 4),
++                    Some([b'd' | b'D', b'8' | b'9' | b'a' | b'A' | b'b' | b'B'])
++                );
++                if high { 12 } else { 6 }
++            }
++            b'\\' => 2,
++            _ => 1,
++        };
++        if at + len > bytes.len() {
++            break;
++        }
++        at += len;
++    }
++    at
++}
++
+ /// The function a `tool_search` tool is shown as: its own description and
+ /// schema, or Python's defaults when they are omitted or empty.
+ fn tool_search_function(tool: &ToolSearchTool) -> ChatTool {
+@@ -331,7 +497,6 @@ mod tests {
+     use thiserror_ext::AsReport as _;
+ 
+     use super::*;
+-    use crate::routes::openai::utils::types::Function;
+ 
+     fn request_tools(tools: serde_json::Value) -> Vec<ResponsesTool> {
+         serde_json::from_value(tools).expect("deserialize tools")
+@@ -377,17 +542,107 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn custom_tools_inside_a_namespace_are_rejected() {
+-        let error = serde_json::from_value::<Vec<ResponsesTool>>(json!([{
+-            "type": "namespace",
+-            "name": "crm",
+-            "description": "CRM tools.",
+-            "tools": [{"type": "custom", "name": "raw"}]
+-        }]))
+-        .expect_err("custom tool inside a namespace");
++    fn custom_tools_are_shown_as_functions_with_one_text_argument() {
++        let (tools, names) = ResponsesToolNames::convert(&request_tools(json!([
++            {"type": "custom", "name": "exec", "description": "Run it.", "format": {"type": "text"}},
++            {
++                "type": "custom",
++                "name": "patch",
++                "description": "Edit files.",
++                "format": {"type": "grammar", "syntax": "lark", "definition": "start: /x/"}
++            },
++            {
++                "type": "namespace",
++                "name": "crm",
++                "description": "CRM tools.",
++                "tools": [{"type": "custom", "name": "raw"}, {"type": "function", "name": "get"}]
++            }
++        ])));
+ 
+-        let report = error.to_report_string();
+-        assert!(report.contains("unknown variant `custom`"), "{report}");
++        let shown = |tool: &ChatTool| (tool.name.clone(), tool.description.clone());
++        assert_eq!(
++            tools[..3].iter().map(shown).collect_vec(),
++            [
++                ("exec".to_string(), Some("Run it.".to_string())),
++                (
++                    "patch".to_string(),
++                    Some(
++                        "Edit files.\n\nThe `input` argument must match this lark grammar:\nstart: /x/"
++                            .to_string()
++                    )
++                ),
++                ("crm__raw".to_string(), None),
++            ]
++        );
++        assert_eq!(
++            tools[0].parameters.to_string(),
++            r#"{"type":"object","properties":{"input":{"type":"string","description":"The text payload for this tool."}},"required":["input"],"additionalProperties":false}"#
++        );
++        for (name, custom) in [
++            ("exec", true),
++            ("patch", true),
++            ("crm__raw", true),
++            ("crm__get", false),
++        ] {
++            assert_eq!(names.is_custom(name), custom, "{name}");
++        }
++        assert_eq!(names.decode("crm__raw").name, "raw");
++    }
++
++    /// However the arguments are split, the pieces add up to the input.
++    #[test]
++    fn custom_input_arrives_in_pieces() {
++        let input = "*** Begin\n+\"q\" \\ \u{1f600} é\t{\"input\": 1}\n";
++        let arguments = [
++            custom_input_arguments(input),
++            // With spaces, and every character that may be escaped is.
++            r#" { "input" : "*** Begin\n+\"q\" \\ \ud83d\ude00 \u00e9\t{\"input\": 1}\n" } "#
++                .to_string(),
++        ];
++        for arguments in &arguments {
++            for size in 1..=arguments.chars().count() {
++                let mut custom = CustomInput::default();
++                let mut sent = String::new();
++                for piece in &arguments.chars().chunks(size) {
++                    sent.push_str(&custom.push(&piece.collect::<String>()));
++                }
++                assert_eq!(sent, input, "{size}");
++                assert_eq!(
++                    custom.finish(Some(arguments)),
++                    (input.to_string(), String::new())
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn custom_input_of_unusual_calls() {
++        let finished = |pieces: &[&str], last: Option<&str>| {
++            let mut custom = CustomInput::default();
++            let sent = pieces.iter().map(|piece| custom.push(piece)).collect_vec().concat();
++            let (input, rest) = custom.finish(last);
++            format!("{sent:?} then {rest:?}: {input:?}")
++        };
++        // Cut off in the middle, also in an escape.
++        assert_eq!(
++            finished(&[r#"{"input": "ab\"#], None),
++            r#""ab" then "": "ab""#
++        );
++        assert_eq!(
++            finished(&[r#"{"input": "ab\ud83d"#], None),
++            r#""ab" then "": "ab""#
++        );
++        // Another order of the fields is sent at the end.
++        let late = r#"{"why": 1, "input": "ab"}"#;
++        assert_eq!(finished(&[late], Some(late)), r#""" then "ab": "ab""#);
++        // No such field: the arguments are the input.
++        assert_eq!(
++            finished(&["ls -l"], Some("ls -l")),
++            r#""" then "ls -l": "ls -l""#
++        );
++        assert_eq!(finished(&["{}"], Some("{}")), r#""" then "{}": "{}""#);
++        assert_eq!(finished(&[], None), r#""" then "": """#);
++        assert_eq!(finished(&[r#"{"input": ""}"#], None), r#""" then "": """#);
+     }
+ 
+     #[test]
+@@ -614,17 +869,14 @@ mod tests {
+ 
+     /// Each tool as `name: description`, with a namespace's functions nested.
+     fn summary(tools: &[ResponsesTool]) -> Vec<String> {
+-        let function = |function: &Function| {
+-            format!(
+-                "{}: {}",
+-                function.name,
+-                function.description.as_deref().unwrap_or_default()
+-            )
++        let named = |name: &str, description: &Option<String>| {
++            format!("{name}: {}", description.as_deref().unwrap_or_default())
+         };
+         tools
+             .iter()
+             .map(|tool| match tool {
+-                ResponsesTool::Function(f) => function(f),
++                ResponsesTool::Function(f) => named(&f.name, &f.description),
++                ResponsesTool::Custom(c) => named(&c.name, &c.description),
+                 ResponsesTool::Namespace(namespace) => format!(
+                     "{}: {} [{}]",
+                     namespace.name,
+@@ -632,7 +884,10 @@ mod tests {
+                     namespace
+                         .tools
+                         .iter()
+-                        .map(|NamespacedTool::Function(f)| function(f))
++                        .map(|tool| match tool {
++                            NamespacedTool::Function(f) => named(&f.name, &f.description),
++                            NamespacedTool::Custom(c) => named(&c.name, &c.description),
++                        })
+                         .join(", ")
+                 ),
+                 ResponsesTool::ToolSearch(_) => "tool_search".to_string(),
+diff --git a/rust/src/server/src/routes/openai/responses/types.rs b/rust/src/server/src/routes/openai/responses/types.rs
+index d194dd2..d0d4ec5 100644
+--- a/rust/src/server/src/routes/openai/responses/types.rs
++++ b/rust/src/server/src/routes/openai/responses/types.rs
+@@ -210,11 +210,37 @@ pub enum ResponsesTool {
+     /// Function tools grouped under a namespace. The model sees each one as
+     /// `<namespace>__<name>`; see `tools.rs`.
+     Namespace(NamespaceTool),
++    /// A tool that takes free text. The model sees it as a function with one
++    /// text argument; see `tools.rs`.
++    Custom(CustomTool),
+     /// A tool search the client runs. The model sees it as a `tool_search`
+     /// function; see `tools.rs`.
+     ToolSearch(ToolSearchTool),
+ }
+ 
++/// Responses API `custom` tool: its input is text, not JSON arguments.
++#[serde_with::skip_serializing_none]
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct CustomTool {
++    pub name: String,
++    #[serde(default)]
++    pub description: Option<String>,
++    /// What the input looks like. Told to the model, not enforced, as in
++    /// Python.
++    #[serde(default)]
++    pub format: Option<CustomToolFormat>,
++    #[serde(default)]
++    pub defer_loading: Option<bool>,
++}
++
++/// The input format of a [`CustomTool`].
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++#[serde(tag = "type", rename_all = "snake_case")]
++pub enum CustomToolFormat {
++    Text,
++    Grammar { syntax: String, definition: String },
++}
++
+ /// Responses API `tool_search` tool: the model searches for tools to load,
+ /// the client runs the search, and a `tool_search_output` input item returns
+ /// the tools it found.
+@@ -249,12 +275,12 @@ pub struct NamespaceTool {
+     pub tools: Vec<NamespacedTool>,
+ }
+ 
+-/// One tool inside a [`NamespaceTool`]. Custom tools are rejected during
+-/// deserialization, as they are at the top level.
++/// One tool inside a [`NamespaceTool`].
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ #[serde(tag = "type", rename_all = "snake_case")]
+ pub enum NamespacedTool {
+     Function(Function),
++    Custom(CustomTool),
+ }
+ 
+ /// Responses API `tool_choice` field.
+@@ -274,6 +300,7 @@ pub enum ResponseToolChoice {
+ #[serde(tag = "type", rename_all = "snake_case")]
+ pub enum ResponseToolChoiceObject {
+     Function(FunctionChoice),
++    Custom(FunctionChoice),
+     AllowedTools {
+         mode: AllowedToolsMode,
+         tools: Vec<ToolReference>,
+@@ -423,8 +450,7 @@ pub struct ResponsesRequest {
+ /// Variants cover the supported Responses API history surface: messages,
+ /// function calls, function call outputs, tool search calls and outputs, and
+ /// reasoning items, plus the `additional_tools` items that declare tools.
+-/// Other item types (`custom_tool_call`, `mcp_call`, ...) fail
+-/// deserialization; `item_reference` is kept to report that it requires the
++/// Other item types (`mcp_call`, ...) fail deserialization; `item_reference` is kept to report that it requires the
+ /// response store.
+ #[derive(Debug, Clone, PartialEq, Deserialize)]
+ #[serde(tag = "type", rename_all = "snake_case", remote = "Self")]
+@@ -434,6 +460,8 @@ pub enum ResponseInputItem {
+     Message(ResponseInputMessage),
+     FunctionCall(ResponseInputFunctionCall),
+     FunctionCallOutput(ResponseInputFunctionCallOutput),
++    CustomToolCall(ResponseInputCustomToolCall),
++    CustomToolCallOutput(ResponseInputFunctionCallOutput),
+     ToolSearchCall(ResponseInputToolSearchCall),
+     ToolSearchOutput(ResponseInputToolSearchOutput),
+     Reasoning(ResponseInputReasoning),
+@@ -550,7 +578,22 @@ pub struct ResponseInputFunctionCall {
+     pub status: Option<ResponseItemStatus>,
+ }
+ 
+-/// One `function_call_output` input item (tool result in history).
++/// One `custom_tool_call` input item (a custom tool's call in history).
++#[serde_with::skip_serializing_none]
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct ResponseInputCustomToolCall {
++    pub call_id: String,
++    pub name: String,
++    /// Namespace of a custom tool from a `namespace` tool.
++    #[serde(default)]
++    pub namespace: Option<String>,
++    pub input: String,
++    #[serde(default)]
++    pub id: Option<String>,
++}
++
++/// One `function_call_output` or `custom_tool_call_output` input item (tool
++/// result in history).
+ #[serde_with::skip_serializing_none]
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct ResponseInputFunctionCallOutput {
+@@ -693,6 +736,16 @@ pub enum ResponseOutputItem {
+         #[serde(default)]
+         status: Option<ResponseItemStatus>,
+     },
++    /// A call of a `custom` tool. Like Python's, it has no status.
++    CustomToolCall {
++        id: String,
++        call_id: String,
++        /// The tool name, without its namespace.
++        name: String,
++        #[serde(default)]
++        namespace: Option<String>,
++        input: String,
++    },
+     Reasoning {
+         id: String,
+         summary: Vec<TextPart>,
+@@ -722,6 +775,7 @@ impl ResponseOutputItem {
+             Self::FunctionCall { status, .. } | Self::Reasoning { status, .. } => {
+                 *status = Some(ResponseItemStatus::Incomplete)
+             }
++            Self::CustomToolCall { .. } => {}
+         }
+     }
+ }
+@@ -926,12 +980,12 @@ mod tests {
+         let error = serde_json::from_value::<ResponsesRequest>(json!({
+             "input": [
+                 {"role": "user", "content": "hi"},
+-                {"type": "custom_tool_call", "call_id": "call_1", "name": "f", "input": ""},
++                {"type": "mcp_call", "id": "call_1", "name": "f", "arguments": ""},
+             ],
+         }))
+         .unwrap_err();
+ 
+-        assert!(error.to_string().contains("unknown variant `custom_tool_call`"));
++        assert!(error.to_string().contains("unknown variant `mcp_call`"));
+     }
+ 
+     #[test]
+@@ -939,8 +993,8 @@ mod tests {
+         for (tools, expected) in [
+             (json!("oops"), "expected a sequence"),
+             (
+-                json!([{"type": "custom", "name": "exec"}]),
+-                "unknown variant `custom`",
++                json!([{"type": "mcp", "name": "exec"}]),
++                "unknown variant `mcp`",
+             ),
+         ] {
+             let error = serde_json::from_value::<ResponsesRequest>(json!({

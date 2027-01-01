@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 12:59:06 +0000
+Subject: [PATCH 75/76] Rust frontend: images in tool results of /v1/responses
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: a function_call_output with an image (a screenshot that a client shows
+the model) was refused. The Python server takes it. This is the code of upstream
+commit 57dbcd0102 (#69671), made after v0.36.0.
+Quality: the same prompt as the Python server for such requests.
+Tests: cargo test -p vllm-server responses.
+Upstream status: merged as #69671; goes with the next upstream pin.
+---
+ .../src/routes/openai/responses/convert.rs    | 41 ++++---------------
+ 1 file changed, 8 insertions(+), 33 deletions(-)
+
+diff --git a/rust/src/server/src/routes/openai/responses/convert.rs b/rust/src/server/src/routes/openai/responses/convert.rs
+index c9059ce..80cafa3 100644
+--- a/rust/src/server/src/routes/openai/responses/convert.rs
++++ b/rust/src/server/src/routes/openai/responses/convert.rs
+@@ -507,7 +507,7 @@ fn convert_input(
+             ResponseInputItem::FunctionCallOutput(output) => {
+                 assistant.flush(&mut messages);
+                 messages.push(ChatMessage::tool_response(
+-                    output.output.into_text_content()?,
++                    convert_content_parts(output.output)?,
+                     output.call_id,
+                 ));
+             }
+@@ -580,7 +580,8 @@ fn convert_input(
+     })
+ }
+ 
+-/// Convert message content into internal chat content.
++/// Convert message or `function_call_output` content into internal chat
++/// content, so a tool result carries the same parts as a user message.
+ fn convert_content_parts(content: ResponseMessageContent) -> Result<ChatContent, ApiError> {
+     match content {
+         ResponseMessageContent::Text(text) => Ok(ChatContent::Text(text)),
+@@ -792,35 +793,6 @@ fn assistant_text_blocks(
+     Ok(texts.into_iter().map(|text| AssistantContentBlock::Text { text }).collect())
+ }
+ 
+-impl ResponseMessageContent {
+-    /// Lower `function_call_output` content, keeping its text parts so the
+-    /// renderer joins them as for a chat tool message; non-text parts are
+-    /// rejected (tool outputs support text only in this frontend).
+-    fn into_text_content(self) -> Result<ChatContent, ApiError> {
+-        match self {
+-            Self::Text(text) => Ok(ChatContent::Text(text)),
+-            Self::Parts(parts) => parts
+-                .into_iter()
+-                .map(|part| -> Result<ChatContentPart, ApiError> {
+-                    match part {
+-                        ResponseInputContentPart::InputText { text }
+-                        | ResponseInputContentPart::OutputText { text, .. } => {
+-                            Ok(ChatContentPart::text(text))
+-                        }
+-                        other => bail_invalid_request!(
+-                            param = "input",
+-                            "function_call_output only supports text content parts; got part type \
+-                         '{}'",
+-                            part_type_name(&other)
+-                        ),
+-                    }
+-                })
+-                .try_collect()
+-                .map(ChatContent::Parts),
+-        }
+-    }
+-}
+-
+ /// Build the `usage` block of a completed response.
+ pub(crate) fn build_usage(usage: &vllm_chat::ChatTokenUsage) -> ResponseUsage {
+     ResponseUsage {
+@@ -1179,7 +1151,8 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn text_parts_reach_the_renderer_as_parts() {
++    fn text_and_image_parts_reach_the_renderer_in_order() {
++        let radar = "https://example.com/radar.png";
+         let input = serde_json::from_value(json!([
+             {"role": "user", "content": "What is the weather?"},
+             {
+@@ -1201,7 +1174,8 @@ mod tests {
+                 "call_id": "call_1",
+                 "output": [
+                     {"type": "input_text", "text": "Sunny"},
+-                    {"type": "input_text", "text": "25C"}
++                    {"type": "input_text", "text": "25C"},
++                    {"type": "input_image", "image_url": radar}
+                 ]
+             }
+         ]))
+@@ -1230,6 +1204,7 @@ mod tests {
+                     ChatContent::Parts(vec![
+                         ChatContentPart::text("Sunny"),
+                         ChatContentPart::text("25C"),
++                        ChatContentPart::image_url(radar),
+                     ]),
+                     "call_1",
+                 ),
