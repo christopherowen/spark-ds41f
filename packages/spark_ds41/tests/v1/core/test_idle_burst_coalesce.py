@@ -157,6 +157,7 @@ def test_engine_core_proc_drains_an_idle_burst(monkeypatch):
 
         def __init__(self):
             self._deferred_inputs = []
+            self._reported_idle = False
             self.input_queue: queue.Queue = queue.Queue()
             self.aborts_queue: queue.Queue = queue.Queue()
             self.process_input_queue_block = True
