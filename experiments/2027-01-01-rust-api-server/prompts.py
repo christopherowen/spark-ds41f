@@ -1,5 +1,5 @@
 """usage: prompts.py URL_A URL_B MODEL [IMAGES]   Sends the same chats to the /render path of two API servers and compares the token ids they would give the engine. Prints each chat that differs, with the first place.
-URL_A is the Python server, URL_B the Rust one. The Python server has no such path for /v1/messages: its own code, which has to be importable here, turns the request into a chat.
+URL_A is the Python server, URL_B the Rust one. The Python server has no such path for /v1/messages and /v1/responses: its own code, which has to be importable here, turns the request into a chat.
 IMAGES is a folder with .png or .jpg files; for these the data the model gets is compared too. Exit code 1 if anything differs, or if neither server answers a chat that should work."""
 import base64, glob, itertools, json, sys, urllib.error, urllib.request
 
@@ -11,7 +11,20 @@ pictures = []  # of the last two requests
 
 
 def as_chat(body):
-    """A /v1/messages request as the chat that the Python server makes of it."""
+    """A /v1/messages or /v1/responses request as the chat that the Python server makes of it."""
+    if "input" in body:
+        from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
+        from vllm.entrypoints.openai.responses.utils import construct_input_messages
+        from vllm.renderers.online_renderer import construct_tool_dicts
+        request = ResponsesRequest(**body)
+        tools, chat = construct_tool_dicts(request.template_tools(), request.tool_choice, exclude_tools_when_tool_choice_none=False), request.build_chat_params()
+        kwargs = dict(chat.chat_template_kwargs)
+        out = dict(model=body["model"], messages=construct_input_messages(request_instructions=request.instructions, request_input=request.input), add_generation_prompt=kwargs.pop("add_generation_prompt"), continue_final_message=kwargs.pop("continue_final_message"), chat_template_kwargs=kwargs)
+        if tools:
+            out.update(tools=tools, tool_choice=chat.tool_choice if isinstance(chat.tool_choice, str) else "auto")
+        if chat.reasoning_effort is not None:
+            out["reasoning_effort"] = chat.reasoning_effort
+        return json.loads(json.dumps(out, default=lambda x: x.model_dump(mode="json", exclude_none=True) if hasattr(x, "model_dump") else list(x)))
     from vllm.entrypoints.anthropic.protocol import AnthropicMessagesRequest
     from vllm.entrypoints.anthropic.serving import AnthropicServingMessages
     return AnthropicServingMessages.to_chat_completion_request(AnthropicMessagesRequest(**body)).model_dump(mode="json", exclude_none=True, exclude_unset=True)
@@ -134,11 +147,26 @@ messages = {
         say("user", [block(type="tool_result", tool_use_id="t1", content=[block(type="text", text="12 °C")]), block(type="text", text="and tomorrow?")])]),
 }
 cases += [(f"messages {n}", "/v1/messages/render", dict(body, model=model, max_tokens=100)) for n, body in messages.items()]
+FUNCTION = dict(type="function", name="get_weather", description="Weather", strict=False, parameters=dict(type="object", properties=dict(city=dict(type="string"))))
+turn = lambda role, *texts: dict(type="message", role=role, content=[dict(type="output_text" if role == "assistant" else "input_text", text=t) for t in texts])
+calls = [dict(type="reasoning", id="r1", summary=[], content=[dict(type="reasoning_text", text="look")]), dict(type="function_call", call_id="c1", name="get_weather", arguments='{"city": "Köln"}'), dict(type="function_call_output", call_id="c1", output="12 °C")]
+responses = {
+    "text": dict(input="Hello"), "instructions": dict(instructions="Be short.", input="Hello"), "messages": dict(input=[turn("user", "Hello"), turn("assistant", "Hi"), turn("user", "Go on")]),
+    "plain roles": dict(input=[dict(role="system", content="Be short."), dict(role="user", content="Hello"), dict(role="assistant", content="Hi"), dict(role="user", content="Go on")]),
+    "developer": dict(instructions="Be short.", input=[turn("developer", "Rules.", "More rules."), turn("user", "<environment>x</environment>"), turn("user", "Hello")]),
+    "developer later": dict(instructions="Be short.", input=[turn("developer", "Rules."), turn("user", "Hello"), turn("assistant", "Hi"), turn("developer", "New rules."), turn("user", "Go on")]),
+    "calls": dict(instructions="Be short.", tools=[FUNCTION], input=[turn("user", "Wetter?"), *calls]), "calls, later": dict(instructions="Be short.", tools=[FUNCTION], input=[turn("user", "Wetter?"), *calls, turn("assistant", "12 degrees."), turn("user", "Thanks")]),
+    "two calls": dict(tools=[FUNCTION], input=[turn("user", "Wetter?"), calls[1], dict(calls[1], call_id="c2", arguments='{"city": "Oslo"}'), dict(calls[2], call_id="c2", output="3 °C"), calls[2]]),
+    "custom tool": dict(tools=[FUNCTION, dict(type="custom", name="apply_patch", description="Edit files")], input=[turn("user", "Hello")]),
+    "no thinking": dict(reasoning=dict(effort="none"), input="Hello"), "low": dict(reasoning=dict(effort="low"), input="Hello"), "high": dict(reasoning=dict(effort="high"), tools=[FUNCTION], input="Hello"),
+    "schema (only the Rust server puts it into the prompt, as for chats)": dict(input="Hello", text=dict(format=dict(type="json_schema", name="a", schema=dict(type="object", properties=dict(a=dict(type="string")), required=["a"], additionalProperties=False)))),
+}
+cases += [(f"responses {n}", "/v1/responses/render", dict(body, model=model, max_output_tokens=100)) for n, body in responses.items()]
 same = bad = 0
 params = {}
 for name, path, body in cases:
     pictures.clear()
-    (ca, ia, pa), (cb, ib, pb) = ask(a, "/v1/chat/completions/render", as_chat(body)) if "messages/" in path else ask(a, path, body), ask(b, path, body)
+    (ca, ia, pa), (cb, ib, pb) = ask(a, "/v1/chat/completions/render", as_chat(body)) if "messages/" in path or "responses/" in path else ask(a, path, body), ask(b, path, body)
     if any(pictures) and not same_pictures(*pictures):
         bad += 1
         print(f"OTHER IMAGE DATA {name}")
