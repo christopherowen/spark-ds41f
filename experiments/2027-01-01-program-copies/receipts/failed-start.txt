@@ -1,0 +1,54 @@
+(EngineCore pid=91) INFO 01-01 21:05:05 [mixin.py:342] Moved 1234 host copies of GPU programs, 1.07 GiB, to a file in /cache/ds41_expert_slots in 0.7 s; the engine's ordinary memory fell by 1.06 GiB
+(EngineCore pid=91) INFO 01-01 21:05:11 [mixin.py:342] Moved 809 host copies of GPU programs, 0.0 GiB, to a file in /cache/ds41_expert_slots in 0.2 s; the engine's ordinary memory fell by 0.0 GiB
+(EngineCore pid=91) INFO 01-01 21:05:11 [mixin.py:416] [memory_breakdown] rank=0 weights=8.44 GiB kv_cache=1.07 GiB workspace=1.28 GiB other_torch_allocated=0.0 GiB torch_allocated=9.7 GiB torch_reserved=10.03 GiB torch_allocator
+(EngineCore pid=91) INFO 01-01 21:05:11 [core.py:460] init engine (profile, create kv cache, warmup model) took 18.05 s
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291] Failed to import lazy reasoning parser 'deepseek_v41' from vllm.reasoning.deepseek_v41_engine_reasoning_parser: 
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291] Traceback (most recent call last):
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/opt/spark-ds41f/candidate/vllm/vllm/reasoning/abs_reasoning_parsers.py", line 281, in _load_lazy_parser
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     mod = importlib.import_module(module_path)
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/usr/lib/python3.14/importlib/__init__.py", line 88, in import_module
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     return _bootstrap._gcd_import(name[level:], package, level)
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]            ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "<frozen importlib._bootstrap>", line 1411, in _gcd_import
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "<frozen importlib._bootstrap>", line 1376, in _find_and_load
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "<frozen importlib._bootstrap>", line 1347, in _find_and_load_unlocked
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "<frozen importlib._bootstrap>", line 943, in _load_unlocked
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "<frozen importlib._bootstrap_external>", line 763, in exec_module
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "<frozen importlib._bootstrap>", line 496, in _call_with_frames_removed
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/opt/spark-ds41f/candidate/vllm/vllm/reasoning/deepseek_v41_engine_reasoning_parser.py", line 4, in <module>
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     from vllm.parser.engine.registered_adapters import DeepSeekV41ParserReasoningAdapter
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/opt/spark-ds41f/candidate/vllm/vllm/parser/__init__.py", line 4, in <module>
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     from vllm.parser.abstract_parser import (
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     ...<2 lines>...
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     )
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/opt/spark-ds41f/candidate/vllm/vllm/parser/abstract_parser.py", line 67, in <module>
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     @dataclass(slots=True)
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]      ~~~~~~~~~^^^^^^^^^^^^
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/usr/lib/python3.14/dataclasses.py", line 1441, in wrap
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     return _process_class(cls, init, repr, eq, order, unsafe_hash,
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]                           frozen, match_args, kw_only, slots,
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]                           weakref_slot)
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/usr/lib/python3.14/dataclasses.py", line 1041, in _process_class
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     cls_annotations = annotationlib.get_annotations(
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]         cls, format=annotationlib.Format.FORWARDREF)
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/usr/lib/python3.14/annotationlib.py", line 1003, in get_annotations
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     ann = _get_and_call_annotate(obj, format)
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/usr/lib/python3.14/annotationlib.py", line 1163, in _get_and_call_annotate
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     ann = call_annotate_function(annotate, format, owner=obj)
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/usr/lib/python3.14/annotationlib.py", line 850, in call_annotate_function
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     result = func(Format.VALUE_WITH_FAKE_GLOBALS)
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/opt/spark-ds41f/candidate/vllm/vllm/parser/abstract_parser.py", line 71, in __annotate__
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     reasoning_ended: bool = False
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]                      ^^^^
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/usr/lib/python3.14/annotationlib.py", line 684, in __missing__
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     fwdref = _Stringifier(
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]         key,
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     ...<3 lines>...
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]         stringifier_dict=self,
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     )
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]   File "/usr/lib/python3.14/annotationlib.py", line 368, in __init__
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]     assert isinstance(node, (ast.AST, str))
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291]            ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=91) ERROR 01-01 21:05:11 [abs_reasoning_parsers.py:291] AssertionError
+(EngineCore pid=91) ERROR 01-01 21:05:11 [core.py:2009] EngineCore failed to start.
+(EngineCore pid=91) ERROR 01-01 21:05:11 [core.py:2009] Traceback (most recent call last):

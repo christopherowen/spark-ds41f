@@ -15,6 +15,57 @@ improved the precision of the first coefficients. The end-to-end checks
 did not establish a consistent gain in log probability accuracy or speed.
 The candidate retains image and adapter support with one implementation.
 
+## Revision 11
+
+vLLM's Rust API server (`vllm-rs`) takes the requests on every shape, in place of the Python one
+([record](../2027-01-01-rust-api-server/README.md)). It is built from the same patched vLLM tree
+(`docker/Dockerfile`, stage `vllm-rs-builder`). Nineteen patches bring it our names, prompt rules,
+tool handling and counters, and replace the Python process that started it by one of less than 20 MiB.
+`VLLM_USE_RUST_FRONTEND` is set in every profile. `VLLM_MAX_IMAGE_PIXELS` is gone: the Rust server
+refuses it and bounds the memory of images itself.
+
+Against the Python server decode speed is the same, first tokens come as soon or sooner, and the head
+keeps 0.7 to 0.9 GiB more. Runs of revisions 9, 10 and 11 back to back showed no difference for one
+request on two Sparks. Options that are lost are listed in the record; the patches that only change
+the Python server stay in the series but no longer run.
+
+**More experts in memory.** Two Sparks hold 11,700 slots of half an expert instead of 10,900. The last
+400 lend their 3.3 GiB to long prompts and to images, as 563 slots on one Spark have done before
+([record](../2027-01-01-two-spark-lending/README.md)). One Spark holds 6,003 experts instead of 5,903.
+
+Faults that came up with it, all fixed:
+
+- Two Sparks: PyTorch kept the blocks of every prompt length until the memory guard stopped the
+  engine. They now go back before that ([record](../2027-01-01-two-spark-prompt-cache/README.md)).
+- One Spark: when memory was short, every second prompt of 1,024 to 4,095 tokens emptied all 563
+  slots that can be lent instead of about 55, and took 0.8 s longer
+  ([record](../2027-01-01-one-spark-prompt-loans/README.md)).
+- Groups of eight at an idle engine came 8 s late on one Spark, 3 to 5 of 18. The Rust server closed
+  a group after 1 ms without a request, and requests of one client come up to 3.1 ms apart. It now waits
+  as long as a split would cost (0081), and the engine waits for as many as the server announces (0080).
+  The smaller groups of revision 10b wait in the Rust server as well. 0 of 18 groups were late on
+  one Spark and 0 of 18 on two (image r11e).
+- Every start on one and two Sparks since 2026-12-28: the swap of GPU programs to a file took pages that hold other data as
+  well, and could damage the engine's memory. One start ended with an error. Only programs with pages of
+  their own are swapped now ([record](../2027-01-01-program-copies/README.md)).
+- An answer to a prompt of 4,000 tokens or more stood still for 0.14 to 0.2 s at its fourth token, when
+  the slots took the lent memory back at once. They now get it in parts of 256 MiB beside the steps that
+  follow ([record](../2027-01-01-idle-memory-return/README.md)).
+
+The [image](receipts/image-r11f.json) is built on dgx1 from `ca8bc992e6f`. That commit still has the
+package tree of the image before it in `upstreams.lock.json`; `3451c86257d` corrects the line. The image
+and the profiles have the right tree.
+
+**What is checked, on 2027-01-01:**
+
+- Image r11f: the package tests (1,032 passed, 1 skipped because it needs two GPUs). It has not served
+  the model yet. Two starts on each of one, two, three and four Sparks follow.
+- Image r11e, which differs only in when the slots get lent memory back: one and two Sparks, with full
+  context, images and groups of eight. The least memory available on two Sparks was 2.60 GiB, the limit
+  we ask for. Three and four Sparks last served with an earlier build of the Rust server.
+- Repository tests: `test_lab`, `test_deep_prompt_pacing` and `test_prefill_segment_starvation` fail, as
+  before this revision.
+
 ## Revision 10b
 
 The [short request experiment](../2027-01-01-short-admission/README.md)
@@ -183,7 +234,7 @@ whole chunk and can pause it for other work. Early dispatch and the
 native copy substitution remain off.
 
 The TP1 configuration keeps the 30-copy ceiling. It reserves 5,903
-expert slots instead of 5,927 to recover about 0.4 GiB of headroom after
+expert slots (6,003 since revision 11) instead of 5,927 to recover about 0.4 GiB of headroom after
 startup. The 563 slots available to lend during prefill and the memory
 guards stay unchanged. The separate TP1 4K override remains at 5,560.
 
@@ -274,7 +325,7 @@ r20's 17 and the [two-hop gather](../2026-12-31-two-hop-gather/README.md), which
 | [Attention read-ahead](../2026-12-29-read-ahead-in-attention/README.md) | Keep active slots protected, retire L2 marks in stream, test promotion of reads already in flight. |
 | [Copy read-ahead](../2026-12-29-copied-text-by-time/README.md) | Test the queue-depth cutoff and learning for experts outside the cache. |
 | [Prompt victims](../2026-12-29-prompt-victims-last-step/README.md) | Look ahead eight rows when less than half the experts fit. Watch the first 60 output tokens and the next request after copying. |
-| [TP2 memory](../2026-12-29-two-spark-memory-to-slots/README.md) | Direct and switched profiles use 10,900 slots and 2,467,279,360 KV bytes per rank. Preserve full contexts and per-sequence capacity. TP2 keeps graph 1 for steering and uses 3 for LoRA. TP1 keeps graphs 0 and 3. |
+| [TP2 memory](../2026-12-29-two-spark-memory-to-slots/README.md) | Direct and switched profiles use 10,900 slots (11,700 since revision 11, of which 400 lend) and 2,467,279,360 KV bytes per rank. Preserve full contexts and per-sequence capacity. TP2 keeps graph 1 for steering and uses 3 for LoRA. TP1 keeps graphs 0 and 3. |
 | [Remove unused paths](../2026-12-29-only-ways-left/HANDOFF.md) | Keep leaf-first eviction with a fallback when all leaves are pinned. Exercise sink and vocabulary selection, kernel preparation and unconditional startup ordering. |
 
 ## Selection and acceptance

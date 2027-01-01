@@ -665,6 +665,8 @@ class DeepseekV41ModelState(DefaultModelState):
                 answering=not in_prompt.all() or any(r not in batch.req_ids[:n] for r in live),
             )
         if pool.memory_slots == 0:
+            if served:
+                pool.watch_prompt_cache(int(rows.sum()), prompt=bool(in_prompt.any()))
             return
         paused = getattr(self.model, "paused_prefill_rows", None)
         paused_rows = int(paused()) if callable(paused) else 0

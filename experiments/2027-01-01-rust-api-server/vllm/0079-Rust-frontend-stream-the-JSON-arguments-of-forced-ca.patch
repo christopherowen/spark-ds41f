@@ -1,0 +1,300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 17:29:11 +0000
+Subject: [PATCH 79/79] Rust frontend: stream the JSON arguments of forced
+ calls
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: 0070 streams a list or an object in a tool's arguments while it is
+written for tools with strict: true only. A grammar also covers the calls of a
+request with tool_choice required or a named tool, parallel_tool_calls: false, or
+an answer format next to its tools, and keeps their values valid JSON whether or
+not the tool is strict. The parser is now told so, as patch 0057 does in the
+Python server.
+Quality: the same arguments in more pieces.
+Tests: cargo test -p vllm-chat a_forced_call_streams_its_json_values;
+experiments/2027-01-01-rust-api-server/restored.py with an engine.
+Upstream status: local.
+---
+ rust/src/chat/src/output/default/mod.rs       | 110 +++++++++++++++---
+ rust/src/parser/src/output_grammar.rs         |   2 +-
+ .../src/tool/deepseek_dsml/deepseek_v41.rs    |   4 +
+ rust/src/parser/src/tool/deepseek_dsml/mod.rs |   6 +-
+ rust/src/parser/src/tool/mod.rs               |   4 +
+ rust/src/parser/src/unified/combined.rs       |   6 +
+ rust/src/parser/src/unified/mod.rs            |   3 +
+ 7 files changed, 117 insertions(+), 18 deletions(-)
+
+diff --git a/rust/src/chat/src/output/default/mod.rs b/rust/src/chat/src/output/default/mod.rs
+index 8128118b..29f387db 100644
+--- a/rust/src/chat/src/output/default/mod.rs
++++ b/rust/src/chat/src/output/default/mod.rs
+@@ -7,7 +7,7 @@ mod parsers;
+ mod unified;
+ 
+ use futures::StreamExt as _;
+-use vllm_parser::output_grammar::{BuiltOutputGrammar, OutputGrammarContext};
++use vllm_parser::output_grammar::{BuiltOutputGrammar, OutputGrammarContext, tool_grammar_applies};
+ use vllm_parser::unified::{CombinedParser, UnifiedParser};
+ use xgrammar_structural_tag::ToolChoice;
+ use xgrammar_structural_tag::format::Format;
+@@ -52,6 +52,18 @@ struct GrammarInputs {
+     answer: Option<Format>,
+ }
+ 
++impl GrammarInputs {
++    fn context(&self) -> OutputGrammarContext<'_> {
++        OutputGrammarContext {
++            tools: &self.tools,
++            tool_choice: &self.tool_choice,
++            tool_strict_level: self.tool_strict_level,
++            parallel_tool_calls: self.parallel_tool_calls,
++            answer: self.answer.as_ref(),
++        }
++    }
++}
++
+ impl DefaultChatOutputProcessor {
+     /// Build the default output processor and apply any parser-specific request
+     /// adjustments.
+@@ -65,25 +77,29 @@ impl DefaultChatOutputProcessor {
+         parsers: &ResolvedParsers,
+         tool_strict_level: Option<ToolStrictLevel>,
+     ) -> ChatResult<Self> {
+-        let parser = parsers.create(request)?;
++        let mut parser = parsers.create(request)?;
+ 
+         if parser.preserve_special_tokens() {
+             request.decode_options.skip_special_tokens = Some(false);
+         }
+         let tool_strict_level =
+             tool_strict_level.unwrap_or_else(|| parser.default_tool_strict_level());
++        let grammar_inputs = GrammarInputs {
++            tools: request.callable_tools().to_vec(),
++            tool_choice: request.tool_choice().into(),
++            tool_strict_level,
++            parallel_tool_calls: request.parallel_tool_calls(),
++            answer: request.sampling_params.structured_outputs.as_ref().and_then(answer_format),
++        };
++        if tool_grammar_applies(&grammar_inputs.context()) {
++            parser.calls_follow_grammar();
++        }
+ 
+         Ok(Self {
+             parser,
+             max_tool_calls: request.max_tool_calls(),
+             attach_logprobs: request.attach_logprobs_to_blocks,
+-            grammar_inputs: Some(GrammarInputs {
+-                tools: request.callable_tools().to_vec(),
+-                tool_choice: request.tool_choice().into(),
+-                tool_strict_level,
+-                parallel_tool_calls: request.parallel_tool_calls(),
+-                answer: request.sampling_params.structured_outputs.as_ref().and_then(answer_format),
+-            }),
++            grammar_inputs: Some(grammar_inputs),
+         })
+     }
+ 
+@@ -116,13 +132,7 @@ impl ChatOutputProcessor for DefaultChatOutputProcessor {
+             return Ok(None);
+         };
+         self.parser
+-            .build_output_grammar(&OutputGrammarContext {
+-                tools: &inputs.tools,
+-                tool_choice: &inputs.tool_choice,
+-                tool_strict_level: inputs.tool_strict_level,
+-                parallel_tool_calls: inputs.parallel_tool_calls,
+-                answer: inputs.answer.as_ref(),
+-            })
++            .build_output_grammar(&inputs.context())
+             .map_err(|error| Error::OutputGrammar {
+                 error: Box::new(error),
+             })
+@@ -150,6 +160,7 @@ mod tests {
+     use thiserror_ext::AsReport as _;
+     use vllm_engine_core_client::protocol::structured_outputs::StructuredOutputsParams;
+     use vllm_parser::output_grammar::BuiltOutputGrammar;
++    use vllm_parser::unified::{UnifiedParserEvent, UnifiedParserOutput};
+     use vllm_text::output::{DecodedTextEvent, Finished};
+     use vllm_text::tokenizer::DynTokenizer;
+     use vllm_text::{DecodedText, SampledDelta};
+@@ -285,6 +296,73 @@ mod tests {
+         assert!(build(ToolStrictLevel::Parameter, None, ChatToolChoice::None).is_none());
+     }
+ 
++    /// A grammar keeps the JSON of a forced call sound, so its lists and objects
++    /// stream while they are written, though the tool is not strict.
++    #[test]
++    fn a_forced_call_streams_its_json_values() {
++        let pieces = |choice| {
++            let tools = vec![ChatTool {
++                name: "edit".to_string(),
++                description: None,
++                parameters: serde_json::json!({"type": "object", "properties": {"edits": {"type": "array"}}}),
++                strict: None,
++                defer_loading: None,
++            }];
++            let mut request = ChatRequest {
++                tool_context: ResolvedToolContext::new(&[], tools, Some(choice), true).unwrap(),
++                ..ChatRequest::for_test()
++            };
++            let parser = ParserSelection::Explicit("deepseek_v41".to_string());
++            let mut processor = new_processor(
++                &mut request,
++                "other-model",
++                tokenizer(),
++                &parser,
++                &ParserSelection::None,
++                None,
++            )
++            .unwrap();
++            processor.initialize(&[]).unwrap();
++            let mut pieces = Vec::new();
++            for text in [
++                "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"edit\">\n<｜DSML｜ parameter name=\"edits\" string=\"false\">",
++                "[{\"a\": 1}, ",
++                "{\"b\": 2}]",
++                "</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
++            ] {
++                let mut output = UnifiedParserOutput::default();
++                processor
++                    .parser
++                    .parse_into(DecodedText::unattributed(text), &mut output)
++                    .unwrap();
++                pieces.push(
++                    (output.events.iter())
++                        .filter_map(|event| match event {
++                            UnifiedParserEvent::ToolCall(call) => Some(call.arguments.as_str()),
++                            _ => None,
++                        })
++                        .collect::<String>(),
++                );
++            }
++            pieces
++        };
++        let whole = "{\"edits\": [{\"a\": 1}, {\"b\": 2}]}";
++        let forced = [
++            ChatToolChoice::Required,
++            ChatToolChoice::Function {
++                name: "edit".to_string(),
++            },
++        ];
++        for choice in forced {
++            let pieces = pieces(choice);
++            assert_eq!(pieces.concat(), whole);
++            assert!(pieces[1].contains("{\"a\": 1}"), "{pieces:?}");
++        }
++        let held = pieces(ChatToolChoice::Auto);
++        assert_eq!(held.concat(), whole);
++        assert!(!held[1].contains("\"a\""), "{held:?}");
++    }
++
+     /// A tool that a tool response loaded constrains the output like a
+     /// declared one, though it is never listed in the prompt.
+     #[test]
+diff --git a/rust/src/parser/src/output_grammar.rs b/rust/src/parser/src/output_grammar.rs
+index d1636b30..dfbd1d82 100644
+--- a/rust/src/parser/src/output_grammar.rs
++++ b/rust/src/parser/src/output_grammar.rs
+@@ -278,7 +278,7 @@ pub(crate) fn refuse_answer_without_tool_grammar(ctx: &OutputGrammarContext<'_>)
+ }
+ 
+ /// Whether the request asks for a tool grammar at all.
+-pub(crate) fn tool_grammar_applies(ctx: &OutputGrammarContext<'_>) -> bool {
++pub fn tool_grammar_applies(ctx: &OutputGrammarContext<'_>) -> bool {
+     if ctx.tools.is_empty() {
+         return false;
+     }
+diff --git a/rust/src/parser/src/tool/deepseek_dsml/deepseek_v41.rs b/rust/src/parser/src/tool/deepseek_dsml/deepseek_v41.rs
+index d65d5dee..53676d8c 100644
+--- a/rust/src/parser/src/tool/deepseek_dsml/deepseek_v41.rs
++++ b/rust/src/parser/src/tool/deepseek_dsml/deepseek_v41.rs
+@@ -26,6 +26,10 @@ impl ToolParser for DeepSeekV41ToolParser {
+         true
+     }
+ 
++    fn calls_follow_grammar(&mut self) {
++        self.0.calls_follow_grammar = true;
++    }
++
+     fn structural_tag_builder(&self) -> Option<&dyn StructuralTagBuilder> {
+         Some(xgrammar_structural_tag::Model::DeepSeekV41.builder())
+     }
+diff --git a/rust/src/parser/src/tool/deepseek_dsml/mod.rs b/rust/src/parser/src/tool/deepseek_dsml/mod.rs
+index 566ef33c..01e99430 100644
+--- a/rust/src/parser/src/tool/deepseek_dsml/mod.rs
++++ b/rust/src/parser/src/tool/deepseek_dsml/mod.rs
+@@ -238,6 +238,8 @@ struct DeepSeekDsmlToolParser {
+     tool_parameters: ToolSchemas,
+     /// The tools with `strict: true`, whose calls follow a grammar.
+     strict_tools: HashSet<String>,
++    /// A grammar covers the calls of every tool: a call is forced, for example.
++    calls_follow_grammar: bool,
+     markers: DsmlMarkers,
+     /// Held bytes at which a buffered value is checked again.
+     next_value_check: usize,
+@@ -255,6 +257,7 @@ impl DeepSeekDsmlToolParser {
+                 .filter(|tool| tool.strict == Some(true))
+                 .map(|tool| tool.name.clone())
+                 .collect(),
++            calls_follow_grammar: false,
+             markers: DsmlMarkers::new(tokens, tokenizer),
+             next_value_check: MIN_CHECKED_VALUE_BYTES,
+         }
+@@ -278,7 +281,8 @@ impl DeepSeekDsmlToolParser {
+             }
+             DsmlEvent::ParameterStart { name, is_string } => {
+                 let (call, body) = self.mode.invoke_mut()?;
+-                if is_string == Some(false) && self.strict_tools.contains(&call.name) {
++                let sound = self.calls_follow_grammar || self.strict_tools.contains(&call.name);
++                if is_string == Some(false) && sound {
+                     call.arguments.open_raw_json(&name);
+                     *body = InvokeBody::JsonParameter {
+                         value: String::new(),
+diff --git a/rust/src/parser/src/tool/mod.rs b/rust/src/parser/src/tool/mod.rs
+index f91ead7e..33ff8dc6 100644
+--- a/rust/src/parser/src/tool/mod.rs
++++ b/rust/src/parser/src/tool/mod.rs
+@@ -247,6 +247,10 @@ pub trait ToolParser: Send {
+         ToolStrictLevel::Auto
+     }
+ 
++    /// Called when a grammar covers the calls of this request, so that their JSON
++    /// values are sound whether or not the tool is strict.
++    fn calls_follow_grammar(&mut self) {}
++
+     /// Build the language of everything the model may emit after reasoning
+     /// ends for the context's tool choice: visible text plus tool calls. `None`
+     /// means no tool grammar applies.
+diff --git a/rust/src/parser/src/unified/combined.rs b/rust/src/parser/src/unified/combined.rs
+index cf3e4c75..5bd51e01 100644
+--- a/rust/src/parser/src/unified/combined.rs
++++ b/rust/src/parser/src/unified/combined.rs
+@@ -79,6 +79,12 @@ impl UnifiedParser for CombinedParser {
+         })
+     }
+ 
++    fn calls_follow_grammar(&mut self) {
++        if let Some(tool) = self.tool.as_mut() {
++            tool.calls_follow_grammar();
++        }
++    }
++
+     fn build_output_grammar(
+         &self,
+         ctx: &OutputGrammarContext<'_>,
+diff --git a/rust/src/parser/src/unified/mod.rs b/rust/src/parser/src/unified/mod.rs
+index 4fe21085..2628d764 100644
+--- a/rust/src/parser/src/unified/mod.rs
++++ b/rust/src/parser/src/unified/mod.rs
+@@ -280,6 +280,9 @@ pub trait UnifiedParser: Send {
+         ToolStrictLevel::Auto
+     }
+ 
++    /// Called when a grammar covers the tool calls of this request.
++    fn calls_follow_grammar(&mut self) {}
++
+     /// Build the request output grammar after prompt-based initialization.
+     ///
+     /// The default builds none, so the request's own constraint applies

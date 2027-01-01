@@ -456,10 +456,24 @@ def alloc_device_aligned(
     return raw[:nbytes].view(dtype).view(shape)
 
 
+def _api_server_pid() -> int:
+    """The Python API server is the process that started this one. The Rust one is another child of
+    that process, which holds 1 GiB until both are up and then gives it back (``supervise``)."""
+    parent = os.getppid()
+    with contextlib.suppress(OSError):
+        for thread in os.listdir(f"/proc/{parent}/task"):
+            with open(f"/proc/{parent}/task/{thread}/children") as children:
+                for pid in children.read().split():
+                    with contextlib.suppress(OSError), open(f"/proc/{pid}/comm") as name:
+                        if name.read().strip() == "vllm-rs":
+                            return int(pid)
+    return parent
+
+
 def _processes_memory() -> int:
-    """The memory of this process and of the API server, which started it, without shared pages."""
+    """The memory of this process and of the API server, without shared pages."""
     kib = 0
-    for pid in ("self", os.getppid()):
+    for pid in ("self", _api_server_pid()):
         with contextlib.suppress(OSError), open(f"/proc/{pid}/status") as lines:
             kib += sum(int(line.split()[1]) for line in lines if line.startswith("RssAnon"))
     return kib << 10
@@ -2529,12 +2543,20 @@ BORROW_MIN_ROWS = 1024
 # Such a step below ``prompt_memory.BODY_ROWS`` takes 0.5 to 0.8 GiB for its hidden states. The
 # last of the ``prefill_memory_slots`` lend it this much.
 STEP_MEMORY = 900 << 20
+# The memory of slots can go only from where a part of it ends. Below what the next such step takes,
+# this many parts of this many slots end, for the time when not all slots have memory again.
+STEP_PARTS = 8
+STEP_PART_SLOTS = 8
 # ``prefill_memory_slots`` get their memory back after this many small steps without a prompt
-# under way: as many of them as leave ``memory_beside_slots`` available. The others look again
-# that many steps later, and stop the GPU for it once this many more fit.
+# under way, or in the next idle time: as many of them as leave ``memory_beside_slots`` available.
+# The others look again that many steps later, and stop the GPU for it once this many more fit.
 MEMORY_BACK_STEPS = 4
 MEMORY_BACK_RETRY_STEPS = 16
 MEMORY_BACK_MIN_SLOTS = 8
+# They get it in parts of this size, one beside each step, by another thread. On two Sparks the
+# 3.3 GiB take 78 ms, and the answer stood still for them at its fourth token until 2027-01-01.
+# In parts beside the steps they cost 10 ms in all (2027-01-01-idle-memory-return).
+BACK_PART_BYTES = 256 << 20
 # What takes memory while the slots have theirs, without asking them for it:
 # - PyTorch keeps blocks of prompt steps below ``BORROW_MIN_ROWS``: 0.34 GiB after steps of ten
 #   lengths, 0.61 after 25.
@@ -2544,6 +2566,10 @@ SHORT_PROMPTS_KEEP = 620 << 20
 COUNT_TAKES = 480 << 20
 # - The rest: both processes grow between two long prompts, and pages wait on the CPUs' lists.
 MEMORY_MARGIN = 440 << 20
+# Without ``prefill_memory_slots``: PyTorch's unused blocks go back only if they are this much.
+CACHE_WORTH_RETURNING = 64 << 20
+# And an image takes this much while the vision tower is in memory: 2.97 GiB on each of two Sparks.
+IMAGE_MEMORY = 3 << 30
 # And what the first requests take for good, until both processes have grown by as much: the
 # engine 110 MiB of its own, the driver 290 for the programs that they load, and both processes
 # some to get ready. Only the processes' own memory tells when it has happened.
@@ -2564,6 +2590,10 @@ class GlobalExpertSlotPool:
     # From ``finalize_allocation`` until the start's own steps are over (``resume_first_fill``).
     starting = False
     _processes_grow_to = 0  # bytes
+    # The slots that get memory next: for each part the slots where it has to be able to end.
+    _parts_back: Sequence[Sequence[int]] = ()
+    _part: tuple[threading.Thread, Sequence[int], list[BaseException]] | None = None  # under way
+    _freed_on: int | None = None  # the CPU on whose list waits what was freed for them
     # [layer, expert] weight on the use count when a decode step picks victims, or
     # ``None`` to go by the use count alone. See ``update_pair_gain``.
     pair_gain: np.ndarray | None = None
@@ -2671,6 +2701,7 @@ class GlobalExpertSlotPool:
         self._mapped_arrays: list[_MappedDeviceArray] = []
         self._spare_buffer_rows = False  # the buffers still have a long chunk's rows
         self._small_steps: int = 0
+        self._prompt_open = False  # the last step left a prompt unfinished
         self._memory_was_short = False  # at the last try, since the last prompt
         # The slots that have memory after each part of the mapping, and whether the last part is
         # with a step. See ``_lend_to_step``.
@@ -2681,6 +2712,9 @@ class GlobalExpertSlotPool:
         self._cached = False
         self._cache_step: tuple[int, int] | None = None
         self._cache_need = self._cache_rows = 0
+        # See ``watch_prompt_cache``.
+        self._prompt_rows = self._peak_rows = self._prompt_used = self._prompt_reserved = 0
+        self._prompt_peaks: dict[int, int] = {}
         self.half_life_steps = float(half_life_steps)
         self._decay = (
             float(0.5 ** (1.0 / self.half_life_steps))
@@ -3045,8 +3079,12 @@ class GlobalExpertSlotPool:
     def _work_in_idle_times(self) -> None:
         if self.device.type == "cuda":
             torch.cuda.set_device(0 if self.device.index is None else self.device.index)
-        filled_after = 0.0  # the last step before the idle time that has had its reads
-        while not self._idle_stop.wait(IDLE_SECONDS / 4):
+        returned_after = 0.0  # the last step before the idle time in which slots got memory
+        filled_after = 0.0  # and before the one that has had its reads
+        more = False
+        # Between two parts the lock is free, and a request waits for one part at most.
+        while not self._idle_stop.wait(0.002 if more else IDLE_SECONDS / 4):
+            more = False
             with self._fill_lock:
                 last = self._last_step
                 if (
@@ -3055,6 +3093,11 @@ class GlobalExpertSlotPool:
                     and time.monotonic() - last >= IDLE_SECONDS / 4
                 ):
                     self._watch_cache()  # other processes take memory at any time
+                    if last != returned_after:
+                        more = self._return_memory_while_idle()
+                        if more:
+                            continue
+                        returned_after = last
                 if (
                     self._steps_running == 0
                     and not self._idle_reads_failed
@@ -3072,6 +3115,22 @@ class GlobalExpertSlotPool:
                     if reads:
                         self._idle_filling = True
                         self._start_first_fill(reads, IDLE_BATCH)
+
+    def _return_memory_while_idle(self) -> bool:
+        """What the slots lent to the last prompt or to its images comes back before the reads,
+        which fill them: one part. Is there another? Between two steps of a prompt the buffers
+        can hold rows for the next one: then it stays."""
+        self._finish_part()
+        if self.starting or self._prompt_open or not 0 < self.mapped_slots < self.total_slots:
+            return False
+        if not self._parts_back:
+            if self._small_steps == 0:
+                prompt_memory.trim()
+            self._small_steps = MEMORY_BACK_STEPS
+            self._take_memory_back(self.total_slots)
+        self._start_part(beside=False)
+        self._finish_part()
+        return bool(self._parts_back)
 
     def _plan_idle_reads(self) -> list[tuple[int, int, int]]:
         """Give slots to the experts that most prompts use and that have none.
@@ -4154,7 +4213,8 @@ class GlobalExpertSlotPool:
 
         A large prompt step needs it for the buffers of ``prompt_memory`` and for its hidden
         states, which PyTorch allocates once the slots have freed it. A usual chunk takes part
-        of what a longer one takes. The slots get it back after some small steps.
+        of what a longer one takes. The slots get it back beside the small steps that follow, or
+        in the next idle time.
 
         The start's own steps (``starting``) leave the last slots without memory: the captures and
         the API server still take 0.9 GiB after them, and until the server is ready the host's
@@ -4162,7 +4222,11 @@ class GlobalExpertSlotPool:
         """
         if self.memory_slots == 0 or not self._allocated:
             return
+        self._prompt_open = prompt_under_way
         self.pause_first_fill()
+        self._finish_part()
+        if rows >= BORROW_MIN_ROWS:
+            self._parts_back = ()  # this step needs the memory, and the return starts anew
         # Steps of ``BORROW_MIN_ROWS`` and more get their memory from the slots, below.
         small_prompt = prompt and rows < BORROW_MIN_ROWS
         self._watch_cache(rows if small_prompt else 0)
@@ -4186,26 +4250,36 @@ class GlobalExpertSlotPool:
                 prompt_memory.unmap_tails(rows)
             if self.mapped_slots > mapped:
                 self._release_memory(mapped, rows)
-            elif self.mapped_slots < mapped:
-                self._take_memory_back(mapped, rows)
+            else:
+                if self.mapped_slots < mapped:
+                    self._take_memory_back(mapped, rows)
+                # The slots may have lent this much already, to images or to a shorter step.
+                # Then the buffers have none of it yet.
+                with on_one_cpu():
+                    prompt_memory.map_tails(rows)
+                self._lent_to_step = False
             self._spare_buffer_rows = False
+            self.watch_prompt_cache(rows, prompt=True)
             return
-        if rows >= BORROW_MIN_ROWS and beside_slots:
+        if rows >= BORROW_MIN_ROWS and (beside_slots or self.mapped_slots < self.total_slots):
             self._small_steps = 0
             self._memory_was_short = False
-            # What PyTorch cached for steps of other sizes would add up beside the slots.
+            # What PyTorch cached for steps of other sizes would add up beside the slots. If all
+            # that lend are still without memory after a longer prompt, its blocks are enough.
             torch.cuda.empty_cache()
-            if not self._lent_to_step:
+            if beside_slots and not self._lent_to_step:
                 self._lend_to_step()
             return
         if self.mapped_slots < self.total_slots and not (prompt_under_way or self.starting):
             self._small_steps += 1
             if self._small_steps == 1:
                 prompt_memory.trim()
-            if self._small_steps >= MEMORY_BACK_STEPS and not self._take_memory_back(
-                self.total_slots
-            ):
-                self._small_steps = MEMORY_BACK_STEPS - MEMORY_BACK_RETRY_STEPS
+            if self._small_steps >= MEMORY_BACK_STEPS:
+                if not self._parts_back:
+                    self._take_memory_back(self.total_slots)
+                self._start_part()
+                if self._part is None and self.mapped_slots < self.total_slots:
+                    self._small_steps = MEMORY_BACK_STEPS - MEMORY_BACK_RETRY_STEPS
         if small_prompt:
             self._cache_step = rows, torch.cuda.memory_reserved(self.device)
 
@@ -4234,6 +4308,96 @@ class GlobalExpertSlotPool:
         if available < limit:
             self._cached = False  # until the next prompt step there is nothing more to give
             self._give_cache_back(available, limit)
+
+    def watch_prompt_cache(self, rows: int, prompt: bool) -> None:
+        """Before a step of ``rows`` tokens, a long one where slots lend memory: PyTorch gives back
+        what it keeps of earlier prompt steps if this step could otherwise bring the host's
+        memory near the guard.
+
+        Every length of a chunk leaves blocks of its own. On two Sparks they came to more than
+        2 GiB after some long prompts side by side, and the guard stopped the engine in the next
+        prompt. A step as long as the last one finds its blocks, so the chunks of a long prompt
+        keep them. Any other may take as much as such a step has taken at most.
+        """
+        if not self._allocated:
+            return
+        if prompt:
+            self._note_prompt_peak()
+            need = 0 if rows == self._prompt_rows else self._prompt_memory_need(rows)
+            self._make_room(need)
+            self._cached = True
+            self._prompt_rows = self._peak_rows = rows
+            torch.cuda.reset_peak_memory_stats(self.device)
+            self._prompt_used = torch.cuda.memory_allocated(self.device)
+            self._prompt_reserved = torch.cuda.memory_reserved(self.device)
+        elif self._cached and self._make_room(0):
+            self._cached = False  # until the next prompt step there is nothing more to give
+            self._prompt_rows = 0
+
+    def before_images(self) -> None:
+        """The vision tower and its buffers take ``IMAGE_MEMORY`` beside what PyTorch keeps."""
+        if not self._allocated:
+            return
+        self._note_prompt_peak()
+        if self.memory_slots == 0:
+            self._make_room(IMAGE_MEMORY)
+            return
+        self.pause_first_fill()
+        self._finish_part()
+        limit = self.guard_bytes + COUNT_TAKES + MEMORY_MARGIN + IMAGE_MEMORY
+        if self.starting or _mem_available_bytes() >= limit:
+            return
+        self._cached, self._cache_step = False, None
+        with on_one_cpu():
+            torch.cuda.empty_cache()
+        if self._small_steps > 0 and self.mapped_slots < self.total_slots:
+            # The buffers of a prompt that is over still have the memory of these slots.
+            prompt_memory.unmap_tails()
+        # The slots lend the rest, as to a prompt step, and get it back as after one.
+        if _mem_available_bytes() < limit and self.mapped_slots > self.total_slots - self.memory_slots:
+            self._small_steps = 0
+            self._memory_was_short = False
+            self._lend_to_step(IMAGE_MEMORY)
+
+    def after_images(self) -> None:
+        """Their memory is free again, and PyTorch's other unused blocks went with it."""
+        self._prompt_rows = 0
+
+    def _note_prompt_peak(self) -> None:
+        """What the last prompt step took at most, by the size of the step. The free blocks do not
+        fit all its sizes, so PyTorch gets more from the driver than the step has in use: 2.9
+        instead of 1.75 GiB for 16,384 rows on two Sparks."""
+        if self._peak_rows:
+            band = self._peak_rows.bit_length()
+            taken = max(
+                torch.cuda.max_memory_allocated(self.device) - self._prompt_used,
+                torch.cuda.max_memory_reserved(self.device) - self._prompt_reserved,
+            )
+            self._prompt_peaks[band] = max(self._prompt_peaks.get(band, 0), taken)
+            self._peak_rows = 0
+
+    def _make_room(self, need: int) -> bool:
+        """Is less available than the guard, other processes and ``need`` bytes may take? Then
+        PyTorch gives its unused blocks back."""
+        limit = self.guard_bytes + COUNT_TAKES + MEMORY_MARGIN + need
+        available = _mem_available_bytes()
+        if available >= limit:
+            return False
+        unused = torch.cuda.memory_reserved(self.device) - torch.cuda.memory_allocated(self.device)
+        if unused >= CACHE_WORTH_RETURNING:
+            self._give_cache_back(available, limit)
+        return True
+
+    def _prompt_memory_need(self, rows: int) -> int:
+        """The most that a prompt step of about ``rows`` tokens has taken, or a longer one.
+        If all were shorter, that of the longest, in proportion."""
+        band = rows.bit_length()
+        peaks = self._prompt_peaks
+        longer = [b for b in peaks if b >= band]
+        if longer:
+            return peaks[min(longer)]
+        longest = max(peaks, default=None)
+        return 0 if longest is None else peaks[longest] << (band - longest)
 
     def _give_cache_back(self, available: int, limit: int) -> None:
         """Free what PyTorch keeps without using it. The slots' memory is not PyTorch's."""
@@ -4287,19 +4451,22 @@ class GlobalExpertSlotPool:
             torch.cuda.empty_cache()
         self._unmap_slots(mapped, map_after=lambda: prompt_memory.map_tails(rows))
         self._lent_to_step = False
+        self._prompt_rows = 0
 
-    def _lend_to_step(self) -> None:
-        """Free ``STEP_MEMORY`` of the last slots, for what PyTorch takes during one step."""
-        keep = self.mapped_slots - self._step_slots()
+    def _lend_to_step(self, nbytes: int = STEP_MEMORY) -> None:
+        """Free ``nbytes`` of the last slots, for what PyTorch takes during one step."""
+        keep = self.mapped_slots - self._step_slots(nbytes)
         self._unmap_slots(max((p for p in self._slot_parts if p <= keep), default=self._slot_parts[0]))
         self._lent_to_step = True
 
-    def _step_slots(self) -> int:
+    def _step_slots(self, nbytes: int = STEP_MEMORY) -> int:
         slot_bytes = sum(array.nbytes for array in self._mapped_arrays) // self.total_slots
-        return -(-STEP_MEMORY // slot_bytes)
+        return -(-nbytes // slot_bytes)
 
     def _unmap_slots(self, keep: int, *, map_after: Callable[[], None] | None = None) -> None:
         """Free the memory of the slots from ``keep`` on, where a part of the mapping ends."""
+        self._finish_part()
+        self._parts_back = ()
         torch.cuda.synchronize(self.device)  # no kernel may read the slots, or their scratch
         if self.lent_slots > 0:
             self.return_scratch()
@@ -4314,9 +4481,11 @@ class GlobalExpertSlotPool:
             if map_after is not None:
                 map_after()
 
-    def _slots_that_fit(self, cpu: int) -> int:
+    def _slots_that_fit(self, cpu: int | None, wanted: int | None = None) -> int:
         """How many slots can have memory while ``memory_to_leave`` stays available, also after
-        the processes have grown."""
+        the processes have grown. The thread that takes it is on ``cpu``, or anywhere. With
+        ``wanted``, more than that many make no difference."""
+        wanted = self.total_slots if wanted is None else wanted
         arrays = self._mapped_arrays
         leave = self.memory_to_leave + max(0, self._processes_grow_to - _processes_memory())
 
@@ -4327,7 +4496,7 @@ class GlobalExpertSlotPool:
             # What was just freed waits for this CPU, and the slots take it first.
             room = (
                 _mem_available_bytes()
-                + cpu_list_bytes(cpu)
+                + (0 if cpu is None else cpu_list_bytes(cpu))
                 + prompt_memory.mapped_tail_bytes()
                 - leave
             )
@@ -4335,18 +4504,22 @@ class GlobalExpertSlotPool:
             return self.mapped_slots + bisect.bisect_right(slots, room + more, key=need)
 
         slots = fit()
-        if slots < self.total_slots:
+        if slots < wanted:
             # What waits on the other CPUs' lists has to come back to the shared free memory
             # before it helps, or before the memory guard counts it: some 50 ms, so only if
             # it decides.
-            enough = min(self.total_slots, self.mapped_slots + MEMORY_BACK_MIN_SLOTS)
-            if fit(cpu_list_bytes() - cpu_list_bytes(cpu)) >= max(slots + 1, enough):
+            enough = min(wanted, self.mapped_slots + MEMORY_BACK_MIN_SLOTS)
+            others = cpu_list_bytes() - (0 if cpu is None else cpu_list_bytes(cpu))
+            if fit(others) >= max(slots + 1, enough):
                 empty_cpu_lists()
                 slots = fit()
         return slots
 
     def _take_memory_back(self, mapped: int, rows: int = 0) -> bool:
-        """Return to the next prompt boundary, or as many slots as fit after a prompt."""
+        """Return to the next prompt boundary. Or, after a prompt, free what it held and plan the
+        return of as many slots as fit: ``_start_part`` gives them the memory. Is any to come?"""
+        self._finish_part()
+        self._parts_back = ()
         missing = self.total_slots - self.mapped_slots
         if mapped == self.total_slots and self._memory_was_short:
             with on_one_cpu() as cpu:
@@ -4357,9 +4530,11 @@ class GlobalExpertSlotPool:
         if self.lent_slots > 0:
             self.return_scratch()
         with on_one_cpu() as cpu:
+            self._freed_on = cpu
             prompt_memory.back_workspaces()
             torch.cuda.empty_cache()
             self._cached, self._cache_step = False, None
+            self._prompt_rows = 0
             if mapped < self.total_slots:
                 # The next chunk still uses its own buffers. Only give back the extra rows.
                 prompt_memory.unmap_tails(rows)
@@ -4386,14 +4561,83 @@ class GlobalExpertSlotPool:
             prompt_memory.unmap_tails(rows)
             self._spare_buffer_rows = False
             self._lent_to_step = False
-            for end in (slots - self._step_slots(), slots):  # the last ones apart, for a step
-                if end > self.mapped_slots:
+        self._parts_back = self._plan_parts(slots)
+        return True
+
+    def _plan_parts(self, slots: int) -> list[list[int]]:
+        """Parts of ``BACK_PART_BYTES`` up to slot ``slots``, each with the slots where the memory
+        has to be able to end again: the last ones apart, for a step or an image."""
+        last = slots - self._step_slots()
+        small = range(last - STEP_PARTS * STEP_PART_SLOTS, last, STEP_PART_SLOTS)
+        images = min(slots - self._step_slots(IMAGE_MEMORY), small[0])
+        most = max(1, self._step_slots(BACK_PART_BYTES))
+        begin, part = self.mapped_slots, []
+        parts: list[list[int]] = []
+        for end in (images, *small, last, slots):
+            if end <= begin:
+                continue
+            while end - begin > most:
+                if not part:
+                    part = [begin + most]
+                begin = part[-1]
+                parts.append(part)
+                part = []
+            part.append(end)
+        return [*parts, part] if part else parts
+
+    def _start_part(self, beside: bool = True) -> None:
+        """Give the next slots their memory, if it is still there. ``beside`` a step another thread
+        does it, and ``_finish_part`` opens the slots before the next one. But what waits on the
+        list of the CPU that freed it comes first, and only a thread on that CPU gets it: this
+        one, before the step."""
+        if not self._parts_back or self._part is not None:
+            return
+        ends, self._parts_back = self._parts_back[0], self._parts_back[1:]
+        if self._freed_on is not None and cpu_list_bytes(self._freed_on) >= BACK_PART_BYTES // 2:
+            beside = False
+        with contextlib.nullcontext() if beside else on_one_cpu(self._freed_on) as cpu:
+            self._give_part(ends, beside, cpu)
+
+    def _give_part(self, ends: Sequence[int], beside: bool, cpu: int | None) -> None:
+        fits = self._slots_that_fit(cpu, wanted=ends[-1])
+        if fits < ends[-1]:
+            self._parts_back, self._memory_was_short = (), True
+            ends = [end for end in ends if end <= fits]
+            if not ends:
+                return
+        failed: list[BaseException] = []
+
+        def give() -> None:
+            try:
+                if beside:
+                    torch.cuda.set_device(0 if self.device.index is None else self.device.index)
+                for end in ends:
                     for array in self._mapped_arrays:
                         array.map_tail(array.nbytes // self.total_slots * end)
-                    self._slot_parts.append(end)
-        self._open_slots(self.mapped_slots, slots)
-        self.mapped_slots = slots
-        return slots == self.total_slots
+            except BaseException as error:
+                failed.append(error)
+
+        thread = threading.Thread(target=give, name="expert-slot-memory", daemon=True)
+        self._part = thread, ends, failed
+        thread.start() if beside else give()
+
+    @staticmethod
+    def _join_part(thread: threading.Thread) -> None:
+        if thread.ident is not None:  # else the part was given before the step
+            thread.join()
+
+    def _finish_part(self) -> None:
+        """Open the slots that got their memory beside the last step."""
+        if self._part is None:
+            return
+        (thread, ends, failed), self._part = self._part, None
+        self._join_part(thread)
+        if failed:
+            self._parts_back = ()
+            raise failed[0]
+        self._slot_parts += ends
+        self._open_slots(self.mapped_slots, ends[-1])
+        self.mapped_slots = ends[-1]
 
     def read_ahead(
         self,
@@ -5282,6 +5526,9 @@ class GlobalExpertSlotPool:
             self._idle_stop.set()
             self._idle_thread.join()
             self._idle_thread = None
+        if self._part is not None:
+            self._join_part(self._part[0])
+            self._part = None
         if getattr(self, "_first_fill", None) is not None:
             self._first_fill_stop.set()
             self._first_fill.join()  # it writes the slots and uses the staging

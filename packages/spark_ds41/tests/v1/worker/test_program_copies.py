@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The host's copies of loaded GPU programs, moved to a file."""
 
+import ctypes
+import hashlib
 import os
-import re
 import subprocess
 import sys
 
@@ -45,8 +46,61 @@ def _child() -> None:
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 @pytest.mark.skipif(not os.path.isdir(DIRECTORY), reason="needs a directory on a drive")
 def test_kernels_start_from_programs_moved_to_a_file():
-    child = subprocess.run([sys.executable, __file__], capture_output=True, text=True)
+    environment = {**os.environ, "MALLOC_MMAP_THRESHOLD_": "1048576"}  # as in the cluster profile
+    child = subprocess.run(
+        [sys.executable, __file__], capture_output=True, text=True, env=environment
+    )
     print(child.stdout)
+    assert child.returncode == 0, child.stderr[-3000:]
+
+
+def _leftover() -> None:
+    from spark_ds41.worker.program_copies import find_programs, move_programs_to_file
+
+    libc = ctypes.CDLL(None)
+    libc.malloc.restype, libc.malloc.argtypes = ctypes.c_void_p, (ctypes.c_size_t,)
+    assert libc.mallopt(-3, 2 << 20)  # from 2 MiB on, an allocation has pages of its own
+
+    def program(size: int) -> bytes:
+        header = bytearray(b"\x7fELF\x02\x01\x01\x41".ljust(64, b"\0"))
+        header[18:20] = (190).to_bytes(2, "little")  # for CUDA
+        header[40:48] = (size - 64).to_bytes(8, "little")
+        header[58:62] = bytes([64, 0, 1, 0])  # one section header of 64 bytes, at the end
+        return bytes(header) + os.urandom(size - 64)
+
+    def put(size: int, before: int = 0) -> tuple[int, int]:
+        at = libc.malloc(size + before) + before
+        ctypes.memmove(at, program(size), size)
+        return at, at + size
+
+    def file_of(at: int) -> bool:
+        with open("/proc/self/maps") as f:
+            for line in f:
+                first, last = (int(x, 16) for x in line.split()[0].split("-"))
+                if first <= at < last:
+                    return line.split()[4] != "0"
+        raise AssertionError(hex(at))
+
+    alone, behind_tables, leftover = put(3 << 20), put(4 << 20, 64 << 10), put(1 << 20)
+    digest = lambda: hashlib.sha256(ctypes.string_at(behind_tables[0], 4 << 20)).digest()
+    before = digest()  # kept bytes would be one more program
+    assert sorted(find_programs()) == sorted([alone, behind_tables])
+    count, moved, _ = move_programs_to_file(DIRECTORY)
+    assert count == 2 and 6 << 20 < moved < 7 << 20
+    assert file_of(alone[0] + (1 << 20)) and file_of(behind_tables[0] + (1 << 20))
+    assert not file_of(leftover[0] + (1 << 19))  # somebody may be writing there
+    assert not file_of(behind_tables[0] - (64 << 10))
+    assert digest() == before
+
+
+@pytest.mark.skipif(not os.path.isdir(DIRECTORY), reason="needs a directory on a drive")
+def test_only_programs_with_pages_of_their_own_are_moved():
+    """2027-01-01: a start on one Spark ended in an assertion of Python that cannot fail, 0.1 s
+    after a second swap of 809 programs. They were what freed programs had left behind, and in 9
+    of 18 starts somebody wrote to such a page around its swap."""
+    child = subprocess.run(
+        [sys.executable, __file__, "leftover"], capture_output=True, text=True
+    )
     assert child.returncode == 0, child.stderr[-3000:]
 
 
@@ -74,4 +128,4 @@ def test_ranks_that_read_experts_into_slots_move_their_copies(
 
 
 if __name__ == "__main__":
-    _child()
+    _leftover() if sys.argv[1:] else _child()

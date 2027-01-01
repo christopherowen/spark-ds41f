@@ -801,6 +801,8 @@ def test_a_step_counts_the_rows_that_run_not_the_drafts_its_budget_left_out(monk
     pool = _pair_pool()
     pool.pause_first_fill = lambda: None
     pool.memory_slots = 0
+    watched = []
+    pool.watch_prompt_cache = lambda rows, prompt: watched.append((rows, prompt))
     monkeypatch.setattr(GlobalExpertSlotPool, "_active_pool", pool)
     state = object.__new__(DeepseekV41ModelState)
     state.__dict__["_live_requests"] = set("abcd")
@@ -814,7 +816,7 @@ def test_a_step_counts_the_rows_that_run_not_the_drafts_its_budget_left_out(monk
             prefill_len_np=np.full(4, 100),
         )
     )
-    assert pool.pair_ends.tolist() == [2, 4, 6, 7]
+    assert pool.pair_ends.tolist() == [2, 4, 6, 7] and watched == [(24, False)]
     ids = _routes(np.random.default_rng(5), 8)
     ids[7] = -1
     pool.pair_gain[0] = 7.0

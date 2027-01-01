@@ -171,7 +171,7 @@ def test_the_model_names_the_rows_of_a_prompt_step(monkeypatch):
     calls = []
     pool = SimpleNamespace(
         pause_first_fill=lambda: None, memory_slots=0, copied=None,
-        set_step_requests=lambda *a: None,
+        set_step_requests=lambda *a: None, watch_prompt_cache=lambda rows, prompt: None,
         start_prompt=lambda *a, answering: calls.append((*a, answering)),
     )
     monkeypatch.setattr(GlobalExpertSlotPool, "_active_pool", pool)

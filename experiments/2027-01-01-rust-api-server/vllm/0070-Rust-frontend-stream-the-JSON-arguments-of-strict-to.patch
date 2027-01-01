@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 12:33:47 +0000
+Subject: [PATCH 70/74] Rust frontend: stream the JSON arguments of strict
+ tools
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: patches 0040 and 0057 stream an object or a list in a tool's
+arguments while it is written, if a grammar keeps it valid JSON. The Rust
+parser held every such value until its end. For a tool with strict: true it now
+passes the text on as it arrives.
+Quality: the same arguments in more pieces. A value that is no JSON after all
+fails the call, as in the Python server; other tools are not touched.
+Tests: cargo test -p vllm-parser --lib deepseek.
+Upstream status: local.
+---
+ rust/src/parser/src/tool/arguments.rs         |  7 +--
+ .../tool/deepseek_dsml/deepseek_v41/tests.rs  | 56 +++++++++++++++++++
+ rust/src/parser/src/tool/deepseek_dsml/mod.rs | 54 ++++++++++++++++--
+ 3 files changed, 109 insertions(+), 8 deletions(-)
+
+diff --git a/rust/src/parser/src/tool/arguments.rs b/rust/src/parser/src/tool/arguments.rs
+index 8be51d9..276acbb 100644
+--- a/rust/src/parser/src/tool/arguments.rs
++++ b/rust/src/parser/src/tool/arguments.rs
+@@ -164,10 +164,9 @@ impl ArgumentsWriter {
+     }
+ 
+     /// Start a streamed argument whose fragments are JSON text appended
+-    /// unchanged, which nothing checks. No parser uses it: JSON the model
+-    /// writes may be malformed, so parsers buffer it for
+-    /// [`write_json`](Self::write_json).
+-    #[allow(dead_code)]
++    /// unchanged, which nothing checks. JSON the model writes may be malformed,
++    /// so parsers buffer it for [`write_json`](Self::write_json) unless a
++    /// grammar keeps it sound.
+     pub(crate) fn open_raw_json(&mut self, key: &str) {
+         self.open(key, ValueSyntax::Json);
+     }
+diff --git a/rust/src/parser/src/tool/deepseek_dsml/deepseek_v41/tests.rs b/rust/src/parser/src/tool/deepseek_dsml/deepseek_v41/tests.rs
+index cfb2598..78aebc9 100644
+--- a/rust/src/parser/src/tool/deepseek_dsml/deepseek_v41/tests.rs
++++ b/rust/src/parser/src/tool/deepseek_dsml/deepseek_v41/tests.rs
+@@ -217,3 +217,59 @@ fn a_call_that_holds_too_much_fails() {
+     hold(&value("items"), "again ", 8 << 10).unwrap();
+     hold(&value("items"), "again ", 40 << 10).unwrap_err();
+ }
++
++/// The arguments of one call to `f` in the pieces the client gets, its JSON
++/// value fed in `chunks`.
++fn json_value_pieces(strict: Option<bool>, chunks: &[&str]) -> Result<Vec<String>, String> {
++    let tools = [Tool {
++        name: "f".to_string(),
++        description: None,
++        parameters: json!({"type": "object", "properties": {"edits": {"type": "array"}, "n": {"type": "integer"}}}),
++        strict,
++        defer_loading: None,
++    }];
++    let mut parser = DeepSeekV41ToolParser::create(ToolParserContext {
++        tools: &tools,
++        tokenizer: Arc::new(tokenizer()),
++    })
++    .unwrap();
++    let head = "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n<｜DSML｜ parameter name=\"edits\" string=\"false\">";
++    let tail = "</｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"n\" string=\"false\">3</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>";
++    let mut pieces = Vec::new();
++    for chunk in [head].iter().chain(chunks).chain(&[tail]) {
++        let output = parser.parse_chunk(chunk).map_err(|error| error.to_string())?;
++        pieces.extend(
++            (output.calls().iter().map(|call| call.arguments.clone()))
++                .filter(|piece| !piece.is_empty()),
++        );
++    }
++    parser.finish().map_err(|error| error.to_string())?;
++    Ok(pieces)
++}
++
++#[test]
++fn a_strict_tool_streams_json_values() {
++    let chunks = [" ", "[{\"a\": \"x ", "", "</b> 1.50\"}", " ", ", 2]\n", " "];
++    let whole = "{\"edits\": [{\"a\": \"x </b> 1.50\"} , 2], \"n\": 3}";
++    let streamed = json_value_pieces(Some(true), &chunks).unwrap();
++    assert_eq!(streamed.concat(), whole);
++    assert!(
++        streamed.iter().any(|piece| piece.ends_with("\"a\": \"x")),
++        "{streamed:?}"
++    );
++    // Without a grammar the value may still turn out to be no JSON.
++    for strict in [None, Some(false)] {
++        let held = json_value_pieces(strict, &chunks).unwrap();
++        assert_eq!(held.concat(), whole);
++        assert!(held.iter().all(|piece| !piece.ends_with("\"x")), "{held:?}");
++    }
++}
++
++#[test]
++fn a_broken_json_value_of_a_strict_tool_fails() {
++    assert!(json_value_pieces(Some(true), &["[1, 2"]).is_err());
++    assert_eq!(
++        json_value_pieces(None, &["[1, 2"]).unwrap().concat(),
++        "{\"edits\": \"[1, 2\", \"n\": 3}"
++    );
++}
+diff --git a/rust/src/parser/src/tool/deepseek_dsml/mod.rs b/rust/src/parser/src/tool/deepseek_dsml/mod.rs
+index 2453b28..f2157a8 100644
+--- a/rust/src/parser/src/tool/deepseek_dsml/mod.rs
++++ b/rust/src/parser/src/tool/deepseek_dsml/mod.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
++use std::collections::HashSet;
++
+ use vllm_tokenizer::{DecodedText, Tokenizer};
+ use winnow::ascii::{multispace0 as ws0, multispace1 as ws1};
+ use winnow::combinator::{alt, delimited, opt, preceded, seq};
+@@ -120,6 +122,9 @@ fn dsml_marker(dsml: Option<&MarkerToken>, spelling: &str) -> Marker {
+     Marker::text(before).then_token(dsml).then_text(after)
+ }
+ 
++/// The space JSON allows around a value.
++const JSON_SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
++
+ /// The most bytes held back between tags: a model that loops there would run on
+ /// without a word to the client.
+ const MAX_HELD_MARKUP_BYTES: usize = 8 << 10;
+@@ -161,6 +166,10 @@ enum InvokeBody {
+     Parameters,
+     /// Inside a string parameter value that streams as it arrives.
+     Parameter,
++    /// Inside a JSON parameter value that streams as it arrives: that of a
++    /// strict tool, which the grammar keeps valid. `value` is what arrived and
++    /// `sent` how much of it was written; the space around it is not.
++    JsonParameter { value: String, sent: usize },
+     /// Inside a parameter value that is converted once complete.
+     BufferedParameter {
+         name: String,
+@@ -213,7 +222,8 @@ enum DsmlEvent {
+ /// DeepSeek's encoder writes a `string="true"` value as raw text, which
+ /// streams as it arrives, escaped into a JSON string. Any other value is JSON
+ /// text, whose validity is known only at its end, so it is written once
+-/// complete: as a string when it is not valid JSON, like the Python parser,
++/// complete, except for a strict tool, whose grammar allows valid JSON only:
++/// as a string when it is not valid JSON, like the Python parser,
+ /// and otherwise as spelled, like DeepSeek's reference stream decoder:
+ /// <https://github.com/deepseek-ai/deepseek-recipe/blob/935817c66f5d6e64838f419692545f06787e485f/deepseek-recipe/src/stream/output_parser.rs#L553-L566>
+ /// A parameter without the attribute streams only when its schema keeps text
+@@ -226,6 +236,8 @@ struct DeepSeekDsmlToolParser {
+     mode: DsmlMode,
+     emitted_invoke_count: usize,
+     tool_parameters: ToolSchemas,
++    /// The tools with `strict: true`, whose calls follow a grammar.
++    strict_tools: HashSet<String>,
+     markers: DsmlMarkers,
+     /// Held bytes at which a buffered value is checked again.
+     next_value_check: usize,
+@@ -239,6 +251,10 @@ impl DeepSeekDsmlToolParser {
+             mode: DsmlMode::Text,
+             emitted_invoke_count: 0,
+             tool_parameters: ToolSchemas::from_tools(tools),
++            strict_tools: (tools.iter())
++                .filter(|tool| tool.strict == Some(true))
++                .map(|tool| tool.name.clone())
++                .collect(),
+             markers: DsmlMarkers::new(tokens, tokenizer),
+             next_value_check: MIN_CHECKED_VALUE_BYTES,
+         }
+@@ -262,6 +278,14 @@ impl DeepSeekDsmlToolParser {
+             }
+             DsmlEvent::ParameterStart { name, is_string } => {
+                 let (call, body) = self.mode.invoke_mut()?;
++                if is_string == Some(false) && self.strict_tools.contains(&call.name) {
++                    call.arguments.open_raw_json(&name);
++                    *body = InvokeBody::JsonParameter {
++                        value: String::new(),
++                        sent: 0,
++                    };
++                    return Ok(());
++                }
+                 let conversion = match is_string {
+                     Some(true) => None,
+                     Some(false) => Some(ValueConversion::Json),
+@@ -281,11 +305,31 @@ impl DeepSeekDsmlToolParser {
+                 };
+             }
+             DsmlEvent::ValueText { len } => {
+-                let (call, _) = self.mode.invoke_mut()?;
+-                call.arguments.push(&self.buffer.text[..len]);
++                let (call, body) = self.mode.invoke_mut()?;
++                let text = &self.buffer.text[..len];
++                if let InvokeBody::JsonParameter { value, sent } = body {
++                    value.push_str(if value.is_empty() {
++                        text.trim_start_matches(JSON_SPACE)
++                    } else {
++                        text
++                    });
++                    let end = value.trim_end_matches(JSON_SPACE).len();
++                    call.arguments.push(&value[*sent..end.max(*sent)]);
++                    *sent = end.max(*sent);
++                } else {
++                    call.arguments.push(text);
++                }
+             }
+             DsmlEvent::ParameterEnd => {
+                 let (call, body) = self.mode.invoke_mut()?;
++                if let InvokeBody::JsonParameter { value, sent } = body
++                    && serde_json::from_str::<serde::de::IgnoredAny>(&value[..*sent]).is_err()
++                {
++                    // It is with the client and cannot become a string any more.
++                    return Err(parsing_failed!(
++                        "DeepSeek DSML parameter value of a strict tool is not JSON"
++                    ));
++                }
+                 call.arguments.close();
+                 *body = InvokeBody::Parameters;
+             }
+@@ -427,7 +471,9 @@ fn parse_next_dsml_event(input: &mut DsmlInput<'_>, mode: &mut DsmlMode) -> Moda
+         DsmlMode::ToolBlock => parse_tool_block_event(input),
+         DsmlMode::Invoke { body, .. } => match body {
+             InvokeBody::Parameters => parse_invoke_event(input),
+-            InvokeBody::Parameter => parse_parameter_value_event(input),
++            InvokeBody::Parameter | InvokeBody::JsonParameter { .. } => {
++                parse_parameter_value_event(input)
++            }
+             InvokeBody::BufferedParameter { value_end_scan, .. } => {
+                 buffered_value_event(input, value_end_scan)
+             }

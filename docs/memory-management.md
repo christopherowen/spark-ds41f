@@ -52,6 +52,35 @@ One Spark while serving (`tp1`, 4 KiB pages, candidate-91 r10, 5,472 expert slot
 | API server, host memory | 1.0 |
 | Left available | about 4.5 |
 
+One of two Sparks while serving (`tp2`, 64 KiB pages, candidate 92 with the Rust server, 11,050 slots
+of half an expert), measured on 2027-01-01:
+
+| Owner | GiB |
+|---|---:|
+| Expert slots | 91.8 |
+| Other weights, 3.2 of them the drafter's experts | 7.3 |
+| KV cache | 2.3 |
+| CUDA graphs, workspaces and prompt buffers | about 6 |
+| Engine processes, host memory | 3.4 |
+| API server, host memory | 0.2 |
+| Shared memory | 0.5 |
+| Left available after the start | 7.6 |
+| Left available once PyTorch has its blocks | 3.6 |
+
+**What the system takes before an engine runs** is 5 to 6 GiB of the 123.8 that Linux reports. On a
+64 KiB kernel these parts are large, because every small buffer takes a whole page:
+
+| Part | MiB |
+|---|---:|
+| Receive buffers of the four ConnectX network ports, 20 queues each (`netdev` page pools) | 1,292 |
+| Coherent buffers of the drivers, 6,328 of 128 KiB | 791 |
+| The NVIDIA driver's own host memory | 481 |
+| Lists of the CPUs, idle | 193 |
+
+The engine sends expert and row data over RoCE, which does not use those receive buffers. Fewer queues
+(`ethtool -L`) would give most of the 1.3 GiB back, but that is a setting on the host, so it is not
+done (see [Code or Linux setting](#code-or-linux-setting)).
+
 ## Kinds of memory
 
 Bandwidth in GB/s as the GPU sees it. The two columns come from different programs and page
@@ -302,8 +331,16 @@ A long prompt needs large buffers, and a decode step uses the first few rows of 
 rest holds expert slots between long prompts:
 
 - 526 of the 5,640 slots (about 8.6 GiB) have memory only between long prompts
-  (`prefill_memory_slots`). Before a prompt step of 4,096 rows or more they give it up, and four
-  small steps after the prompt they get it back.
+  (`prefill_memory_slots`). Before a prompt step of 4,096 rows or more they give it up. They get it
+  back from the fourth small step on, or in the next idle time, 0.25 s without a step.
+- It comes back in parts of 256 MiB, one beside each step, from another thread. Until 2027-01-01 it
+  came at once, and every answer to a prompt of 4,000 tokens or more stood still for 0.14 to 0.2 s at
+  its fourth token ([measured on two Sparks](../experiments/2027-01-01-two-spark-lending/README.md)).
+  A part takes 6 to 7 ms, and a step beside it gets 1 ms longer.
+- The thread that frees the buffers leaves up to 0.8 GiB on the list of its CPU. Only a thread on
+  that CPU gets this memory, so the first parts are taken there, before the step.
+- Two Sparks do the same since 2027-01-01: 400 of 11,700 slots of half an expert lend 3.3 GiB. Images
+  borrow there too: one takes 2.97 GiB, 361 of these slots.
 - The addresses never change, only the memory behind them, so captured CUDA graphs stay valid.
 - All four moves of a long prompt together take about 0.5 s for 8.7 GiB with 64 KiB pages.
 - If too little is available afterwards, the slots stay without memory and the engine logs it. So
@@ -334,6 +371,29 @@ and has passed its unit tests, but no engine has run it (`exp/2026-12-29-memory-
 
 The rows are separate comparisons on different builds; their percentages do not add up.
 
+## Memory that PyTorch keeps
+
+PyTorch does not give freed GPU memory back to the system. It keeps the blocks for the next request of
+the same size. Every length of a prompt chunk leaves blocks of its own, so the pile grows with prompts
+of different lengths, most when several long ones run side by side. To Linux and to the guard this
+memory is gone.
+
+- On two Sparks the pile grew from 106.6 to 112.2 GiB in one load, 5.6 GiB, and the guard stopped the
+  engine in the next short prompt.
+- One Spark always gave the blocks back, because its slots need that memory again. The code for it
+  ran only where slots have such memory (`prefill_memory_slots`), so not on two Sparks.
+- Now every shape with an expert pool checks before each step whether the step could bring
+  `MemAvailable` near the guard's line. Only then do the blocks go back: eight times in 13 minutes of
+  the heaviest load, 14 to 23 ms each time. The lowest point rose from 1.97 to 4.07 GiB, and speed
+  stayed the same.
+- An image needs 2.97 GiB for about a second on each of two Sparks, more than any prompt step. The
+  same check runs before the vision tower is read.
+- **A step takes more from the driver than it uses.** On two Sparks a prompt step of 16,384 rows has
+  1.75 GiB in use at most, but the blocks that are free do not fit its sizes: PyTorch takes 2.7 to
+  3.1 GiB for it. The check asked only for the 1.75, so the lowest point was 2.30 GiB in one run with
+  11,050 slots, after 2.77 and 3.30 in two others. Ask for what the driver gives, not for what
+  PyTorch says it uses.
+
 ## Memory that was freed
 
 Parts of one Spark's memory that turned out not to be needed, measured with 4 KiB pages:
@@ -341,7 +401,7 @@ Parts of one Spark's memory that turned out not to be needed, measured with 4 Ki
 | Part | Freed | State |
 |---|---:|---|
 | Token rows read from the checkpoint file | 0.92 GiB | taken out: kernels read a mapped file |
-| Host copies of compiled GPU programs, moved to a file | 0.83 GiB | works; the GPU does not read them |
+| Host copies of compiled GPU programs, moved to a file | 0.83 GiB | works; the GPU does not read them. Only those with pages of their own: others lie between data that is in use ([start fault](../experiments/2027-01-01-program-copies/README.md)) |
 | Unused ends of two packed vocabulary tables | 0.62 GiB | works; only where the tables lie in ordinary memory, as with 4 KiB pages |
 | Row readers' host memory, lent between long prompts | 0.62 GiB | rewritten with locked memory |
 | Position tables, only the rows in use | 0.44 GiB | rewritten with locked memory |
@@ -470,6 +530,7 @@ Folders are under `experiments/`. "On main's line" means the record is in candid
 | Size of a compile process | `2026-12-29-compile-process-memory` | `exp/2026-12-29-compile-process-memory` |
 | Prompts just under 4,096 tokens | `2026-12-29-memory-of-middle-prompts` | `exp/2026-12-29-memory-of-middle-prompts` |
 | Freed memory | `2026-12-28-memory-for-experts` | `exp/2026-12-28-one-spark-gains-64k` |
+| Memory that PyTorch keeps | `2027-01-01-two-spark-prompt-cache` | `exp/2027-01-01-two-spark-prompt-cache` |
 | Lent memory | `2026-12-26-prompt-memory-slots`, `2026-12-28-prompt-buffers`, `2026-12-28-tp1-64k-slots` | on main's line |
 | KV pool, tightest point | `2026-12-28-kv-memory-for-experts`, `2026-12-28-shared-kv-blocks` | `exp/2026-12-28-kv-memory-for-experts`, `exp/2026-12-28-shared-kv-blocks-no-memory` |
 | Kinds of memory, slots | `2026-12-26-resident-experts-gpu-memory`, `2026-12-26-expert-read-options` | on main's line |

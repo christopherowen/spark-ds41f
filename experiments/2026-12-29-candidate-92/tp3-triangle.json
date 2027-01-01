@@ -7,15 +7,15 @@
   "set": {
     "upstreams_config": "experiments/2026-12-29-candidate-92/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-candidate-92-r10b",
+      "image": "spark-ds41f:exp-candidate-92-r11f",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "3132ee6c38bb75512c468c80c2b0d17b63519f31f4a46cc7829d7c51465e0d1f",
+        "local.spark-ds41f.spark_ds41.tree": "f34c6806b36a0b2168310a1d6325b9b88f723046f1ff29a08c6593f548fab79a",
         "local.spark-ds41f.sparknet.tree": "e967324542a81bbd44ba5a83fb3cb29fb8b8d2ef",
         "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
-        "local.spark-ds41f.vllm.tree": "ed2e8bab340f6cd5c3ae4ddd8251fdca47cbcdc9",
+        "local.spark-ds41f.vllm.tree": "914c51b0727d81b06c4f97391c0b7752b52150ea",
         "local.spark-ds41f.vllm.revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
         "org.opencontainers.image.base.digest": "sha256:5a78b7a25a6b79238877e83388933ddf983e58f84135f0c953665b63b157e17e",
-        "local.spark-ds41f.vllm.patch-head": "f0019785fe6b5b5c233e9a9825cb17c91f7a43ac"
+        "local.spark-ds41f.vllm.patch-head": "120bd48a5dc3e6bf5eabd4590294b812fbac2099"
       }
     },
     "glp": {
@@ -27,7 +27,8 @@
     },
     "environment": {
       "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "2097152",
-      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "2097152"
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "2097152",
+      "VLLM_USE_RUST_FRONTEND": "1"
     },
     "drafts": 7,
     "usual_drafts": 5,
@@ -70,6 +71,7 @@
     "environment.NCCL_SOCKET_IFNAME",
     "environment.NCCL_SWITCHLESS_BIDIRECTIONAL",
     "environment.TORCH_NCCL_ASYNC_ERROR_HANDLING",
-    "environment.VLLM_SHARE_PYNCCL_COMMS"
+    "environment.VLLM_SHARE_PYNCCL_COMMS",
+    "environment.VLLM_MAX_IMAGE_PIXELS"
   ]
 }
