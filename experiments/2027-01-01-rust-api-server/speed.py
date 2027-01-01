@@ -7,6 +7,7 @@ group are: a request that misses the first step shows there. TEXTS is a folder o
 import glob
 import http.client
 import json
+import os
 import statistics
 import sys
 import threading
@@ -18,6 +19,8 @@ MODEL = "deepseek-v4.1-flash"
 SOURCE = "\n\n".join(open(p, encoding="utf-8").read() for p in sorted(glob.glob(f"{TEXTS}/**/*.md", recursive=True)))
 GROUPS = [  # streams, characters of each prompt, tokens of each answer, repeats
     (1, 0, 400, 4), (8, 0, 400, 4), (1, 4_000, 16, 6), (8, 4_000, 16, 6), (8, 30_000, 16, 4), (1, 130_000, 16, 4), (4, 130_000, 16, 2)]
+if os.environ.get("SHORT"):
+    GROUPS = GROUPS[:2]  # decode with one and eight streams, three minutes on two Sparks
 SALT = f"{int(time.time()) % 1_000_000:06d}"  # on three and four Sparks the cache of prompts is on the drive and outlives the engine
 count = 0
 
