@@ -1,6 +1,6 @@
 # vLLM's Rust API server instead of the Python one
 
-Base: candidate 92, revision 9 (`87c073f40e1`), vLLM `770a0d5eab90` (v0.36.0). Status: in progress.
+Base: candidate 92, revision 9 (`87c073f40e1`), vLLM `770a0d5eab90` (v0.36.0). Status: adopted for every shape with revision 11 of candidate 92.
 
 ## Question
 
@@ -32,7 +32,7 @@ mount the server, `spark_ds41/supervise.py` and three changed Python files (`ove
 | 0009, 0028, 0037, 0038 | the names `-weightless`, `-lite`, `-ultra`: marks, sampling defaults, effort, answer by that name, no forged marks | ported (0063) |
 | 0009, 0037, 0038 | cached blocks of the names kept apart | was broken: the Rust server hashes prompts itself and knows no marks. Fixed in the engine (0068) |
 | 0009 | keep-alives in streams | it has them, off by default; now every 15 s (0068) |
-| 0014 | requests that arrive together at an idle engine | ported, without a change of the protocol (0065). That was not enough: with the engine, with eight prompts of 1,184 tokens, one missed the first step in 8 of 12 groups and came 1.1 s later, with the Python server never. 0073 holds a burst open until nothing has arrived for 1 ms; with the engine all eight then start together (spread 1.4 ms) on two Sparks. On one Spark one of eight still got the first step alone in 4 of 18 groups: each request now says how many there are, and the engine waits for all, at most 10 ms (0077, `scheduler/burst.py`) |
+| 0014 | requests that arrive together at an idle engine | ported, without a change of the protocol (0065). That was not enough: with the engine, with eight prompts of 1,184 tokens, one missed the first step in 8 of 12 groups and came 1.1 s later, with the Python server never. 0073 holds a burst open until nothing has arrived for 1 ms; with the engine all eight then start together (spread 1.4 ms) on two Sparks. On one Spark one of eight still got the first step alone in 4 of 18 groups: each request now says how many there are, and the engine waits for all, at most 10 ms (0077, `scheduler/burst.py`, and 0080, without which the number got lost). The cause was the 1 ms: requests of one client come up to 3.1 ms apart. 0081 waits as long as a split would cost, up to 10 ms on one Spark. No group of 18 was late after it, on one Spark and on two |
 | 0016 | usage in Anthropic's `message_start` | it has it |
 | 0021 | `thinking_token_budget`, `repetition_detection` in every API | it has them; the Anthropic stop reason ported (0063) |
 | 0022, 0055 | incomplete and cut-off tool calls | it has both |
@@ -199,13 +199,13 @@ These are medians of six runs, and they hide two things that only the single run
 
 - On another Spark the same image took 7.3 instead of 6.5 s for 1 × 1,166. The times come in two groups, and every second prompt was in the slow one. Two faults in how a prompt borrows memory from the expert slots, one of them only with the Rust server
   ([record](../2027-01-01-one-spark-prompt-loans/README.md)).
-- In 4 of 18 groups of 8 × 1,186 all eight waited about 21 instead of 12.6 s: one request had the first step alone, 7 to 9 s, and the seven others came after it. With the Python server that happened in none of 12. 0077 and `scheduler/burst.py` were meant to fix it, **and did not**: with both, 2 of 6 groups were still split (19.3 and 22.6 s). The size that 0077 sends never reached the engine's loop: the receiving thread drops it when it makes a `Request` of the message, and the loop asked the wrong object and always got 0. 0080 keeps it. With it the engine waits for all that are announced, and the groups were still split: the server had announced 2 or 3 of the 8 (6 of 36 groups; without 0080, 5 of 18). It closed a group after 1 ms without an arrival, and requests that one client starts together arrive up to 3.1 ms apart. 0081 makes that wait go by what a split costs ([record](../2027-01-01-two-spark-lending/README.md), on its own branch until its runs are done).
+- In 4 of 18 groups of 8 × 1,186 all eight waited about 21 instead of 12.6 s: one request had the first step alone, 7 to 9 s, and the seven others came after it. With the Python server that happened in none of 12. 0077 and `scheduler/burst.py` were meant to fix it, **and did not**: with both, 2 of 6 groups were still split (19.3 and 22.6 s). The size that 0077 sends never reached the engine's loop: the receiving thread drops it when it makes a `Request` of the message, and the loop asked the wrong object and always got 0. 0080 keeps it. With it the engine waits for all that are announced, and the groups were still split: the server had announced 2 or 3 of the 8 (6 of 36 groups; without 0080, 5 of 18). It closed a group after 1 ms without an arrival, and requests that one client starts together arrive up to 3.1 ms apart. 0081 makes that wait go by what a split costs ([record](../2027-01-01-two-spark-lending/README.md)). With both in the image, 0 of 18 groups were late on one Spark and 0 of 18 on two.
 
 The engine sets the pace here, and the server's part disappears in it. After a restart with the Rust server the prompts on the drive are still there: `KV offload: 5536 blocks (1.2 GiB a node) kept from before the restart`.
 
 **More expert slots with the memory.** On two Sparks the server's part, 0.75 GiB, would be 90 slots of 8.51 MiB. What limited the slots was another thing: PyTorch kept the blocks of every prompt length, 2.6 to 3.8 GiB under the heaviest load. Since they go back in time
 ([record](../2027-01-01-two-spark-prompt-cache/README.md)), 11,050 slots pass that load (`full.sh`: short and long prompts, a full context, requests after it, images) with 2.77 GiB or more available on both nodes of two pairs; before, 10,900 were the most. **A later run with the final image went down to 2.30 GiB**, under the 2.6 we ask for, so 11,050 is not safe as it was.
-More slots come from memory that does nothing between long prompts; that is being measured on `exp/2027-01-01-two-spark-lending`.
+More slots come from memory that does nothing between long prompts. Two Sparks now hold 11,700 slots, and the last 400 lend their 3.3 GiB to long prompts and images ([record](../2027-01-01-two-spark-lending/README.md)). One Spark holds 6,003 experts instead of 5,903.
 
 **Answers.** 85 requests, greedy or seeded (`answers.py`): two starts of the same server give the same answers, all of them. Between the servers, on two and on four Sparks, these differ and nothing else:
 
