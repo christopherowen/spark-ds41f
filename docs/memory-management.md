@@ -52,6 +52,35 @@ One Spark while serving (`tp1`, 4 KiB pages, candidate-91 r10, 5,472 expert slot
 | API server, host memory | 1.0 |
 | Left available | about 4.5 |
 
+One of two Sparks while serving (`tp2`, 64 KiB pages, candidate 92 with the Rust server, 11,050 slots
+of half an expert), measured on 2027-01-01:
+
+| Owner | GiB |
+|---|---:|
+| Expert slots | 91.8 |
+| Other weights, 3.2 of them the drafter's experts | 7.3 |
+| KV cache | 2.3 |
+| CUDA graphs, workspaces and prompt buffers | about 6 |
+| Engine processes, host memory | 3.4 |
+| API server, host memory | 0.2 |
+| Shared memory | 0.5 |
+| Left available after the start | 7.6 |
+| Left available once PyTorch has its blocks | 3.6 |
+
+**What the system takes before an engine runs** is 5 to 6 GiB of the 123.8 that Linux reports. On a
+64 KiB kernel these parts are large, because every small buffer takes a whole page:
+
+| Part | MiB |
+|---|---:|
+| Receive buffers of the four ConnectX network ports, 20 queues each (`netdev` page pools) | 1,292 |
+| Coherent buffers of the drivers, 6,328 of 128 KiB | 791 |
+| The NVIDIA driver's own host memory | 481 |
+| Lists of the CPUs, idle | 193 |
+
+The engine sends expert and row data over RoCE, which does not use those receive buffers. Fewer queues
+(`ethtool -L`) would give most of the 1.3 GiB back, but that is a setting on the host, so it is not
+done (see [Code or Linux setting](#code-or-linux-setting)).
+
 ## Kinds of memory
 
 Bandwidth in GB/s as the GPU sees it. The two columns come from different programs and page
@@ -351,6 +380,11 @@ memory is gone.
   stayed the same.
 - An image needs 2.97 GiB for about a second on each of two Sparks, more than any prompt step. The
   same check runs before the vision tower is read.
+- **A step takes more from the driver than it uses.** On two Sparks a prompt step of 16,384 rows has
+  1.75 GiB in use at most, but the blocks that are free do not fit its sizes: PyTorch takes 2.7 to
+  3.1 GiB for it. The check asked only for the 1.75, so the lowest point was 2.30 GiB in one run with
+  11,050 slots, after 2.77 and 3.30 in two others. Ask for what the driver gives, not for what
+  PyTorch says it uses.
 
 ## Memory that was freed
 

@@ -235,6 +235,7 @@ def _pool_with_a_tail(nbytes: int):
     pool._memory_was_short = pool._lent_to_step = False
     pool.guard_bytes, pool.memory_to_leave = 2 << 30, cache.memory_beside_slots(2 << 30)
     pool._cached, pool._cache_step = False, None
+    pool._cache_need = pool._cache_rows = 0
     pool._slot_parts = [1, 2]
     pool._empty_slots = pool._open_slots = lambda first, end: None
     pool._mapped_arrays = [cache._MappedDeviceArray(2 * nbytes, [nbytes], 0)]
@@ -371,6 +372,9 @@ def _pool_of_slots(slot: int, slots: int, lent: int):
     pool._slot_parts, pool._lent_to_step, pool._memory_was_short = [first], False, False
     pool.guard_bytes, pool.memory_to_leave = 2 << 30, cache.memory_beside_slots(2 << 30)
     pool._cached, pool._cache_step = False, None
+    pool._cache_need = pool._cache_rows = 0
+    pool._prompt_rows = pool._peak_rows = pool._prompt_used = pool._prompt_reserved = 0
+    pool._prompt_peaks = {}
     pool.opened, pool.emptied = [], []
     pool._open_slots = lambda first, end: pool.opened.append((first, end))
     pool._empty_slots = lambda first, end: pool.emptied.append((first, end))
@@ -469,6 +473,56 @@ def test_a_step_after_a_short_return_takes_what_a_step_needs():
         torch.cuda.synchronize()
     pool.prepare_memory(4096, prompt_under_way=False)  # a long prompt still takes all of them
     assert pool.mapped_slots == slots - lent
+
+
+def test_an_image_has_room_beside_slots_that_lend_memory(monkeypatch):
+    """The slots leave about 3.5 GiB available, and the vision tower takes 3 of them: without a loan
+    the guard, at 2 GiB, would stop the engine."""
+    slot, slots, lent, gib = 15 << 20, 400, 300, 1 << 30
+    pool = _pool_of_slots(slot, slots, lent)
+    buffer = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+    pool._slots_that_fit = lambda cpu: slots
+    _small_steps(pool, cache.MEMORY_BACK_STEPS)
+    rest = [8 * gib]
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: rest[0] + (slots - pool.mapped_slots) * slot)
+    pool.before_images()
+    assert pool.mapped_slots == slots  # there is enough
+    rest[0] = 7 * gib // 2
+    least = pool.guard_bytes + cache.COUNT_TAKES + cache.MEMORY_MARGIN
+    for _ in range(2):
+        pool.before_images()
+        mapped = pool.mapped_slots
+        assert slots - mapped == pool._step_slots(cache.IMAGE_MEMORY)
+        assert cache._mem_available_bytes() - cache.IMAGE_MEMORY >= least
+        pool.after_images()
+        pool.before_images()  # a second image finds the room
+        pool.prepare_memory(1042, prompt_under_way=False)  # and so do the tokens of both
+        assert pool.mapped_slots == mapped
+        _small_steps(pool, cache.MEMORY_BACK_STEPS)
+        assert pool.mapped_slots == slots
+        for array in pool._mapped_arrays:  # an address without memory fails here
+            torch.as_tensor(array, device="cuda").fill_(1)
+        torch.cuda.synchronize()
+    pool.before_images()
+    pool.prepare_memory(8336, prompt_under_way=False)  # eight images are a long prompt
+    assert pool.mapped_slots == slots - lent and prompt_memory.mapped_tail_bytes() > 0
+    pool.before_images()
+    assert pool.mapped_slots == slots - lent and prompt_memory.mapped_tail_bytes() > 0
+    torch.cuda.synchronize()  # the buffer is filled again
+    # Two Sparks, 2027-01-01: the images of two steps took all that the slots lend. The long step
+    # after them found nothing to lend, its buffers got no memory, and the engine ended.
+    _small_steps(pool, cache.MEMORY_BACK_STEPS)
+    assert pool.mapped_slots == slots and prompt_memory.mapped_tail_bytes() == 0
+    rest[0] = 2 * gib
+    pool.before_images()
+    pool.prepare_memory(1042, prompt_under_way=False)
+    pool.before_images()
+    assert pool.mapped_slots == slots - lent and prompt_memory.mapped_tail_bytes() == 0
+    pool.prepare_memory(7294, prompt_under_way=False)
+    assert pool.mapped_slots == slots - lent and prompt_memory.mapped_tail_bytes() > 0
+    buffer[:7294].copy_(torch.ones(7294, 5120, device="cuda"))  # the engine's failed copy
+    torch.cuda.synchronize()
+    del buffer
 
 
 def test_a_smaller_prompt_after_a_long_chunk_releases_unused_blocks(monkeypatch):

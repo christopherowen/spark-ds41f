@@ -1,0 +1,47 @@
+{
+  "notes": "Two Sparks with 11,700 slots and the API server with patches 0078 to 0081 (~/rust-api/vllm-rs-81, built on storage) over the image's.",
+  "extends": {
+    "config": "experiments/2027-01-01-rust-api-server/tp2-r11.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/expert_slots/cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/cluster_features.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/cluster_features.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/scheduler/burst.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/scheduler/burst.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2027-01-01-rust-api-server/overlay/vllm/v1/engine/core.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/v1/engine/core.py",
+          "ro"
+        ],
+        [
+          "{home}/rust-api/vllm-rs-81",
+          "/opt/spark-ds41f/candidate/vllm/vllm/vllm-rs",
+          "ro"
+        ]
+      ]
+    },
+    "expert_offload": {
+      "global_slots": 11700,
+      "prefill_memory_slots": 400,
+      "prefill_scratch_in_slots": true
+    }
+  }
+}

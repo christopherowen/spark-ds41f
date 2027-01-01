@@ -148,6 +148,8 @@ def test_engine_core_proc_drains_an_idle_burst(monkeypatch):
     from vllm.v1.engine import EngineCoreRequestType
     from vllm.v1.engine.core import EngineCoreProc
 
+    def add(name: str):  # what the receiving thread queues: the request and its wave
+        return EngineCoreRequestType.ADD, (SimpleNamespace(name=name, idle_burst_size=0), 0)
 
     class FakeProc:
         _process_input_queue = EngineCoreProc._process_input_queue
@@ -155,6 +157,7 @@ def test_engine_core_proc_drains_an_idle_burst(monkeypatch):
 
         def __init__(self):
             self._deferred_inputs = []
+            self._reported_idle = False
             self.input_queue: queue.Queue = queue.Queue()
             self.aborts_queue: queue.Queue = queue.Queue()
             self.process_input_queue_block = True
@@ -173,11 +176,11 @@ def test_engine_core_proc_drains_an_idle_burst(monkeypatch):
             pass
 
         def _handle_client_request(self, req_type, payload):
-            self.handled.append(payload)
+            self.handled.append(payload[0].name)
 
     # 1) A single request waits only the quiet gap for siblings.
     proc1 = FakeProc()
-    proc1.input_queue.put((EngineCoreRequestType.ADD, "solo"))
+    proc1.input_queue.put(add("solo"))
     t0 = time.monotonic()
     proc1._process_input_queue()
     assert proc1.handled == ["solo"]
@@ -191,12 +194,12 @@ def test_engine_core_proc_drains_an_idle_burst(monkeypatch):
         functools.partial(drain_idle_burst_queue, quiet_gap_s=0.005),
     )
     proc2 = FakeProc()
-    proc2.input_queue.put((EngineCoreRequestType.ADD, "b0"))
-    proc2.input_queue.put((EngineCoreRequestType.ADD, "b1"))
+    proc2.input_queue.put(add("b0"))
+    proc2.input_queue.put(add("b1"))
 
     def push_straggler():
         time.sleep(0.0004)
-        proc2.input_queue.put((EngineCoreRequestType.ADD, "b2"))
+        proc2.input_queue.put(add("b2"))
 
     th = threading.Thread(target=push_straggler)
     th.start()
@@ -206,13 +209,13 @@ def test_engine_core_proc_drains_an_idle_burst(monkeypatch):
 
     # 3) So does a single request whose siblings follow back to back.
     proc3 = FakeProc()
-    proc3.input_queue.put((EngineCoreRequestType.ADD, "z0"))
+    proc3.input_queue.put(add("z0"))
 
     def push_zmq_sibling():
         time.sleep(0.0003)
-        proc3.input_queue.put((EngineCoreRequestType.ADD, "z1"))
+        proc3.input_queue.put(add("z1"))
         time.sleep(0.0002)
-        proc3.input_queue.put((EngineCoreRequestType.ADD, "z2"))
+        proc3.input_queue.put(add("z2"))
 
     th3 = threading.Thread(target=push_zmq_sibling)
     th3.start()
@@ -343,12 +346,12 @@ def test_stamped_expected_burst_size_exits_drain_without_trailing_sleep():
 
     # 2. 3-request burst where frame #2 and #3 are queued exits right after frame #3.
     add_tag = SimpleNamespace(name="ADD")
-    q.put((add_tag, SimpleNamespace(name="b1", idle_burst_size=3)))
-    q.put((add_tag, SimpleNamespace(name="b2", idle_burst_size=3)))
+    q.put((add_tag, (SimpleNamespace(name="b1", idle_burst_size=3), 0)))
+    q.put((add_tag, (SimpleNamespace(name="b2", idle_burst_size=3), 0)))
     t0 = time.monotonic()
     drain_idle_burst_queue(
         q,
-        lambda _t, p: seen.append(p.name),
+        lambda _t, p: seen.append(p[0].name),
         lambda: 0,
         lambda: True,
         woke_from_idle=True,
@@ -373,13 +376,13 @@ def test_a_burst_of_known_size_waits_for_the_rest_up_to_the_deadline():
         def send():
             for k, gap in enumerate(gaps):
                 time.sleep(gap)
-                q.put((add_tag, SimpleNamespace(name=f"b{k + 1}", idle_burst_size=size)))
+                q.put((add_tag, (SimpleNamespace(name=f"b{k + 1}", idle_burst_size=size), 0)))
 
         sender = threading.Thread(target=send)
         t0 = time.monotonic()
         sender.start()
         drain_idle_burst_queue(
-            q, lambda _t, p: seen.append(p.name), lambda: 0, lambda: True,
+            q, lambda _t, p: seen.append(p[0].name), lambda: 0, lambda: True,
             woke_from_idle=True, idle_admitted=1, expected_burst_size=size,
         )
         took = time.monotonic() - t0
@@ -387,6 +390,7 @@ def test_a_burst_of_known_size_waits_for_the_rest_up_to_the_deadline():
         return seen, took
 
     assert drain(3, 0.002, 0.003)[0] == ["b1", "b2"]  # both gaps are longer than QUIET_S
+    assert drain(3, 0.015, 0.020)[0] == ["b1", "b2"]  # the receiving thread had to wait its turn
     seen, took = drain(3, 0.001)  # one of them never comes: its client went away
     assert seen == ["b1"] and 0.009 < took < 0.05
 
@@ -467,3 +471,90 @@ def test_idle_refill_respects_shorter_burst_deadline(monkeypatch):
     monkeypatch.setattr(client, "_schedule_flush", delays.append)
     client._arm_quiet_or_flush()
     assert delays == [0.001]
+
+
+    assert seen == ["b1"] and 0.9 * burst.ANNOUNCED_S < took < 2 * burst.ANNOUNCED_S
+    seen, took = drain(0, 0.001)  # of unknown size: the quiet gap ends it
+    assert seen == [] and took < 0.01
+
+
+class _Engine:
+    """The engine's own receiving and waiting, without a model."""
+
+    def __init__(self, busy: bool):
+        from vllm.v1.engine.core import EngineCore
+
+        self.busy, self.running = busy, True
+        self.mm_receiver_cache = self.request_block_hasher = self.prefix_hash_config = None
+        self.vllm_config = SimpleNamespace(
+            lora_config=None, watermark_config=None,
+            aux_output_config=SimpleNamespace(object_key_prefix=None),
+        )
+        self.receive = functools.partial(EngineCore.preprocess_add_request, self)
+        self._deferred_inputs: list = []
+        self.input_queue: queue.Queue = queue.Queue()
+        self.aborts_queue: queue.Queue = queue.Queue()
+        self.process_input_queue_block = True
+        self._reported_idle = False
+        self.reported: list[bool] = []
+        self.handled: list[str] = []
+
+    def has_work(self):
+        return self.busy or bool(self.handled)
+
+    def is_running(self):
+        return self.running
+
+    def _notify_idle_state_callbacks(self):
+        pass
+
+    def _report_idle(self, idle: bool):
+        self._reported_idle = idle
+        self.reported.append(idle)
+
+    def _handle_client_request(self, req_type, payload):
+        request, _wave = payload
+        self.handled.append(request.request_id)
+
+    def first_step_has(self, size: int) -> list[str]:
+        """Three requests as the API server sends them, two of them 20 ms after the first."""
+        import numpy as np
+        from vllm.sampling_params import SamplingParams
+        from vllm.v1.engine import EngineCoreRequest, EngineCoreRequestType
+        from vllm.v1.engine.core import EngineCoreProc
+        from vllm.v1.serial_utils import MsgpackDecoder, MsgpackEncoder
+
+        def arrive(name: str):
+            sent = EngineCoreRequest(
+                request_id=name, prompt_token_ids=np.array([1, 2, 3], dtype=np.int32), mm_features=None,
+                sampling_params=SamplingParams(max_tokens=1), pooling_params=None,
+                arrival_time=0.0, lora_request=None, cache_salt=None,
+                data_parallel_rank=None, idle_burst_size=size,
+            )
+            came = MsgpackDecoder(EngineCoreRequest).decode(MsgpackEncoder().encode(sent))
+            self.input_queue.put((EngineCoreRequestType.ADD, self.receive(came)))
+
+        self._admit_arrivals = functools.partial(EngineCoreProc._admit_arrivals, self)
+        arrive("b0")
+        late = threading.Timer(0.02, lambda: [arrive("b1"), arrive("b2")])
+        late.start()
+        EngineCoreProc._process_input_queue(self)
+        first = list(self.handled)
+        late.join()
+        return first
+
+
+def test_the_engine_waits_for_all_requests_that_arrived_together():
+    """The size went lost between the message and the queue, and the engine never waited
+    (2027-01-01). So these are the engine's own classes, from the message on."""
+    idle = _Engine(busy=False)
+    assert idle.first_step_has(3) == ["b0", "b1", "b2"]
+    assert idle.reported == [True, False]  # and it says that it works again
+    assert _Engine(busy=False).first_step_has(0) == ["b0"]
+
+
+def test_a_burst_waits_for_its_rest_while_finished_requests_are_still_saved():
+    """Such an engine has work, so it was never idle, and it stepped with the first request."""
+    assert _Engine(busy=True).first_step_has(3) == ["b0", "b1", "b2"]
+    # A request to a busy engine waits for nobody.
+    assert _Engine(busy=True).first_step_has(0) == ["b0"]

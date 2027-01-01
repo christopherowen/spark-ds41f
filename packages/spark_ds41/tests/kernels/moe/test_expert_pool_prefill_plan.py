@@ -198,6 +198,8 @@ def test_memory_goes_and_comes_back():
         pool._lent_to_step, pool.mapped_slots = True, slots - 2
 
     pool._take_memory_back, pool._release_memory, pool._lend_to_step = back, release, lend
+    watched = []
+    pool.watch_prompt_cache = lambda rows, prompt: watched.append((rows, prompt, len(calls)))
     pool.prepare_memory(16384, prompt_under_way=True)
     assert calls == []  # the prompt has it already
     for _ in range(10):
@@ -216,6 +218,8 @@ def test_memory_goes_and_comes_back():
     assert calls == ["lend"]
     pool.prepare_memory(4096, prompt_under_way=False)
     assert calls == ["lend", "release"]
+    # A long step looks at PyTorch's blocks once the slots have given their memory.
+    assert watched == [(16384, True, 0), (4096, True, 2)]
 
 
 def test_the_cache_goes_back_before_the_guards_limit(monkeypatch):
@@ -231,7 +235,8 @@ def test_the_cache_goes_back_before_the_guards_limit(monkeypatch):
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: held.__setitem__(0, 0))
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: free[0])
     pool._give_cache_back = lambda available, limit: given.append((available, limit))
-    pool._lend_to_step = pool._release_memory = lambda: None
+    pool._lend_to_step = lambda: None
+    pool.watch_prompt_cache = lambda rows, prompt: None  # long steps: the next test
 
     def step(rows: int, takes: int = 0, prompt: bool = True) -> None:
         pool.prepare_memory(rows, prompt_under_way=False, prompt=prompt)
@@ -266,19 +271,24 @@ def test_the_cache_goes_back_before_the_guards_limit(monkeypatch):
     assert pool._cache_need == 200 * mib and len(given) == 2
 
 
-def test_without_memory_slots_a_prompt_step_has_room_before_the_guards_limit(monkeypatch):
-    """Two Sparks: each length of a chunk leaves PyTorch blocks of its own. They go back before
+def test_a_long_prompt_step_has_room_before_the_guards_limit(monkeypatch):
+    """Each length of a chunk leaves PyTorch blocks of its own. They go back before
     the step that could bring the memory to the guard, and never between equal chunks."""
     gib, mib = 1 << 30, 1 << 20
     least = 2 * gib + cache.COUNT_TAKES + cache.MEMORY_MARGIN
     pool = _bare_pool()
     assert pool.memory_slots == 0
     pool.guard_bytes = 2 * gib
-    total, used, held, peak, given = 8 * gib, [0], [0], [0], []
+    total, used, held, peak, top, given = 8 * gib, [0], [0], [0], [0], []
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *_: used[0])
     monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda *_: peak[0])
-    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda *_: peak.__setitem__(0, used[0]))
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *_: held[0])
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda *_: top[0])
+
+    def reset(*_) -> None:
+        peak[0], top[0] = used[0], held[0]
+
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", reset)
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: total - held[0])
 
     def back(available: int, limit: int) -> None:
@@ -291,7 +301,7 @@ def test_without_memory_slots_a_prompt_step_has_room_before_the_guards_limit(mon
         """One that has ``takes`` in use at most, ``new`` of it from the driver."""
         pool.watch_prompt_cache(rows, prompt)
         peak[0] = used[0] + takes
-        held[0] = max(held[0] + new, peak[0])
+        held[0] = top[0] = max(held[0] + new, peak[0])
 
     held[0] = 7 * gib
     step(8, prompt=False)  # no prompt step yet: this is not theirs
@@ -335,6 +345,14 @@ def test_without_memory_slots_a_prompt_step_has_room_before_the_guards_limit(mon
     step(1, prompt=False)
     pool._note_prompt_peak()
     assert pool._prompt_peaks == peaks | {10: 100 * mib} and len(given) == 3
+    # The blocks that are free do not fit: the step gets more than it uses, and that counts.
+    held[0] = 0
+    step(16432, 2 * gib, new=3 * gib)
+    pool._note_prompt_peak()
+    assert pool._prompt_peaks[15] == 3 * gib
+    held[0] = total - least - 3 * gib + mib
+    step(16440, 2 * gib)
+    assert given[3:] == [(least + 3 * gib - mib, least + 3 * gib)]
 
 
 def test_the_need_of_a_prompt_step_comes_from_steps_no_shorter():
@@ -382,6 +400,7 @@ def test_a_long_chunk_takes_more_memory_than_a_usual_one():
         return True
 
     pool._take_memory_back = pool._release_memory = move
+    pool.watch_prompt_cache = lambda rows, prompt: None
     pool.prepare_memory(32816, prompt_under_way=True)
     pool.prepare_memory(20000, prompt_under_way=True)
     assert moves == [(28, 32816)]
@@ -429,6 +448,7 @@ def test_the_last_layers_of_a_long_chunk_have_more_slots(monkeypatch):
     # The next chunk is a usual one: the buffers give up the rows it does not need.
     kept = []
     monkeypatch.setattr("spark_ds41.prompt_memory.unmap_tails", kept.append)
+    pool.watch_prompt_cache = lambda rows, prompt: None
     pool._allocated = True
     pool.prepare_memory(20000, prompt_under_way=True)
     pool.prepare_memory(20000, prompt_under_way=True)
