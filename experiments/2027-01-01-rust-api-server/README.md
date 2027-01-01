@@ -44,14 +44,33 @@ mount the server, `spark_ds41/supervise.py` and three changed Python files (`ove
 | 0040, 0057 | JSON objects and lists in tool arguments stream while they are written, if a grammar keeps them valid | ported for tools with `strict: true` (0070). With a forced call of another tool they come whole |
 | `lite`'s thinking limit | 512 tokens | nothing to do: the engine keeps it |
 | 0044 | images are resized while they are decoded | replaced: decoded whole and resized with the model's own arithmetic, at most 256 MiB at a time (0066) |
-| 0049, 0050 | routes we do not serve | `/invocations` and elastic scaling are not there |
+| 0049, 0050 | routes we do not serve, because they need no key | `/invocations` and `/ping` are not there, `/scale_elastic_ep` only answers 501; `/generative_scoring` ran the model without the key and now needs it (0071) |
 | 0034, 0054, 0061, 0062 | memory and speed of the Python server | not needed |
 | `VLLM_MAX_IMAGE_PIXELS` | downscales images over 16.8 million pixels at decoding | the Rust server refuses to start with it; left out |
 | counters | `vllm:spec_decode_num_draft_tokens_per_pos`, which Sonar reads | ported (0064) |
+| attention-sink detector (on in the releases, off in candidate 92) | `vllm:sink_*`, its part of the log line, `usage.sink_rejection`, logprobs of a token it replaced | the Rust server skipped all four fields without a word, and with them every logprob of a request while the detector is on. Ported (0071) |
 | CPU lists | the API server on its own cores | the Rust server had every core of the container; fixed (0068) |
 | memory | Python: 0062 gives it back after a long request | the Rust server's allocator kept freed memory; now it gives it back at once (0068) |
 | 0009 and the prompt | a response format's schema in the prompt, strict schemas refused as DeepSeek refuses them, `tool_choice: none` without tools, `</think>` for past turns without reasoning, no second blank line before calls, tools in front of the conversation | ported (0067) |
 | numbers, tools without parameters | `1e-05`; no `"parameters": null` | the Rust server wrote `0.00001` and the `null`; now as DeepSeek's encoder (0067). The Python server still writes `null` for a missing description or parameters |
+
+## What is lost
+
+Routes, counters, options and refused fields of both servers were compared on 1 January, and every field the engine sends.
+
+Closed with 0071: the sink counters and logprobs above, and requests on `/v1/messages` that the Rust server refused with 400 and the Python server takes: a temperature above 1, context edits other than "clear thinking, keep all"
+(the Python server takes and ignores them, and now this one too), tool names with other characters than letters, digits, `_` and `-` or over 128 long. `output_format` is honoured; the Python server ignored it.
+
+Left, with the Rust server:
+
+- `/v1/responses` gives no logprobs (`top_logprobs`, `include: message.output_text.logprobs`) and has no `enable_response_messages`.
+- No `mm_processor_kwargs` and `media_io_kwargs` per request, no `prompt_embeds`, no `/docs` page.
+- A forced call of a tool without `strict` gives lists and objects in its arguments in one piece, not while they are written.
+- Images of 192 million pixels are refused; those over 16.8 million are no longer shrunk before the model's own resizing.
+- The counter `vllm:tool_call_parser_invocations_total`.
+- An image whose blocks are cached is decoded and prepared again in every turn; the Python server sends the engine only its name. What that costs is measured with the engine (`answers.py`, "image …, time 2").
+
+Not lost: the cache of processed images (0 in our configuration), stored and background responses (they need a setting we do not set), Anthropic's server tools (refused by both), limits the engine keeps itself.
 
 ## What the first steps showed
 
@@ -75,4 +94,5 @@ By calculation the head then has about 0.85 GiB more, 100 slots of 8.51 MiB. The
 
 **Very large images** (x86, MiB in all, before and after 0066 and 0068): four of 48 million pixels at once 1,565 to 1,673, now 570; four of 132 million 3,513, now 840; afterwards about 400.
 
-**Tests of the Rust tree with all patches:** chat 636, server 951, parser 749, command line 170 passed.
+**Tests of the Rust tree with all patches:** chat 636, server 953, parser 749, command line 170, engine link 198 (its test against messages that Python encodes needs `uv`; here a stand-in ran it with Python 3.14), metrics 29 passed.
+The engine runs use the candidate's own setting, where the sink detector is off; 0071's part for it is therefore only tested with such messages, not with an engine.

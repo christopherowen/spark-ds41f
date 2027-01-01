@@ -74,8 +74,14 @@ def cases(images):
     for path in images:
         kind = "jpeg" if path.suffix in (".jpg", ".jpeg") else path.suffix[1:]
         url = f"data:image/{kind};base64,{base64.b64encode(path.read_bytes()).decode()}"
-        yield f"image {path.name}", chat, {"model": BASE, "temperature": 0, "max_tokens": 250, "messages": [{"role": "user", "content": [
-            {"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": "Describe this image in two sentences."}]}]}
+        for turn in (1, 2):  # the second time its blocks are cached; the seconds say what the server still does
+            yield f"image {path.name}, time {turn}", chat, {"model": BASE, "temperature": 0, "max_tokens": 250, "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": "Describe this image in two sentences."}]}]}
+    edits = {"edits": [{"type": "clear_tool_uses_20250919", "trigger": {"type": "input_tokens", "value": 1}}]}
+    yield "messages context edits", "/v1/messages", user(STEPS, model=BASE, context_management=edits)
+    yield "messages free tool name", "/v1/messages", user("Use the tool: read the file notes.txt", model=BASE, max_tokens=300, tools=[
+        {"name": "mcp.files/read", "description": "Read a file.", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}])
+    yield "messages warm", "/v1/messages", {**user("Say yes.", model=BASE), "temperature": 1.5, "top_k": 1}
     yield "unknown model", chat, user(STEPS, model="nobody")
     yield "no messages", chat, {"model": BASE, "messages": []}
     yield "bad temperature", chat, {**user(STEPS, model=BASE), "temperature": -1}
