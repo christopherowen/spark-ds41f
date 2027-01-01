@@ -12,8 +12,10 @@ to a program once it is loaded, so call this when no other thread is loading one
 Only a program in an allocation with pages of its own is taken, and only the program's pages.
 malloc unmaps such an allocation when it is freed, so what is there is in use. Elsewhere in
 malloc's memory a program can be what a freed piece left behind, with somebody's data between its
-bytes since. Until 2027-01-01 those were taken too: in 4 of 6 starts on one Spark such a page was
-being written to, and one start ended in an assertion of Python that cannot fail.
+bytes since. Until 2027-01-01 those were taken too: in 9 of 18 starts on one Spark somebody wrote
+to such a page around its swap, and one start ended in an assertion of Python that cannot fail.
+`MALLOC_MMAP_THRESHOLD_` in the cluster profile sets from which size on an allocation has pages of
+its own. Without it malloc raises that size by itself, and most programs stay where they are.
 """
 
 from __future__ import annotations

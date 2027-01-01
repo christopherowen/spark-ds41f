@@ -46,7 +46,10 @@ def _child() -> None:
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 @pytest.mark.skipif(not os.path.isdir(DIRECTORY), reason="needs a directory on a drive")
 def test_kernels_start_from_programs_moved_to_a_file():
-    child = subprocess.run([sys.executable, __file__], capture_output=True, text=True)
+    environment = {**os.environ, "MALLOC_MMAP_THRESHOLD_": "1048576"}  # as in the cluster profile
+    child = subprocess.run(
+        [sys.executable, __file__], capture_output=True, text=True, env=environment
+    )
     print(child.stdout)
     assert child.returncode == 0, child.stderr[-3000:]
 
@@ -92,8 +95,9 @@ def _leftover() -> None:
 
 @pytest.mark.skipif(not os.path.isdir(DIRECTORY), reason="needs a directory on a drive")
 def test_only_programs_with_pages_of_their_own_are_moved():
-    """2027-01-01: one start of 27 on one Spark ended in an assertion of Python that cannot
-    fail. Pages between the remains of freed programs were swapped while others wrote there."""
+    """2027-01-01: a start on one Spark ended in an assertion of Python that cannot fail, 0.1 s
+    after a second swap of 809 programs. They were what freed programs had left behind, and in 9
+    of 18 starts somebody wrote to such a page around its swap."""
     child = subprocess.run(
         [sys.executable, __file__, "leftover"], capture_output=True, text=True
     )
