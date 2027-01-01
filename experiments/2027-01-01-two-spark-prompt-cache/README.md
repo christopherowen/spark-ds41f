@@ -35,6 +35,35 @@ PyTorch keeps every block that it once got from the driver. A prompt chunk of an
 
 `GlobalExpertSlotPool.watch_prompt_cache`, before each step where `prefill_memory_slots` is 0. It notes how much memory the prompt steps of each size have in use at most. If the next prompt step is not as long as the last one and could bring the available memory below the guard's limit plus 0.9 GiB, PyTorch's unused blocks go back first. The chunks of a long prompt have one length and keep theirs. Each rank decides for itself. No tensor's contents change, so the answers cannot.
 
+An image makes the same check before the vision tower is read: it takes 2.97 GiB for about a second, more than any prompt step.
+
+## Results
+
+Same pair of Sparks, same load, 10,950 slots. Lowest available memory while serving, GiB:
+
+| | head | peer |
+|---|---:|---:|
+| without, start 1 | 1.97, stopped by the guard | 3.47 |
+| without, start 2 | 2.03 | 3.57 |
+| with | 4.07 | 4.08 |
+
+The blocks went back eight times in the 13 minutes, 2.6 to 3.8 GiB each time, in 14 to 23 ms. That run did not have the check before images yet, nor images at the end.
+
+| Requests × prompt tokens | without 1 | without 2 | with |
+|---|---:|---:|---:|
+| 1 × 55, first token, ms | 149.7 | 145.8 | 146.2 |
+| 1 × 55, tokens per second | 46.43 | 46.52 | 46.34 |
+| 8 × 55, first token | 350.8 | 352.4 | 353.4 |
+| 8 × 55, tokens per second | 138.37 | 137.84 | 136.84 |
+| 1 × 1,164 | 1,290 | 1,305 | 1,306 |
+| 8 × 1,175 | 3,081 | 3,091 | 3,102 |
+| 8 × 8,578 | 11,002 | 11,015 | 10,957 |
+| 1 × 36,270 | 6,026 | 6,010 | 6,027 |
+| 4 × 35,734 | 15,558 | 15,401 | 15,460 |
+| 1 × 1,046,941 | 158,676 | 157,107 | 157,744 |
+
+A first version stopped the start: its method had the name of a field that the pool already has (`_prompt_need`). The package's own tests showed it, in 22 failures.
+
 ## Commands
 
 On dgx1, in a checkout of `exp/2027-01-01-candidate-92-rust-server` and under a hold, with `HOLDER` its holder:
