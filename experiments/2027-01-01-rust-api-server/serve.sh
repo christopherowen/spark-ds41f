@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# serve.sh PROFILE OUTDIR: one start of the engine with PROFILE (tp4-rust, tp4-python, ...), on dgx1, in the checkout that `cluster sync` put at the same commit on every node of the shape.
+# serve.sh PROFILE OUTDIR: one start of the engine with PROFILE (tp4-rust, tp4-python, ...), on its head, in the checkout that `cluster sync` put at the same commit on every node of the shape.
 # Records the answers (answers.py), the speed (speed.py), the memory on every node and what each process of the engine keeps, then stops the engine. About 12 minutes.
 # The nodes' ~/spark-hold.json must name $HOLDER. MORE is a command that runs before the stop, with the URL as its last argument.
 set -uo pipefail
 name=$1 out=$(realpath -m "$2")/$1; here=$(cd "$(dirname "$0")" && pwd); cd "$(git -C "$here" rev-parse --show-toplevel)" || exit 1
 E=${here#"$PWD/"} profile=${here#"$PWD/"}/$name.json url=http://127.0.0.1:8000
 [[ -e $out ]] && { echo "$out is there from before"; exit 1; }
-nodes=(dgx1 dgx2 dgx3 dgx4); case $name in tp1*) nodes=(dgx1);; tp2*) nodes=(dgx1 dgx2);; tp3*) nodes=(dgx1 dgx2 dgx3);; esac
+mapfile -t nodes < <(python3 -c '
+import json, sys
+from spark_ds41f.config import read_cluster
+nodes = json.load(open(read_cluster(sys.argv[1]).get("nodes_config", "config/nodes.json")))["nodes"]
+print(*(n["name"] for n in sorted(nodes, key=lambda n: n["rank"])), sep="\n")' "$profile")
+[[ ${nodes[0]:-} == "$(hostname)" ]] || { echo "run this on ${nodes[0]:-the head}"; exit 1; }
 on() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$1" "${@:2}"; }
 for h in "${nodes[@]}"; do
     on $h "grep -qF '${HOLDER:?}' ~/spark-hold.json && [ -z \"\$(docker ps -q)\" ] && [ ! -e ~/spark-request.json ]" || { echo "$h: not held by $HOLDER, asked for, or a container runs"; exit 1; }
