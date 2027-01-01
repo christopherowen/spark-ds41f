@@ -10,24 +10,9 @@
     "container": {
       "mounts": [
         [
-          "{home}/.cache/huggingface/hub",
-          "/hub",
-          "ro"
-        ],
-        [
           "{checkout}/cache",
           "/cache",
           "rw"
-        ],
-        [
-          "{home}/.cache/huggingface/hub/models--msuiche--DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40/snapshots/0b86f83a62ec688d6e3ea84100ec34cc415bd314/glp.dsv41-flash-1214-GLP-40-L1-30.gguf",
-          "/glp/vector.gguf",
-          "ro"
-        ],
-        [
-          "{home}/.cache/huggingface/hub",
-          "/lora",
-          "ro"
         ],
         [
           "{checkout}/packages/spark_ds41/spark_ds41/expert_slots/cache.py",
