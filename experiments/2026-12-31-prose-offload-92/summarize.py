@@ -73,7 +73,7 @@ def summarize(data,stage='sample'):
                                      repeat_ranges_pct=ranges)
     contrasts={}
     for left,right in [('base','ids'),('base','off'),('base','both'),('ids','both'),('ids','draft'),
-                       ('base','r8'),('r8','mapped'),('mapped','drain'),('r8','drain'),('base','mapped'),('base','drain'),('safe','r8'),('base','safe'),('safe','owner'),('owner','worker'),('safe','worker'),
+                       ('base','r8fast'),('r8fast','mappedfast'),('mappedfast','drainfast'),('r8fast','drainfast'),('base','mappedfast'),('base','drainfast'),('base','r8'),('r8','mapped'),('mapped','drain'),('r8','drain'),('base','mapped'),('base','drain'),('safe','r8'),('base','safe'),('safe','owner'),('owner','worker'),('safe','worker'),
                        ('safe','w2'),('w2','direct'),('safe','direct')]:
         hosts=sorted(arms[left].keys() & arms[right].keys())
         if not hosts:continue
