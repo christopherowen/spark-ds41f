@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bursts.py TEXTS URL: how often do eight requests that start together at an idle engine share its first step? About four minutes on one Spark.
+"""bursts.py TEXTS URL: how often do eight requests that start together at an idle engine share its first step? About five minutes on one Spark.
 
 Each request of each group has a new text of 4,000 characters, about 1,180 tokens. In a split group one request has the first step to itself, and the others wait for it: on one Spark 21 s instead
 of 12.6 to the first token. That happened in 5 of 30 groups of speed.py with the Rust server before 0077. With texts that the engine has in its cache (the first version of this script) it never
@@ -51,7 +51,7 @@ def group(number):
 group(0)
 runs = []
 for number in range(1, N + 1):
-    time.sleep(0.5)  # idle again
+    time.sleep(2.5 if number % 2 else 0.5)  # idle again, or perhaps still saving the last prompts
     runs.append(group(number))
 usual = statistics.median(last for _, last in runs)
 split = [f"{first:.2f} to {last:.2f}" for first, last in runs if last > 1.3 * usual or last - first > 0.1]
