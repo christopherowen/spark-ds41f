@@ -1,0 +1,10 @@
+{
+  "notes": "Optional high-detail Vision for DeepSeek V4.1 Flash; inherits the selected recipe without changing the image count or decoded-media limits.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-switched"
+  },
+  "add_serve_options": {
+    "--hf-overrides": "{\"vision_max_n_token\":4096}"
+  }
+}
