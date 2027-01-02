@@ -257,6 +257,19 @@ Speed otherwise (one Spark, one start each; two Sparks, against r11j with a smal
 
 All 85 answers are the same as with the earlier images, on one and on two Sparks. Least memory available under the same heaviest load on one Spark: 3.05 GiB with r11j, 2.77 with r11l,
 both for about two seconds, when images come right before a long prompt. Over 99% of the time it was 3.07 and 3.13 or more.
+On two Sparks it was 2.63 GiB under the heaviest load, against 2.69 to 2.77 in four runs of earlier images.
+
+Three and four Sparks, one start each, r11l against the runs of r11h (three) and r11j (four):
+
+| | three, r11h | three, r11l | four, r11j | four, r11l |
+|---|---:|---:|---:|---:|
+| 1 × 55, first token, ms | 104.2, 106.9 | 106.6 | 86.5, 84.9 | 88.3 |
+| 1 × 55, decode, tokens/s | 66.72, 66.48 | 66.59 | 88.02, 88.12 | 88.12 |
+| 8 × 55, decode, tokens/s | 202.77, 203.37 | 204.00 | 256.1, 257.0 | 255.06 |
+| 4 × 35,988 (r11h on three: 35,943), first token, ms | 9,610, 9,641 | 9,550 | 5,842 | 5,910 |
+| least memory available on the head, GiB | 9.49, 9.48 | 9.50 | 11.40 | 11.02 |
+
+All 85 answers are the same there too. 65 prompts of mixed length had no error on any of the four shapes.
 
 **Recommendation:** the Rust server on every shape. One Spark gains 100 experts and two Sparks 750 half experts, for which the smaller server is
 one reason of three ([memory](../../docs/memory-management.md)); three and four Sparks gain the sooner first tokens of groups.
