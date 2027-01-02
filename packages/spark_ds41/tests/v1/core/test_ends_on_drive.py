@@ -33,6 +33,7 @@ from vllm.v1.kv_offload.base import (
 from vllm.v1.request import RequestStatus
 
 from . import test_shared_window as shared_window
+from .test_prefill_layer_segments import SEQS, _FakeSegConfig, _make_req, _make_scheduler
 from .test_saved_ends import BLOCK, NS, Engine, words
 from .test_shared_window import SerialEngine
 
@@ -125,6 +126,7 @@ class WithDrive:
         return super().admit(request, copies)
 
     def schedule(self, waiting):
+        self.ends.begin_step(() if self.running else waiting)
         if not super().schedule(waiting):
             if not (self.drive.asked or self.drive.jobs):
                 return False
@@ -148,7 +150,7 @@ class WithDrive:
         while self.drive.asked or self.drive.jobs:
             self.schedule(deque())
             self.execute()
-        assert not self.ends._read_by and not self.ends._waiting
+        assert not self.ends._read_by and not self.ends._waiting and not self.ends._reading
         watched = set(self.ends._by_block)
         assert watched == set(self.pool._reuse_watchers)
         assert self.pool.get_num_free_blocks() == self.pool.num_gpu_blocks - 1
@@ -229,6 +231,113 @@ def test_two_that_wait_for_the_same_end():
     turns = [prompt + answer + words(9, 10 + i) for i in range(2)]
     starts = engine.run(*[engine.request(turn, words(5, 1)) for turn in turns])
     assert min(starts) >= 736
+
+
+def test_prompts_that_wait_for_one_end_read_it_once_and_start_together():
+    engine = DriveEngine(num_blocks=900)
+    prompt, answer = words(700), words(40, 2)
+    engine.run(engine.request(prompt, answer))
+    engine.forget_memory()
+    requests = [
+        engine.request(prompt + answer + words(9, 10 + i), words(5, 1)) for i in range(8)
+    ]
+    names = [request.request_id for request in requests]
+    for request in requests:
+        engine.manager.get_computed_blocks(request)
+    assert all(map(engine.drive.waiting, names)) and engine.drive.loads == 1
+    while engine.drive.asked or engine.drive.jobs:
+        assert all(map(engine.drive.waiting, names))
+        engine.schedule(deque())
+        engine.execute()
+    assert not any(map(engine.drive.waiting, names))
+    assert min(engine.run(*requests)) >= 736 and engine.drive.loads == 1
+
+
+@pytest.fixture
+def a_group_with_ends_on_the_drive(monkeypatch):
+    """Four conversations that memory has forgotten go on beside one that is new, which
+    stands first. ``began`` gets the step in which each of them starts."""
+    monkeypatch.setattr("spark_ds41.model.saved_ends.TOGETHER_S", 60.0)
+    engine, began = DriveEngine(num_blocks=900, seed=3), {}
+    chats = [words(700, 20 + i) for i in range(4)]
+    engine.run(*[engine.request(chat, words(40, 2)) for chat in chats])
+    engine.forget_memory()
+    admit = engine.admit
+
+    def watched(request, copies):
+        planned = admit(request, copies)
+        if planned is not None:
+            began[request.request_id] = engine.step
+        return planned
+
+    engine.admit = watched
+    turns = [chat + words(40, 2) + words(9, 30 + i) for i, chat in enumerate(chats)]
+    requests = [engine.request(turn, words(5, 1)) for turn in [words(300, 40), *turns]]
+    return engine, requests, began
+
+
+def test_a_group_waits_whole_while_ends_of_some_are_read(a_group_with_ends_on_the_drive):
+    engine, requests, began = a_group_with_ends_on_the_drive
+    starts = engine.run(*requests)
+    assert starts[0] == 0 and min(starts[1:]) >= 736
+    assert engine.drive.loads == 4
+    assert len(began) == 5 and len(set(began.values())) == 1
+
+
+def test_a_group_does_not_wait_long_for_a_slow_drive(
+    a_group_with_ends_on_the_drive, monkeypatch
+):
+    monkeypatch.setattr("spark_ds41.model.saved_ends.TOGETHER_S", 0.0)
+    engine, requests, began = a_group_with_ends_on_the_drive
+    engine.drive.late = 30
+    engine.drive.random = SimpleNamespace(randint=lambda low, high: high)
+    engine.run(*requests)
+    new, *others = [began[request.request_id] for request in requests]
+    assert new < min(others)
+
+
+def test_a_prompt_that_joins_running_requests_holds_up_no_other():
+    engine = DriveEngine(num_blocks=900)
+    prompt, answer = words(700), words(40, 2)
+    engine.run(engine.request(prompt, answer))
+    engine.forget_memory()
+    turns = [engine.request(prompt + answer + words(9, i), words(5, 1)) for i in (3, 4)]
+    engine.ends.begin_step(())
+    engine.manager.get_computed_blocks(turns[0])
+    assert engine.drive.waiting(turns[0].request_id)
+    assert not engine.drive.waiting(turns[1].request_id)
+    engine.run(*turns)
+
+
+def test_the_planner_names_waiting_prompts_only_while_nothing_runs(monkeypatch, tmp_path):
+    utils, scheduler = _make_scheduler(
+        monkeypatch, tmp_path, seg_cfg=_FakeSegConfig(min_tokens=512, max_tokens=4096),
+        async_scheduling=True, ced_model=True, budget=8192 + SEQS, max_model_len=65536,
+        num_blocks=8192,
+    )
+    named = []
+    scheduler._saved_ends = SimpleNamespace(
+        begin_step=lambda prompts: named.append([r.request_id for r in prompts]),
+        after_schedule=lambda output, requests: None,
+    )
+    for i, name in enumerate(("a", "b")):
+        scheduler.add_request(_make_req(utils, name, 600, token_offset=1000 * i))
+    assert scheduler.schedule().num_scheduled_tokens and scheduler.running
+    scheduler.add_request(_make_req(utils, "c", 600, token_offset=5000))
+    scheduler.schedule()
+    assert named == [["a", "b"], []]
+
+
+def test_an_opening_that_every_prompt_shares_stays_in_memory():
+    """2027-01-02, one Spark: after nine groups of eight the opening of every chat had to
+    be read from the drive, and the step began without the requests that waited for it."""
+    engine = DriveEngine(num_blocks=140)
+    opening = words(28)
+    engine.run(engine.request(opening + words(5, 2), words(4, 3)))
+    for i in range(40):  # together they take every block several times
+        [start] = engine.run(engine.request(opening + words(1100, 10 + i), words(4, 4)))
+        assert start == len(opening), i
+    assert engine.drive.loads == 0
 
 
 def test_a_block_is_not_handed_out_before_its_save_has_read_it():

@@ -23,7 +23,9 @@ when it hands the block out again, which forgets every end that used it.
 With a drive (``kv_offload/ends.py``) it is not forgotten. The ends of a finished
 request are saved there in idle time. An end whose blocks are gone stays in the table,
 and the prompt that continues from it waits while they are read back into free blocks,
-together with those hashed blocks before them that memory no longer has.
+together with those hashed blocks before them that memory no longer has. All who wait for
+one end share one read. An engine with nothing to run starts the reads of every waiting
+prompt first and then admits them together (``begin_step``).
 
 A prompt that is cached to its very last token needs no model pass at all. The workers
 keep the last row of each remembered prompt (``runner/prompt_rows.py``), which is all
@@ -33,6 +35,7 @@ step returns that row in place of running the model.
 
 from __future__ import annotations
 
+import time
 from bisect import bisect_left, insort
 from collections import OrderedDict
 from collections.abc import Iterable
@@ -78,6 +81,9 @@ NO_LAYERS = (1 << 20, 1 << 20)
 # Rows a read from the drive must spare the prompt beyond what memory has of it. A read
 # holds the prompt back for a step or two; 82 rows took one Spark three seconds after a long prompt.
 WORTH_A_READ = 16
+# The longest an idle engine holds back a whole group while ends of some of it are read.
+# A read takes 4 to 8 ms. A step without those requests took one Spark 7 to 10 s.
+TOGETHER_S = 0.050
 # Free blocks that a read leaves for the requests that run.
 SPARE_BLOCKS = 64
 # Where an image that is not there begins: past every position.
@@ -193,6 +199,10 @@ class SavedEnds:
         self._read_by: dict[int, int] = {}
         self._waiting: set[str] = set()
         self._served: set[str] = set()
+        # The requests behind each read under way, and since when a group waits whole.
+        self._reading: dict[int, list[str]] = {}
+        self._together_since: float | None = None
+        self._together = False
         self._serial = 0
 
     @classmethod
@@ -465,7 +475,33 @@ class SavedEnds:
     def use_drive(self, connector: Any) -> None:
         keep = getattr(connector, "keep_ends", None)
         if keep is not None:
-            self.drive = keep(self._waiting.__contains__)
+            self.drive = keep(self._is_held)
+
+    def _is_held(self, request_id: str) -> bool:
+        return self._together or request_id in self._waiting
+
+    def begin_step(self, prompts: Iterable[Any]) -> None:
+        """``prompts`` could start in this step, which has nothing else to run. If the
+        drive has ends of some of them, all the reads start now and the group waits for
+        them: whoever starts first would hold up the others for its whole prompt."""
+        self._together = False
+        if self.drive is None:
+            return
+        prompts = list(prompts)
+        if len(prompts) > 1:
+            for request in prompts:
+                if request.request_id in self._served or not self._may_look_up(request):
+                    continue
+                hit = self.find(request)
+                if hit is not None and hit[0] is None:
+                    self.manager.get_computed_blocks(request)
+            if any(request.request_id in self._waiting for request in prompts):
+                now = time.monotonic()
+                if self._together_since is None:
+                    self._together_since = now
+                self._together = now - self._together_since < TOGETHER_S
+                return
+        self._together_since = None
 
     def _dense_keys(self, request: Any, stop: int) -> Any:
         """Each dense group's whole blocks below position ``stop``: the group, the
@@ -555,6 +591,12 @@ class SavedEnds:
     def _read_back(self, request: Any, saved: SavedEnd) -> None:
         """Start reading what ``saved`` lacks. The connector holds ``request`` back
         until it is there; then the plain search finds it in memory."""
+        behind = self._reading.get(id(saved))
+        if behind is not None:
+            # The same end lacks the same blocks for everyone who continues from it.
+            behind.append(request.request_id)
+            self._waiting.add(request.request_id)
+            return
         needed = self._missing(request, saved)
         if needed is None:
             return
@@ -578,7 +620,7 @@ class SavedEnds:
         dense, tail = blocks[: len(missing)], blocks[len(missing) :]
 
         def done(ok: bool) -> None:
-            self._waiting.discard(request_id)
+            self._waiting.difference_update(self._reading.pop(id(saved)))
             known = id(saved) in self._ends
             if ok and known:
                 for (gid, index, block_hash, _), block in zip(missing, dense):
@@ -600,6 +642,7 @@ class SavedEnds:
             pool.free_blocks([*tail, *(present + dense)[::-1]])
 
         self._waiting.add(request_id)
+        self._reading[id(saved)] = [request_id]
         self.drive.load(
             request_id,
             [key for *_, key in missing] + tail_keys,
@@ -753,9 +796,26 @@ class SavedEnds:
                 ):
                     continue
                 self._ends.move_to_end(id(saved))
+                if found is not None:
+                    self._refresh(saved)
                 floor = saved.floor if start > rebuilt_from else None
                 return found, start, floor, saved if same or found is None else None
         return None
+
+    def _refresh(self, saved: SavedEnd) -> None:
+        """Put the free blocks of an end that was hit behind all others. A hit takes only
+        those it copies. The rest, such as decoder rows that a longer prompt rebuilds,
+        would grow old and take the end with them, however often it is used."""
+        queue = self.pool.free_block_queue
+        free = {
+            block.block_id: block
+            for _, held in saved.tails.values()
+            for block in held
+            if block.ref_cnt == 0 and block.prev_free_block is not None
+        }
+        for block in free.values():
+            queue.remove(block)
+        queue.append_n(list(free.values()))
 
     def _holds_every_row(self, request: Any, start: int) -> bool:
         """Whether a hit on this very prompt also holds the rows it leaves to compute:

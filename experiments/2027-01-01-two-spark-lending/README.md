@@ -1,6 +1,6 @@
 # Two Sparks: memory for long prompts that holds experts in between
 
-**Status, 1 January 2027:** taken into revision 11 of candidate 92 with 11,700 slots, of which 400 lend (image r11e). The final runs are in its README.
+**Status, 1 January 2027:** taken into revision 11 of candidate 92, at first with 11,700 slots, since 2 January with 11,650, of which 400 lend: with 11,700 the heaviest load left 2.69, 2.67, 2.60 and 2.47 GiB in four runs, and we ask for 2.6. The final runs are in its README.
 
 - **Base:** `9ae8b7aaf56`, revision 11 of candidate 92 (Rust API server, image `r11d`). **Branch:** `exp/2027-01-01-two-spark-lending`.
 - **Why:** a user reported room for 11,400 half experts on two Sparks. Revision 11 has 11,050, and its lowest point was 2.30 GiB, under the 2.6 we ask for. So the question is which memory does nothing most of the time.

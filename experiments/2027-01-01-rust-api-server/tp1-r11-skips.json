@@ -1,0 +1,27 @@
+{
+  "notes": "One Spark as it is, with a log line for every waiting request that a step skips and for what the step took (overlay/skips.py writes ~/rust-api/skips from the prepared tree).",
+  "extends": {
+    "config": "experiments/2027-01-01-rust-api-server/tp1-r11.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/rust-api/skips/vllm/v1/core/sched/scheduler.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/v1/core/sched/scheduler.py",
+          "ro"
+        ],
+        [
+          "{home}/rust-api/skips/vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

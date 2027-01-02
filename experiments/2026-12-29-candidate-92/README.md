@@ -29,7 +29,7 @@ keeps 0.7 to 0.9 GiB more. Runs of revisions 9, 10 and 11 back to back showed no
 request on two Sparks. Options that are lost are listed in the record; the patches that only change
 the Python server stay in the series but no longer run.
 
-**More experts in memory.** Two Sparks hold 11,700 slots of half an expert instead of 10,900. The last
+**More experts in memory.** Two Sparks hold 11,650 slots of half an expert instead of 10,900. The last
 400 lend their 3.3 GiB to long prompts and to images, as 563 slots on one Spark have done before
 ([record](../2027-01-01-two-spark-lending/README.md)). One Spark holds 6,003 experts instead of 5,903.
 
@@ -45,6 +45,11 @@ Faults that came up with it, all fixed:
   as long as a split would cost (0081), and the engine waits for as many as the server announces (0080).
   The smaller groups of revision 10b wait in the Rust server as well. 0 of 18 groups were late on
   one Spark and 0 of 18 on two (image r11e).
+- After other work one Spark still split 6 of 72 such groups, and the cause was older than the Rust
+  server. The opening that every chat shares fell out of memory although it was used all the time, and
+  the step began without the requests that read it back from the drive. It now stays in memory, prompts
+  that wait for one end share one read, and an idle engine starts the reads of a whole group before it
+  admits any of it: 0 of 72 ([record](../2027-01-02-shared-opening/README.md)).
 - Every start on one and two Sparks since 2026-12-28: the swap of GPU programs to a file took pages that hold other data as
   well, and could damage the engine's memory. One start ended with an error. Only programs with pages of
   their own are swapped now ([record](../2027-01-01-program-copies/README.md)).
@@ -52,17 +57,21 @@ Faults that came up with it, all fixed:
   the slots took the lent memory back at once. They now get it in parts of 256 MiB beside the steps that
   follow ([record](../2027-01-01-idle-memory-return/README.md)).
 
-The [image](receipts/image-r11f.json) is built on dgx1 from `ca8bc992e6f`. That commit still has the
-package tree of the image before it in `upstreams.lock.json`; `3451c86257d` corrects the line. The image
-and the profiles have the right tree.
+The [image](receipts/image-r11h.json) is built on dgx1 from `e27e27840c9`.
 
-**What is checked, on 2027-01-01:**
+**What is checked, on 2027-01-02,** with this image unless another is named. "Full load" is a context of a million
+tokens, long and short prompts after it, and images:
 
-- Image r11f: the package tests (1,032 passed, 1 skipped because it needs two GPUs). It has not served
-  the model yet. Two starts on each of one, two, three and four Sparks follow.
-- Image r11e, which differs only in when the slots get lent memory back: one and two Sparks, with full
-  context, images and groups of eight. The least memory available on two Sparks was 2.60 GiB, the limit
-  we ask for. Three and four Sparks last served with an earlier build of the Rust server.
+| Sparks | Starts | What ran | Least memory available, GiB | Late groups of eight |
+|---|---:|---|---:|---:|
+| one | 5 | answers, speed, groups, prompts of mixed length, full load | 3.32 | 0 of 72 |
+| two, 11,650 slots | 2 | the same | 2.77 | 0 of 18 |
+| three | 2 | answers, speed | 9.21 | |
+| four | 2 | answers, speed | 11.50 | |
+
+- Answers: 85 requests, greedy or seeded, are word for word the same in every start on a shape, and the same as
+  with the earlier builds of the Rust server. 109 of 109 prompts of mixed length too, on one and on two Sparks.
+- Image r11g, which differs only in the last fault above: two Sparks with the same load twice, 2.72 GiB.
 - Repository tests: `test_lab`, `test_deep_prompt_pacing` and `test_prefill_segment_starvation` fail, as
   before this revision.
 
@@ -325,7 +334,7 @@ r20's 17 and the [two-hop gather](../2026-12-31-two-hop-gather/README.md), which
 | [Attention read-ahead](../2026-12-29-read-ahead-in-attention/README.md) | Keep active slots protected, retire L2 marks in stream, test promotion of reads already in flight. |
 | [Copy read-ahead](../2026-12-29-copied-text-by-time/README.md) | Test the queue-depth cutoff and learning for experts outside the cache. |
 | [Prompt victims](../2026-12-29-prompt-victims-last-step/README.md) | Look ahead eight rows when less than half the experts fit. Watch the first 60 output tokens and the next request after copying. |
-| [TP2 memory](../2026-12-29-two-spark-memory-to-slots/README.md) | Direct and switched profiles use 10,900 slots (11,700 since revision 11, of which 400 lend) and 2,467,279,360 KV bytes per rank. Preserve full contexts and per-sequence capacity. TP2 keeps graph 1 for steering and uses 3 for LoRA. TP1 keeps graphs 0 and 3. |
+| [TP2 memory](../2026-12-29-two-spark-memory-to-slots/README.md) | Direct and switched profiles use 10,900 slots (11,650 since revision 11, of which 400 lend) and 2,467,279,360 KV bytes per rank. Preserve full contexts and per-sequence capacity. TP2 keeps graph 1 for steering and uses 3 for LoRA. TP1 keeps graphs 0 and 3. |
 | [Remove unused paths](../2026-12-29-only-ways-left/HANDOFF.md) | Keep leaf-first eviction with a fallback when all leaves are pinned. Exercise sink and vocabulary selection, kernel preparation and unconditional startup ordering. |
 
 ## Selection and acceptance

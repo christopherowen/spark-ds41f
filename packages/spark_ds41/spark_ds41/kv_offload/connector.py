@@ -105,7 +105,8 @@ class SparkNVMeKVConnector(OffloadingConnector):
 
     def keep_ends(self, waiting: Callable[[str], bool]) -> EndsOnDrive | None:
         """Give the scheduler's table of saved ends a place on the drive. ``waiting``
-        tells whether a request's end is being read, until when it is not admitted."""
+        tells whether a request's end, or one of its group's, is being read, until when
+        it is not admitted."""
         if self.connector_scheduler is None:
             return None
         from spark_ds41.kv_offload.ends import EndsOnDrive
