@@ -1,6 +1,6 @@
 # The order of waiting prompts: what the cache has does not count
 
-Base: candidate 92 with image r11j (`fdfe60bce68`). Status: accepted for one Spark after two starts; two and four Sparks are to come.
+Base: candidate 92 with image r11j (`fdfe60bce68`). Status: accepted for one and two Sparks after two starts each; four Sparks are to come.
 
 ## What was wrong
 
@@ -37,6 +37,27 @@ With requests that come one after the other nobody pays: new prompts wait as lon
 longer, and the whole takes 3% longer, while the mean answer is complete 15% sooner. The limit on passing costs part of the gain of vLLM's window, and is the reason why new prompts do not wait longer.
 
 With free seats nothing changes: the order matters only for requests that wait.
+
+## Two Sparks
+
+The same test on dgx1 and dgx2 (`results/51`), in the order r11j, r11l, r11l, r11j. Seconds:
+
+| | r11j | r11l |
+|---|---:|---:|
+| **24 at once** (three rounds): first token, all | 9.45, 9.24 | 6.85, 7.01 |
+| cached beginning | 9.49, 9.19 | 2.05, 2.10 |
+| new | 9.41, 9.29 | 11.66, 11.92 |
+| answer complete, all | 14.04, 13.61 | 12.34, 12.76 |
+| everything over | 21.4, 21.0 | 22.2, 22.5 |
+| **32, one a second:** first token, all | 1.57, 1.48 | 1.48, 1.44 |
+| cached beginning | 0.91, 0.67 | 0.75, 0.69 |
+| new | 2.23, 2.29 | 2.21, 2.19 |
+| everything over | 35.3, 35.0 | 35.0, 34.9 |
+
+Two Sparks keep up with one request a second, so hardly any waits and the order makes no difference. In a burst all get their first token 26% sooner on average, the cached ones 78%, and the new ones 26% later;
+the mean answer is complete 9% sooner and the whole takes 6% longer. That is the price of any order that lets the short ones go first, which is what ours was meant to do.
+
+The first token of a short prompt right after long ones is the same there: 174 and 178 ms with r11j, 179 and 181 with r11l, where single values go from 154 to 216.
 
 ## Tests
 
