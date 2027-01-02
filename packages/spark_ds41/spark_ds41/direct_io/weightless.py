@@ -27,9 +27,23 @@ def steered_model() -> str | None:
     return envs.WEIGHTLESS_STEER_MODEL
 
 
-def is_steered_model(model_name: str | None) -> bool:
+def combined_lite_model() -> str | None:
+    """The combined GLP + lite served model name, or None when steering is off."""
     name = steered_model()
-    return name is not None and model_name == name
+    return f"{name}-lite" if name is not None else None
+
+
+def is_steered_model(model_name: str | None, vllm_config: Any = None) -> bool:
+    name = steered_model()
+    if name is None or not model_name:
+        return False
+    if model_name == name:
+        return True
+    if model_name != f"{name}-lite":
+        return False
+    from spark_ds41 import lite
+
+    return lite.lite_model(vllm_config) is not None
 
 
 def mark(extra_args: dict[str, Any] | None, steered: bool) -> dict[str, Any] | None:

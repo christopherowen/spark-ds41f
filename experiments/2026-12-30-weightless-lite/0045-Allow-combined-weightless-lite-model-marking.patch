@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Viktor Horou <viktorhorou@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 20:55:00 +0700
+Subject: [PATCH] Allow weightless steering and lite marks simultaneously on combined alias
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Patch stack base: experiments/2026-12-18-tilelang-prefill/vllm/series (patch_head 1d2eabf5f387a5524505feb0e0aca2fde49d378e, tree 93a72cf82b90f0e4df0abf4dd8ec16af661f3008)
+Rationale: Patch 0042 added ``not is_lite`` to ``is_steered`` inside
+``BaseServing._mark_steering()`` while making LoRA aliases mutually exclusive.
+Lower runtime layers already compose GLP steering and lite cleanly:
+``DeepseekV41ModelState._decode_cudagraph_case()`` maps both onto secondary
+CUDA graph ``case_id = 1`` at zero extra VRAM, and
+``generate_block_hash_extra_keys()`` appends ``weightless.BLOCK_HASH_KEY`` and
+``lite.BLOCK_HASH_KEY`` via independent conditionals so a combined request
+receives its own composite block-0 hash ``(("weightless_steer",), ("spark_lite",))``.
+Removing the redundant ``not is_lite`` exclusion (while preserving ``not is_lora``
+mutual exclusion) lets ``f"{WEIGHTLESS_STEER_MODEL}-lite"`` carry both server-owned
+marks simultaneously.
+Quality impact: Zero numerical, prefix-cache, CUDA-graph, or sampling change on
+stock, pure weightless, pure lite, or LoRA requests; combined alias gets isolated
+KV block hashes and reuses existing Case-1 secondary CUDA graphs.
+Tests: tests/test_weightless_lite.py, packages/spark_ds41/tests/test_weightless.py,
+and packages/spark_ds41/tests/test_lite.py.
+Upstream status: staged local integration patch accompanying weightless + lite composition.
+---
+ vllm/entrypoints/serve/engine/serving.py | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/vllm/entrypoints/serve/engine/serving.py b/vllm/entrypoints/serve/engine/serving.py
+index b746e9fb8..7a1d5e31c 100644
+--- a/vllm/entrypoints/serve/engine/serving.py
++++ b/vllm/entrypoints/serve/engine/serving.py
+@@ -138,9 +138,7 @@ class BaseServing:
+         model_name = self._requested_model_name(request)
+         is_lora = lora_endpoint.is_lora_model(model_name)
+         is_lite = not is_lora and lite.is_lite_model(model_name)
+-        is_steered = (
+-            not is_lora and not is_lite and weightless.is_steered_model(model_name)
+-        )
++        is_steered = not is_lora and weightless.is_steered_model(model_name)
+         extra_args = sampling_params.extra_args
+         if is_steered or (
+             extra_args is not None and weightless.EXTRA_ARGS_KEY in extra_args
+-- 
+2.43.0

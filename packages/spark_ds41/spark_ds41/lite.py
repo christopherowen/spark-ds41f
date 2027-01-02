@@ -488,11 +488,18 @@ def lite_model(vllm_config: Any = None) -> str | None:
 
 
 def is_lite_model(model_name: str | None, vllm_config: Any = None) -> bool:
-    """Whether ``model_name`` selects the configured lite model variant."""
+    """Whether ``model_name`` selects the configured lite or combined weightless-lite variant."""
     if not model_name:
         return False
     name = lite_model(vllm_config)
-    return name is not None and model_name == name
+    if name is None:
+        return False
+    if model_name == name:
+        return True
+    from spark_ds41.direct_io import weightless
+
+    steered = weightless.steered_model()
+    return steered is not None and model_name == f"{steered}-lite"
 
 
 def mark(
