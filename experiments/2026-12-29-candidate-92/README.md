@@ -57,7 +57,16 @@ Faults that came up with it, all fixed:
   the slots took the lent memory back at once. They now get it in parts of 256 MiB beside the steps that
   follow ([record](../2027-01-01-idle-memory-return/README.md)).
 
-The [image](receipts/image-r11h.json) is built on dgx1 from `e27e27840c9`.
+The [image](receipts/image-r11l.json) is r11l, built from `e44da5cdc9e`. It has three corrections more than [r11h](receipts/image-r11h.json),
+which was in the candidate until 2027-01-02:
+
+- One Spark: a short prompt right after long ones got its first token 30 to 40 ms late, because the lent memory came back in 37
+  steps instead of a few ([record](../2027-01-02-late-first-token/README.md)).
+- Prompts that wait are ordered by what is left to compute, not by their length. Follow-ups of a conversation no longer wait
+  behind new prompts. One Spark, one request a second: the mean first token comes 20% sooner. 24 at once: 32% sooner on one Spark and 26% on two.
+  **New prompts wait longer in such a burst,** 13% on one Spark and 26% on two, and the whole burst takes 3 and 6% longer
+  ([record](../2027-01-02-cached-first/README.md)).
+- Small buffers that last kept 190 MiB unused around them. They have memory of their own now ([record](../2027-01-02-allocator-gap/README.md)).
 
 **What is checked, on 2027-01-02,** with this image unless another is named. "Full load" is a context of a million
 tokens, long and short prompts after it, and images:

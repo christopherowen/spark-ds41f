@@ -231,7 +231,32 @@ all versions are equal (373 to 396 ms).
 
 The cause is a fault in that fix. The slots get the memory that they lend to long prompts back beside the next steps, as many parts as fit into a step's time, and the time
 was taken from the 2 ms of sampling that follow each step of the model. So one part of 37 came back a step, and the next short prompt found 26 missing. With all of them back at once it
-is as fast as revision 9 (685 ms in that run, against 685 and 696 with revision 9 and 713 and 716 with r11j). The correction is on `exp/2027-01-02-late-first-token`.
+is as fast as revision 9 (685 ms in that run, against 685 and 696 with revision 9 and 713 and 716 with r11j). The correction is in image r11l ([record](../2027-01-02-late-first-token/README.md)).
+
+### Image r11l
+
+Three corrections after r11h, each with a record of its own. Against r11j, which differs from r11h only in two attempts at the first of them:
+
+| | r11j | r11l |
+|---|---:|---:|
+| One Spark: first token of a short prompt right after long ones, two nodes, ms ([record](../2027-01-02-late-first-token/README.md)) | 716, 713 | 677, 685 |
+| One Spark: 32 prompts, one a second, mean first token, s ([record](../2027-01-02-cached-first/README.md)) | 57.7 | 45.9 |
+| Two Sparks: 24 prompts at once, mean first token, s | 9.45, 9.24 | 6.85, 7.01 |
+| the same, prompts without a cached beginning | 9.41, 9.29 | 11.66, 11.92 |
+| One Spark: memory that PyTorch holds unused, MiB ([record](../2027-01-02-allocator-gap/README.md)) | 295 | 105 |
+
+Speed otherwise (one Spark, one start each; two Sparks, against r11j with a smaller memory reserve that was not kept):
+
+| | one, r11j | one, r11l | two, before | two, r11l |
+|---|---:|---:|---:|---:|
+| 1 × 55, first token, ms | 861 | 831 | 145.0 | 144.2 |
+| 1 × 55, decode, tokens/s | 22.75 | 22.87 | 46.08 | 46.09 |
+| 8 × 55, decode, tokens/s | 57.95 | 58.17 | 138.57 | 137.31 |
+| 1 × 1,145, first token, ms | 6,890 | 6,931 | 1,219 | 1,216 |
+| 8 × 1,213, first token, ms | 12,493 | 12,506 | 3,134 | 3,136 |
+
+All 85 answers are the same as with the earlier images, on one and on two Sparks. Least memory available under the same heaviest load on one Spark: 3.05 GiB with r11j, 2.77 with r11l,
+both for about two seconds, when images come right before a long prompt. Over 99% of the time it was 3.07 and 3.13 or more.
 
 **Recommendation:** the Rust server on every shape. One Spark gains 100 experts and two Sparks 750 half experts, for which the smaller server is
 one reason of three ([memory](../../docs/memory-management.md)); three and four Sparks gain the sooner first tokens of groups.
