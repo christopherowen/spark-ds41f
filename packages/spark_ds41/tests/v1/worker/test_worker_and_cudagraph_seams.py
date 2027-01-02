@@ -280,6 +280,28 @@ def test_one_sampled_token_counts_without_a_fill(requests, index_dtype):
         assert torch.equal(x, saved)
 
 
+def test_one_sampled_token_counts_use_mapped_request_count():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    from vllm.v1.worker.gpu.input_batch import get_num_sampled_and_rejected
+
+    requests, capacity = 4, 16
+    prefill = torch.full((capacity,), 4, device="cuda", dtype=torch.int32)
+    seq = torch.tensor([8, 2, 9, 2], device="cuda", dtype=torch.int32)
+    padded_seq = torch.cat(
+        [seq, torch.zeros(capacity - requests, device="cuda", dtype=torch.int32)]
+    )
+    cu = torch.arange(requests + 1, device="cuda", dtype=torch.int32)
+    for index_dtype in (torch.int32, torch.int64):
+        idx = torch.arange(requests, device="cuda", dtype=index_dtype)
+        actual, rejected = get_num_sampled_and_rejected(
+            None, padded_seq, cu, idx, prefill
+        )
+        assert actual.shape == rejected.shape == (requests,)
+        assert actual.tolist() == [1, 0, 1, 0]
+        assert rejected.tolist() == [0, 0, 0, 0]
+
+
 # ============================================================================
 # GPUModelRunner capture, connector metadata, & DS4.1 profiling seams
 # ============================================================================
