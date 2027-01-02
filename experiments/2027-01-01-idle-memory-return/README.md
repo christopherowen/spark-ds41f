@@ -46,6 +46,6 @@ Two Sparks, 2027-01-02, `pause.py` of [the lending record](../2027-01-01-two-spa
 | 40,000 | 0.864 | 0.764 | 0.800 | 0.739 |
 | longest gap | 140 to 200 ms | | | 77 to 90 ms |
 
-The gap that is left is PyTorch giving back its own blocks. `varied.py`, 65 prompts of 9 lengths, r11g against
+The gap holds a usual step and the freeing above, which still happens at once. `varied.py`, 65 prompts of 9 lengths, r11g against
 r11e: the first token of 300- and 1,500-token prompts comes 11.3 and 4.2% sooner, other lengths within about 2%.
 All lengths together, the first token comes 0.3% sooner and decoding is 0.1% slower. All 109 answers are the same with r11f and r11g.
