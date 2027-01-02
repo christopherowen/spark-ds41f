@@ -4601,20 +4601,24 @@ class GlobalExpertSlotPool:
     def _start_part(self, beside: bool = True) -> None:
         """Give the next slots their memory, if it is still there. ``beside`` a step another thread
         does it, as many parts as the step has time for, and ``_finish_part`` opens the slots before
-        the next one. But what waits on the list of the CPU that freed it comes first, and only a
-        thread on that CPU gets it: this one, one part before the step."""
+        the next one. But only a thread on the CPU that freed the memory gets what waits on that
+        CPU's list. So while there is some, this one gives one part before the step."""
         if not self._parts_back or self._part is not None:
             return
-        if self._freed_on is not None and cpu_list_bytes(self._freed_on) >= BACK_PART_BYTES // 2:
-            beside = False
-        time_for = BACK_SHARE_OF_STEP * self._small_step_seconds / self._part_seconds
-        count = max(1, int(time_for)) if beside else 1
+        listed = self._freed_on is not None and cpu_list_bytes(self._freed_on) >= BACK_PART_BYTES // 2
+        if listed or not beside:
+            with on_one_cpu(self._freed_on) as cpu:
+                self._give_parts(1, False, cpu)
+            if not beside:
+                return
+            self._finish_part()
+        if self._parts_back:
+            time_for = BACK_SHARE_OF_STEP * self._small_step_seconds / self._part_seconds
+            self._give_parts(max(1, int(time_for)), True, None)
+
+    def _give_parts(self, count: int, beside: bool, cpu: int | None) -> None:
         ends = [end for part in self._parts_back[:count] for end in part]
         self._parts_back = self._parts_back[count:]
-        with contextlib.nullcontext() if beside else on_one_cpu(self._freed_on) as cpu:
-            self._give_part(ends, beside, cpu)
-
-    def _give_part(self, ends: Sequence[int], beside: bool, cpu: int | None) -> None:
         fits = self._slots_that_fit(cpu, wanted=ends[-1])
         if fits < ends[-1]:
             self._parts_back, self._memory_was_short = (), True

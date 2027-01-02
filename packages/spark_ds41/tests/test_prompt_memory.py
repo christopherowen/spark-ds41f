@@ -660,7 +660,8 @@ def test_the_slots_get_their_memory_back_while_nothing_runs(monkeypatch):
 
 
 def test_the_slots_get_their_memory_back_beside_the_steps(monkeypatch):
-    """A part beside each step, and the next prompt may come at any time."""
+    """A part beside each step, and one before it while freed memory waits on this CPU's list. The
+    next prompt may come at any time."""
     slot, slots, lent = 15 << 20, 100, 60
     pool = _pool_of_slots(slot, slots, lent)
     monkeypatch.setattr(cache, "_mem_available_bytes", lambda: 1 << 40)
@@ -672,19 +673,20 @@ def test_the_slots_get_their_memory_back_beside_the_steps(monkeypatch):
         pool.prepare_memory(20000, prompt_under_way=False, prompt=True)
         assert pool.mapped_slots == slots - lent and pool._part is None and not pool._parts_back
         buffer[:20000] = 1  # an address without memory fails here
-        waits["bytes"] = cache.BACK_PART_BYTES if steps_between % 2 else 0
-        by_this_thread, seen = [], []
+        listed = bool(steps_between % 2)
+        waits["bytes"] = cache.BACK_PART_BYTES if listed else 0
+        seen = []
         for step in range(cache.MEMORY_BACK_STEPS - 1 + steps_between):
             pool.prepare_memory(1, prompt_under_way=False)
             seen.append(pool.mapped_slots)
             slot_rows[: pool.mapped_slots * slot // len(pool._mapped_arrays)] = 2
-            if pool._part is not None:
-                by_this_thread.append(pool._part[0] is None)
+            assert pool._part is None or pool._part[0] is not None  # the other thread's
         torch.cuda.synchronize()
         most = pool._step_slots(cache.BACK_PART_BYTES)
-        assert all(0 <= b - a <= most for a, b in zip(seen, seen[1:])), seen
-        assert seen[: cache.MEMORY_BACK_STEPS] == [slots - lent] * cache.MEMORY_BACK_STEPS
-        assert by_this_thread and set(by_this_thread) == {bool(steps_between % 2)}
+        assert all(0 <= b - a <= most * (1 + listed) for a, b in zip(seen, seen[1:])), seen
+        before = cache.MEMORY_BACK_STEPS - 1
+        assert seen[:before] == [slots - lent] * before
+        assert (seen[before] > slots - lent) == listed
     assert seen[-1] == slots and pool._part is None and not pool._parts_back
     # That thread keeps off the CPU of the one that runs the steps.
     (helper,) = pool._part_thread._threads
