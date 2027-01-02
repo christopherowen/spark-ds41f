@@ -749,6 +749,8 @@ def test_only_small_steps_say_how_long_a_step_is(monkeypatch):
         with pool.step():
             pool.prepare_memory(rows, prompt_under_way=False, prompt=prompt)
             time.sleep(pause)
+        with pool.step():  # the sampling after it, 2 ms
+            pass
     assert 0.02 <= pool._small_step_seconds < 0.2
 
 

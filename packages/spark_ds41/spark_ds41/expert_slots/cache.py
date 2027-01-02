@@ -3046,8 +3046,10 @@ class GlobalExpertSlotPool:
             with self._fill_lock:
                 self._steps_running -= 1
                 self._last_step = time.monotonic()
+                # Not every step prepares memory: the sampling after each one takes 2 ms.
                 if self._step_is_small:
                     self._small_step_seconds = self._last_step - began
+                    self._step_is_small = False
 
     def count_prompt_experts(self, view_id: int, ids: np.ndarray) -> None:
         """Count the experts that a prompt step's routes (``ids``) name in the layer."""
