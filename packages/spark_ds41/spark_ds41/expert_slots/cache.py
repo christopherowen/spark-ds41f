@@ -448,8 +448,11 @@ def alloc_device_aligned(
     device: torch.device | str | None = None,
 ) -> torch.Tensor:
     """Allocate an ``align``-byte-aligned tensor with ``cudaMalloc``, outside PyTorch's
-    caching allocator so its size rounding and pool limits do not apply."""
+    caching allocator so its size rounding and pool limits do not apply. On the CPU an
+    ordinary tensor."""
     target_device = torch.device("cuda" if device is None else device)
+    if target_device.type != "cuda":
+        return torch.empty(shape, dtype=dtype, device=target_device)
     torch.cuda.init()
     nbytes = math.prod(shape) * dtype.itemsize
     with torch.cuda.device(target_device):
