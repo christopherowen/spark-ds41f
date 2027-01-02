@@ -819,12 +819,20 @@ class StreamRateTest(unittest.TestCase):
 class ClockLatchTest(unittest.TestCase):
     def test_serving_node_at_full_clock_passes(self) -> None:
         self.assertEqual(spark.clock_latch_problems("dgx1", facts(gpu="2411, 11.47"), True), [])
+        self.assertEqual(spark.clock_latch_problems("dgx1", facts(gpu="2184, 9.70"), True), [])
 
     def test_latched_serving_node_is_reported(self) -> None:
         # dgx3 on 2026-09-26: 520-565 MHz at about 10 W, ignoring nvidia-smi -lgc.
         problems = spark.clock_latch_problems("dgx3", facts(gpu="559, 9.90"), True)
         self.assertEqual(len(problems), 1)
         self.assertIn("GPU clock is 559 MHz at 9.90 W while serving", problems[0])
+
+    def test_latched_serving_node_at_1ghz_plateau_is_reported(self) -> None:
+        # #1534: latched GB10 rank resting at 1,020 MHz / 5.82 W idle and 1,007 MHz / 11.28 W at 96% util.
+        for sample, expected in (("1007, 11.28", "1007 MHz at 11.28 W"), ("1020, 5.82", "1020 MHz at 5.82 W")):
+            problems = spark.clock_latch_problems("dgx2", facts(gpu=sample), True)
+            self.assertEqual(len(problems), 1)
+            self.assertIn(f"GPU clock is {expected} while serving", problems[0])
 
     def test_idle_node_without_the_service_is_not_judged(self) -> None:
         self.assertEqual(spark.clock_latch_problems("dgx2", facts(gpu="208, 4.1"), False), [])

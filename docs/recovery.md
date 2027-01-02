@@ -142,7 +142,7 @@ GRUB's default.
 ## GB10 GPU clock latch
 
 A GB10 GPU can latch far below its normal clock: it stays in P0 at about
-500-720 MHz and 10-14 W with no clock-event reason and no driver errors, and a
+500-1,020 MHz and 6-14 W with no clock-event reason and no driver errors, and a
 three-node TP3 cluster with one latched node runs about 45% slower. Neither a
 warm reboot nor `nvidia-smi -lgc` clears it; removing AC power for one to five
 minutes does. It is widely reported on DGX Spark and other GB10 systems
@@ -265,7 +265,7 @@ saved timestamp and chrony corrects it within seconds, so do not do this on a
 node with no NTP source. This step has not been applied to this site's nodes.
 
 `bin/spark doctor --live` reports a serving node whose GPU clock is below
-1,000 MHz. A healthy GB10 stays near 2,400 MHz while serving, even between
+1,400 MHz. A healthy GB10 stays near 2,200-2,400 MHz while serving, even between
 requests. To recover: stop the service (so the peers' RoCE GIDs cannot move),
 power the node off, remove AC power for at least a minute, and power it on.
 After a recovery or a firmware update, start the service and confirm that

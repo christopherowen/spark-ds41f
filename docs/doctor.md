@@ -163,7 +163,7 @@ error).
 | Its bind mounts (`HostConfig.Binds`) equal the configuration's `container.mounts`; an extra, missing or different mount fails | error |
 | The running container's immutable image has the configuration's `expected_labels` | error |
 | Every node's running image has the same ordered layer digests and runtime `Config` | error |
-| While serving, the GPU clock is at least 1,000 MHz | error; a lower clock is the [GB10 clock latch](recovery.md#gb10-gpu-clock-latch), cleared only by removing AC power |
+| While serving, the GPU clock is at least 1,400 MHz | error; a lower clock is the [GB10 clock latch](recovery.md#gb10-gpu-clock-latch), cleared only by removing AC power |
 
 Image checks inspect the container's immutable image ID, so moving a tag cannot hide
 an old running build. Docker's containerd and overlay2 stores may assign different

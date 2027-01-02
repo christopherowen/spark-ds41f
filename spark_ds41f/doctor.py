@@ -1899,15 +1899,15 @@ def stream_rates(cluster: dict, nodes: dict) -> tuple[list[str], list[str]]:
     return [line for line, _ in results], [warning for _, warnings in results for warning in warnings]
 
 
-LATCHED_CLOCK_MHZ = 1000
+LATCHED_CLOCK_MHZ = 1400
 
 
 def clock_latch_problems(node_name: str, facts: dict[str, str], serving: bool) -> list[str]:
     """Problems when a serving GB10 GPU is held far below its normal clock.
 
-    With the service running, a healthy GB10 stays in P0 at about 2,400 MHz
+    With the service running, a healthy GB10 stays in P0 at about 2,180-2,420 MHz
     even between requests. The known GB10 clock latch holds it at about
-    500-720 MHz and 10-14 W with no throttle reason; nvidia-smi -lgc and a warm
+    500-1,020 MHz and 6-14 W with no throttle reason; nvidia-smi -lgc and a warm
     reboot do not clear it, removing AC power does (docs/recovery.md).
     """
     if not serving:
