@@ -39,6 +39,11 @@ enough that reading them once matters. Two TileLang kernels make each entry:
   ``per_token_cast``'s bytes): the entry returns it, and the projections that read
   the sublayer input (attention's fused Q-A/KV, the shared expert's gate/up, the
   routed experts) no longer cast it themselves.
+
+A decode entry of up to 16 rows keeps only what its sublayer waits for on the main
+stream: ``project_streams_fused_norm`` (or its all-reduce variant) folds, collapses,
+norms and casts. The projection (``project_streams``' ``"mixes"`` mode) and
+``finalize_sinkhorn`` follow on the side stream; the next entry joins them.
 """
 
 import contextlib
@@ -849,8 +854,14 @@ def project_streams(
     TF32-representable parts, so every product is exact and the three GEMMs
     accumulate in FP32, as DeepSeek's reference computes the mixes. The
     collapse is rounded to BF16, with its sum of squares ``Q``.
+
+    ``"mixes"`` is ``"pre"`` without the collapse, for the side stream of a decode
+    entry whose fused kernel already wrote the streams and the normed collapse: it
+    takes ``(R, Fn, P, S)`` alone. It has no grid barrier, so its CTAs need not be
+    resident together beside the main stream's kernels.
     """
-    assert hidden_size % block_H == 0 and mode in ("pre", "post_pre", "broadcast")
+    assert hidden_size % block_H == 0
+    assert mode in ("pre", "post_pre", "broadcast", "mixes")
     assert 1 <= world <= MAX_RANK_ORDER_WORLD and (world == 1 or mode == "post_pre")
     assert not with_aux or mode == "post_pre"
     assert not with_addend or mode == "post_pre"
@@ -968,8 +979,9 @@ def project_streams(
             F_mid[MIXES + i, j] = 0.0
             F_low[MIXES + i, j] = 0.0
         # This thread's token: its mixes, then its columns of x and the streams.
-        for k in T.unroll(MULT):
-            coef[k] = pre_in[src, k]
+        if mode != "mixes":
+            for k in T.unroll(MULT):
+                coef[k] = pre_in[src, k]
         if mode == "post_pre":
             for k in T.unroll(MULT):
                 coef[MULT + k] = post[src, k]
@@ -979,7 +991,7 @@ def project_streams(
             for m in T.unroll(MULT):
                 for v in T.vectorized(COLS):
                     rv[m * COLS + v] = R[src, m * H + h0 + c0 + v]
-        if mode != "pre" and world == 1:
+        if mode in ("post_pre", "broadcast") and world == 1:
             for v in T.vectorized(COLS):
                 xv[v] = X[0, src, h0 + c0 + v]
         if world > 1:
@@ -1072,7 +1084,8 @@ def project_streams(
                 for v in T.unroll(COLS):
                     av[v] = T.Cast(T.float32, nv[v])
                     sq[v] += av[v] * av[v]
-                    col[v] += coef[n] * av[v]
+                    if mode != "mixes":
+                        col[v] += coef[n] * av[v]
                     if with_aux:
                         aux_col[v] = T.fma(T.float32(0.25), av[v], aux_col[v])
                 for v4 in T.unroll(COLS // 4):
@@ -1093,19 +1106,20 @@ def project_streams(
                     Aux[token, h0 + c0 + v] = nv[v]
 
         # The collapse in BF16 and its sum of squares, then the streams'.
-        for v in T.unroll(COLS):
-            nv[v] = T.Cast(T.bfloat16, col[v])
-        if token < M:
-            for v in T.vectorized(COLS):
-                C[token, h0 + c0 + v] = nv[v]
-        red[0] = 0.0
-        for v in T.unroll(COLS):
-            red[0] += T.Cast(T.float32, nv[v]) * T.Cast(T.float32, nv[v])
-        red[0] += T.shfl_xor(red[0], 4)
-        red[0] += T.shfl_xor(red[0], 2)
-        red[0] += T.shfl_xor(red[0], 1)
-        if tx % LANES == 0 and token < M:
-            Q[sp, token] = red[0]
+        if mode != "mixes":
+            for v in T.unroll(COLS):
+                nv[v] = T.Cast(T.bfloat16, col[v])
+            if token < M:
+                for v in T.vectorized(COLS):
+                    C[token, h0 + c0 + v] = nv[v]
+            red[0] = 0.0
+            for v in T.unroll(COLS):
+                red[0] += T.Cast(T.float32, nv[v]) * T.Cast(T.float32, nv[v])
+            red[0] += T.shfl_xor(red[0], 4)
+            red[0] += T.shfl_xor(red[0], 2)
+            red[0] += T.shfl_xor(red[0], 1)
+            if tx % LANES == 0 and token < M:
+                Q[sp, token] = red[0]
         red[0] = 0.0
         for v in T.unroll(COLS):
             red[0] += sq[v]
@@ -1117,6 +1131,21 @@ def project_streams(
         for i, j in T.Parallel(block_M, MIXES):
             if by * block_M + i < M:
                 P[sp, by * block_M + i, 0, j] = C_local[i, j]
+
+    if mode == "mixes":
+
+        @T.prim_func
+        def mhc_project_streams(
+            R: T.Tensor((M, MULT * H), T.bfloat16),
+            Fn: T.Tensor((MIXES, K), T.float32),
+            P: T.Tensor((splits, M, 1, MIXES), T.float32),
+            S: T.Tensor((splits, M, 1), T.float32),
+        ):
+            with T.Kernel(splits, T.ceildiv(M, block_M), threads=threads) as (sp, by):
+                # The operands this mode leaves out are named, never read.
+                _project_body(R, R, R, R, R, Fn, R, P, S, R, R, R, R, sp, by)
+
+        return mhc_project_streams
 
     if bands > 1:
         if not with_aux and not with_addend:
@@ -1365,17 +1394,18 @@ def project_streams_fused_norm(
     block_M: int = 16,
     block_H: int = BLOCK_H,
 ):
-    """Fused ``project_streams`` + ``finalize_norm`` + MXFP8 cast for small
+    """Fused stream fold + collapse + ``finalize_norm`` + MXFP8 cast for small
     decode batches (``1 <= M <= block_M``) using a cooperative monotonic
     grid barrier across the ``hidden_size // block_H`` co-resident CTAs.
 
     Eliminates the ``C`` BF16 round-trip and standalone ``mhc_finalize_norm``
-    launch while producing bit-identical ``R_out, P, S, (y,) yq, ysf``.
+    launch while producing bit-identical ``R_out, (y,) yq, ysf``. The sublayer
+    waits for nothing else: the projection onto the mixes, which only the next
+    entry reads, is ``project_streams``' ``"mixes"`` mode on the side stream.
     """
     assert hidden_size % block_H == 0 and mode in ("post_pre", "pre")
     splits = hidden_size // block_H
     K = MULT * hidden_size
-    N = 32
     LANES = 8
     COLS = block_H // LANES
     assert COLS == 16
@@ -1383,87 +1413,20 @@ def project_streams_fused_norm(
     H = hidden_size
     sf_width = 4 * scale_words(hidden_size)
     g_iters = (splits + LANES - 1) // LANES
-    chunks_per_row = block_H // 4
-    total_fn_chunks = MIXES * chunks_per_row
-    use_fn_pipe = (
-        block_M == 16
-        and block_H % 4 == 0
-        and total_fn_chunks % threads == 0
-    )
-    fn_chunks_per_thread = total_fn_chunks // threads if use_fn_pipe else 0
-    combined_header = (
-        _MHC_CP_ASYNC_EF_HEADER + "\n" + _MHC_FUSED_NORM_HEADER
-        if use_fn_pipe
-        else _MHC_FUSED_NORM_HEADER
-    )
     M, Mq = T.dynamic("M, Mq")
 
     @T.macro
-    def issue_fn_async(Fn, Fn_stage, k0, stage_idx, tx):
-        for c in T.unroll(fn_chunks_per_thread):
-            ch = c * threads + tx
-            i = ch // chunks_per_row
-            j4 = (ch % chunks_per_row) * 4
-            T.call_extern(
-                "handle",
-                "tl::dsv41_mhc_cp16_ef",
-                T.address_of(Fn_stage[stage_idx, i, j4]),
-                T.address_of(Fn[i, k0 + j4]),
-            )
-        T.ptx_commit_group()
-
-    @T.macro
-    def split_fn_stage(Fn_stage, stage_idx, F_shared, F_mid, F_low, tx):
-        for c in T.unroll(fn_chunks_per_thread):
-            ch = c * threads + tx
-            i = ch // chunks_per_row
-            j4 = (ch % chunks_per_row) * 4
-            for v in T.unroll(4):
-                f = Fn_stage[stage_idx, i, j4 + v]
-                high = T.reinterpret(
-                    T.reinterpret(f, T.uint32) & 0xFFFFE000, T.float32
-                )
-                rest = f - high
-                middle = T.reinterpret(
-                    T.reinterpret(rest, T.uint32) & 0xFFFFE000, T.float32
-                )
-                F_shared[i, j4 + v] = high
-                F_mid[i, j4 + v] = middle
-                F_low[i, j4 + v] = rest - middle
-
-    @T.macro
-    def load_split_tf32(Fn, k0, F_shared, F_mid, F_low):
-        for i, j in T.Parallel(MIXES, block_H):
-            f = Fn[i, k0 + j]
-            high = T.reinterpret(T.reinterpret(f, T.uint32) & 0xFFFFE000, T.float32)
-            rest = f - high
-            middle = T.reinterpret(
-                T.reinterpret(rest, T.uint32) & 0xFFFFE000, T.float32
-            )
-            F_shared[i, j] = high
-            F_mid[i, j] = middle
-            F_low[i, j] = rest - middle
-
-    @T.macro
-    def _fused_body(X, R, post, comb, pre_in, Fn, weight, R_out, P, S, Q, y, yq, ysf, ctrl, sp):
+    def _fused_body(X, R, post, comb, pre_in, weight, R_out, Q, y, yq, ysf, ctrl, sp):
         pdl.chain()
-        T.import_source(combined_header)
+        T.import_source(_MHC_FUSED_NORM_HEADER)
         h0 = sp * block_H
-        A_shared = T.alloc_shared((block_M, block_H), T.float32)
-        F_shared = T.alloc_shared((N, block_H), T.float32)
-        F_mid = T.alloc_shared((N, block_H), T.float32)
-        F_low = T.alloc_shared((N, block_H), T.float32)
-        if use_fn_pipe:
-            Fn_stage = T.alloc_shared((2, MIXES, block_H), T.float32)
         q_sh = T.alloc_shared((block_M, splits), T.float32)
         rms_sh = T.alloc_shared((block_M,), T.float32)
-        C_local = T.alloc_fragment((block_M, N), T.float32)
         xv = T.alloc_local((COLS,), T.bfloat16)
         rv = T.alloc_local((MULT * COLS,), T.bfloat16)
         nv = T.alloc_local((COLS,), T.bfloat16)
         wv = T.alloc_local((COLS,), T.bfloat16)
         av = T.alloc_local((COLS,), T.float32)
-        sq = T.alloc_local((COLS,), T.float32)
         col = T.alloc_local((COLS,), T.float32)
         coef = T.alloc_local((2 * MULT + MULT * MULT,), T.float32)
         red = T.alloc_local((1,), T.float32)
@@ -1473,13 +1436,6 @@ def project_streams_fused_norm(
         lane = tx % LANES
         c0 = lane * COLS
         src = T.min(row, M - 1)
-        if use_fn_pipe:
-            issue_fn_async(Fn, Fn_stage, h0, 0, tx)
-        T.clear(C_local)
-        for i, j in T.Parallel(N - MIXES, block_H):
-            F_shared[MIXES + i, j] = 0.0
-            F_mid[MIXES + i, j] = 0.0
-            F_low[MIXES + i, j] = 0.0
         for k in T.unroll(MULT):
             coef[k] = pre_in[src, k]
         if mode == "post_pre":
@@ -1496,18 +1452,8 @@ def project_streams_fused_norm(
         for v in T.vectorized(COLS):
             wv[v] = weight[h0 + c0 + v]
         for v in T.unroll(COLS):
-            sq[v] = 0.0
             col[v] = 0.0
         for n in T.unroll(MULT):
-            if use_fn_pipe:
-                if n + 1 < MULT:
-                    issue_fn_async(Fn, Fn_stage, (n + 1) * H + h0, (n + 1) & 1, tx)
-                    T.ptx_wait_group(1)
-                else:
-                    T.ptx_wait_group(0)
-                split_fn_stage(Fn_stage, n & 1, F_shared, F_mid, F_low, tx)
-            else:
-                load_split_tf32(Fn, n * H + h0, F_shared, F_mid, F_low)
             if mode == "post_pre":
                 for v in T.unroll(COLS):
                     av[v] = coef[2 * MULT + n] * T.Cast(T.float32, rv[v])
@@ -1527,16 +1473,7 @@ def project_streams_fused_norm(
                     nv[v] = rv[n * COLS + v]
             for v in T.unroll(COLS):
                 av[v] = T.Cast(T.float32, nv[v])
-                sq[v] += av[v] * av[v]
                 col[v] += coef[n] * av[v]
-            for v4 in T.unroll(COLS // 4):
-                for j in T.vectorized(4):
-                    A_shared[row, c0 + v4 * 4 + j] = av[v4 * 4 + j]
-            T.sync_threads()
-            T.gemm(A_shared, F_shared, C_local, transpose_B=True)
-            T.gemm(A_shared, F_mid, C_local, transpose_B=True)
-            T.gemm(A_shared, F_low, C_local, transpose_B=True)
-            T.sync_threads()
         for v in T.unroll(COLS):
             nv[v] = T.Cast(T.bfloat16, col[v])
         red[0] = 0.0
@@ -1547,17 +1484,6 @@ def project_streams_fused_norm(
         red[0] += T.shfl_xor(red[0], 1)
         if lane == 0 and row < M:
             Q[sp, row] = red[0]
-        red[0] = 0.0
-        for v in T.unroll(COLS):
-            red[0] += sq[v]
-        red[0] += T.shfl_xor(red[0], 4)
-        red[0] += T.shfl_xor(red[0], 2)
-        red[0] += T.shfl_xor(red[0], 1)
-        if lane == 0 and row < M:
-            S[sp, row, 0] = red[0]
-        for i, j in T.Parallel(block_M, MIXES):
-            if i < M:
-                P[sp, i, 0, j] = C_local[i, j]
         T.call_extern(
             "handle",
             "tl_mhc_grid_barrier_seq",
@@ -1612,11 +1538,8 @@ def project_streams_fused_norm(
             post: T.Tensor((M, MULT), T.float32),
             comb: T.Tensor((M, MULT, MULT), T.float32),
             pre_in: T.Tensor((M, MULT), T.float32),
-            Fn: T.Tensor((MIXES, K), T.float32),
             weight: T.Tensor((H,), T.bfloat16),
             R_out: T.Tensor((M, K), T.bfloat16),
-            P: T.Tensor((splits, M, 1, MIXES), T.float32),
-            S: T.Tensor((splits, M, 1), T.float32),
             Q: T.Tensor((splits, M), T.float32),
             y: T.Tensor((M, H), T.bfloat16),
             yq: T.Tensor((Mq, H), T.float8_e4m3fn),
@@ -1625,7 +1548,7 @@ def project_streams_fused_norm(
         ):
             with T.Kernel(splits, 1, threads=threads) as (sp, _):
                 _fused_body(
-                    X, R, post, comb, pre_in, Fn, weight, R_out, P, S, Q, y, yq, ysf, ctrl, sp
+                    X, R, post, comb, pre_in, weight, R_out, Q, y, yq, ysf, ctrl, sp
                 )
 
         return mhc_project_streams_fused_norm
@@ -1637,11 +1560,8 @@ def project_streams_fused_norm(
         post: T.Tensor((M, MULT), T.float32),
         comb: T.Tensor((M, MULT, MULT), T.float32),
         pre_in: T.Tensor((M, MULT), T.float32),
-        Fn: T.Tensor((MIXES, K), T.float32),
         weight: T.Tensor((H,), T.bfloat16),
         R_out: T.Tensor((M, K), T.bfloat16),
-        P: T.Tensor((splits, M, 1, MIXES), T.float32),
-        S: T.Tensor((splits, M, 1), T.float32),
         Q: T.Tensor((splits, M), T.float32),
         yq: T.Tensor((Mq, H), T.float8_e4m3fn),
         ysf: T.Tensor((Mq, sf_width), T.uint8),
@@ -1649,7 +1569,7 @@ def project_streams_fused_norm(
     ):
         with T.Kernel(splits, 1, threads=threads) as (sp, _):
             _fused_body(
-                X, R, post, comb, pre_in, Fn, weight, R_out, P, S, Q, R_out, yq, ysf, ctrl, sp
+                X, R, post, comb, pre_in, weight, R_out, Q, R_out, yq, ysf, ctrl, sp
             )
 
     return mhc_project_streams_fused_norm
@@ -2171,7 +2091,9 @@ def project_streams_fused_norm_roce(
     Eliminates standalone ``oneshot_allreduce``, the ``C`` BF16 round-trip, and
     standalone ``mhc_finalize_norm`` in a single 40-CTA cooperative pass while
     matching ``oneshot_allreduce`` + ``project_streams`` + ``finalize_norm``
-    bit-for-bit (0-ULP). When ``skip_wait=True`` (ring4), a preceding 1-CTA
+    bit-for-bit (0-ULP). The projection onto the mixes is left to the side
+    stream, as in ``project_streams_fused_norm``.
+    When ``skip_wait=True`` (ring4), a preceding 1-CTA
     ``roce_wait_only`` kernel waits for peer flags while leaving 47/48 SMs free
     for L2 prefetch and async Sinkhorn, then PDL-triggers this kernel.
     """
@@ -2179,7 +2101,6 @@ def project_streams_fused_norm_roce(
     assert 2 <= direct_roce_spec.world <= MAX_RANK_ORDER_WORLD
     splits = hidden_size // block_H
     K = MULT * hidden_size
-    N = 32
     LANES = 8
     COLS = block_H // LANES
     assert COLS == 16
@@ -2187,67 +2108,9 @@ def project_streams_fused_norm_roce(
     H = hidden_size
     sf_width = 4 * scale_words(hidden_size)
     g_iters = (splits + LANES - 1) // LANES
-    chunks_per_row = block_H // 4
-    total_fn_chunks = MIXES * chunks_per_row
-    use_fn_pipe = (
-        block_M == 16
-        and block_H % 4 == 0
-        and total_fn_chunks % threads == 0
-    )
-    fn_chunks_per_thread = total_fn_chunks // threads if use_fn_pipe else 0
     roce_header = render_direct_source(direct_roce_spec)
-    combined_header = (
-        _MHC_CP_ASYNC_EF_HEADER + "\n" + _MHC_FUSED_NORM_HEADER + "\n" + roce_header
-        if use_fn_pipe
-        else _MHC_FUSED_NORM_HEADER + "\n" + roce_header
-    )
+    combined_header = _MHC_FUSED_NORM_HEADER + "\n" + roce_header
     M, Mq, n_counters = T.dynamic("M, Mq, n_counters")
-
-    @T.macro
-    def issue_fn_async(Fn, Fn_stage, k0, stage_idx, tx):
-        for c in T.unroll(fn_chunks_per_thread):
-            ch = c * threads + tx
-            i = ch // chunks_per_row
-            j4 = (ch % chunks_per_row) * 4
-            T.call_extern(
-                "handle",
-                "tl::dsv41_mhc_cp16_ef",
-                T.address_of(Fn_stage[stage_idx, i, j4]),
-                T.address_of(Fn[i, k0 + j4]),
-            )
-        T.ptx_commit_group()
-
-    @T.macro
-    def split_fn_stage(Fn_stage, stage_idx, F_shared, F_mid, F_low, tx):
-        for c in T.unroll(fn_chunks_per_thread):
-            ch = c * threads + tx
-            i = ch // chunks_per_row
-            j4 = (ch % chunks_per_row) * 4
-            for v in T.unroll(4):
-                f = Fn_stage[stage_idx, i, j4 + v]
-                high = T.reinterpret(
-                    T.reinterpret(f, T.uint32) & 0xFFFFE000, T.float32
-                )
-                rest = f - high
-                middle = T.reinterpret(
-                    T.reinterpret(rest, T.uint32) & 0xFFFFE000, T.float32
-                )
-                F_shared[i, j4 + v] = high
-                F_mid[i, j4 + v] = middle
-                F_low[i, j4 + v] = rest - middle
-
-    @T.macro
-    def load_split_tf32(Fn, k0, F_shared, F_mid, F_low):
-        for i, j in T.Parallel(MIXES, block_H):
-            f = Fn[i, k0 + j]
-            high = T.reinterpret(T.reinterpret(f, T.uint32) & 0xFFFFE000, T.float32)
-            rest = f - high
-            middle = T.reinterpret(
-                T.reinterpret(rest, T.uint32) & 0xFFFFE000, T.float32
-            )
-            F_shared[i, j] = high
-            F_mid[i, j] = middle
-            F_low[i, j] = rest - middle
 
     @T.macro
     def _fused_roce_body(
@@ -2255,11 +2118,8 @@ def project_streams_fused_norm_roce(
         post,
         comb,
         pre_in,
-        Fn,
         weight,
         R_out,
-        P,
-        S,
         Q,
         y,
         yq,
@@ -2281,22 +2141,14 @@ def project_streams_fused_norm_roce(
         T.import_source(combined_header)
         pdl.wait()
         h0 = sp * block_H
-        A_shared = T.alloc_shared((block_M, block_H), T.float32)
-        F_shared = T.alloc_shared((N, block_H), T.float32)
-        F_mid = T.alloc_shared((N, block_H), T.float32)
-        F_low = T.alloc_shared((N, block_H), T.float32)
-        if use_fn_pipe:
-            Fn_stage = T.alloc_shared((2, MIXES, block_H), T.float32)
         q_sh = T.alloc_shared((block_M, splits), T.float32)
         rms_sh = T.alloc_shared((block_M,), T.float32)
         s_leader = T.alloc_shared((1,), T.uint32)
-        C_local = T.alloc_fragment((block_M, N), T.float32)
         xv = T.alloc_local((COLS,), T.bfloat16)
         rv = T.alloc_local((MULT * COLS,), T.bfloat16)
         nv = T.alloc_local((COLS,), T.bfloat16)
         wv = T.alloc_local((COLS,), T.bfloat16)
         av = T.alloc_local((COLS,), T.float32)
-        sq = T.alloc_local((COLS,), T.float32)
         col = T.alloc_local((COLS,), T.float32)
         coef = T.alloc_local((2 * MULT + MULT * MULT,), T.float32)
         red = T.alloc_local((1,), T.float32)
@@ -2308,31 +2160,7 @@ def project_streams_fused_norm_roce(
         src = T.min(row, M - 1)
         seq = roce_read_seq(counters)
 
-        # 1. Overlap Fn, coef, R, and norm weight loads behind RDMA flight.
-        if use_fn_pipe:
-            issue_fn_async(Fn, Fn_stage, h0, 0, tx)
-            issue_fn_async(Fn, Fn_stage, H + h0, 1, tx)
-            if block_H % 32 == 0:
-                lines_per_row = block_H // 32
-                total_lines = MIXES * lines_per_row
-                if tx < total_lines:
-                    pi = tx // lines_per_row
-                    pj = (tx % lines_per_row) * 32
-                    T.call_extern(
-                        "handle",
-                        "tl::dsv41_mhc_prefetch_l2",
-                        T.address_of(Fn[pi, 2 * H + h0 + pj]),
-                    )
-                    T.call_extern(
-                        "handle",
-                        "tl::dsv41_mhc_prefetch_l2",
-                        T.address_of(Fn[pi, 3 * H + h0 + pj]),
-                    )
-        T.clear(C_local)
-        for i, j in T.Parallel(N - MIXES, block_H):
-            F_shared[MIXES + i, j] = 0.0
-            F_mid[MIXES + i, j] = 0.0
-            F_low[MIXES + i, j] = 0.0
+        # 1. Overlap coef, R, and norm weight loads behind RDMA flight.
         for k in T.unroll(MULT):
             coef[k] = pre_in[src, k]
         for k in T.unroll(MULT):
@@ -2344,11 +2172,6 @@ def project_streams_fused_norm_roce(
                 rv[m * COLS + v] = R[src, m * H + h0 + c0 + v]
         for v in T.vectorized(COLS):
             wv[v] = weight[h0 + c0 + v]
-        if use_fn_pipe:
-            T.ptx_wait_group(1)
-            split_fn_stage(Fn_stage, 0, F_shared, F_mid, F_low, tx)
-        else:
-            load_split_tf32(Fn, h0, F_shared, F_mid, F_low)
 
         # 2. Wait for peer RDMA flags (unless 1-CTA roce_wait_only ran first).
         if not skip_wait:
@@ -2398,24 +2221,22 @@ def project_streams_fused_norm_roce(
             dtype="handle",
         )
 
+        # This CTA has read every rank's rows: the last one to get here frees them.
+        T.sync_threads()
+        if tx == 0:
+            T.call_extern(
+                "roce_tail_anygrid",
+                T.address_of(counters[tail_index]),
+                T.cast(splits, T.uint32),
+                T.address_of(counters[0]),
+                seq,
+                dtype=T.uint32,
+            )
         for v in T.unroll(COLS):
-            sq[v] = 0.0
             col[v] = 0.0
 
-        # 4. Exact post + R_out + collapse + TF32 projection GEMMs.
+        # 4. Exact post + R_out + collapse.
         for n in T.unroll(MULT):
-            if n > 0:
-                if use_fn_pipe:
-                    if n + 1 < MULT:
-                        issue_fn_async(
-                            Fn, Fn_stage, (n + 1) * H + h0, (n + 1) & 1, tx
-                        )
-                        T.ptx_wait_group(1)
-                    else:
-                        T.ptx_wait_group(0)
-                    split_fn_stage(Fn_stage, n & 1, F_shared, F_mid, F_low, tx)
-                else:
-                    load_split_tf32(Fn, n * H + h0, F_shared, F_mid, F_low)
             for v in T.unroll(COLS):
                 av[v] = coef[2 * MULT + n] * T.Cast(T.float32, rv[v])
                 av[v] = T.fma(coef[MULT + n], T.Cast(T.float32, xv[v]), av[v])
@@ -2431,27 +2252,9 @@ def project_streams_fused_norm_roce(
                     R_out[row, n * H + h0 + c0 + v] = nv[v]
             for v in T.unroll(COLS):
                 av[v] = T.Cast(T.float32, nv[v])
-                sq[v] += av[v] * av[v]
                 col[v] += coef[n] * av[v]
-            for v4 in T.unroll(COLS // 4):
-                for j in T.vectorized(4):
-                    A_shared[row, c0 + v4 * 4 + j] = av[v4 * 4 + j]
-            T.sync_threads()
-            if n == 0 and tx == 0:
-                T.call_extern(
-                    "roce_tail_anygrid",
-                    T.address_of(counters[tail_index]),
-                    T.cast(splits, T.uint32),
-                    T.address_of(counters[0]),
-                    seq,
-                    dtype=T.uint32,
-                )
-            T.gemm(A_shared, F_shared, C_local, transpose_B=True)
-            T.gemm(A_shared, F_mid, C_local, transpose_B=True)
-            T.gemm(A_shared, F_low, C_local, transpose_B=True)
-            T.sync_threads()
 
-        # 5. Store Q, S, P; cooperative grid barrier; inline RMSNorm + MXFP8.
+        # 5. Store Q; cooperative grid barrier; inline RMSNorm + MXFP8.
         for v in T.unroll(COLS):
             nv[v] = T.Cast(T.bfloat16, col[v])
         red[0] = 0.0
@@ -2462,17 +2265,6 @@ def project_streams_fused_norm_roce(
         red[0] += T.shfl_xor(red[0], 1)
         if lane == 0 and row < M:
             Q[sp, row] = red[0]
-        red[0] = 0.0
-        for v in T.unroll(COLS):
-            red[0] += sq[v]
-        red[0] += T.shfl_xor(red[0], 4)
-        red[0] += T.shfl_xor(red[0], 2)
-        red[0] += T.shfl_xor(red[0], 1)
-        if lane == 0 and row < M:
-            S[sp, row, 0] = red[0]
-        for i, j in T.Parallel(block_M, MIXES):
-            if i < M:
-                P[sp, i, 0, j] = C_local[i, j]
         T.call_extern(
             "handle",
             "tl_mhc_grid_barrier_seq",
@@ -2527,11 +2319,8 @@ def project_streams_fused_norm_roce(
             post: T.Tensor((M, MULT), T.float32),
             comb: T.Tensor((M, MULT, MULT), T.float32),
             pre_in: T.Tensor((M, MULT), T.float32),
-            Fn: T.Tensor((MIXES, K), T.float32),
             weight: T.Tensor((H,), T.bfloat16),
             R_out: T.Tensor((M, K), T.bfloat16),
-            P: T.Tensor((splits, M, 1, MIXES), T.float32),
-            S: T.Tensor((splits, M, 1), T.float32),
             Q: T.Tensor((splits, M), T.float32),
             y: T.Tensor((M, H), T.bfloat16),
             yq: T.Tensor((Mq, H), T.float8_e4m3fn),
@@ -2555,11 +2344,8 @@ def project_streams_fused_norm_roce(
                     post,
                     comb,
                     pre_in,
-                    Fn,
                     weight,
                     R_out,
-                    P,
-                    S,
                     Q,
                     y,
                     yq,
@@ -2587,11 +2373,8 @@ def project_streams_fused_norm_roce(
         post: T.Tensor((M, MULT), T.float32),
         comb: T.Tensor((M, MULT, MULT), T.float32),
         pre_in: T.Tensor((M, MULT), T.float32),
-        Fn: T.Tensor((MIXES, K), T.float32),
         weight: T.Tensor((H,), T.bfloat16),
         R_out: T.Tensor((M, K), T.bfloat16),
-        P: T.Tensor((splits, M, 1, MIXES), T.float32),
-        S: T.Tensor((splits, M, 1), T.float32),
         Q: T.Tensor((splits, M), T.float32),
         yq: T.Tensor((Mq, H), T.float8_e4m3fn),
         ysf: T.Tensor((Mq, sf_width), T.uint8),
@@ -2614,11 +2397,8 @@ def project_streams_fused_norm_roce(
                 post,
                 comb,
                 pre_in,
-                Fn,
                 weight,
                 R_out,
-                P,
-                S,
                 Q,
                 R_out,
                 yq,
@@ -3865,6 +3645,9 @@ _SINKHORN_STREAMS: dict[torch.device, torch.cuda.Stream] = {}
 _SINKHORN_FORK_EVENTS: dict[torch.device, torch.cuda.Event] = {}
 _SINKHORN_DONE_EVENTS: dict[torch.device, torch.cuda.Event] = {}
 _SINKHORN_PENDING: dict[torch.device, bool] = {}
+# What the pending side stream reads. Held until the join, so its memory cannot be handed
+# out again before it, in a captured graph too, whoever drops it.
+_SINKHORN_READS: dict[torch.device, tuple[torch.Tensor, ...]] = {}
 _SINKHORN_SCRATCH: dict[torch.device, dict[int, tuple[torch.Tensor, torch.Tensor]]] = {}
 _SP_LOCAL_SHARED_USED = False
 
@@ -3982,6 +3765,7 @@ def wait_sinkhorn(device: torch.device | None = None) -> None:
     if done_ev is not None:
         torch.cuda.current_stream(device).wait_event(done_ev)
     _SINKHORN_PENDING[device] = False
+    _SINKHORN_READS.pop(device, None)
 
 
 
@@ -4320,11 +4104,8 @@ def _mhc_pre(
                 mix_post,
                 mix_comb,
                 pre,
-                fn,
                 norm,
                 r_out_2d,
-                P,
-                S,
                 Q,
                 y,
                 y_q,
@@ -4348,11 +4129,8 @@ def _mhc_pre(
                 mix_post,
                 mix_comb,
                 pre,
-                fn,
                 norm,
                 r_out_2d,
-                P,
-                S,
                 Q,
                 y_q,
                 y_sf,
@@ -4385,12 +4163,17 @@ def _mhc_pre(
         sh_stream.wait_event(fork_ev)
         for tensor in (P, S, post, comb, pre_out):
             tensor.record_stream(sh_stream)
+        device = _normalize_device(residual.device)
         with torch.cuda.stream(sh_stream):
-            _finalize_sinkhorn(hidden, k, rms_eps, hc_eps, iterations)(
-                P, S, scale, base, post, comb, pre_out
-            )
-            done_ev.record(sh_stream)
-        _SINKHORN_PENDING[_normalize_device(residual.device)] = True
+            try:
+                _project(hidden, "mixes", 1)(r_out_2d, fn, P, S)
+                _finalize_sinkhorn(hidden, k, rms_eps, hc_eps, iterations)(
+                    P, S, scale, base, post, comb, pre_out
+                )
+            finally:  # a projection already launched is joined, whatever fails after it
+                done_ev.record(sh_stream)
+                _SINKHORN_PENDING[device] = True
+                _SINKHORN_READS[device] = (r_out_2d, fn, scale, base)
         return
     use_fused_norm = (
         use_async
@@ -4405,20 +4188,12 @@ def _mhc_pre(
         and splits <= _device_sm_count(residual.device)
     )
     if use_fused_norm:
-        if use_async:
-            P, S = _sinkhorn_scratch(splits, tokens, residual.device)
-            retain_cuda_graph_capture_resource((P, S))
-            (Q,) = current_workspace_manager().get_simultaneous(
-                ((splits, tokens), torch.float32),
-            )
-            retain_cuda_graph_capture_resource((Q,))
-        else:
-            P, S, Q = current_workspace_manager().get_simultaneous(
-                ((splits, tokens, 1, MIXES), torch.float32),
-                ((splits, tokens, 1), torch.float32),
-                ((splits, tokens), torch.float32),
-            )
-            retain_cuda_graph_capture_resource((P, S, Q))
+        P, S = _sinkhorn_scratch(splits, tokens, residual.device)
+        retain_cuda_graph_capture_resource((P, S))
+        (Q,) = current_workspace_manager().get_simultaneous(
+            ((splits, tokens), torch.float32),
+        )
+        retain_cuda_graph_capture_resource((Q,))
         ctrl = _fused_norm_ctrl(residual.device)
         retain_cuda_graph_capture_resource((ctrl,))
         x_in = x if x.ndim in (3, 4) else x.unsqueeze(0)
@@ -4433,11 +4208,8 @@ def _mhc_pre(
                 mix_post,
                 mix_comb,
                 pre,
-                fn,
                 norm,
                 r_out_2d,
-                P,
-                S,
                 Q,
                 y,
                 y_q,
@@ -4451,39 +4223,36 @@ def _mhc_pre(
                 mix_post,
                 mix_comb,
                 pre,
-                fn,
                 norm,
                 r_out_2d,
-                P,
-                S,
                 Q,
                 y_q,
                 y_sf,
                 ctrl,
             )
-        if use_async:
-            if not torch.cuda.is_current_stream_capturing():
-                logger.info_once(
-                    "[mhc] async Sinkhorn split active (max_rows=%d)",
-                    _ASYNC_SINKHORN_MAX_ROWS,
-                )
-            sh_stream = _sinkhorn_stream(residual.device)
-            cur_stream = torch.cuda.current_stream(residual.device)
-            fork_ev, done_ev = _sinkhorn_events(residual.device)
-            fork_ev.record(cur_stream)
-            sh_stream.wait_event(fork_ev)
-            for tensor in (P, S, post, comb, pre_out):
-                tensor.record_stream(sh_stream)
-            with torch.cuda.stream(sh_stream):
+        if not torch.cuda.is_current_stream_capturing():
+            logger.info_once(
+                "[mhc] async Sinkhorn split active (max_rows=%d)",
+                _ASYNC_SINKHORN_MAX_ROWS,
+            )
+        sh_stream = _sinkhorn_stream(residual.device)
+        cur_stream = torch.cuda.current_stream(residual.device)
+        fork_ev, done_ev = _sinkhorn_events(residual.device)
+        fork_ev.record(cur_stream)
+        sh_stream.wait_event(fork_ev)
+        for tensor in (P, S, post, comb, pre_out):
+            tensor.record_stream(sh_stream)
+        device = _normalize_device(residual.device)
+        with torch.cuda.stream(sh_stream):
+            try:
+                _project(hidden, "mixes", 1)(r_out_2d, fn, P, S)
                 _finalize_sinkhorn(hidden, k, rms_eps, hc_eps, iterations)(
                     P, S, scale, base, post, comb, pre_out
                 )
+            finally:  # a projection already launched is joined, whatever fails after it
                 done_ev.record(sh_stream)
-            _SINKHORN_PENDING[_normalize_device(residual.device)] = True
-        else:
-            _finalize_sinkhorn(hidden, k, rms_eps, hc_eps, iterations)(
-                P, S, scale, base, post, comb, pre_out
-            )
+                _SINKHORN_PENDING[device] = True
+                _SINKHORN_READS[device] = (r_out_2d, fn, scale, base)
         return
     if use_async:
         P, S = _sinkhorn_scratch(splits, tokens, residual.device)
@@ -4990,6 +4759,7 @@ class TileLangMHC(nn.Module):
                     and (hidden // BLOCK_H) <= 48
                 ),
                 *(_finalize_sinkhorn_call(hidden, k, *mix) for k in widths),
+                _project_call(hidden, "mixes", 1),
                 *(_post_call(hidden, w) for w in post_worlds),
                 _collapse_call(hidden),
                 *(_post_collapse_call(hidden, w) for w in post_worlds),
@@ -5048,6 +4818,7 @@ class TileLangMHC(nn.Module):
                 _finalize_sinkhorn(hidden, k, *mix)
                 _finalize_prefill(hidden, k, *mix, True)
                 _finalize_prefill(hidden, k, *mix, False)
+            _project(hidden, "mixes", 1)
             _finalize_norm(hidden, self.rms_eps)
             _finalize_norm(hidden, self.rms_eps, False)
             if hidden % BLOCK_H == 0 and (hidden // BLOCK_H) <= _device_sm_count(device):
