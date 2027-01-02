@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from spark_ds41.expert_slots.cache import alloc_device_aligned
+
 if TYPE_CHECKING:
     from spark_ds41.model.compressor import CompressorStateCache
 
@@ -49,13 +51,15 @@ class PromptRows:
         """``hidden`` and ``columns``: a step's rows, for their shape. ``rings``: the
         state rings of each ring KV group, in group order."""
         self.rings = rings
-        self.hidden = hidden.new_empty((MAX_ENDS, hidden.shape[1]))
-        self.columns = (
-            None if columns is None else columns.new_empty((MAX_ENDS, columns.shape[1]))
-        )
+
+        def lasting(rows: torch.Tensor, width: int) -> torch.Tensor:
+            # In memory of its own. In a block of PyTorch's it would hold all of that.
+            return alloc_device_aligned((MAX_ENDS, width), rows.dtype, device=rows.device)
+
+        self.hidden = lasting(hidden, hidden.shape[1])
+        self.columns = None if columns is None else lasting(columns, columns.shape[1])
         self.pairs = [
-            [cache.kv_cache.new_empty((MAX_ENDS, _state_width(cache))) for cache in group]
-            for group in rings
+            [lasting(cache.kv_cache, _state_width(cache)) for cache in group] for group in rings
         ]
 
     def _ring_rows(self, row: PromptRow):

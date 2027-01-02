@@ -23,6 +23,7 @@ from vllm.v1.worker.gpu.dp_utils import DPSyncState, dispatch_cg_and_sync_dp
 from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
 from vllm.v1.worker.gpu.model_states.interface import ModelState
 from spark_ds41.cluster_features import get_expert_offload_config
+from spark_ds41.expert_slots.cache import alloc_device_aligned
 from spark_ds41.prompt_memory import chunk_buffer
 from spark_ds41.spec_decode.dflash_cudagraph import DFlashCudaGraphManager
 from vllm.v1.worker.gpu.spec_decode.dflash.utils import load_dflash_model
@@ -427,9 +428,14 @@ class DFlashSpeculator(DraftModelSpeculator):
         )
 
         # Per-group context slot buffers for the precompute (one row per group).
-        self._context_slot_mappings = make_slot_mappings(
+        # In memory of their own: PyTorch would place these 1.6 MiB in a large block that is
+        # still partly in use, and could then never give its 112 MiB back.
+        mappings = make_slot_mappings(
             len(self.draft_kv_cache_group_ids), self.max_num_tokens, self.device
         )
+        self._context_slot_mappings = alloc_device_aligned(
+            tuple(mappings.shape), mappings.dtype, device=mappings.device
+        ).copy_(mappings)
         self._draft_query_slot_ptrs = torch.tensor(
             [
                 block_tables.slot_mappings[gid].data_ptr()
