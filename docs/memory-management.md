@@ -141,6 +141,9 @@ chunks of 16K tokens, which read much less, `cudaMalloc` won there too: prompts 
 tokens started 10 to 12% sooner. Candidate-91 uses it on both shapes
 (`expert_offload.slot_memory: "device"`).
 
+On one Spark 50 more experts in memory, 0.8 GiB, make everything about 1% faster (candidate 92, two
+nodes). Use that to weigh a saving: 16.4 MiB are one expert.
+
 ## Two halves of the memory
 
 The 128 GiB are two halves of 64 GiB, with the border at physical address `0x1080000000`. They
@@ -394,6 +397,13 @@ memory is gone.
   3.1 GiB for it. The check asked only for the 1.75, so the lowest point was 2.30 GiB in one run with
   11,050 slots, after 2.77 and 3.30 in two others. Ask for what the driver gives, not for what
   PyTorch says it uses.
+- **A small buffer that lasts can hold a large block.** A table of 1.6 MiB kept 112 MiB on one Spark,
+  and three buffers of 52 MiB together kept 128, because each was made while the block had room and
+  then stayed. Allocate such buffers with `alloc_device_aligned`, which is memory of their own: unused
+  memory fell from 295 to 105 MiB. Giving the blocks back before the buffer is made does not help, since
+  another buffer uses a part of the block at that moment.
+- PyTorch's allocator settings bring nothing here, and a split limit does harm
+  ([record](../experiments/2027-01-02-engine-settings/README.md)).
 
 ## Memory that was freed
 
@@ -532,6 +542,8 @@ Folders are under `experiments/`. "On main's line" means the record is in candid
 | Prompts just under 4,096 tokens | `2026-12-29-memory-of-middle-prompts` | `exp/2026-12-29-memory-of-middle-prompts` |
 | Freed memory | `2026-12-28-memory-for-experts` | `exp/2026-12-28-one-spark-gains-64k` |
 | Memory that PyTorch keeps | `2027-01-01-two-spark-prompt-cache` | `exp/2027-01-01-two-spark-prompt-cache` |
+| Small lasting buffers, allocator settings | `2027-01-02-allocator-gap`, `2027-01-02-engine-settings` | branches of the same names |
+| What the slots leave to others, worth of 50 experts | `2027-01-02-slot-reserve` | `exp/2027-01-02-slot-reserve` |
 | Lent memory | `2026-12-26-prompt-memory-slots`, `2026-12-28-prompt-buffers`, `2026-12-28-tp1-64k-slots` | on main's line |
 | KV pool, tightest point | `2026-12-28-kv-memory-for-experts`, `2026-12-28-shared-kv-blocks` | `exp/2026-12-28-kv-memory-for-experts`, `exp/2026-12-28-shared-kv-blocks-no-memory` |
 | Kinds of memory, slots | `2026-12-26-resident-experts-gpu-memory`, `2026-12-26-expert-read-options` | on main's line |

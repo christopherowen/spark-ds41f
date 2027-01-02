@@ -51,7 +51,8 @@ Three arms, the same load: r11j, only the search removed, and the smaller reserv
 | least memory available, GiB | 3.46 | 3.47, 3.49 | 2.79, 2.77 |
 
 So 50 more experts give about 1%, in both pairs. With the heaviest load on one Spark (`full.sh`, a text of 145,406 tokens, groups, restored prompts, bursts; dgx4) the
-least memory available was **2.57 GiB**, under the 2.6 we ask for; with the old reserve such loads left 3.32 and 3.37. Two Sparks stayed at 2.75 and 3.85 GiB.
+least memory available was **2.57 GiB**, under the 2.6 we ask for. The same load with the old reserve, run later on the same node, left 3.05 GiB with r11j and 2.77 with r11l, which returns lent slots sooner
+(3.32 and 3.37 were from a shorter load, without the answers and speeds before it). Two Sparks stayed at 2.75 and 3.85 GiB.
 1% is not worth that margin, so the reserve stays as it was. Removing the search alone costs no memory and changes no time beyond the spread.
 
 Tests: 50 in `test_prompt_memory.py` and `test_cpu_lists.py`, 43 in `test_expert_pool_prefill_plan.py`, all passed on dgx2. In a first run 11 of the 43 failed because the
