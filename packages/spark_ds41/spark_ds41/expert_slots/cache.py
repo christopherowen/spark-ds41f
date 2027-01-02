@@ -50,7 +50,7 @@ import torch.nn.functional as F
 
 from spark_ds41 import prompt_memory
 from spark_ds41.cluster_features import LONG_CHUNK_EARLY_BYTES, LONG_CHUNK_TOKEN_BYTES, get_memory_guard_bytes
-from spark_ds41.cpu_lists import cpu_list_bytes, empty_cpu_lists, on_one_cpu
+from spark_ds41.cpu_lists import cpu_list_bytes, empty_cpu_lists, long_list_bytes, on_one_cpu
 
 from . import _native
 from .copied_text import CopiedText
@@ -2563,22 +2563,27 @@ BACK_PART_BYTES = 256 << 20
 # that came meanwhile got its first token 40 to 120 ms later.
 BACK_SHARE_OF_STEP = 0.6
 # What takes memory while the slots have theirs, without asking them for it:
-# - PyTorch keeps blocks of prompt steps below ``BORROW_MIN_ROWS``: 0.34 GiB after steps of ten
-#   lengths, 0.61 after 25.
-SHORT_PROMPTS_KEEP = 620 << 20
-# - The API server counts the tokens of a text as long as the context: 466 MiB for a second. It
-#   keeps 260 of them after the first time, and the next count takes 230 to 320 more.
-COUNT_TAKES = 480 << 20
+# - PyTorch holds 150 to 200 MiB more at most while prompts of 25 lengths come, those below
+#   ``BORROW_MIN_ROWS`` among them. It could keep 0.61 GiB of their blocks, but ``_watch_cache``
+#   has it give them back in 10 to 17 ms. Slots are worth more: each that stays without memory
+#   costs its expert, and the steps that look for memory again.
+SHORT_PROMPTS_KEEP = 300 << 20
+# - The API server counts the tokens of a text as long as the context: 8 MiB, and 47 for a chat.
+#   (The Python one took 466.)
+COUNT_TAKES = 64 << 20
 # - The rest: both processes grow between two long prompts, and pages wait on the CPUs' lists.
 MEMORY_MARGIN = 440 << 20
+# Before a long step or an image PyTorch gives its blocks back this much earlier: they take more
+# at a time than the last one tells. Two Sparks came down to 2.69 GiB with it.
+LONG_STEP_MARGIN = 416 << 20
 # Without ``prefill_memory_slots``: PyTorch's unused blocks go back only if they are this much.
 CACHE_WORTH_RETURNING = 64 << 20
 # And an image takes this much while the vision tower is in memory: 2.97 GiB on each of two Sparks.
 IMAGE_MEMORY = 3 << 30
-# And what the first requests take for good, until both processes have grown by as much: the
-# engine 110 MiB of its own, the driver 290 for the programs that they load, and both processes
-# some to get ready. Only the processes' own memory tells when it has happened.
-PROCESSES_GROW = 440 << 20
+# And what the first requests take for good, until both processes have grown by as much: 170 to
+# 280 MiB in 20 runs of short and long prompts, and more after texts as long as the context. (With
+# the Python server 440.) Only the processes' own memory tells when it has happened.
+PROCESSES_GROW = 280 << 20
 
 
 def memory_beside_slots(guard_bytes: int) -> int:
@@ -4357,7 +4362,7 @@ class GlobalExpertSlotPool:
             return
         self.pause_first_fill()
         self._finish_part()
-        limit = self.guard_bytes + COUNT_TAKES + MEMORY_MARGIN + IMAGE_MEMORY
+        limit = self.guard_bytes + COUNT_TAKES + MEMORY_MARGIN + LONG_STEP_MARGIN + IMAGE_MEMORY
         if self.starting or _mem_available_bytes() >= limit:
             return
         self._cached, self._cache_step = False, None
@@ -4392,7 +4397,7 @@ class GlobalExpertSlotPool:
     def _make_room(self, need: int) -> bool:
         """Is less available than the guard, other processes and ``need`` bytes may take? Then
         PyTorch gives its unused blocks back."""
-        limit = self.guard_bytes + COUNT_TAKES + MEMORY_MARGIN + need
+        limit = self.guard_bytes + COUNT_TAKES + MEMORY_MARGIN + LONG_STEP_MARGIN + need
         available = _mem_available_bytes()
         if available >= limit:
             return False
@@ -4420,7 +4425,7 @@ class GlobalExpertSlotPool:
         with on_one_cpu():
             torch.cuda.empty_cache()
         now = _mem_available_bytes()
-        if 0 < limit - now <= cpu_list_bytes():
+        if 0 < limit - now <= long_list_bytes():
             # The guard does not count what waits on the CPUs' lists: some 50 ms.
             empty_cpu_lists()
             now = _mem_available_bytes()
@@ -4520,9 +4525,10 @@ class GlobalExpertSlotPool:
         if slots < wanted:
             # What waits on the other CPUs' lists has to come back to the shared free memory
             # before it helps, or before the memory guard counts it: some 50 ms, so only if
-            # it decides.
+            # it decides. Short lists stay as they are, so they do not count: one Spark looked
+            # for their 0.35 GiB again and again, 5 to 10 ms each time, and got nothing.
             enough = min(wanted, self.mapped_slots + MEMORY_BACK_MIN_SLOTS)
-            others = cpu_list_bytes() - (0 if cpu is None else cpu_list_bytes(cpu))
+            others = long_list_bytes(but=cpu)
             if fit(others) >= max(slots + 1, enough):
                 empty_cpu_lists()
                 slots = fit()

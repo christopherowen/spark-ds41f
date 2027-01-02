@@ -283,7 +283,7 @@ def test_a_long_prompt_step_has_room_before_the_guards_limit(monkeypatch):
     """Each length of a chunk leaves PyTorch blocks of its own. They go back before
     the step that could bring the memory to the guard, and never between equal chunks."""
     gib, mib = 1 << 30, 1 << 20
-    least = 2 * gib + cache.COUNT_TAKES + cache.MEMORY_MARGIN
+    least = 2 * gib + cache.COUNT_TAKES + cache.MEMORY_MARGIN + cache.LONG_STEP_MARGIN
     pool = _bare_pool()
     assert pool.memory_slots == 0
     pool.guard_bytes = 2 * gib
@@ -597,6 +597,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 with monkeypatch.context() as patch:
                     patch.setattr(pool, "_processes_grow_to", 0)
                     patch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
+                    patch.setattr(cache, "long_list_bytes", lambda but=None: 0)
                     patch.setattr(
                         cache, "_mem_available_bytes", lambda: pool.memory_to_leave + half
                         + ends - sum(a.end for a in pool._mapped_arrays)
