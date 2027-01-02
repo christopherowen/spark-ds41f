@@ -77,6 +77,16 @@ __device__ __forceinline__ unsigned engram_wait_rows_cta(void *control) {
                 limit = 1000ull * (unsigned long long)timeout;
             }
             if (phase == ENGRAM_PHASE_FAILED || now - start >= limit) {
+                if (phase != ENGRAM_PHASE_FAILED) {
+                    /* Final system-scope fence + re-check before trapping so a
+                     * late-arriving mapped-host publish is not turned into a kill. */
+                    asm volatile("fence.sc.sys;" ::: "memory");
+                    asm volatile("ld.acquire.sys.global.u32 %0, [%1];"
+                                 : "=r"(seen) : "l"(ctrl + ENGRAM_CTRL_ROWS_SEQ) : "memory");
+                    if ((int)(seen - target) >= 0) {
+                        return target;
+                    }
+                }
                 unsigned waited = (unsigned)((now - start) / 1000ull);
                 asm volatile("st.relaxed.sys.global.u32 [%0], %1;" :: "l"(ctrl + ENGRAM_CTRL_WAITED_US), "r"(waited) : "memory");
                 asm volatile("fence.sc.sys;" ::: "memory");
@@ -84,6 +94,10 @@ __device__ __forceinline__ unsigned engram_wait_rows_cta(void *control) {
                 asm volatile("fence.sc.sys;" ::: "memory");
                 asm volatile("trap;");
             }
+            if ((polls & 4095u) == 0u) {
+                asm volatile("fence.acq_rel.sys;" ::: "memory");
+            }
+            asm volatile("nanosleep.u32 64;");
         }
     }
 }

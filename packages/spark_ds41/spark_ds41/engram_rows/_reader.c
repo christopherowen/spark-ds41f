@@ -1156,6 +1156,12 @@ static void serve(reader_t *reader, step_t step) {
     __asm__ __volatile__("dmb sy" ::: "memory");
 #endif
     __atomic_store_n(&reader->control[CTRL_ROWS_SEQ], step.sequence, __ATOMIC_RELEASE);
+#if defined(__aarch64__)
+    /* STLR orders prior writes in the Inner Shareable (ISH) domain; drain
+     * CTRL_ROWS_SEQ itself to Full System (SY) coherency before moving to
+     * PHASE_IDLE and sleeping so a polling GB10 GPU cannot miss the wake-up. */
+    __asm__ __volatile__("dsb sy" ::: "memory");
+#endif
     control_store(reader, CTRL_PHASE, PHASE_IDLE);
     /* Off-critical-path cache population: the GPU has already been woken via CTRL_ROWS_SEQ. */
     ple_cache_commit(&reader->plan);
