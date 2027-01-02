@@ -1,0 +1,22 @@
+{
+  "notes": "One Spark, candidate 92 r11j, with a diagnosis over expert_slots/cache.py: who holds the blocks that PyTorch cannot give back.",
+  "extends": {
+    "config": "experiments/2026-12-29-candidate-92/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2027-01-02-allocator-gap/overlay/cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
