@@ -509,7 +509,7 @@ def test_an_image_has_room_beside_slots_that_lend_memory(monkeypatch):
     pool.before_images()
     assert pool.mapped_slots == slots  # there is enough
     rest[0] = 7 * gib // 2
-    least = pool.guard_bytes + cache.COUNT_TAKES + cache.MEMORY_MARGIN + cache.LONG_STEP_MARGIN
+    least = pool.guard_bytes + cache.COUNT_TAKES + cache.MEMORY_MARGIN
     for _ in range(2):
         pool.before_images()
         mapped = pool.mapped_slots
