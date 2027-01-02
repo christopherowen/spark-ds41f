@@ -79,6 +79,12 @@ class SparkSchedulerMixin:
             def _wrapped_schedule(self, *args: Any, **kwargs: Any) -> "SchedulerOutput":
                 if self._long_chunks is not None:
                     self.max_num_scheduled_tokens = self._long_chunks.begin_step(self)
+                if self._saved_ends is not None:
+                    self._saved_ends.begin_step(
+                        ()
+                        if self.running
+                        else self._spark_waiting_to_prefill(self.max_num_running_reqs)
+                    )
                 return orig_schedule(self, *args, **kwargs)
 
             _wrapped_schedule._spark_long_chunks_wrapped = True  # type: ignore[attr-defined]
