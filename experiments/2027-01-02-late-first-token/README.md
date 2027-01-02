@@ -28,6 +28,6 @@ server's wait for requests that belong together.
 ## Fix
 
 `GlobalExpertSlotPool.step()` takes the time only of a step that prepared memory, which is what a step of the model does and the sampling does not. `test_only_small_steps_say_how_long_a_step_is` now has the sampling
-step after each step, and failed before.
+step after each step. To run: that test with the fix, and with the old file, where it has to fail.
 
 To run: `tp1-steps-paced.json` and `tp1-paced.json` (`after.py`, and `pause.py` for the time that decoding stands still after a long prompt), and two Sparks with the same change.
