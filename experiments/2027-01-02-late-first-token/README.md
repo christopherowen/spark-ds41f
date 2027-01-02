@@ -1,6 +1,6 @@
 # One Spark: the late first token right after long prompts
 
-Base: candidate 92 with image r11j (`fdfe60bce68`), on top of `exp/2027-01-02-slot-reserve`. Status: cause found and fixed, in two starts on two nodes.
+Base: candidate 92 with image r11j (`fdfe60bce68`), on top of `exp/2027-01-02-slot-reserve`. Status: cause found and fixed, in three starts on two nodes.
 
 ## What was seen
 
@@ -32,12 +32,12 @@ step after each step.
 
 ## With the fix
 
-The same `after.py`, mean first token in ms without the first of the eight, 2 January (`results/51`). The second start is the whole image r11l, with the two other changes of the day:
+The same `after.py`, mean first token in ms without the first of the eight, 2 January (`results/51`). r11l is the whole image, with the two other changes of the day:
 
 | | At once | After 3 s |
 |---|---:|---:|
-| dgx3: r11j, revision 9, **the fix** | 715.8, 696.2, **675.4** | 428.9, 418.2, 431.3 |
-| dgx4: r11j, revision 9, **r11l** | 713.2, 685.4, **684.7** | 434.5, 424.9, 440.7 |
+| dgx3: r11j, revision 9, **the fix alone**, **r11l** | 715.8, 696.2, **675.4**, **676.8** | 428.9, 418.2, 431.3, 428.7 |
+| dgx4: r11j, revision 9, **r11l** | 713.2, 685.4, **684.7** | 434.5, 424.9, 437.4 |
 
 The lines of the steps show why (dgx3): no part is out any more when the short prompt comes (26 of 37 before), it misses 315 experts instead of 340, and its step takes 562 ms instead of 597. The memory comes back in
 five to seven steps.
