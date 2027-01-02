@@ -80,6 +80,7 @@ class LiteMoEPruning(nn.Module):
         draft_top_k: int,
         min_top_k: int,
         min_weight_share: float,
+        adaptive_batch_pruning: bool = False,
     ) -> None:
         super().__init__()
         active = frozenset(int(idx) for idx in layers)
@@ -90,6 +91,7 @@ class LiteMoEPruning(nn.Module):
         self.draft_top_k = int(draft_top_k)
         self.min_top_k = int(min_top_k)
         self.min_weight_share = float(min_weight_share)
+        self.adaptive_batch_pruning = bool(adaptive_batch_pruning)
         self.register_buffer(
             "rows", torch.zeros(max_tokens, dtype=torch.int32), persistent=False
         )
@@ -134,6 +136,34 @@ class LiteMoEPruning(nn.Module):
             ]
         )
 
+    def effective_pruning_caps(self, tokens: int) -> tuple[int, int, float]:
+        """Return ``(anchor_top_k, draft_top_k, min_weight_share)`` for ``tokens``.
+
+        When ``adaptive_batch_pruning`` is disabled (default), returns the fixed
+        configured caps identically for every batch size so decode routing stays
+        strictly batch-invariant. When opted in, keeps aggressive tail pruning at
+        low concurrency (``tokens <= 24``, ``c = 1..4``), raises draft routing by
+        one expert in the mid-batch regime (``25 <= tokens < 96``, ``c = 5..8``)
+        where experts are already partially shared across requests, and relaxes
+        toward full top-k routing at ``tokens >= 96`` (``c >= 16``). Constant per
+        CUDA graph capture bucket and enforces ``draft_top_k <= anchor_top_k``.
+        """
+        if not self.adaptive_batch_pruning:
+            return self.anchor_top_k, self.draft_top_k, self.min_weight_share
+        if tokens <= 24:
+            eff_anchor = min(self.top_k, max(self.min_top_k, self.anchor_top_k))
+            eff_draft = min(eff_anchor, max(self.min_top_k, self.draft_top_k))
+            return eff_anchor, eff_draft, self.min_weight_share
+        if tokens < 96:
+            eff_anchor = min(self.top_k, max(self.min_top_k, self.anchor_top_k))
+            eff_draft = min(eff_anchor, max(self.min_top_k, self.draft_top_k + 1))
+            return eff_anchor, eff_draft, self.min_weight_share
+        eff_anchor = self.top_k
+        eff_draft = min(
+            eff_anchor, max(self.min_top_k, self.draft_top_k, self.top_k - 1)
+        )
+        return eff_anchor, eff_draft, 0.0
+
     def maybe_prune(
         self,
         layer_idx: int,
@@ -147,6 +177,7 @@ class LiteMoEPruning(nn.Module):
         if tokens == 0 or tokens > active.shape[0]:
             return
         row_modes = active[:tokens]
+        eff_anchor, eff_draft, eff_share = self.effective_pruning_caps(tokens)
         if topk_ids.is_cuda:
             from spark_ds41.tilelang.lite_moe import prune_lite_routes
 
@@ -154,20 +185,20 @@ class LiteMoEPruning(nn.Module):
                 topk_ids,
                 topk_weights,
                 row_modes,
-                anchor_top_k=self.anchor_top_k,
-                draft_top_k=self.draft_top_k,
+                anchor_top_k=eff_anchor,
+                draft_top_k=eff_draft,
                 min_top_k=self.min_top_k,
-                min_weight_share=self.min_weight_share,
+                min_weight_share=eff_share,
             )
             return
         ref_ids, ref_w = prune_lite_routes_reference(
             topk_ids,
             topk_weights,
             row_modes,
-            anchor_top_k=self.anchor_top_k,
-            draft_top_k=self.draft_top_k,
+            anchor_top_k=eff_anchor,
+            draft_top_k=eff_draft,
             min_top_k=self.min_top_k,
-            min_weight_share=self.min_weight_share,
+            min_weight_share=eff_share,
         )
         topk_ids.copy_(ref_ids)
         topk_weights.copy_(ref_w)
@@ -208,6 +239,7 @@ def build_lite_moe_pruning(
         draft_top_k=moe_cfg.draft_top_k,
         min_top_k=moe_cfg.min_top_k,
         min_weight_share=moe_cfg.min_weight_share,
+        adaptive_batch_pruning=moe_cfg.adaptive_batch_pruning,
     )
 
 

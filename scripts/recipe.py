@@ -158,6 +158,7 @@ LITE_MOE_KEYS = frozenset({
     "min_weight_share",
     "preserve_first_layers",
     "preserve_last_layers",
+    "adaptive_batch_pruning",
 })
 LITE_KEYS = frozenset({
     "enabled",
@@ -1464,7 +1465,13 @@ def _validate_lite_moe(moe_cfg: object) -> dict[str, object]:
         raise SystemExit(
             "lite.moe preserve_first_layers + preserve_last_layers must be <= 40"
         )
-    return {
+    adaptive_batch_pruning = moe_dict.get("adaptive_batch_pruning", False)
+    if not isinstance(adaptive_batch_pruning, bool):
+        raise SystemExit(
+            "lite.moe.adaptive_batch_pruning must be true or false, "
+            f"got {adaptive_batch_pruning!r}"
+        )
+    out_moe: dict[str, object] = {
         "enabled": enabled,
         "anchor_top_k": int(anchor_top_k),
         "draft_top_k": int(draft_top_k),
@@ -1473,6 +1480,9 @@ def _validate_lite_moe(moe_cfg: object) -> dict[str, object]:
         "preserve_first_layers": int(preserve_first),
         "preserve_last_layers": int(preserve_last),
     }
+    if adaptive_batch_pruning:
+        out_moe["adaptive_batch_pruning"] = True
+    return out_moe
 
 
 def _validate_lite(lite_cfg: object) -> dict[str, object] | None:
@@ -1566,6 +1576,7 @@ def _validate_lite(lite_cfg: object) -> dict[str, object] | None:
         or moe["min_weight_share"] != 0.08
         or moe["preserve_first_layers"] != 3
         or moe["preserve_last_layers"] != 1
+        or bool(moe.get("adaptive_batch_pruning", False))
     )
     moe_rendered: object = moe if has_custom_moe else bool(moe["enabled"])
 
