@@ -257,7 +257,19 @@ Speed otherwise (one Spark, one start each; two Sparks, against r11j with a smal
 
 All 85 answers are the same as with the earlier images, on one and on two Sparks. Least memory available under the same heaviest load on one Spark: 3.05 GiB with r11j, 2.77 with r11l,
 both for about two seconds, when images come right before a long prompt. Over 99% of the time it was 3.07 and 3.13 or more.
-On two Sparks it was 2.63 GiB under the heaviest load, against 2.69 to 2.77 in four runs of earlier images.
+On two Sparks it was 2.63 and 2.77 GiB in two starts of r11l, 2.90 with r11j under the same load, and 2.69 to 2.77 in four runs of earlier images.
+
+**That is not memory that r11l takes.** `MemAvailable` leaves out what was freed and waits on the CPUs' own lists, and there was more of it at those moments. GiB:
+
+| Lowest point of the same load | r11j | r11l |
+|---|---:|---:|
+| One Spark, available | 3.05 | 2.77 |
+| with the lists | 3.17 | 3.21 |
+| Two Sparks, available | 2.90 | 2.63, 2.77 |
+| with the lists | 3.12 | 3.12, 3.10 |
+
+On two Sparks the lists were fuller only on the head, in the 90 s after the first text of a million tokens, in both starts (430 and 438 MiB in the median, 348 with r11j).
+What fills them there is not known: it is not that the engine empties them less often, which it did in none of the runs in that time.
 
 Three and four Sparks, one start each, r11l against the runs of r11h (three) and r11j (four):
 

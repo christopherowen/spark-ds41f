@@ -502,7 +502,9 @@ they can take turns with one set:
 ## How to measure memory without fooling yourself
 
 - **Count the per-CPU lists** when you compare free memory before and after on 64 KiB pages. Three
-  tests failed because they did not.
+  tests failed because they did not. Under load too: one image seemed to leave 0.27 GiB less than
+  another on one and on two Sparks, and with the lists both left the same to 0.04 GiB. The guard does
+  not count them, so its margin is the smaller number.
 - **Be alone on the node.** On 2026-12-28 another container ran for five seconds in the middle of a
   memory test, and the test missed 226 MiB.
 - **Watch the lowest point, not the end.** Look at least every second, through the start and
