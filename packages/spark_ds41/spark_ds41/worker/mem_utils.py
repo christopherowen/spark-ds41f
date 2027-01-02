@@ -142,6 +142,15 @@ def release_memory_to_os(
     trim_host_heap()
 
 
+def before_lasting_buffer() -> None:
+    """Call this before the allocation of a device buffer that stays. PyTorch takes it from an
+    unused block if one is large enough, and can then never give that segment back: on one Spark a
+    table of 1.6 MiB held 112 MiB, and a buffer of 24 MiB held 128. Without unused blocks it gets a
+    segment of its own size. Some 10 ms, so not for what a step allocates."""
+    if torch.cuda.is_available() and torch.cuda.is_initialized():
+        torch.cuda.empty_cache()
+
+
 def reclaim_uma_memory(
     device: torch.types.Device | None = None,
     *,

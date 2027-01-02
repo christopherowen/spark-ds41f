@@ -25,6 +25,7 @@ from vllm.v1.worker.gpu.model_states.interface import ModelState
 from spark_ds41.cluster_features import get_expert_offload_config
 from spark_ds41.prompt_memory import chunk_buffer
 from spark_ds41.spec_decode.dflash_cudagraph import DFlashCudaGraphManager
+from spark_ds41.worker.mem_utils import before_lasting_buffer
 from vllm.v1.worker.gpu.spec_decode.dflash.utils import load_dflash_model
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
 from vllm.v1.worker.gpu.spec_decode.utils import get_parallel_drafting_token_id
@@ -427,6 +428,7 @@ class DFlashSpeculator(DraftModelSpeculator):
         )
 
         # Per-group context slot buffers for the precompute (one row per group).
+        before_lasting_buffer()
         self._context_slot_mappings = make_slot_mappings(
             len(self.draft_kv_cache_group_ids), self.max_num_tokens, self.device
         )

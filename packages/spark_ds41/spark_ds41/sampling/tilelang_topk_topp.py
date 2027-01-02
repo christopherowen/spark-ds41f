@@ -57,6 +57,7 @@ from vllm.utils.math_utils import next_power_of_2
 from vllm.utils.platform_utils import num_compute_units
 from spark_ds41.sampling import tilelang_controls
 from spark_ds41.sampling.tilelang_sampling import _PASS, _call, _kernel, declare
+from spark_ds41.worker.mem_utils import before_lasting_buffer
 
 _THREADS = 256  # Triton's eight warps
 _WARPS = _THREADS // 32
@@ -2036,6 +2037,7 @@ def _program_buffer(logits: torch.Tensor, programs: int, num_sm: int) -> torch.T
     buffer = _BUFFER_CACHE.get(key)
     if buffer is None or buffer.shape[0] < programs:
         size = min(next_power_of_2(programs), num_sm)
+        before_lasting_buffer()
         buffer = logits.new_empty((size, logits.shape[1]))
         _BUFFER_CACHE[key] = buffer
     return buffer[:programs]

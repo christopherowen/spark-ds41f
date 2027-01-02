@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from spark_ds41.worker.mem_utils import before_lasting_buffer
+
 if TYPE_CHECKING:
     from spark_ds41.model.compressor import CompressorStateCache
 
@@ -49,6 +51,7 @@ class PromptRows:
         """``hidden`` and ``columns``: a step's rows, for their shape. ``rings``: the
         state rings of each ring KV group, in group order."""
         self.rings = rings
+        before_lasting_buffer()
         self.hidden = hidden.new_empty((MAX_ENDS, hidden.shape[1]))
         self.columns = (
             None if columns is None else columns.new_empty((MAX_ENDS, columns.shape[1]))
