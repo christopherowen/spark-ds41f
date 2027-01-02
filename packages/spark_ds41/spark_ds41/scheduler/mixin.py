@@ -175,6 +175,9 @@ class SparkSchedulerMixin:
     # With more prompt tokens than this many step budgets waiting behind it, a chunk
     # keeps every second of its pauses; with twice as many, every fourth.
     _PREFILL_BACKLOG_BUDGETS: int = 2
+    # Beside this many decodes a chunk of at most half the usual tokens keeps every
+    # second of its pauses. Beside fewer a step is short, and a pause costs it little.
+    _SMALL_CHUNK_DECODES: int = 8
     _prefill_segments_cfg: Any = None
     _paused_prefill: _PausedPrefill | None = None
     _prefill_segment_defer_steps: int = 0
@@ -331,7 +334,10 @@ class SparkSchedulerMixin:
         )
         if not boundaries:
             return is_encoder_only, ()
-        stride = self._spark_prefill_pause_stride(request)
+        stride = max(
+            self._spark_prefill_pause_stride(request),
+            self._spark_small_chunk_pause_stride(request, chunk_tokens),
+        )
         if stride > 1:
             # Pieces of even size, and never fewer than one pause.
             boundaries = (
@@ -397,6 +403,28 @@ class SparkSchedulerMixin:
             if backlog > 2 * limit:
                 return 4
         return 2 if backlog > limit else 1
+
+    def _spark_small_chunk_pause_stride(
+        self, request: "Request", chunk_tokens: int
+    ) -> int:
+        """Which pauses a chunk of ``request`` keeps by its size: every second one if it
+        has at most half the usual tokens and enough decodes run beside it.
+
+        Six of its layers then have no more tokens to compute than three of a usual
+        chunk. Where experts are read from the drive, a layer's time does not go by its
+        tokens, and every pause stays.
+        """
+        from spark_ds41.cluster_features import get_expert_offload_config
+
+        usual = int(self.scheduler_config.long_prefill_token_threshold or 0)
+        if 2 * chunk_tokens > usual or get_expert_offload_config(self.vllm_config).enabled:
+            return 1
+        decodes = sum(
+            not other.is_prefill_chunk and not self._needs_no_more_steps(other)
+            for other in self.running
+            if other.request_id != request.request_id
+        )
+        return 2 if decodes >= self._SMALL_CHUNK_DECODES else 1
 
     def _spark_waiting_computed_tokens(self, req: Request) -> int:
         """The prompt tokens a waiting request will not prefill: those it has

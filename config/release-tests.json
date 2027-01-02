@@ -302,6 +302,7 @@
     "packages/spark_ds41/tests/v1/core/test_shared_window.py": "window blocks that a chunk's layers share, on the real KV cache manager",
     "packages/spark_ds41/tests/v1/core/test_shortest_prompt_first.py": "Shortest-prompt-first FCFS waiting-queue ordering with bounded virtual solo finish time",
     "packages/spark_ds41/tests/v1/core/test_sink_draft_zero.py": "sink rejection in the scheduler: the held token as draft zero (sync and async), its accounting, stops, logprobs, grammar, preemption; the model-keyed default",
+    "packages/spark_ds41/tests/v1/core/test_small_chunk_pauses.py": "Beside eight decodes a prompt chunk of at most half the usual tokens keeps every second of its layer pauses",
     "packages/spark_ds41/tests/v1/core/test_waiting_prefix_hits.py": "Waiting-queue prefix-cache hit counting beside a KV connector",
     "packages/spark_ds41/tests/v1/engine/test_late_admission.py": "late admission in the engine core: an arrival during a step joins the next one; startup checks; the engine process admits without blocking",
     "packages/spark_ds41/tests/v1/engine/test_late_admission_sink.py": "late admission with sink rejection through the engine-core loop: arrivals and aborts beside a held draft zero, the deferred structured-output path",
