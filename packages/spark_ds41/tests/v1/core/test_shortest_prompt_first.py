@@ -71,8 +71,8 @@ def test_a_short_conversation_in_the_cache_counts_as_its_last_question(sparks):
     """One Spark, 2027-01-02: 12 that went on with 2,750 cached tokens got their first token after
     54 s on average, like 12 new ones of 3,300, since only prompts past 32,768 tokens had the
     cached part taken off."""
-    waiting = [_req("new", 3_300), _req("follow-up", 2_764)]
-    assert _Scheduler(waiting[:], {"follow-up": 2_700}, sparks=sparks).order() == ["follow-up", "new"]
+    waiting = [_req("new", 3_300), _req("follow-up", 5_000)]
+    assert _Scheduler(waiting, {"follow-up": 4_900}, sparks=sparks).order() == ["follow-up", "new"]
 
 
 def test_slow_clusters_let_a_prompt_be_passed_for_as_long_as_it_takes_there():
