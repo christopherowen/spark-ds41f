@@ -339,7 +339,7 @@ rest holds expert slots between long prompts:
   A part takes 6 to 7 ms, and a step beside it gets 1 ms longer.
 - The thread that frees the buffers leaves up to 0.8 GiB on the list of its CPU. Only a thread on
   that CPU gets this memory, so the first parts are taken there, before the step.
-- Two Sparks do the same since 2027-01-01: 400 of 11,700 slots of half an expert lend 3.3 GiB. Images
+- Two Sparks do the same since 2027-01-01: 400 of 11,650 slots of half an expert lend 3.3 GiB. Images
   borrow there too: one takes 2.97 GiB, 361 of these slots.
 - The addresses never change, only the memory behind them, so captured CUDA graphs stay valid.
 - All four moves of a long prompt together take about 0.5 s for 8.7 GiB with 64 KiB pages.

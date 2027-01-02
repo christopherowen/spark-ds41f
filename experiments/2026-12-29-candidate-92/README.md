@@ -29,7 +29,7 @@ keeps 0.7 to 0.9 GiB more. Runs of revisions 9, 10 and 11 back to back showed no
 request on two Sparks. Options that are lost are listed in the record; the patches that only change
 the Python server stay in the series but no longer run.
 
-**More experts in memory.** Two Sparks hold 11,700 slots of half an expert instead of 10,900. The last
+**More experts in memory.** Two Sparks hold 11,650 slots of half an expert instead of 10,900. The last
 400 lend their 3.3 GiB to long prompts and to images, as 563 slots on one Spark have done before
 ([record](../2027-01-01-two-spark-lending/README.md)). One Spark holds 6,003 experts instead of 5,903.
 
@@ -325,7 +325,7 @@ r20's 17 and the [two-hop gather](../2026-12-31-two-hop-gather/README.md), which
 | [Attention read-ahead](../2026-12-29-read-ahead-in-attention/README.md) | Keep active slots protected, retire L2 marks in stream, test promotion of reads already in flight. |
 | [Copy read-ahead](../2026-12-29-copied-text-by-time/README.md) | Test the queue-depth cutoff and learning for experts outside the cache. |
 | [Prompt victims](../2026-12-29-prompt-victims-last-step/README.md) | Look ahead eight rows when less than half the experts fit. Watch the first 60 output tokens and the next request after copying. |
-| [TP2 memory](../2026-12-29-two-spark-memory-to-slots/README.md) | Direct and switched profiles use 10,900 slots (11,700 since revision 11, of which 400 lend) and 2,467,279,360 KV bytes per rank. Preserve full contexts and per-sequence capacity. TP2 keeps graph 1 for steering and uses 3 for LoRA. TP1 keeps graphs 0 and 3. |
+| [TP2 memory](../2026-12-29-two-spark-memory-to-slots/README.md) | Direct and switched profiles use 10,900 slots (11,650 since revision 11, of which 400 lend) and 2,467,279,360 KV bytes per rank. Preserve full contexts and per-sequence capacity. TP2 keeps graph 1 for steering and uses 3 for LoRA. TP1 keeps graphs 0 and 3. |
 | [Remove unused paths](../2026-12-29-only-ways-left/HANDOFF.md) | Keep leaf-first eviction with a fallback when all leaves are pinned. Exercise sink and vocabulary selection, kernel preparation and unconditional startup ordering. |
 
 ## Selection and acceptance

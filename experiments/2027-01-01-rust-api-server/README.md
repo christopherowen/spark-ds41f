@@ -206,7 +206,7 @@ The engine sets the pace here, and the server's part disappears in it. After a r
 
 **More expert slots with the memory.** On two Sparks the server's part, 0.75 GiB, would be 90 slots of 8.51 MiB. What limited the slots was another thing: PyTorch kept the blocks of every prompt length, 2.6 to 3.8 GiB under the heaviest load. Since they go back in time
 ([record](../2027-01-01-two-spark-prompt-cache/README.md)), 11,050 slots pass that load (`full.sh`: short and long prompts, a full context, requests after it, images) with 2.77 GiB or more available on both nodes of two pairs; before, 10,900 were the most. **A later run with the final image went down to 2.30 GiB**, under the 2.6 we ask for, so 11,050 is not safe as it was.
-More slots come from memory that does nothing between long prompts. Two Sparks now hold 11,700 slots, and the last 400 lend their 3.3 GiB to long prompts and images ([record](../2027-01-01-two-spark-lending/README.md)). One Spark holds 6,003 experts instead of 5,903.
+More slots come from memory that does nothing between long prompts. Two Sparks now hold 11,650 slots, and the last 400 lend their 3.3 GiB to long prompts and images ([record](../2027-01-01-two-spark-lending/README.md)). With 11,700 the least memory available under the heaviest load was 2.69, 2.67, 2.60 and 2.47 GiB in four runs. One Spark holds 6,003 experts instead of 5,903.
 
 **Answers.** 85 requests, greedy or seeded (`answers.py`): two starts of the same server give the same answers, all of them. Between the servers, on two and on four Sparks, these differ and nothing else:
 
