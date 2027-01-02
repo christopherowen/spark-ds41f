@@ -2554,10 +2554,14 @@ STEP_PART_SLOTS = 8
 MEMORY_BACK_STEPS = 4
 MEMORY_BACK_RETRY_STEPS = 16
 MEMORY_BACK_MIN_SLOTS = 8
-# They get it in parts of this size, one beside each step, by another thread. On two Sparks the
+# They get it in parts of this size beside the steps, by another thread. On two Sparks the
 # 3.3 GiB take 78 ms, and the answer stood still for them at its fourth token until 2027-01-01.
 # In parts beside the steps they cost 10 ms in all (2027-01-01-idle-memory-return).
 BACK_PART_BYTES = 256 << 20
+# As many parts go beside a step as take this share of the time of the last one. One Spark lends
+# 9 GiB: with one part a step its slots were short of memory for 37 steps, and a short prompt
+# that came meanwhile got its first token 40 to 120 ms later.
+BACK_SHARE_OF_STEP = 0.6
 # What takes memory while the slots have theirs, without asking them for it:
 # - PyTorch keeps blocks of prompt steps below ``BORROW_MIN_ROWS``: 0.34 GiB after steps of ten
 #   lengths, 0.61 after 25.
@@ -2595,6 +2599,9 @@ class GlobalExpertSlotPool:
     _parts_back: Sequence[Sequence[int]] = ()
     _part: tuple[Future | None, Sequence[int]] | None = None  # under way, or given before the step
     _part_thread: ThreadPoolExecutor | None = None
+    _part_seconds = 0.010  # what a part took last, and how long the last small step ran
+    _small_step_seconds = 0.0
+    _step_is_small = False
     _freed_on: int | None = None  # the CPU on whose list waits what was freed for them
     # [layer, expert] weight on the use count when a decode step picks victims, or
     # ``None`` to go by the use count alone. See ``update_pair_gain``.
@@ -3032,12 +3039,15 @@ class GlobalExpertSlotPool:
             self._steps_running += 1
             if self._idle_filling:
                 self.pause_first_fill()
+        began = time.monotonic()
         try:
             yield
         finally:
             with self._fill_lock:
                 self._steps_running -= 1
                 self._last_step = time.monotonic()
+                if self._step_is_small:
+                    self._small_step_seconds = self._last_step - began
 
     def count_prompt_experts(self, view_id: int, ids: np.ndarray) -> None:
         """Count the experts that a prompt step's routes (``ids``) name in the layer."""
@@ -4225,6 +4235,7 @@ class GlobalExpertSlotPool:
         if self.memory_slots == 0 or not self._allocated:
             return
         self._prompt_open = prompt_under_way
+        self._step_is_small = not prompt and rows < BORROW_MIN_ROWS
         self.pause_first_fill()
         self._finish_part()
         if rows >= BORROW_MIN_ROWS:
@@ -4589,14 +4600,17 @@ class GlobalExpertSlotPool:
 
     def _start_part(self, beside: bool = True) -> None:
         """Give the next slots their memory, if it is still there. ``beside`` a step another thread
-        does it, and ``_finish_part`` opens the slots before the next one. But what waits on the
-        list of the CPU that freed it comes first, and only a thread on that CPU gets it: this
-        one, before the step."""
+        does it, as many parts as the step has time for, and ``_finish_part`` opens the slots before
+        the next one. But what waits on the list of the CPU that freed it comes first, and only a
+        thread on that CPU gets it: this one, one part before the step."""
         if not self._parts_back or self._part is not None:
             return
-        ends, self._parts_back = self._parts_back[0], self._parts_back[1:]
         if self._freed_on is not None and cpu_list_bytes(self._freed_on) >= BACK_PART_BYTES // 2:
             beside = False
+        time_for = BACK_SHARE_OF_STEP * self._small_step_seconds / self._part_seconds
+        count = max(1, int(time_for)) if beside else 1
+        ends = [end for part in self._parts_back[:count] for end in part]
+        self._parts_back = self._parts_back[count:]
         with contextlib.nullcontext() if beside else on_one_cpu(self._freed_on) as cpu:
             self._give_part(ends, beside, cpu)
 
@@ -4609,9 +4623,13 @@ class GlobalExpertSlotPool:
                 return
 
         def give() -> None:
+            began = time.monotonic()
             for end in ends:
                 for array in self._mapped_arrays:
                     array.map_tail(array.nbytes // self.total_slots * end)
+            parts = (ends[-1] - self.mapped_slots) / self._step_slots(BACK_PART_BYTES)
+            if beside and parts >= 1:  # a smaller one says little about the next
+                self._part_seconds = max(0.001, (time.monotonic() - began) / parts)
 
         if beside:
             if self._part_thread is None:
