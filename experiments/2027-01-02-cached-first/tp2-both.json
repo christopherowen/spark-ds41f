@@ -1,0 +1,32 @@
+{
+  "notes": "Two Sparks, candidate 92 r11j with the order of waiting prompts and the pace at which lent slots come back.",
+  "extends": {
+    "config": "experiments/2026-12-29-candidate-92/tp2-direct.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/scheduler/mixin.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/scheduler/mixin.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/expert_slots/cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/cpu_lists.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/cpu_lists.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
