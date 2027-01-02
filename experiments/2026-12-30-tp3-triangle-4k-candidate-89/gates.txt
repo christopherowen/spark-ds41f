@@ -1,0 +1,177 @@
+== [gates] 2026-12-30T06:24:21-05:00
+=== doctor 2026-12-30T06:24:23-05:00
+WARN: 192.168.0.166: memory-saver DKMS 0.4.1 is missing or not installed for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.166: candidate UVM does not select the expected memory-saver DKMS module
+WARN: Kernel corrections (not executed):
+  192.168.0.169: sudo apt-get install linux-tools-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-image-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-modules-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-headers-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-modules-nvidia-580-open-7.0.0-1019-nvidia-64k
+  192.168.0.169: sudo update-grub
+  192.168.0.169: restore the configured entry in /etc/default/grub.d/zz-spark-kernel-trial.cfg, then sudo update-grub
+  192.168.0.169: register the pinned source using docs/memory-profiles.md#install-memory-saver; then sudo dkms install -m dgx-spark-memory-saver -v 0.4.1 -k 7.0.0-1019-nvidia-64k. For a loaded-module mismatch, stop GPU clients and reboot into the configured kernel.
+  192.168.0.43: sudo apt-get install linux-tools-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-image-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-modules-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-headers-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-modules-nvidia-580-open-7.0.0-1019-nvidia-64k
+  192.168.0.43: sudo update-grub
+  192.168.0.43: restore the configured entry in /etc/default/grub.d/zz-spark-kernel-trial.cfg, then sudo update-grub
+  192.168.0.43: register the pinned source using docs/memory-profiles.md#install-memory-saver; then sudo dkms install -m dgx-spark-memory-saver -v 0.4.1 -k 7.0.0-1019-nvidia-64k. For a loaded-module mismatch, stop GPU clients and reboot into the configured kernel.
+  192.168.0.166: sudo apt-get install linux-tools-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-image-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-modules-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-headers-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-modules-nvidia-580-open-7.0.0-1019-nvidia-64k
+  192.168.0.166: sudo update-grub
+  192.168.0.166: restore the configured entry in /etc/default/grub.d/zz-spark-kernel-trial.cfg, then sudo update-grub
+  192.168.0.166: register the pinned source using docs/memory-profiles.md#install-memory-saver; then sudo dkms install -m dgx-spark-memory-saver -v 0.4.1 -k 7.0.0-1019-nvidia-64k. For a loaded-module mismatch, stop GPU clients and reboot into the configured kernel.
+WARN: 192.168.0.169: 21/48 weight shards are not at ext4's best extent count (4104 current / 1983 best across the checkpoint)
+WARN: 192.168.0.43: 6/48 weight shards are not at ext4's best extent count (1857 current / 1073 best across the checkpoint)
+WARN: 192.168.0.166: 3/48 weight shards are not at ext4's best extent count (962 current / 690 best across the checkpoint)
+WARN: weight fragmentation: use doctor --fragmentation-commands to print targeted correction commands; no defragmentation is performed by doctor
+configuration OK; live cluster matches with 83 warnings
+--- doctor rc=0
+=== doctor --live --verbose re-run 2026-12-30T17:49:17Z
+The gate-time invocation printed the summarized warning form below; this re-run lists all 83
+warnings on the same ring (kernel 7.0.0-1027-nvidia, driver 580.196.07, the b2 containers
+from 2026-12-30T12:52Z). 12 of the 83 are watchlist references with no URL in
+docs/inspiration.md; the other 71 are host kernel, driver, package, boot, module and
+weight-fragmentation warnings.
+kernel: 7.0.0-1027-nvidia, 4096-byte pages on all 3 nodes (the qualified kernel)
+WARN: mia_sglang_ds41f_sparks: reference URL is absent from the watchlist
+WARN: mia_exl3_ds41f_2x: reference URL is absent from the watchlist
+WARN: mia_dspark_dsv4_2x: reference URL is absent from the watchlist
+WARN: glm_switchless_tp4: reference URL is absent from the watchlist
+WARN: tonyd2wild_glm53_nvfp4_spark4_tp4: reference URL is absent from the watchlist
+WARN: joesinvestments_glm53_humming_spark4_tp4: reference URL is absent from the watchlist
+WARN: morrowmake_glm53_cmp170hx: reference URL is absent from the watchlist
+WARN: mmastrac_glm53_gx10_tp4: reference URL is absent from the watchlist
+WARN: jayleaton_glm53_tensorfold_spark2: reference URL is absent from the watchlist
+WARN: joesinvestments_glm53_redhat_humming_spark4_tp4: reference URL is absent from the watchlist
+WARN: kindlingai_glm53_full_exl3_tp6: reference URL is absent from the watchlist
+WARN: othexmr_glm53_ringside_spark4_tp4: reference URL is absent from the watchlist
+WARN: 192.168.0.169: running kernel/page size is outside the prepared pair: '7.0.0-1027-nvidia'/4096
+WARN: 192.168.0.169: loaded driver differs from 580.178.04
+WARN: 192.168.0.169: 64 KiB package versions differ: linux-tools-7.0.0-1019-nvidia-64k, linux-image-7.0.0-1019-nvidia-64k, linux-modules-7.0.0-1019-nvidia-64k, linux-headers-7.0.0-1019-nvidia-64k, linux-modules-nvidia-580-open-7.0.0-1019-nvidia-64k
+WARN: 192.168.0.169: missing or empty /boot/vmlinuz-7.0.0-1019-nvidia-64k
+WARN: 192.168.0.169: missing or empty /boot/initrd.img-7.0.0-1019-nvidia-64k
+WARN: 192.168.0.169: missing or empty /boot/config-7.0.0-1019-nvidia-64k
+WARN: 192.168.0.169: candidate headers or CONFIG_ARM64_64K_PAGES=y missing
+WARN: 192.168.0.169: candidate cpupower tool is missing; nv-cpu-governor.service cannot run on that kernel
+WARN: 192.168.0.169: nvidia is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.169: candidate nvidia driver version differs from 580.178.04
+WARN: 192.168.0.169: nvidia_uvm is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.169: candidate nvidia_uvm driver version differs from 580.178.04
+WARN: 192.168.0.169: nvidia_drm is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.169: candidate nvidia_drm driver version differs from 580.178.04
+WARN: 192.168.0.169: mlx5_core is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.169: mlx5_ib is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.169: candidate is missing from GRUB
+WARN: 192.168.0.169: normal boot is not explicitly pinned to 7.0.0-1019-nvidia-64k (GRUB default 'gnulinux-advanced-18c4a307-ddb0-4cce-94a7-780136de352c>gnulinux-7.0.0-1027-nvidia-advanced-18c4a307-ddb0-4cce-94a7-780136de352c')
+WARN: 192.168.0.169: memory-saver DKMS 0.4.1 is missing or not installed for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.169: candidate UVM does not select the expected memory-saver DKMS module
+WARN: 192.168.0.43: running kernel/page size is outside the prepared pair: '7.0.0-1027-nvidia'/4096
+WARN: 192.168.0.43: loaded driver differs from 580.178.04
+WARN: 192.168.0.43: 64 KiB package versions differ: linux-tools-7.0.0-1019-nvidia-64k, linux-image-7.0.0-1019-nvidia-64k, linux-modules-7.0.0-1019-nvidia-64k, linux-headers-7.0.0-1019-nvidia-64k, linux-modules-nvidia-580-open-7.0.0-1019-nvidia-64k
+WARN: 192.168.0.43: missing or empty /boot/vmlinuz-7.0.0-1019-nvidia
+WARN: 192.168.0.43: missing or empty /boot/initrd.img-7.0.0-1019-nvidia
+WARN: 192.168.0.43: missing or empty /boot/config-7.0.0-1019-nvidia
+WARN: 192.168.0.43: missing or empty /boot/vmlinuz-7.0.0-1019-nvidia-64k
+WARN: 192.168.0.43: missing or empty /boot/initrd.img-7.0.0-1019-nvidia-64k
+WARN: 192.168.0.43: missing or empty /boot/config-7.0.0-1019-nvidia-64k
+WARN: 192.168.0.43: candidate headers or CONFIG_ARM64_64K_PAGES=y missing
+WARN: 192.168.0.43: candidate cpupower tool is missing; nv-cpu-governor.service cannot run on that kernel
+WARN: 192.168.0.43: nvidia is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.43: candidate nvidia driver version differs from 580.178.04
+WARN: 192.168.0.43: nvidia_uvm is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.43: candidate nvidia_uvm driver version differs from 580.178.04
+WARN: 192.168.0.43: nvidia_drm is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.43: candidate nvidia_drm driver version differs from 580.178.04
+WARN: 192.168.0.43: mlx5_core is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.43: mlx5_ib is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.43: candidate is missing from GRUB
+WARN: 192.168.0.43: normal boot is not explicitly pinned to 7.0.0-1019-nvidia-64k (GRUB default 'gnulinux-advanced-a175acf2-ba97-4261-89dc-c076795e91b2>gnulinux-7.0.0-1027-nvidia-advanced-a175acf2-ba97-4261-89dc-c076795e91b2')
+WARN: 192.168.0.43: memory-saver DKMS 0.4.1 is missing or not installed for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.43: candidate UVM does not select the expected memory-saver DKMS module
+WARN: 192.168.0.166: running kernel/page size is outside the prepared pair: '7.0.0-1027-nvidia'/4096
+WARN: 192.168.0.166: loaded driver differs from 580.178.04
+WARN: 192.168.0.166: 64 KiB package versions differ: linux-tools-7.0.0-1019-nvidia-64k, linux-image-7.0.0-1019-nvidia-64k, linux-modules-7.0.0-1019-nvidia-64k, linux-headers-7.0.0-1019-nvidia-64k, linux-modules-nvidia-580-open-7.0.0-1019-nvidia-64k
+WARN: 192.168.0.166: missing or empty /boot/vmlinuz-7.0.0-1019-nvidia
+WARN: 192.168.0.166: missing or empty /boot/initrd.img-7.0.0-1019-nvidia
+WARN: 192.168.0.166: missing or empty /boot/config-7.0.0-1019-nvidia
+WARN: 192.168.0.166: missing or empty /boot/vmlinuz-7.0.0-1019-nvidia-64k
+WARN: 192.168.0.166: missing or empty /boot/initrd.img-7.0.0-1019-nvidia-64k
+WARN: 192.168.0.166: missing or empty /boot/config-7.0.0-1019-nvidia-64k
+WARN: 192.168.0.166: candidate headers or CONFIG_ARM64_64K_PAGES=y missing
+WARN: 192.168.0.166: candidate cpupower tool is missing; nv-cpu-governor.service cannot run on that kernel
+WARN: 192.168.0.166: nvidia is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.166: candidate nvidia driver version differs from 580.178.04
+WARN: 192.168.0.166: nvidia_uvm is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.166: candidate nvidia_uvm driver version differs from 580.178.04
+WARN: 192.168.0.166: nvidia_drm is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.166: candidate nvidia_drm driver version differs from 580.178.04
+WARN: 192.168.0.166: mlx5_core is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.166: mlx5_ib is not prepared for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.166: candidate is missing from GRUB
+WARN: 192.168.0.166: normal boot is not explicitly pinned to 7.0.0-1019-nvidia-64k (GRUB default 'gnulinux-advanced-e4b31b85-0952-4cba-8411-8490a664c5f3>gnulinux-7.0.0-1027-nvidia-advanced-e4b31b85-0952-4cba-8411-8490a664c5f3')
+WARN: 192.168.0.166: memory-saver DKMS 0.4.1 is missing or not installed for 7.0.0-1019-nvidia-64k
+WARN: 192.168.0.166: candidate UVM does not select the expected memory-saver DKMS module
+WARN: Kernel corrections (not executed):
+  192.168.0.169: sudo apt-get install linux-tools-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-image-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-modules-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-headers-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-modules-nvidia-580-open-7.0.0-1019-nvidia-64k
+  192.168.0.169: sudo update-grub
+  192.168.0.169: restore the configured entry in /etc/default/grub.d/zz-spark-kernel-trial.cfg, then sudo update-grub
+  192.168.0.169: register the pinned source using docs/memory-profiles.md#install-memory-saver; then sudo dkms install -m dgx-spark-memory-saver -v 0.4.1 -k 7.0.0-1019-nvidia-64k. For a loaded-module mismatch, stop GPU clients and reboot into the configured kernel.
+  192.168.0.43: sudo apt-get install linux-tools-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-image-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-modules-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-headers-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-modules-nvidia-580-open-7.0.0-1019-nvidia-64k
+  192.168.0.43: sudo update-grub
+  192.168.0.43: restore the configured entry in /etc/default/grub.d/zz-spark-kernel-trial.cfg, then sudo update-grub
+  192.168.0.43: register the pinned source using docs/memory-profiles.md#install-memory-saver; then sudo dkms install -m dgx-spark-memory-saver -v 0.4.1 -k 7.0.0-1019-nvidia-64k. For a loaded-module mismatch, stop GPU clients and reboot into the configured kernel.
+  192.168.0.166: sudo apt-get install linux-tools-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-image-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-modules-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-headers-7.0.0-1019-nvidia-64k=7.0.0-1019.19~24.04.2 linux-modules-nvidia-580-open-7.0.0-1019-nvidia-64k
+  192.168.0.166: sudo update-grub
+  192.168.0.166: restore the configured entry in /etc/default/grub.d/zz-spark-kernel-trial.cfg, then sudo update-grub
+  192.168.0.166: register the pinned source using docs/memory-profiles.md#install-memory-saver; then sudo dkms install -m dgx-spark-memory-saver -v 0.4.1 -k 7.0.0-1019-nvidia-64k. For a loaded-module mismatch, stop GPU clients and reboot into the configured kernel.
+WARN: 192.168.0.169: 21/48 weight shards are not at ext4's best extent count (4104 current / 1983 best across the checkpoint)
+WARN: 192.168.0.43: 6/48 weight shards are not at ext4's best extent count (1857 current / 1073 best across the checkpoint)
+WARN: 192.168.0.166: 3/48 weight shards are not at ext4's best extent count (962 current / 690 best across the checkpoint)
+WARN: weight fragmentation: use doctor --fragmentation-commands to print targeted correction commands; no defragmentation is performed by doctor
+configuration OK; live cluster matches with 83 warnings
+--- doctor rc=0 (verbose re-run)
+=== sonar_logprobs 2026-12-30T06:24:36-05:00
+{"scenario": "c8", "token_diffs": 0, "logprob_diffs": 0, "requests": [{"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 0}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 1}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 2}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 3}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 4}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 5}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 6}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 7}]}
+{"scenario": "staggered", "token_diffs": 0, "logprob_diffs": 0, "requests": [{"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 0}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 1}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 2}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 3}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 4}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 5}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 6}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 7}]}
+{"scenario": "mixed", "token_diffs": 0, "logprob_diffs": 0, "requests": [{"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 0}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 1}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 2}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 3}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 4}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 5}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 6}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 7}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": "long"}]}
+{"scenario": "cached", "token_diffs": 0, "logprob_diffs": 0, "requests": [{"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 0}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 1}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 2}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 3}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 4}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 5}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 6}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 7}]}
+{"scenario": "again", "token_diffs": 0, "logprob_diffs": 0, "requests": [{"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 0}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 1}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 2}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 3}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 4}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 5}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 6}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 7}]}
+{"scenario": "mixed15", "token_diffs": 0, "logprob_diffs": 0, "requests": [{"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 0}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 1}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 2}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 3}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 4}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 5}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 6}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 7}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 8}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 9}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 10}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 11}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 12}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 13}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": 14}, {"first_token_diff": null, "logprobs_equal": true, "first_logprob_diff": null, "prompt": "long"}]}
+{"summary": "temperature-0 determinism", "identical": true, "logprobs": true, "tokens": 192, "scenarios": {"c8": {"token_diffs": 0, "logprob_diffs": 0}, "staggered": {"token_diffs": 0, "logprob_diffs": 0}, "mixed": {"token_diffs": 0, "logprob_diffs": 0}, "cached": {"token_diffs": 0, "logprob_diffs": 0}, "again": {"token_diffs": 0, "logprob_diffs": 0}, "mixed15": {"token_diffs": 0, "logprob_diffs": 0}}, "reference_sha256": "99bacc59e2b7f6e6de4ccf4982da9f2a61df1ca49ed5cb3f39dfeed6300e75c6", "long_sha256": "6a6c93574bcb0f14bb1e44557f7acda62e5956cc051ff20409c6adea10e24ac9", "reference_text_sha256": "f512cea236b437b9d38320e532e56a44fadc31e94a6c43a60e489d1d520e104a", "long_text_sha256": "70a8a56e62a69a15e10b96b5829b1e74fb80594a99d835b604f6916edac1c9e2"}
+--- sonar_logprobs rc=0
+=== sonar_greedy 2026-12-30T06:27:16-05:00
+{"scenario": "c8", "token_diffs": 0, "logprob_diffs": 0, "requests": [{"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 0}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 1}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 2}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 3}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 4}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 5}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 6}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 7}]}
+{"scenario": "staggered", "token_diffs": 0, "logprob_diffs": 0, "requests": [{"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 0}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 1}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 2}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 3}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 4}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 5}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 6}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 7}]}
+{"scenario": "mixed", "token_diffs": 0, "logprob_diffs": 0, "requests": [{"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 0}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 1}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 2}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 3}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 4}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 5}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 6}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 7}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": "long"}]}
+{"scenario": "cached", "token_diffs": 0, "logprob_diffs": 0, "requests": [{"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 0}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 1}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 2}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 3}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 4}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 5}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 6}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 7}]}
+{"scenario": "again", "token_diffs": 0, "logprob_diffs": 0, "requests": [{"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 0}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 1}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 2}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 3}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 4}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 5}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 6}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 7}]}
+{"scenario": "mixed15", "token_diffs": 0, "logprob_diffs": 0, "requests": [{"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 0}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 1}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 2}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 3}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 4}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 5}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 6}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 7}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 8}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 9}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 10}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 11}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 12}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 13}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": 14}, {"first_token_diff": null, "first_char_diff": null, "logprobs_equal": null, "prompt": "long"}]}
+{"summary": "temperature-0 determinism", "identical": true, "logprobs": false, "tokens": 192, "scenarios": {"c8": {"token_diffs": 0, "logprob_diffs": 0}, "staggered": {"token_diffs": 0, "logprob_diffs": 0}, "mixed": {"token_diffs": 0, "logprob_diffs": 0}, "cached": {"token_diffs": 0, "logprob_diffs": 0}, "again": {"token_diffs": 0, "logprob_diffs": 0}, "mixed15": {"token_diffs": 0, "logprob_diffs": 0}}, "reference_sha256": "f512cea236b437b9d38320e532e56a44fadc31e94a6c43a60e489d1d520e104a", "long_sha256": "70a8a56e62a69a15e10b96b5829b1e74fb80594a99d835b604f6916edac1c9e2", "reference_text_sha256": "f512cea236b437b9d38320e532e56a44fadc31e94a6c43a60e489d1d520e104a", "long_text_sha256": "70a8a56e62a69a15e10b96b5829b1e74fb80594a99d835b604f6916edac1c9e2"}
+--- sonar_greedy rc=0
+=== c16_distinct 2026-12-30T06:29:54-05:00
+{"sample": 0, "streams": 16, "tps": 171.71, "tokens": 4096, "wall": [1798630194.974, 1798630218.827], "per_stream_tps": 24.29, "ttft_s": 6.249, "foreign_requests": 0}
+{"sample": 1, "streams": 16, "tps": 168.75, "tokens": 4096, "wall": [1798630219.181, 1798630243.454], "per_stream_tps": 24.49, "ttft_s": 6.291, "foreign_requests": 0}
+{"sample": 2, "streams": 16, "tps": 173.35, "tokens": 4096, "wall": [1798630243.801, 1798630267.43], "per_stream_tps": 24.76, "ttft_s": 6.22, "foreign_requests": 0}
+{"sample": 3, "streams": 16, "tps": 172.94, "tokens": 4096, "wall": [1798630267.778, 1798630291.462], "per_stream_tps": 24.59, "ttft_s": 6.196, "foreign_requests": 0}
+{"summary": "c16 distinct prompts", "streams": 16, "tps_mean": 171.69, "ci95_pct": 1.19, "samples": 4, "foreign_requests": 0}
+--- c16_distinct rc=0
+=== c8_distinct 2026-12-30T06:31:31-05:00
+{"sample": 0, "streams": 8, "tps": 168.2, "tokens": 2048, "wall": [1798630291.889, 1798630304.064], "per_stream_tps": 24.61, "ttft_s": 0.318, "foreign_requests": 0}
+{"sample": 1, "streams": 8, "tps": 168.67, "tokens": 2048, "wall": [1798630304.39, 1798630316.533], "per_stream_tps": 24.64, "ttft_s": 0.314, "foreign_requests": 0}
+{"sample": 2, "streams": 8, "tps": 167.3, "tokens": 2048, "wall": [1798630316.855, 1798630329.096], "per_stream_tps": 24.44, "ttft_s": 0.311, "foreign_requests": 0}
+{"sample": 3, "streams": 8, "tps": 168.85, "tokens": 2048, "wall": [1798630329.419, 1798630341.548], "per_stream_tps": 24.38, "ttft_s": 0.312, "foreign_requests": 0}
+{"summary": "c8 distinct prompts", "streams": 8, "tps_mean": 168.25, "ci95_pct": 0.4, "samples": 4, "foreign_requests": 0}
+--- c8_distinct rc=0
+=== c4_distinct 2026-12-30T06:32:21-05:00
+{"sample": 0, "streams": 4, "tps": 126.02, "tokens": 1024, "wall": [1798630341.868, 1798630349.993], "per_stream_tps": 39.19, "ttft_s": 0.225, "foreign_requests": 0}
+{"sample": 1, "streams": 4, "tps": 125.59, "tokens": 1024, "wall": [1798630350.231, 1798630358.385], "per_stream_tps": 38.37, "ttft_s": 0.226, "foreign_requests": 0}
+{"sample": 2, "streams": 4, "tps": 125.42, "tokens": 1024, "wall": [1798630358.621, 1798630366.786], "per_stream_tps": 38.67, "ttft_s": 0.224, "foreign_requests": 0}
+{"sample": 3, "streams": 4, "tps": 127.04, "tokens": 1024, "wall": [1798630367.024, 1798630375.085], "per_stream_tps": 38.31, "ttft_s": 0.224, "foreign_requests": 0}
+{"summary": "c4 distinct prompts", "streams": 4, "tps_mean": 126.02, "ci95_pct": 0.57, "samples": 4, "foreign_requests": 0}
+--- c4_distinct rc=0
+=== batch_invariance 2026-12-30T06:32:55-05:00
+{"batch_compared": 160, "batch_mismatches": 0, "prompts": 16, "repeats": 10, "scenario": "plain_nothink", "solo_mismatches": 0, "solo_sha256": "f442a3aab317e3fa4f42bf521ec235f2bdb3d6e80412d31a41ef6a433d132490", "truncated_count": 0}
+{"batch_compared": 160, "batch_mismatches": 0, "prompts": 16, "repeats": 10, "scenario": "plain_nothink_logprobs", "solo_mismatches": 0, "solo_sha256": "0742c5d10e9d63d1ca587f16a5b83c5b96cc30e36d58e676fb872b9d86f05150", "truncated_count": 0}
+{"batch_compared": 160, "batch_mismatches": 0, "prompts": 16, "repeats": 10, "scenario": "plain_think", "solo_mismatches": 0, "solo_sha256": "c0c395d313eea7945330658816816c041c26b5097a4445dc69cd04010d6d7886", "truncated_count": 0}
+{"batch_compared": 160, "batch_mismatches": 0, "prompts": 16, "repeats": 10, "scenario": "json_nothink", "solo_mismatches": 0, "solo_sha256": "cfcb8025104eda51a304ea3c45dd6449605db2389ea41b809694263a04c923cf", "truncated_count": 0}
+{"batch_compared": 160, "batch_mismatches": 0, "prompts": 16, "repeats": 10, "scenario": "json_think", "solo_mismatches": 0, "solo_sha256": "a6018a9278e2bb85d8e9e0e8343ecd2ce9fb8efc4c6ca7d939a011631dcf23f0", "truncated_count": 0}
+{"batch_compared": 160, "batch_mismatches": 0, "prompts": 16, "repeats": 10, "scenario": "shared_prefix", "solo_mismatches": 0, "solo_sha256": "dc97c9b5b57a3f7ee8dbd2bf9e6aa4f10aeaaea845812ea5c51ee97113ecb3c5", "truncated_count": 0}
+{"batch_compared": 160, "batch_mismatches": 0, "prompts": 16, "repeats": 10, "scenario": "mixed_sampled", "solo_mismatches": 0, "solo_sha256": "f442a3aab317e3fa4f42bf521ec235f2bdb3d6e80412d31a41ef6a433d132490", "truncated_count": 0}
+{"batch_mismatches": 0, "identical": true, "prompts_per_scenario": 16, "repeats": 10, "saved_mismatches": [], "scenarios": {"json_nothink": {"batch_mismatches": 0, "solo_mismatches": 0, "truncated_count": 0}, "json_think": {"batch_mismatches": 0, "solo_mismatches": 0, "truncated_count": 0}, "mixed_sampled": {"batch_mismatches": 0, "solo_mismatches": 0, "truncated_count": 0}, "plain_nothink": {"batch_mismatches": 0, "solo_mismatches": 0, "truncated_count": 0}, "plain_nothink_logprobs": {"batch_mismatches": 0, "solo_mismatches": 0, "truncated_count": 0}, "plain_think": {"batch_mismatches": 0, "solo_mismatches": 0, "truncated_count": 0}, "shared_prefix": {"batch_mismatches": 0, "solo_mismatches": 0, "truncated_count": 0}}, "solo_mismatches": 0, "summary": "temperature-0 batch invariance", "total_batch_compared": 1120, "total_solo_pairs": 112, "truncated_count": 0}
+--- batch_invariance rc=0
+GATES_DONE failed=0

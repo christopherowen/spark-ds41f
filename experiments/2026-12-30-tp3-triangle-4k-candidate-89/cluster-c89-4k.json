@@ -1,0 +1,15 @@
+{
+  "notes": "Site arm: candidate-89 (experiments/2026-12-22-candidate-88-performance/tp3-triangle-4k.json) on this ring's 4 KiB-page kernel — the arm the owner asked for when closing PR #1489. The candidate profile leaves the kernel to its release (7.0.0-1019-nvidia-64k runtime default is for the 1M shape; tp3-triangle-4k's shape carries 7.0.0-1019-nvidia, which needs driver 580.178.04), so the driver-matched 4 KiB kernel 7.0.0-1027-nvidia (580.196.07) is named here, the same pair candidate-90 ran. Nothing else changes: shape defaults stay (DirectMesh 192, mnbt 4144, 8 seqs, 262144 ctx, 2,362,232,012 B KV per rank, drafts 7), no glp block on this shape (serves deepseek-v4.1-flash only).",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp3-triangle-4k.json"
+  },
+  "set": {
+    "host": {
+      "kernel": {
+        "release": "7.0.0-1027-nvidia",
+        "page_size": 4096,
+        "memory_saver_required": false
+      }
+    }
+  }
+}
