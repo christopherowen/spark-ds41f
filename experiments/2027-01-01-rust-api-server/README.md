@@ -226,10 +226,12 @@ way [above](#with-the-engine).
 
 One Spark decodes at the same speed (22.6 and 58.0 tokens per second, against 22.6 and 58.1). One thing is later there: the first token of a single
 short prompt right after long ones takes 564 to 572 ms on average with r11h, 578 with r11i and 571 with r11j, against 538 with revision 9. Part of it
-may be the node (dgx4 is 1 to 3% slower than dgx3 with the same image). r11i and r11j were meant to fix it and do not. The 50 to 60
-slots that stay without memory after a prompt with 6,003 are not the cause either: with a smaller reserve (branch `exp/2027-01-02-slot-reserve`) it is 3, and
-the token comes after 582 ms. Three seconds after the long prompts all versions are equal (373 to 396 ms). The cause is being looked for step by step
-(branch `exp/2027-01-02-late-first-token`).
+may be the node (dgx4 is 1 to 3% slower than dgx3 with the same image). r11i and r11j were meant to fix it and do not. Three seconds after the long prompts
+all versions are equal (373 to 396 ms).
+
+The cause is a fault in that fix. The slots get the memory that they lend to long prompts back beside the next steps, as many parts as fit into a step's time, and the time
+was taken from the 2 ms of sampling that follow each step of the model. So one part of 37 came back a step, and the next short prompt found 26 missing. With all of them back at once it
+is as fast as revision 9 (685 ms in that run, against 685 and 696 with revision 9 and 713 and 716 with r11j). The correction is on `exp/2027-01-02-late-first-token`.
 
 **Recommendation:** the Rust server on every shape. One Spark gains 100 experts and two Sparks 750 half experts, for which the smaller server is
 one reason of three ([memory](../../docs/memory-management.md)); three and four Sparks gain the sooner first tokens of groups.
