@@ -51,11 +51,15 @@ plan its row count selects, so a captured graph holds its own row count's plan.
 
 Always on for SM121 (GB10). What a cluster may set
 (``vllm_config.additional_config["l2_prefetch"]``):
-  max_tokens  largest row count eligible for prefetch (default: 64)
-  wo_mb       WO / COMP window budget in MB (default: 15)
-  ffn_mb      FFN window budget in MB (default: 12)
-  next_mb     NEXT / ENGRAM window budget in MB (default: 12)
-  wo_bands    WO and COMP budgets by row count, e.g. "17-32=10"
+  max_tokens         largest eager row count eligible for prefetch and the
+                     persisting-L2 reset threshold (default: 64)
+  decode_max_tokens  largest row count eligible for prefetch inside a captured
+                     FULL decode CUDA graph (default: 256; also overridable via
+                     ``VLLM_DS41_L2_PREFETCH_DECODE_MAX_TOKENS``)
+  wo_mb              WO / COMP window budget in MB (default: 15)
+  ffn_mb             FFN window budget in MB (default: 12)
+  next_mb            NEXT / ENGRAM window budget in MB (default: 12)
+  wo_bands           WO and COMP budgets by row count, e.g. "17-32=10"
 """
 
 from __future__ import annotations
@@ -116,8 +120,13 @@ def reset_persisting_l2() -> bool:
 
 
 def maybe_reset_persisting_l2(num_tokens: int) -> bool:
-    """Reset persisting-L2 lines once on transition from decode to prefill."""
-    if not ENABLED or not _persist_dirty or num_tokens <= _l2pf._MAX_TOKENS:
+    """Reset persisting-L2 lines once on transition from decode to eager prefill."""
+    if (
+        not ENABLED
+        or not _persist_dirty
+        or num_tokens <= _l2pf._MAX_TOKENS
+        or torch.cuda.is_current_stream_capturing()
+    ):
         return False
     return reset_persisting_l2()
 
@@ -152,25 +161,46 @@ def parse_row_bands(raw: str | None) -> tuple[tuple[int, int, int], ...]:
 
 
 def configure_from_vllm_config(vllm_config: Any = None) -> None:
-    """Apply ``additional_config['l2_prefetch']``."""
+    """Apply ``additional_config['l2_prefetch']`` atomically."""
     global BUDGET_WO, BUDGET_FFN, BUDGET_NEXT, WO_BANDS
     cfg = get_additional_config(vllm_config).get("l2_prefetch")
     if not isinstance(cfg, Mapping):
         cfg = {}
-    # Keep issue and the persisting-L2 reset on the same row boundary.
+    # Validate all fields before mutating module globals so a bad config never
+    # leaves partial state behind.
     limit = cfg.get("max_tokens", _l2pf.DEFAULT_MAX_TOKENS)
     if type(limit) is not int or limit < 1:
         raise ValueError("l2_prefetch.max_tokens must be a positive integer")
-    _l2pf._MAX_TOKENS = limit
+
+    if "decode_max_tokens" in cfg and cfg["decode_max_tokens"] is not None:
+        dlimit = cfg["decode_max_tokens"]
+        if type(dlimit) is not int or dlimit < 1:
+            raise ValueError(
+                "l2_prefetch.decode_max_tokens must be a positive integer"
+            )
+    else:
+        env_dlimit = _l2pf._parse_decode_max_tokens_env()
+        dlimit = (
+            env_dlimit
+            if env_dlimit is not None
+            else max(limit, _l2pf.DEFAULT_DECODE_MAX_TOKENS)
+        )
 
     def budget(key: str, default: float) -> int:
         value = cfg.get(key)
         return int(float(default if value is None else value) * 1e6)
 
-    BUDGET_WO = budget("wo_mb", DEFAULT_WO_MB)
-    BUDGET_FFN = budget("ffn_mb", DEFAULT_FFN_MB)
-    BUDGET_NEXT = budget("next_mb", DEFAULT_NEXT_MB)
-    WO_BANDS = parse_row_bands(cfg.get("wo_bands"))
+    new_wo = budget("wo_mb", DEFAULT_WO_MB)
+    new_ffn = budget("ffn_mb", DEFAULT_FFN_MB)
+    new_next = budget("next_mb", DEFAULT_NEXT_MB)
+    new_bands = parse_row_bands(cfg.get("wo_bands"))
+
+    _l2pf._MAX_TOKENS = limit
+    _l2pf._DECODE_MAX_TOKENS = dlimit
+    BUDGET_WO = new_wo
+    BUDGET_FFN = new_ffn
+    BUDGET_NEXT = new_next
+    WO_BANDS = new_bands
 
 
 class RowBandPlans:
@@ -303,8 +333,9 @@ def suppress_for_step(suppressed: bool):
 def issue(plan: _l2pf.L2PrefetchPlan | RowBandPlans | None, num_tokens: int) -> None:
     if not ENABLED or _suppressed:
         return
-    if num_tokens > _l2pf._MAX_TOKENS:
-        maybe_reset_persisting_l2(num_tokens)
+    if num_tokens > _l2pf._effective_max_tokens():
+        if not torch.cuda.is_current_stream_capturing():
+            maybe_reset_persisting_l2(num_tokens)
         return
     if isinstance(plan, RowBandPlans):
         # Chosen as the window is issued: under capture, once for the graph's rows.

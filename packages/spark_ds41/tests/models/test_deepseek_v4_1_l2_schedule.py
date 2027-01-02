@@ -3,7 +3,9 @@
 """Where each layer type issues its L2 prefetch windows (``l2_prefetch``), on fake
 layers: the windows are cache hints, so what matters is the point and the plan."""
 
+import os
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import torch
@@ -370,3 +372,212 @@ def test_persisting_l2_uses_configured_prefetch_boundary(monkeypatch):
     finally:
         l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
     assert l2_prefetch._l2pf._MAX_TOKENS == 64
+
+
+def _install_real_prefetcher_for_cpu_test(monkeypatch, *, capturing_ref, breakable_ref=None):
+    """Build a real ``L2Prefetcher`` backed by stubbed CUDA streams/launcher so
+    tests execute the genuine ``L2Prefetcher.issue()`` and ``_is_full_graph_capture()``."""
+    launched = []
+    waits = []
+
+    class _Stream:
+        def __init__(self, name: str, handle: int):
+            self.name = name
+            self.cuda_stream = handle
+
+        def wait_stream(self, other) -> None:
+            waits.append((self.name, other.name))
+
+    main_stream = _Stream("main", 0xBEEF)
+    side_stream = _Stream("side", 0xCAFE)
+
+    prefetcher = object.__new__(l2_prefetch._l2pf.L2Prefetcher)
+    prefetcher.device = torch.device("cpu")
+    prefetcher.side = side_stream
+    prefetcher.pending = False
+    prefetcher._captured_pending = False
+
+    monkeypatch.setattr(l2_prefetch, "ENABLED", True)
+    monkeypatch.setattr(l2_prefetch._l2pf, "ENABLED", True)
+    monkeypatch.setattr(
+        torch.cuda, "is_current_stream_capturing", lambda: capturing_ref[0]
+    )
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda _dev=None: main_stream)
+    monkeypatch.setattr(l2_prefetch._l2pf, "_prefetch_allowed", lambda: True)
+    monkeypatch.setattr(
+        l2_prefetch._l2pf,
+        "_get_launcher",
+        lambda: (lambda segs, stream: launched.append((segs, stream))),
+    )
+    if breakable_ref is None:
+        monkeypatch.setattr(l2_prefetch._l2pf, "_BreakableCUDAGraphCapture", None)
+    else:
+        monkeypatch.setattr(
+            l2_prefetch._l2pf,
+            "_BreakableCUDAGraphCapture",
+            SimpleNamespace(current=lambda: breakable_ref[0]),
+        )
+    monkeypatch.setattr(
+        l2_prefetch._l2pf.L2Prefetcher,
+        "_instances",
+        {0: prefetcher},
+    )
+    monkeypatch.setattr(
+        l2_prefetch._l2pf.L2Prefetcher,
+        "get",
+        classmethod(lambda cls, device=None: prefetcher),
+    )
+    return prefetcher, launched, waits
+
+
+def test_captured_decode_relaxes_limit_without_breaking_persisting_l2_reset(monkeypatch):
+    """Real ``L2Prefetcher.issue()`` prefetches 65..256 inside captured FULL decode
+    graphs while eager prefill (>64) stays unprefetched and resets persisting L2 once."""
+    resets = []
+    capturing = [False]
+    _prefetcher, launched, _waits = _install_real_prefetcher_for_cpu_test(
+        monkeypatch, capturing_ref=capturing
+    )
+
+    def _fake_reset():
+        resets.append(1)
+        l2_prefetch._persist_dirty = False
+        return True
+
+    monkeypatch.setattr(l2_prefetch, "reset_persisting_l2", _fake_reset)
+    monkeypatch.setattr(l2_prefetch, "_persist_dirty", False)
+
+    plan = SimpleNamespace(
+        segs=SimpleNamespace(device=SimpleNamespace(index=0)), name="wo"
+    )
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("VLLM_DS41_L2_PREFETCH_DECODE_MAX_TOKENS", None)
+        try:
+            l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
+            # 1..64: eager and captured both prefetch through real L2Prefetcher.issue
+            capturing[0] = False
+            l2_prefetch.issue(plan, 64)
+            assert len(launched) == 1
+            assert l2_prefetch._persist_dirty is True
+
+            # 65..256: captured FULL decode prefetches and never resets persisting L2
+            capturing[0] = True
+            for rows in (65, 192, 256):
+                launched.clear()
+                assert not l2_prefetch.maybe_reset_persisting_l2(rows)
+                l2_prefetch.issue(plan, rows)
+                assert len(launched) == 1, rows
+                # Direct l2_prefetch_base.issue() also honors decode_max_tokens
+                launched.clear()
+                l2_prefetch._l2pf.issue(plan, rows)
+                assert len(launched) == 1, rows
+            assert resets == []
+
+            # >256: captured decode stops prefetching, still never triggers reset
+            launched.clear()
+            l2_prefetch.issue(plan, 257)
+            l2_prefetch._l2pf.issue(plan, 257)
+            assert launched == []
+            assert resets == []
+
+            # Eager prefill (65..256) skips prefetch and resets persisting L2 idempotently
+            capturing[0] = False
+            assert l2_prefetch.maybe_reset_persisting_l2(80) is True
+            assert l2_prefetch.maybe_reset_persisting_l2(150) is False
+            assert resets == [1]
+            l2_prefetch.issue(plan, 80)
+            l2_prefetch._l2pf.issue(plan, 80)
+            assert launched == []
+        finally:
+            l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
+
+
+def test_breakable_capture_keeps_eager_limit_via_real_prefetcher(monkeypatch):
+    """Active BreakableCUDAGraphCapture must stay on max_tokens (64), never
+    relaxing to decode_max_tokens during piecewise capture."""
+    capturing = [True]
+    breakable_active = [object()]
+    _prefetcher, launched, _waits = _install_real_prefetcher_for_cpu_test(
+        monkeypatch, capturing_ref=capturing, breakable_ref=breakable_active
+    )
+    plan = SimpleNamespace(
+        segs=SimpleNamespace(device=SimpleNamespace(index=0)), name="wo"
+    )
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("VLLM_DS41_L2_PREFETCH_DECODE_MAX_TOKENS", None)
+        try:
+            l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
+            l2_prefetch.issue(plan, 80)
+            l2_prefetch._l2pf.issue(plan, 80)
+            assert launched == []
+
+            l2_prefetch.issue(plan, 64)
+            assert len(launched) == 1
+
+            # Leaving BreakableCUDAGraphCapture restores FULL-capture 256 limit
+            launched.clear()
+            breakable_active[0] = None
+            l2_prefetch.issue(plan, 80)
+            assert len(launched) == 1
+        finally:
+            l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
+
+
+def test_decode_max_tokens_env_override_and_atomic_config_validation(monkeypatch):
+    monkeypatch.setenv("VLLM_DS41_L2_PREFETCH_DECODE_MAX_TOKENS", "192")
+    l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
+    assert l2_prefetch._l2pf._MAX_TOKENS == 64
+    assert l2_prefetch._l2pf._DECODE_MAX_TOKENS == 192
+
+    # Explicit additional_config overrides env var
+    l2_prefetch.configure_from_vllm_config(
+        SimpleNamespace(additional_config={"l2_prefetch": {"decode_max_tokens": 256}})
+    )
+    assert l2_prefetch._l2pf._DECODE_MAX_TOKENS == 256
+
+    # Invalid env var falls back cleanly to default 256
+    for bad_env in ("not-an-int", "0", "-8"):
+        monkeypatch.setenv("VLLM_DS41_L2_PREFETCH_DECODE_MAX_TOKENS", bad_env)
+        l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
+        assert l2_prefetch._l2pf._DECODE_MAX_TOKENS == 256
+
+    # Atomic validation: an invalid decode_max_tokens or wo_bands must not leave
+    # _MAX_TOKENS or other settings half-updated.
+    monkeypatch.delenv("VLLM_DS41_L2_PREFETCH_DECODE_MAX_TOKENS", raising=False)
+    l2_prefetch.configure_from_vllm_config(
+        SimpleNamespace(
+            additional_config={
+                "l2_prefetch": {"max_tokens": 128, "decode_max_tokens": 192}
+            }
+        )
+    )
+    for bad_cfg in (0, -1, True, "192"):
+        with pytest.raises(ValueError, match="decode_max_tokens"):
+            l2_prefetch.configure_from_vllm_config(
+                SimpleNamespace(
+                    additional_config={
+                        "l2_prefetch": {
+                            "max_tokens": 32,
+                            "decode_max_tokens": bad_cfg,
+                        }
+                    }
+                )
+            )
+        assert l2_prefetch._l2pf._MAX_TOKENS == 128
+        assert l2_prefetch._l2pf._DECODE_MAX_TOKENS == 192
+
+    with pytest.raises(ValueError, match="row band"):
+        l2_prefetch.configure_from_vllm_config(
+            SimpleNamespace(
+                additional_config={
+                    "l2_prefetch": {
+                        "max_tokens": 32,
+                        "decode_max_tokens": 256,
+                        "wo_bands": "bad-band",
+                    }
+                }
+            )
+        )
+    assert l2_prefetch._l2pf._MAX_TOKENS == 128
+    assert l2_prefetch._l2pf._DECODE_MAX_TOKENS == 192
+    l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))

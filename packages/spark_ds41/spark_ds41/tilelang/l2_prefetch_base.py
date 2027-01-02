@@ -13,6 +13,8 @@ capture segment at eager ops, so prefetch is skipped there.
 
 from __future__ import annotations
 
+import os
+
 import torch
 
 from vllm.logger import init_logger
@@ -26,6 +28,40 @@ _PACE_DELAY_NS = 200
 _BLOCK = 32
 DEFAULT_MAX_TOKENS = 64
 _MAX_TOKENS = DEFAULT_MAX_TOKENS
+DEFAULT_DECODE_MAX_TOKENS = 256
+_DECODE_MAX_TOKENS_ENV = "VLLM_DS41_L2_PREFETCH_DECODE_MAX_TOKENS"
+
+
+def _parse_decode_max_tokens_env(default: int | None = None) -> int | None:
+    raw = os.environ.get(_DECODE_MAX_TOKENS_ENV)
+    if raw is None or not raw.strip():
+        return default
+    stripped = raw.strip()
+    try:
+        value = int(stripped)
+    except ValueError:
+        logger.warning(
+            "[l2_prefetch] ignoring invalid %s=%r (expected positive integer)",
+            _DECODE_MAX_TOKENS_ENV,
+            raw,
+        )
+        return default
+    if value < 1:
+        logger.warning(
+            "[l2_prefetch] ignoring non-positive %s=%r (expected integer >= 1)",
+            _DECODE_MAX_TOKENS_ENV,
+            raw,
+        )
+        return default
+    return value
+
+
+_DECODE_MAX_TOKENS_OVERRIDE: int | None = _parse_decode_max_tokens_env()
+_DECODE_MAX_TOKENS: int = (
+    _DECODE_MAX_TOKENS_OVERRIDE
+    if _DECODE_MAX_TOKENS_OVERRIDE is not None
+    else DEFAULT_DECODE_MAX_TOKENS
+)
 
 # Issuing CTA count with 64 KiB bulk-prefetch chunks and %globaltimer pacing
 # avoids overflowing GB10's hardware TMA prefetch FIFO while leaving device-memory
@@ -225,6 +261,26 @@ def _prefetch_allowed() -> bool:
     return True
 
 
+def _is_full_graph_capture() -> bool:
+    """Return True inside a non-breakable CUDA graph capture (e.g. decode FULL graph)."""
+    if not torch.cuda.is_current_stream_capturing():
+        return False
+    if (
+        _BreakableCUDAGraphCapture is not None
+        and _BreakableCUDAGraphCapture.current() is not None
+    ):
+        return False
+    return True
+
+
+def _effective_max_tokens() -> int:
+    """Row limit for the current step: relaxed for captured FULL decode graphs,
+    kept at ``_MAX_TOKENS`` for eager prefill and breakable capture."""
+    if _is_full_graph_capture():
+        return _DECODE_MAX_TOKENS
+    return _MAX_TOKENS
+
+
 class L2Prefetcher:
     """One side stream per device: issue() forks it off the current stream and
     launches the prefetch; join() (model end) and breakable piece ends rejoin."""
@@ -251,7 +307,7 @@ class L2Prefetcher:
         return inst
 
     def issue(self, plan: L2PrefetchPlan | None, num_tokens: int) -> None:
-        if plan is None or plan.segs is None or num_tokens > _MAX_TOKENS:
+        if plan is None or plan.segs is None or num_tokens > _effective_max_tokens():
             return
         launch = _get_launcher()
         if not _prefetch_allowed():
