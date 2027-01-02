@@ -57,17 +57,21 @@ Faults that came up with it, all fixed:
   the slots took the lent memory back at once. They now get it in parts of 256 MiB beside the steps that
   follow ([record](../2027-01-01-idle-memory-return/README.md)).
 
-The [image](receipts/image-r11f.json) is built on dgx1 from `ca8bc992e6f`. That commit still has the
-package tree of the image before it in `upstreams.lock.json`; `3451c86257d` corrects the line. The image
-and the profiles have the right tree.
+The [image](receipts/image-r11h.json) is built on dgx1 from `e27e27840c9`.
 
-**What is checked, on 2027-01-01:**
+**What is checked, on 2027-01-02,** with this image unless another is named. "Full load" is a context of a million
+tokens, long and short prompts after it, and images:
 
-- Image r11f: the package tests (1,032 passed, 1 skipped because it needs two GPUs). It has not served
-  the model yet. Two starts on each of one, two, three and four Sparks follow.
-- Image r11e, which differs only in when the slots get lent memory back: one and two Sparks, with full
-  context, images and groups of eight. The least memory available on two Sparks was 2.60 GiB, the limit
-  we ask for. Three and four Sparks last served with an earlier build of the Rust server.
+| Sparks | Starts | What ran | Least memory available, GiB | Late groups of eight |
+|---|---:|---|---:|---:|
+| one | 5 | answers, speed, groups, prompts of mixed length, full load | 3.32 | 0 of 72 |
+| two, 11,650 slots | 2 | the same | 2.77 | 0 of 18 |
+| three | 2 | answers, speed | 9.21 | |
+| four | 2 | answers, speed | 11.50 | |
+
+- Answers: 85 requests, greedy or seeded, are word for word the same in every start on a shape, and the same as
+  with the earlier builds of the Rust server. 109 of 109 prompts of mixed length too, on one and on two Sparks.
+- Image r11g, which differs only in the last fault above: two Sparks with the same load twice, 2.72 GiB.
 - Repository tests: `test_lab`, `test_deep_prompt_pacing` and `test_prefill_segment_starvation` fail, as
   before this revision.
 
