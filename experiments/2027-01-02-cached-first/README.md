@@ -1,6 +1,6 @@
 # The order of waiting prompts: what the cache has does not count
 
-Base: candidate 92 with image r11j (`fdfe60bce68`). Status: accepted for one and two Sparks after two starts each; four Sparks are to come.
+Base: candidate 92 with image r11j (`fdfe60bce68`). Status: accepted. One and two Sparks gain, after two starts each; on four Sparks nothing changes.
 
 ## What was wrong
 
@@ -56,6 +56,13 @@ The same test on dgx1 and dgx2 (`results/51`), in the order r11j, r11l, r11l, r1
 
 Two Sparks keep up with one request a second, so hardly any waits and the order makes no difference. In a burst all get their first token 26% sooner on average, the cached ones 78%, and the new ones 26% later;
 the mean answer is complete 9% sooner and the whole takes 6% longer. That is the price of any order that lets the short ones go first, which is what ours was meant to do.
+
+## Four Sparks
+
+One start each, the same test. They have seats enough that hardly any prompt waits: 24 at once get their first token after 2.00 s with r11j and 1.98 with r11l
+(cached 1.99 and 1.92, new 2.01 and 2.04), and everything is over after 6.10 and 6.21 s. One a second: 0.22 s with both.
+
+## After long prompts, two Sparks
 
 The first token of a short prompt right after long ones is the same there: 174 and 178 ms with r11j, 179 and 181 with r11l, where single values go from 154 to 216.
 
