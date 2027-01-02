@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""waiting.py URL OUT.json TEXTS: more requests at once than the engine has seats, half of them go on with a conversation that it has in its cache. About five minutes on one Spark.
+"""waiting.py URL OUT.json TEXTS: more requests at once than the engine has seats, half of them go on with a conversation that it has in its cache. About seven minutes on one Spark.
 
-24 conversations of about 6,000 tokens, 12 of them asked once before. Then all 24 come within a second, in a mixed order, 48 tokens each: when does each get its first token, and when is
-the last answer over? Three times, with new texts. Then the same with eight that arrive every two seconds, so that one without a cached beginning could be passed again and again."""
+24 conversations of about 3,000 tokens, 12 of them asked once before. Then all 24 come within a second, in a mixed order, 48 tokens each: when does each get its first token, and when is
+the last answer over? Three times, with new texts. Then the same with 32 that arrive one a second, so that one without a cached beginning could be passed again and again."""
 import glob, hashlib, json, random, statistics, sys, threading, time, urllib.request
 
 URL, OUT, TEXTS = sys.argv[1:4]
@@ -36,11 +36,11 @@ def together(jobs):
 
 
 def text(k):
-    at = k * 104_729 % (len(SOURCE) - 21_000)
-    return f"Conversation {SALT}-{k}.\n{SOURCE[at:at + 21_000]}"
+    at = k * 104_729 % (len(SOURCE) - 10_500)
+    return f"Conversation {SALT}-{k}.\n{SOURCE[at:at + 10_500]}"
 
 
-for turn, (count, gap) in enumerate([(24, 0.04)] * 3 + [(32, 1.0)] * 2):
+for turn, (count, gap) in enumerate([(24, 0.04)] * 3 + [(32, 1.0)]):
     texts = [text(100 * turn + k) for k in range(count)]
     known = random.Random(turn).sample(range(count), count // 2)
     for i in range(0, len(known), 4):
