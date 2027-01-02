@@ -14,6 +14,7 @@ import torch
 from spark_ds41 import cluster_features, prompt_memory
 from spark_ds41.expert_slots import cache
 from spark_ds41.prompt_memory import BODY_ROWS
+from spark_ds41.worker.cpu_affinity import partition_cpu_affinity
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 
@@ -677,13 +678,16 @@ def test_the_slots_get_their_memory_back_beside_the_steps(monkeypatch):
             seen.append(pool.mapped_slots)
             slot_rows[: pool.mapped_slots * slot // len(pool._mapped_arrays)] = 2
             if pool._part is not None:
-                by_this_thread.append(pool._part[0].ident is None)
+                by_this_thread.append(pool._part[0] is None)
         torch.cuda.synchronize()
         most = pool._step_slots(cache.BACK_PART_BYTES)
         assert all(0 <= b - a <= most for a, b in zip(seen, seen[1:])), seen
         assert seen[: cache.MEMORY_BACK_STEPS] == [slots - lent] * cache.MEMORY_BACK_STEPS
         assert by_this_thread and set(by_this_thread) == {bool(steps_between % 2)}
     assert seen[-1] == slots and pool._part is None and not pool._parts_back
+    # That thread keeps off the CPU of the one that runs the steps.
+    (helper,) = pool._part_thread._threads
+    assert os.sched_getaffinity(helper.native_id) == set(partition_cpu_affinity().worker_aux_cpus)
     # A failure in the thread reaches the next step.
     pool.prepare_memory(20000, prompt_under_way=False, prompt=True)
 

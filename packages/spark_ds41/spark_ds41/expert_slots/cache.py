@@ -24,6 +24,7 @@ from __future__ import annotations
 import bisect
 import collections
 from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 import contextlib
 import ctypes
 from dataclasses import dataclass
@@ -2592,7 +2593,8 @@ class GlobalExpertSlotPool:
     _processes_grow_to = 0  # bytes
     # The slots that get memory next: for each part the slots where it has to be able to end.
     _parts_back: Sequence[Sequence[int]] = ()
-    _part: tuple[threading.Thread, Sequence[int], list[BaseException]] | None = None  # under way
+    _part: tuple[Future | None, Sequence[int]] | None = None  # under way, or given before the step
+    _part_thread: ThreadPoolExecutor | None = None
     _freed_on: int | None = None  # the CPU on whose list waits what was freed for them
     # [layer, expert] weight on the use count when a decode step picks victims, or
     # ``None`` to go by the use count alone. See ``update_pair_gain``.
@@ -4605,36 +4607,41 @@ class GlobalExpertSlotPool:
             ends = [end for end in ends if end <= fits]
             if not ends:
                 return
-        failed: list[BaseException] = []
 
         def give() -> None:
-            try:
-                if beside:
-                    torch.cuda.set_device(0 if self.device.index is None else self.device.index)
-                for end in ends:
-                    for array in self._mapped_arrays:
-                        array.map_tail(array.nbytes // self.total_slots * end)
-            except BaseException as error:
-                failed.append(error)
+            for end in ends:
+                for array in self._mapped_arrays:
+                    array.map_tail(array.nbytes // self.total_slots * end)
 
-        thread = threading.Thread(target=give, name="expert-slot-memory", daemon=True)
-        self._part = thread, ends, failed
-        thread.start() if beside else give()
+        if beside:
+            if self._part_thread is None:
+                self._part_thread = ThreadPoolExecutor(
+                    1, thread_name_prefix="expert-slot-memory", initializer=self._place_part_thread
+                )
+            self._part = self._part_thread.submit(give), ends
+        else:
+            give()
+            self._part = None, ends
 
-    @staticmethod
-    def _join_part(thread: threading.Thread) -> None:
-        if thread.ident is not None:  # else the part was given before the step
-            thread.join()
+    def _place_part_thread(self) -> None:
+        """Off the one CPU of the thread that runs the steps, which a new thread starts on: there
+        every step would wait for the whole part."""
+        from spark_ds41.worker.cpu_affinity import pin_current_thread_for_worker_helper
+
+        pin_current_thread_for_worker_helper("expert-slot-memory")
+        torch.cuda.set_device(0 if self.device.index is None else self.device.index)
 
     def _finish_part(self) -> None:
         """Open the slots that got their memory beside the last step."""
         if self._part is None:
             return
-        (thread, ends, failed), self._part = self._part, None
-        self._join_part(thread)
-        if failed:
-            self._parts_back = ()
-            raise failed[0]
+        (given, ends), self._part = self._part, None
+        if given is not None:
+            try:
+                given.result()
+            except BaseException:
+                self._parts_back = ()
+                raise
         self._slot_parts += ends
         self._open_slots(self.mapped_slots, ends[-1])
         self.mapped_slots = ends[-1]
@@ -5526,9 +5533,9 @@ class GlobalExpertSlotPool:
             self._idle_stop.set()
             self._idle_thread.join()
             self._idle_thread = None
-        if self._part is not None:
-            self._join_part(self._part[0])
-            self._part = None
+        if self._part_thread is not None:
+            self._part_thread.shutdown()
+            self._part = self._part_thread = None
         if getattr(self, "_first_fill", None) is not None:
             self._first_fill_stop.set()
             self._first_fill.join()  # it writes the slots and uses the staging
