@@ -1,6 +1,6 @@
 # The order of waiting prompts: what the cache has does not count
 
-Base: candidate 92 with image r11j (`fdfe60bce68`). Status: one start on one Spark is in, the second and the other shapes are to come.
+Base: candidate 92 with image r11j (`fdfe60bce68`). Status: accepted for one Spark after two starts; two and four Sparks are to come.
 
 ## What was wrong
 
@@ -18,23 +18,23 @@ still be passed only for as long as it could be prefilling itself, so none waits
 
 ## One Spark
 
-`waiting.py`, 8 seats, half of the requests with a cached beginning, seconds. Means; r11j and vLLM's window had two starts each:
+`waiting.py`, 8 seats, half of the requests with a cached beginning, seconds. Means, two starts each, on dgx4 and dgx3:
 
-| | r11j | vLLM's window of 16 | r11l (dgx4) |
+| | r11j | vLLM's window of 16 | r11l |
 |---|---:|---:|---:|
-| **24 at once** (three rounds): first token, all | 52.9, 55.0 | 37.1, 38.4 | 37.4 |
-| cached beginning | 52.5, 54.6 | 11.5, 12.9 | 12.4 |
-| new | 53.4, 55.4 | 62.7, 63.9 | 62.4 |
-| answer complete, all | 73.3, 75.6 | 65.5, 65.9 | 65.1 |
-| everything over | 102.9, 105.7 | 111.6, 111.7 | 110.0 |
-| **32, one a second:** first token, all | 57.5, 57.8 | 34.4, 36.3 | 46.0 |
-| cached beginning | 54.8, 55.1 | 7.5, 9.0 | 31.9 |
-| new | 60.2, 60.6 | 61.3, 63.6 | 60.2 |
-| answer complete, all | 83.2, 82.5 | 59.5, 61.7 | 71.0 |
-| everything over | 148.9, 149.6 | 144.0, 145.9 | 144.6 |
+| **24 at once** (three rounds): first token, all | 52.9, 55.0 | 37.1, 38.4 | 37.4, 36.0 |
+| cached beginning | 52.5, 54.6 | 11.5, 12.9 | 12.4, 11.6 |
+| new | 53.4, 55.4 | 62.7, 63.9 | 62.4, 60.4 |
+| answer complete, all | 73.3, 75.6 | 65.5, 65.9 | 65.1, 62.2 |
+| everything over | 102.9, 105.7 | 111.6, 111.7 | 110.0, 104.6 |
+| **32, one a second:** first token, all | 57.5, 57.8 | 34.4, 36.3 | 46.0, 45.7 |
+| cached beginning | 54.8, 55.1 | 7.5, 9.0 | 31.9, 32.5 |
+| new | 60.2, 60.6 | 61.3, 63.6 | 60.2, 58.9 |
+| answer complete, all | 83.2, 82.5 | 59.5, 61.7 | 71.0, 71.1 |
+| everything over | 148.9, 149.6 | 144.0, 145.9 | 144.6, 146.6 |
 
-With requests that come one after the other nobody pays: new prompts wait as long as before, cached ones 42% less. In a burst the new ones wait 15% longer and the whole takes 5% longer, while the mean answer is
-complete 13% sooner. The limit on passing costs part of the gain of vLLM's window, and is the reason why new prompts do not wait longer.
+With requests that come one after the other nobody pays: new prompts wait as long as before, cached ones 41% less, all together 20% less. In a burst all wait 32% less on average, but the new ones 13%
+longer, and the whole takes 3% longer, while the mean answer is complete 15% sooner. The limit on passing costs part of the gain of vLLM's window, and is the reason why new prompts do not wait longer.
 
 With free seats nothing changes: the order matters only for requests that wait.
 
