@@ -1,0 +1,79 @@
+{
+ "what": "one run of our own checks on the changed build; the reference is one run on candidate-90 the evening before, with 32 sequences, 6 GiB of KV and without the scheduler overlay",
+ "scoring": "four checks have two scores: the first rules, and rules corrected on 2026-12-25 after we had seen answers of candidate-89. We call a check better or worse only when both agree. With 40 tasks it takes a gap of about 6 to show.",
+ "changed / reference": {
+  "tool calls, long sessions: turns with every right call": [
+   "2016/2016",
+   "2016/2016"
+  ],
+  "no tool call when none is needed": [
+   "48/48",
+   "48/48"
+  ],
+  "request shapes of our clients": [
+   "27/27",
+   "27/27"
+  ],
+  "counting": [
+   "40/40",
+   "40/40"
+  ],
+  "logic": [
+   "40/40",
+   "40/40"
+  ],
+  "reading a program": [
+   "39/40",
+   "40/40"
+  ],
+  "extracting data to JSON": [
+   "40/40",
+   "38/40"
+  ],
+  "keeping a given form": [
+   "20/40, corrected 16/28",
+   "20/40, corrected 16/28"
+  ],
+  "finding facts in a long document": [
+   "24/24",
+   "24/24"
+  ],
+  "facts kept in non-English notes": [
+   "65/72, corrected 68/72",
+   "66/72, corrected 71/72"
+  ],
+  "facts kept in non-English mails": [
+   "33/36, corrected 36/36",
+   "33/36, corrected 36/36"
+  ],
+  "clean non-English answers": [
+   "97/108, corrected 103/108",
+   "92/108, corrected 102/108"
+  ],
+  "facts read from images": [
+   "133/135",
+   "133/135"
+  ],
+  "counting images in one request": [
+   "1/5",
+   "1/5"
+  ],
+  "288 images at once, right readings": [
+   "1160/1160",
+   "1160/1160"
+  ],
+  "failed requests": [
+   "0",
+   "0"
+  ],
+  "one stream, tok/s": [
+   "115.7",
+   "122.2"
+  ],
+  "eight streams, tok/s": [
+   "357.6",
+   "358.1"
+  ]
+ },
+ "answers alone and in batches, T=0": "100 comparisons, 0 different"
+}

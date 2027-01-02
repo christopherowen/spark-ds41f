@@ -4877,6 +4877,22 @@ _COMBINED_2K_W13_1BIT_HEADER = (
     + "\n"
     + _MOE_CP_ASYNC_8B_EF_HEADER
 )
+# Rows 32..63 and 96..127 of every stage of a half slab: weight code 0 is the value 0.
+_W13_HALF_SLAB_HEADER = r"""
+template <int STAGES>
+__device__ __forceinline__ void tl_w13_clear_half_slab(uint8_t* __restrict__ b_shared, int tx) {
+  #pragma unroll
+  for (int s = 0; s < STAGES; ++s) {
+    #pragma unroll
+    for (int q = 0; q < 4; ++q) {
+      const int e = q * 128 + tx;
+      const int n = e >> 3;
+      const int row = n < 32 ? 32 + n : 64 + n;
+      reinterpret_cast<uint4*>(b_shared + s * 16384 + row * 128)[e & 7] = make_uint4(0u, 0u, 0u, 0u);
+    }
+  }
+}
+"""
 _COMBINED_2K_W2_1BIT_HEADER = (
     _ONEBIT_SCALE_DECODE_HEADER
     + "\n"
@@ -4913,11 +4929,18 @@ def w13_fused_swiglu_1bit(
     swiglu_limit: float | None = 10.0,
     slot_map: bool = False,
     packed_b: bool = False,
+    half_slab: bool = False,
 ):
-    """Decode W13 + fused SwiGLU MXFP8 epilogue (early PDL) with lossless 1-bit + CSR scale codes."""
+    """Decode W13 + fused SwiGLU MXFP8 epilogue (early PDL) with lossless 1-bit + CSR scale codes.
+
+    With ``half_slab`` the last slab of every expert holds 32 gate and 32 up columns, and
+    zeros in the 32 columns after each (a rank's even 288 of 2304 columns, stored as 320).
+    Those zeros are not read from memory: the CTA clears their rows once and loads the
+    other half. The multiply and the epilogue are the same, so the output bits are, too."""
     block_K = FP4_TMA_K
     slab_N = 128
     assert block_N == 128 and threads == 128 and K % block_K == 0 and N % slab_N == 0
+    assert not half_slab or (N > slab_N and not packed_b)
     k_blocks = K // block_K
     assert k_blocks >= 1
     n_slabs = N // slab_N
@@ -4965,12 +4988,29 @@ def w13_fused_swiglu_1bit(
         s,
     ):
         tile = (expert * n_slabs + bx) * k_blocks + ko
-        T.tma_copy(
-            B[tile : tile + 1, 0:slab_N, 0:block_K],
-            B_shared[s : s + 1, :, :],
-            barrier=loaded[s],
-            eviction_policy="evict_first",
-        )
+        if half_slab:
+            if bx == n_slabs - 1:
+                for lo in (0, 64):
+                    T.tma_copy(
+                        B[tile : tile + 1, lo : lo + 32, 0:block_K],
+                        B_shared[s : s + 1, lo : lo + 32, 0:block_K],
+                        barrier=loaded[s],
+                        eviction_policy="evict_first",
+                    )
+            else:
+                T.tma_copy(
+                    B[tile : tile + 1, 0:slab_N, 0:block_K],
+                    B_shared[s : s + 1, :, :],
+                    barrier=loaded[s],
+                    eviction_policy="evict_first",
+                )
+        else:
+            T.tma_copy(
+                B[tile : tile + 1, 0:slab_N, 0:block_K],
+                B_shared[s : s + 1, :, :],
+                barrier=loaded[s],
+                eviction_policy="evict_first",
+            )
         if tx < 32:
             T.barrier_arrive(loaded[s])
             st = sm_exc_ptr[ko]
@@ -5028,7 +5068,11 @@ def w13_fused_swiglu_1bit(
         C_sf: T.Tensor((tiles * block_M, hsf_width), T.uint8),
     ):
         with T.Kernel(n_slabs, tiles, threads=threads) as (bx, t):
-            T.import_source(_COMBINED_2K_W13_1BIT_HEADER)
+            T.import_source(
+                _COMBINED_2K_W13_1BIT_HEADER + _W13_HALF_SLAB_HEADER
+                if half_slab
+                else _COMBINED_2K_W13_1BIT_HEADER
+            )
             pdl.chain()
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
             B_shared = T.alloc_shared(
@@ -5072,6 +5116,15 @@ def w13_fused_swiglu_1bit(
             with T.sblock("gemm"):
                 loaded = T.alloc_barrier([32] * stages)
                 T.clear(C_local)
+                if half_slab:
+                    # Before the first load; the loop's syncs order it before the multiply.
+                    if bx == n_slabs - 1:
+                        T.call_extern(
+                            "handle",
+                            f"tl_w13_clear_half_slab<{stages}>",
+                            T.address_of(B_shared[0, 0, 0]),
+                            tx,
+                        )
                 for p in T.unroll(stages):
                     exc_reg[p] = T.uint32(0)
                 for c in T.unroll(a_copies):
@@ -5270,8 +5323,12 @@ def _w2_fused_combine_1bit_impl(
     direct_roce_spec=None,
     slot_map: bool = False,
     packed_b: bool = False,
+    half_slab: bool = False,
 ):
-    """Shared implementation for ``w2_fused_combine_1bit`` and ``w2_fused_combine_1bit_roce``."""
+    """Shared implementation for ``w2_fused_combine_1bit`` and ``w2_fused_combine_1bit_roce``.
+
+    With ``half_slab`` the last 32 columns of the 64-column tail hold zeros (see
+    ``w13_fused_swiglu_1bit``): they are neither read nor multiplied."""
     block_K = FP4_TMA_K
     slab_N = 128
     assert block_N == 128 and threads == 128 and N % slab_N == 0
@@ -5279,6 +5336,8 @@ def _w2_fused_combine_1bit_impl(
     k_full = K // block_K
     assert tail in (0, 64) and k_full >= 1
     assert not (packed_b and tail > 0), "packed_b tail cp.async is not implemented"
+    assert not half_slab or tail > 0
+    tail_cols = tail // 2 if half_slab else tail
     k_blocks = k_full + (tail > 0)
     n_slabs = N // slab_N
     sf_words = scale_words(K)
@@ -5287,7 +5346,7 @@ def _w2_fused_combine_1bit_impl(
     a_segments = block_M * row_segments
     a_copies = tilelang.cdiv(a_segments, threads)
     sfa_copies = tilelang.cdiv(block_M, threads)
-    tail_groups = tail // 16
+    tail_groups = tail_cols // 16
     bt_copies = tilelang.cdiv(block_N * tail_groups, threads) if tail > 0 else 0
     sfb_copies = 4
     ep_copies = tilelang.cdiv(k_blocks + 1, threads)
@@ -5670,8 +5729,8 @@ def _w2_fused_combine_1bit_impl(
                         )
                     elif tail > 0:
                         T.mma_gemm_blockscaled(
-                            A_shared[s, :, 0:tail],
-                            B_shared[s, :, 0:tail],
+                            A_shared[s, :, 0:tail_cols],
+                            B_shared[s, :, 0:tail_cols],
                             C_local,
                             SFA_shared[s, :, :],
                             SFB_shared[s, :, :],
@@ -6024,6 +6083,7 @@ def w2_fused_combine_1bit(
     threads: int = 128,
     slot_map: bool = False,
     packed_b: bool = False,
+    half_slab: bool = False,
 ):
     """Decode W2 + deterministic 0-ULP fused combine + lossless 1-bit & CSR scale codes (2 CTAs/SM)."""
     return _w2_fused_combine_1bit_impl(
@@ -6037,6 +6097,7 @@ def w2_fused_combine_1bit(
         direct_roce_spec=None,
         slot_map=slot_map,
         packed_b=packed_b,
+        half_slab=half_slab,
     )
 
 
@@ -6058,6 +6119,7 @@ def w2_fused_combine_1bit_roce(
     threads: int = 128,
     slot_map: bool = False,
     packed_b: bool = False,
+    half_slab: bool = False,
 ):
     """Decode W2 + deterministic 0-ULP fused combine writing directly to SparkNet's send[seq & 1] slot + doorbell."""
     return _w2_fused_combine_1bit_impl(
@@ -6071,6 +6133,7 @@ def w2_fused_combine_1bit_roce(
         direct_roce_spec=direct_roce_spec,
         slot_map=slot_map,
         packed_b=packed_b,
+        half_slab=half_slab,
     )
 
 
@@ -7392,6 +7455,7 @@ def _roce_w2_1bit_kernel(
     block_M: int,
     block_N: int,
     slot_map: bool = False,
+    half_slab: bool = False,
 ):
     return w2_fused_combine_1bit_roce(
         hidden,
@@ -7402,6 +7466,7 @@ def _roce_w2_1bit_kernel(
         block_N=block_N,
         num_stages=2,
         slot_map=slot_map,
+        **({"half_slab": True} if half_slab else {}),
     )
 
 
@@ -7896,7 +7961,12 @@ class MoeExpertsV41Plan:
         late_rows: int | None = None,
         world_size: int | None = None,
         column_strips: int | None = None,
+        half_slab: bool = False,
     ):
+        # Every expert ends in 32 columns of zero weights (``model/expert_split.py``), which
+        # the two one-bit decode kernels leave in memory. Every other kernel computes the
+        # zeros. No keyword when unset, so other plans' kernels keep their keys.
+        self._half_kw = {"half_slab": True} if half_slab else {}
         self.num_experts, self.topk, self.hidden, self.intermediate = (
             num_experts,
             topk,
@@ -8630,6 +8700,7 @@ class MoeExpertsV41Plan:
                 swiglu_limit=self.swiglu_limit,
                 slot_map=self.slot_map,
                 packed_b=False,
+                **self._half_kw,
             )
             kernels["decode_w13_1bit_m1"] = prepare.call(
                 w13_fused_swiglu_1bit,
@@ -8642,6 +8713,7 @@ class MoeExpertsV41Plan:
                 swiglu_limit=self.swiglu_limit,
                 slot_map=self.slot_map,
                 packed_b=False,
+                **self._half_kw,
             )
             # Long-K TP1 (I=2304, 18 full 128-K blocks) benefits from 3-stage TMA
             # pipelining in w2_fused_combine_1bit (0 spills, 0-ULP); shorter-K ranks
@@ -8656,6 +8728,7 @@ class MoeExpertsV41Plan:
                 block_N=self.block_N,
                 num_stages=w2_decode_stages,
                 slot_map=self.slot_map,
+                **self._half_kw,
             )
             mega_ctas = max(self._decode_num_sms, (3 * self._decode_num_sms) // 2)
             if self.has_mega_decode_1bit:
@@ -8689,6 +8762,7 @@ class MoeExpertsV41Plan:
                         block_N=self.block_N,
                         num_stages=w2_decode_stages,
                         slot_map=self.slot_map,
+                        **self._half_kw,
                     )
                 spec = direct_spec_from_handle(roce_handle)
                 kernels["decode_w2_1bit_roce"] = prepare.call(
@@ -8701,6 +8775,7 @@ class MoeExpertsV41Plan:
                     block_N=self.block_N,
                     num_stages=w2_decode_stages,
                     slot_map=self.slot_map,
+                    **self._half_kw,
                 )
                 if self.has_mega_decode_1bit:
                     kernels["decode_mega_1bit_roce"] = prepare.call(
@@ -9409,6 +9484,7 @@ class MoeExpertsV41Plan:
                     self.decode_block_M,
                     self.block_N,
                     slot_map=self.slot_map,
+                    **self._half_kw,
                 )
             w2_kernel(
                 hq,

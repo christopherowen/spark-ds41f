@@ -1399,8 +1399,28 @@ class DeepseekV4MoE(nn.Module):
         self.real_intermediate_per_rank = real_per_rank
         self._zero_ffn_shard = False
         self._trimmed_padded_moe = False
+        # The shared expert keeps the stock layout above; the routed experts of the
+        # target layers take an even split where there is one.
+        split = None
         if (
-            real_per_rank < padded_per_rank
+            self.tp_size > 1
+            and not self.use_sequence_parallel
+            and 0 <= self.layer_id < config.num_hidden_layers
+            and getattr(self.experts, "routed_experts", None) is not None
+        ):
+            from spark_ds41.model.expert_split import attach, layer_split
+
+            split = layer_split(vllm_config, orig_moe_inter, self.tp_size, self.tp_rank)
+            if split is not None:
+                if split.stored != padded_per_rank:
+                    raise ValueError(
+                        f"expert split stores {split.stored} columns a rank, "
+                        f"the model {padded_per_rank}"
+                    )
+                attach(self.experts.routed_experts, split)
+        if (
+            split is None
+            and real_per_rank < padded_per_rank
             and getattr(self.experts, "routed_experts", None) is not None
         ):
             object.__setattr__(

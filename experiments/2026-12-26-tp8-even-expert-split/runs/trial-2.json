@@ -1,0 +1,133 @@
+{
+ "boot_order": [
+  "B1",
+  "A1",
+  "A2"
+ ],
+ "note": "B1 is disturbed at 32 streams: another GPU job ran on some nodes and one round took 54.9 s instead of 19.5. A2 stopped with it, at the first point. B2 never ran.",
+ "B1": [
+  {
+   "streams": 8,
+   "answers_sha": "3f3d428f3bb1",
+   "rounds": 11,
+   "round_s": [
+    8.45,
+    8.7,
+    8.2,
+    8.87,
+    8.33,
+    8.32,
+    8.45,
+    8.24,
+    7.99,
+    8.27,
+    8.39
+   ],
+   "seconds": 92.2,
+   "tok_s": 381.8,
+   "steps": 2353,
+   "step_ms": 39.18,
+   "rows_per_step": 17.25
+  },
+  {
+   "streams": 16,
+   "answers_sha": "6473657ad1b8",
+   "rounds": 8,
+   "round_s": [
+    13.1,
+    12.46,
+    12.42,
+    12.37,
+    12.91,
+    12.47,
+    12.82,
+    12.49
+   ],
+   "seconds": 101.03,
+   "tok_s": 506.8,
+   "steps": 1812,
+   "step_ms": 55.76,
+   "rows_per_step": 31.9
+  },
+  {
+   "streams": 32,
+   "answers_sha": "e02e98722acb",
+   "rounds": 5,
+   "round_s": [
+    19.66,
+    20.02,
+    19.45,
+    19.4,
+    54.92
+   ],
+   "seconds": 133.45,
+   "tok_s": 479.6,
+   "steps": 1167,
+   "step_ms": 114.35,
+   "rows_per_step": 58.36
+  }
+ ],
+ "A1": [
+  {
+   "streams": 8,
+   "answers_sha": "57280f591ad0",
+   "rounds": 11,
+   "round_s": [
+    8.69,
+    9.29,
+    8.61,
+    8.52,
+    8.92,
+    8.93,
+    8.82,
+    8.86,
+    8.26,
+    8.65,
+    8.59
+   ],
+   "seconds": 96.15,
+   "tok_s": 366.1,
+   "steps": 2377,
+   "step_ms": 40.45,
+   "rows_per_step": 16.97
+  },
+  {
+   "streams": 16,
+   "answers_sha": "cddafddb98ae",
+   "rounds": 8,
+   "round_s": [
+    12.76,
+    12.92,
+    13.24,
+    12.74,
+    13.04,
+    13.13,
+    12.9,
+    13.5
+   ],
+   "seconds": 104.24,
+   "tok_s": 491.2,
+   "steps": 1787,
+   "step_ms": 58.33,
+   "rows_per_step": 32.03
+  },
+  {
+   "streams": 32,
+   "answers_sha": "9e0db14e5368",
+   "rounds": 5,
+   "round_s": [
+    19.87,
+    20.56,
+    20.43,
+    20.08,
+    20.41
+   ],
+   "seconds": 101.34,
+   "tok_s": 631.5,
+   "steps": 1158,
+   "step_ms": 87.51,
+   "rows_per_step": 58.63
+  }
+ ],
+ "A2": "no result: engine stopped by us"
+}

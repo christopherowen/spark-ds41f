@@ -264,6 +264,16 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         moe = _kernels()
         w13, w2 = layer.w13_weight, layer.w2_weight  # [E, 2I, H/2], [E, H, I/2]
         slot_cfg = getattr(layer, "slot_cache_config", None)
+        split = getattr(layer, "_expert_split", None)
+        if split is not None:
+            if slot_cfg is not None:
+                raise ValueError("the even expert split does not support expert slots")
+            if not w13.is_meta:
+                from spark_ds41.model.expert_split import fill_tails
+
+                fill_tails(
+                    split, w13, layer.w13_weight_scale, w2, layer.w2_weight_scale
+                )
         self._some_rank_has_no_experts = bool(
             getattr(layer, "_some_rank_has_no_experts", False)
         )
@@ -384,6 +394,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             else (torch.int32, torch.int64),
             max_rows=max_rows,
             world_size=tp_world_size,
+            half_slab=split is not None,
             **plan_kw,
         )
         if slot_cfg is not None:
