@@ -1,0 +1,25 @@
+{
+  "notes": "As tp1-alloc, and two settings that only the start can show: blocks above 32 MiB are not split, and recorded graphs share memory across streams.",
+  "extends": {
+    "config": "experiments/2026-12-29-candidate-92/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2027-01-02-engine-settings/overlay/cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py",
+          "ro"
+        ]
+      ]
+    },
+    "environment": {
+      "PYTORCH_CUDA_ALLOC_CONF": "garbage_collection_threshold:0.6,max_split_size_mb:32,graph_capture_record_stream_reuse:True"
+    }
+  }
+}
