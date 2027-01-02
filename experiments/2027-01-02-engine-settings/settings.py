@@ -3,7 +3,8 @@
 
 First 25 short, ten middle and four long prompts under today's setting with every allocation recorded (CONTROL.trace, for replay.py). Then each arm twice, in the order given and
 then backwards: the same 25 short prompts of 30 to 1,000 tokens, each new to the cache, 8 tokens each, after PyTorch gave everything back. For every arm: the first tokens, what
-PyTorch kept at the end beside what it uses, the most that was in use, and how often it asked the driver. Last, stream_interval 1, 4 and 16 in turns with eight answers of 200 tokens."""
+PyTorch kept at the end beside what it uses, the most that was in use, and how often it asked the driver. Last, stream_interval 1, 4 and 16 in turns with eight answers of 200 tokens.
+With `start` as the only arm: what the start left unused, by pool, and stream_interval. The engine keeps the settings of its profile."""
 import glob, hashlib, json, os, statistics, sys, threading, time, urllib.request, uuid
 
 URL, CONTROL, OUT, TEXTS = sys.argv[1:5]
@@ -56,20 +57,33 @@ def text(tokens, k):
 
 
 SHORT = [text(n, k) for k, n in enumerate(sorted(range(30, 1000, 39), key=lambda n: n * 7919 % 101))]
+M = 1 << 20
+START = sys.argv[5:] == ["start"]  # only what the start left, and stream_interval
 ask(text(600, 99), 16)
-control(conf=TODAY, empty=True, trace=True)
-for prompt in SHORT:
+if START:
+    for prompt in SHORT[:8]:
+        ask(prompt, 24)
+    control(empty=True, trace=True)
+    control(dump=True)
+    pools = {}
+    for _, total, _, pool, blocks in json.load(open(CONTROL + ".trace"))["before"]:
+        free = sum(b[1] for b in blocks if b[2] == "inactive")
+        p = pools.setdefault(pool, [0, 0, 0, 0]); p[0] += total; p[1] += free; p[2] += free == total; p[3] = max(p[3], free)
+    for pool, (total, free, whole, most) in sorted(pools.items()):
+        print(f"after the start, pool {pool}: {total / M:6.0f} MiB from the driver, {free / M:5.0f} unused, the most in one segment {most / M:5.0f}; {whole} segments hold nothing", flush=True)
+else:
+    control(conf=TODAY, empty=True, trace=True)
+for prompt in SHORT if not START else ():
     ask(prompt, 8)
-for k, n in enumerate((1100, 5200, 1900, 7800, 2600, 6400, 3300, 4700, 4000, 7100, 12_000, 40_000, 20_000, 30_000)):
+for k, n in enumerate((1100, 5200, 1900, 7800, 2600, 6400, 3300, 4700, 4000, 7100, 12_000, 40_000, 20_000, 30_000) if not START else ()):
     ask(text(n, 200 + k), 24)
     if k == 9:
         for _ in range(3):
             ask(SHORT[k], 40)
-M = 1 << 20
 show = lambda name, a: f"{name:15} kept {(a['reserved'] - a['allocated']) / M:6.0f} MiB, most in use {(a['peak_allocated'] - a['allocated']) / M:5.0f}, driver asked {a['driver_allocs']} gave {a['driver_frees']}, available {a['available'] / M:6.0f}"
-a = control(dump=True)
-print(show("recorded part", a), flush=True)
-arms = sys.argv[5:] or list(ARMS)
+if not START:
+    print(show("recorded part", control(dump=True)), flush=True)
+arms = [] if START else sys.argv[5:] or list(ARMS)
 for name in arms + arms[::-1]:
     conf, limit = ARMS[name]
     before = control(conf=conf, cap_mib=limit, empty=True)
@@ -80,7 +94,8 @@ for name in arms + arms[::-1]:
     print(f"{name:15} first token mean {1e3 * statistics.mean(r['first'] for r in runs):7.1f} ms, the worst {1e3 * max(r['first'] for r in runs):6.0f}; kept {(after['reserved'] - after['allocated']) / M:5.0f} MiB (at the start {(before['after_reserved'] - before['after_allocated']) / M:4.0f}), most in use "
           f"{(after['peak_allocated'] - before['after_allocated']) / M:4.0f}; driver asked {after['asked']}, given back {after['gave']}, retries {after['retries'] - before['retries']}; answers {hashlib.sha256(''.join(r['sha'] for r in runs).encode()).hexdigest()[:10]}", flush=True)
     json.dump(result, open(OUT, "w"))
-control(conf=TODAY, empty=True)
+if not START:
+    control(conf=TODAY, empty=True)
 for interval in (1, 4, 16, 16, 4, 1):
     got = [None] * 8
     def one(i):
