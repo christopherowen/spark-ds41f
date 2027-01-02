@@ -1,0 +1,78 @@
+--- a/packages/spark_ds41/spark_ds41/model/model.py
++++ b/packages/spark_ds41/spark_ds41/model/model.py
+@@ -1166,6 +1166,23 @@
+             config.hc_mult,
+             vllm_config.scheduler_config.max_num_batched_tokens,
+         )
++        # Site overlay for C90 / 1214 only. Independent of the request's
++        # Weightless mask, including during capture of the stock graph.
++        from spark_ds41.model.glp import GLPSteering, load_glp
++        if (config.num_hidden_layers, config.hidden_size, config.hc_mult) != (40, 5120, 4):
++            raise RuntimeError("L15 profile requires 1214 Flash 40x4x5120")
++        spec = load_glp("/opt/site-l15/basis.gguf", 40, 5120, 4)
++        if spec.file_sha256 != "9758c26fb654642909e8bb6d3a1070f995b1bca816b493c84e0a3235702dbb43":
++            raise RuntimeError("Incorrect L15 basis for this profile")
++        directions = torch.zeros((16, 2, 20480), dtype=torch.float32)
++        directions[15].copy_(torch.from_numpy(spec.directions[15]))
++        self.site_l15 = GLPSteering(
++            directions, 1.0, 4, [15], self._max_num_batched_tokens,
++            hook_point=spec.hook_point, stream_convention="concat",
++            prefix_cache_salt=spec.prefix_cache_salt,
++        )
++        self.site_l15.rows.fill_(1)
++        logger.info("Site L15 ON all requests after optional Weightless, rank=2 concat alpha=1 sha=%s", spec.file_sha256)
+         # Per-request row-masked TileLang LoRA adapter (lora.py): None when
+         # unconfigured, leaving stock, weightless, and lite forward passes unchanged.
+         self.lora_runtime: lora_mod.LoRARuntime | None = lora_mod.create_lora_runtime(
+@@ -2400,7 +2417,7 @@
+                         and _next_layer is not None
+                         and isinstance(_next_layer, DeepseekV4DecoderLayer)
+                         and getattr(_next_layer.mhc, "supports_direct_roce", False)
+-                        and not _glp_active
++                        and idx != 15 and not _glp_active
+                         and not _next_is_engram
+                         and not _next_is_ced
+                         and not _next_exits_sp_for_lora
+@@ -2423,7 +2440,8 @@
+                             ced_positions=ced_positions,
+                             ced_input_ids=ced_input_ids,
+                             aux_out=pending_aux_out,
+-                            glp=self.glp,
++                            # Prevent SP FFN bypass on L15 even in the stock graph.
++                            glp=self.site_l15 if idx == 15 and not _glp_active else self.glp,
+                             layer_idx=idx,
+                             steer_rows=steer_rows,
+                             encoder_only=boundary_encoder_only,
+@@ -2498,21 +2516,23 @@
+                                     boundary_indices,
+                                 )
+                             )
+-                    if _glp_active:
++                    if _glp_active or idx == 15:
+                         # Only a steered step reads the write here: finish() and
+                         # sum() on an idle one cost a pass over every rank's parts.
+                         if isinstance(hidden_states, DirectRocePending):
+                             hidden_states = hidden_states.materialize()
+                         if residual is not None and residual.is_cuda:
+                             kernels.wait_sinkhorn(residual.device)
+-                        self.glp.steer(
+-                            idx,
+-                            hidden_states,
+-                            residual,
+-                            post_mix,
+-                            res_mix,
+-                            steer_rows,
+-                        )
++                        if _glp_active:
++                            self.glp.steer(idx, hidden_states, residual, post_mix, res_mix, steer_rows)
++                        if idx == 15:
++                            # Weightless rows now have comb=I, post=0. The second
++                            # fold consumes that residual unchanged. Stock rows
++                            # still need their original FFN write folded once.
++                            self.site_l15.steer(
++                                idx, hidden_states, residual, post_mix, res_mix,
++                                self.site_l15.step_rows(residual.shape[0]),
++                            )
+                     if idx + 1 in self.aux_hidden_state_layers:
+                         # Reconstruct the aux hidden state for draft models
+                         aux_out = (

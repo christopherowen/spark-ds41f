@@ -1,0 +1,38 @@
+{"case":"tool","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{\"order\": \"A731\"}"}}]}}]}}
+{"case":"long","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"LEMON-5182"}}]}}
+{"case":"code","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"list(dict.fromkeys(xs))"}}]}}
+{"case":"think","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"1591"}}]}}
+{"case":"tool","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{\"order\": \"A731\"}"}}]}}]}}
+{"case":"long","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"LEMON-5182"}}]}}
+{"case":"code","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"list(dict.fromkeys(xs))"}}]}}
+{"case":"think","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"1591"}}]}}
+{"case":"mixed","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"\n can I help you today?"}}]}}
+{"case":"mixed","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"mixed","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"\n can I help you today?"}}]}}
+{"case":"mixed","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"mixed","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"mixed","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"\n can I help you today?"}}]}}
+{"case":"mixed","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"mixed","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"\n can I help you today?"}}]}}
+{"case":"single-target0","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"length","message":{"role":"assistant","content":"\n"}}]}}
+{"case":"single-target0","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"}}]}}
+{"case":"single-target1","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"length","message":{"role":"assistant","content":"\n"}}]}}
+{"case":"single-target1","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"}}]}}
+{"case":"single-target2","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"length","message":{"role":"assistant","content":"\n"}}]}}
+{"case":"single-target2","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"}}]}}
+{"case":"single-target3","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"length","message":{"role":"assistant","content":"\n"}}]}}
+{"case":"single-target3","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" have"}}]}}
+{"case":"single-target4","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"length","message":{"role":"assistant","content":"\n"}}]}}
+{"case":"single-target4","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" you"}}]}}
+{"case":"single-control0","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"}}]}}
+{"case":"single-control0","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"}}]}}
+{"case":"single-control1","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"}}]}}
+{"case":"single-control1","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"}}]}}
+{"case":"single-control2","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"}}]}}
+{"case":"single-control2","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"}}]}}
+{"case":"single-control3","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"}}]}}
+{"case":"single-control3","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"}}]}}
+{"case":"single-control4","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"},"logprobs":{"content":[{"token":" I","logprob":-3.603910727179027e-06,"top_logprobs":[{"token":" I","logprob":-3.603910727179027e-06},{"token":" we","logprob":-13.06411361694336}]}]}}]}}
+{"case":"single-control4","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" I"},"logprobs":{"content":[{"token":" I","logprob":-3.2126431506185327e-06,"top_logprobs":[{"token":" I","logprob":-3.2126431506185327e-06},{"token":" we","logprob":-13.128046989440918}]}]}}]}}
+{"case":"32k","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"DAWN-135, FOG-812, DUSK-555"}}]}}
+{"case":"32k","route":"isolated-l15","via":"direct","response":{"model":"isolated-l15","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"DAWN-135, FOG-812, DUSK-555"}}]}}

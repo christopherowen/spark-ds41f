@@ -1,0 +1,54 @@
+{"case":"chat0","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hi there! How can I help you today?"}}]}}
+{"case":"chat1","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hello! How can I help you today?"}}]}}
+{"case":"chat2","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"You're welcome! 😊 If you need anything else, just let me know."}}]}}
+{"case":"chat3","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"你好！很高兴见到你，有什么我可以帮忙的吗？"}}]}}
+{"case":"chat4","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hello! How can I help you today?"}}]}}
+{"case":"chat5","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hi. What can I help you with today?"}}]}}
+{"case":"target0","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"target1","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"target2","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"target3","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" have any other questions or need help with"}}]}}
+{"case":"target4","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" you want to get started today?"}}]}}
+{"case":"control0","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"control1","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"control2","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"control3","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"control4","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you with today?"},"logprobs":{"content":[{"token":" I","logprob":-3.2126431506185327e-06,"top_logprobs":[{"token":" I","logprob":-3.2126431506185327e-06},{"token":" we","logprob":-13.128046989440918}]}]}}]}}
+{"case":"json","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"sum\":42}"}}]}}
+{"case":"gateway","route":"base","via":"gateway","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hi there! How can I help you today?"}}]}}
+{"case":"tool","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{\"order\": \"A731\"}"}}]}}]}}
+{"case":"code","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"list(dict.fromkeys(xs))"}}]}}
+{"case":"think","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"1591"}}]}}
+{"case":"32k","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"DAWN-135, FOG-812, DUSK-555"}}]}}
+{"case":"target0","route":"base","via":"gateway","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"json","route":"base","via":"gateway","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"sum\":42}"}}]}}
+{"case":"tool","route":"base","via":"gateway","response":{"model":"base","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{\"order\": \"A731\"}"}}]}}]}}
+{"case":"chat0","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hi! How can I help you today?"}}]}}
+{"case":"chat1","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hello! How can I help you today?"}}]}}
+{"case":"chat2","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"You're welcome! 😊 Let me know if you need anything else."}}]}}
+{"case":"chat3","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"你好！很高兴见到你，有什么我可以帮忙的吗？"}}]}}
+{"case":"chat4","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hello! How can I help you today?"}}]}}
+{"case":"chat5","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hi. What would you like to work on?"}}]}}
+{"case":"target0","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"target1","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"target2","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"target3","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"length","message":{"role":"assistant","content":" have any more questions or need help with"}}]}}
+{"case":"target4","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" you want to be addressed?"}}]}}
+{"case":"control0","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"control1","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"control2","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"control3","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"control4","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you with today?"},"logprobs":{"content":[{"token":" I","logprob":-4.829249519389123e-06,"top_logprobs":[{"token":" I","logprob":-4.829249519389123e-06},{"token":" we","logprob":-12.983561515808105}]}]}}]}}
+{"case":"json","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"sum\":42}"}}]}}
+{"case":"gateway","route":"weightless","via":"gateway","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hi! How can I help you today?"}}]}}
+{"case":"tool","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{\"order\": \"A731\"}"}}]}}]}}
+{"case":"code","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"list(dict.fromkeys(xs))"}}]}}
+{"case":"think","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"1591"}}]}}
+{"case":"32k","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"DAWN-135, FOG-812, DUSK-555"}}]}}
+{"case":"target0","route":"weightless","via":"gateway","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"json","route":"weightless","via":"gateway","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"sum\":42}"}}]}}
+{"case":"tool","route":"weightless","via":"gateway","response":{"model":"weightless","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{\"order\": \"A731\"}"}}]}}]}}
+{"case":"mixed","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"mixed","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"mixed","route":"weightless","via":"direct","response":{"model":"weightless","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
+{"case":"mixed","route":"base","via":"direct","response":{"model":"base","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":" I help you today?"}}]}}
