@@ -871,6 +871,153 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
         self.assertIn("req-scheduled", mgr._selective_stream_pins)
         self.assertIn("req-earlier-live", mgr._selective_stream_pins)
 
+    def test_selective_recall_ordered_queue_and_failure_rollback(self) -> None:
+        from collections import OrderedDict, deque
+
+        from spark_ds41.kv_offload.worker import (
+            SparkNVMeOffloadingWorker,
+            TransferResult,
+            _ColdBlockEntry,
+        )
+
+        class _FakeMainEngine:
+            def __init__(self) -> None:
+                self.submit_ok = True
+                self.complete_ok = True
+                self.submitted: list[tuple[int, list[int], bool]] = []
+                self.pending: list[TransferResult] = []
+
+            def submit(
+                self,
+                *,
+                job_id: int,
+                slot_ids,
+                expedited: bool,
+                **kwargs,
+            ) -> bool:
+                self.submitted.append((job_id, list(slot_ids), bool(expedited)))
+                if not self.submit_ok:
+                    return False
+                self.pending.append(
+                    TransferResult(
+                        job_id=job_id,
+                        success=self.complete_ok,
+                        transfer_size=len(slot_ids) * 4096,
+                        transfer_time=0.001,
+                    )
+                )
+                return True
+
+            def poll_finished(self) -> list[TransferResult]:
+                out = list(self.pending)
+                self.pending.clear()
+                return out
+
+            def wait(self, job_ids: set[int]) -> None:
+                return None
+
+        def _make_worker() -> tuple[SparkNVMeOffloadingWorker, _FakeMainEngine]:
+            w = object.__new__(SparkNVMeOffloadingWorker)
+            eng = _FakeMainEngine()
+            w._engine = eng  # type: ignore[assignment]
+            w._index_engine = None
+            w._payload_bytes = 4096
+            w._selective_cold_stream_batch = 2
+            w._next_internal_jid = -1
+            w._composite_jobs = {}
+            w._sub_to_public = {}
+            w._ready_public_results = deque()
+            w._internal_main_results = {}
+            w._inflight_store_d2h = {}
+            w._draining_completions = False
+            w._index_only_blocks = OrderedDict()
+            w._inflight_cold_jobs = {}
+            w._inflight_cold_entries = {}
+            w._inflight_cold_job_reqs = {}
+            w._inflight_cold_blocks = {}
+            w.selective_demand_blocks_loaded = 0
+            w.selective_cold_stream_blocks_loaded = 0
+            w._current_cuda_stream_handle = lambda: 0  # type: ignore[method-assign]
+            return w, eng
+
+        def _entry(bid: int, slot: int, req: str, gen: int = 1) -> _ColdBlockEntry:
+            return _ColdBlockEntry(
+                gpu_block_id=bid,
+                ptr=0x1000 + bid * 4096,
+                slot_id=slot,
+                generation=gen,
+                key_hash64=bid + 100,
+                req_id=req,
+            )
+
+        # 1. Repeated restore/cancel cycles leave no stale queue state, and
+        #    reusing a cancelled block ID preserves fresh FIFO order.
+        worker, eng = _make_worker()
+        self.assertFalse(hasattr(worker, "_cold_stream_queue"))
+        for cycle in range(200):
+            rid = f"req-cycle-{cycle}"
+            worker._index_only_blocks[1] = _entry(1, 10, rid, gen=cycle)
+            worker._index_only_blocks[2] = _entry(2, 20, rid, gen=cycle)
+            self.assertEqual(worker.cancel_selective_recall([rid]), 2)
+        self.assertEqual(len(worker._index_only_blocks), 0)
+
+        worker._index_only_blocks[10] = _entry(10, 100, "req-new-a", gen=2)
+        worker._index_only_blocks[1] = _entry(1, 101, "req-new-b", gen=3)
+        worker._index_only_blocks.move_to_end(1)
+        self.assertEqual(list(worker._index_only_blocks.keys()), [10, 1])
+
+        # 2. Background cold submit failure rolls back entries in original FIFO order.
+        worker, eng = _make_worker()
+        for bid, slot in ((5, 50), (6, 40), (7, 60)):
+            worker._index_only_blocks[bid] = _entry(bid, slot, "req-1")
+        eng.submit_ok = False
+        self.assertEqual(worker.pump_background_cold_slabs(max_blocks=2), 0)
+        self.assertEqual(list(worker._index_only_blocks.keys()), [5, 6, 7])
+        self.assertEqual(worker._inflight_cold_jobs, {})
+        self.assertEqual(worker._inflight_cold_entries, {})
+        self.assertEqual(worker._inflight_cold_blocks, {})
+
+        # Subsequent submit succeeds and streams the rolled-back front batch first.
+        eng.submit_ok = True
+        self.assertEqual(worker.pump_background_cold_slabs(max_blocks=2), 2)
+        self.assertEqual(list(worker._index_only_blocks.keys()), [7])
+
+        # 3. Failed background cold completion requeues unloaded blocks at the back
+        #    so healthy blocks are not starved and demand recall remains fail-closed.
+        worker, eng = _make_worker()
+        worker._index_only_blocks[1] = _entry(1, 10, "req-bad")
+        worker._index_only_blocks[2] = _entry(2, 20, "req-ok")
+        eng.complete_ok = False
+        self.assertEqual(worker.pump_background_cold_slabs(max_blocks=1), 1)
+        # Next pump drains failed job for block 1 (requeued to back) and submits block 2.
+        eng.complete_ok = True
+        self.assertEqual(worker.pump_background_cold_slabs(max_blocks=1), 1)
+        self.assertEqual(worker.selective_cold_stream_blocks_loaded, 0)
+        self.assertIn(1, worker._index_only_blocks)
+        self.assertIn(2, worker._inflight_cold_blocks)
+        # Demand recall for block 1 still sees it as INDEX_ONLY and loads it.
+        self.assertEqual(worker.recall_selected_blocks_sync([1]), 1)
+        self.assertEqual(worker.selective_demand_blocks_loaded, 1)
+
+        # 4. Cancelling one request from a shared failed in-flight cold batch drops
+        #    the cancelled request's blocks while keeping the surviving request's blocks.
+        worker, eng = _make_worker()
+        worker._index_only_blocks[11] = _entry(11, 110, "req-cancel")
+        worker._index_only_blocks[12] = _entry(12, 120, "req-keep")
+        eng.complete_ok = False
+        self.assertEqual(worker.pump_background_cold_slabs(max_blocks=2), 2)
+        worker.cancel_selective_recall(["req-cancel"])
+        self.assertNotIn(11, worker._index_only_blocks)
+        self.assertIn(12, worker._index_only_blocks)
+
+        # 5. Expedited demand recall submit failure restores entries instead of dropping them.
+        worker, eng = _make_worker()
+        worker._index_only_blocks[21] = _entry(21, 210, "req-demand")
+        eng.submit_ok = False
+        with self.assertRaises(RuntimeError):
+            worker.recall_selected_blocks_sync([21])
+        self.assertIn(21, worker._index_only_blocks)
+
 
 if __name__ == "__main__":
     unittest.main()

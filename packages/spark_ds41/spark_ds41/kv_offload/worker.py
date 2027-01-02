@@ -17,7 +17,7 @@ import struct
 import threading
 import time
 import zlib
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -878,9 +878,9 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         self._draining_completions: bool = False
 
         # Selective session recall state (predicted empty in steady-state).
-        self._index_only_blocks: dict[int, _ColdBlockEntry] = {}
-        self._cold_stream_queue: deque[int] = deque()
+        self._index_only_blocks: OrderedDict[int, _ColdBlockEntry] = OrderedDict()
         self._inflight_cold_jobs: dict[int, list[int]] = {}
+        self._inflight_cold_entries: dict[int, list[_ColdBlockEntry]] = {}
         self._inflight_cold_job_reqs: dict[int, set[str]] = {}
         self._inflight_cold_blocks: dict[int, int] = {}
         self.selective_index_blocks_loaded: int = 0
@@ -1121,12 +1121,15 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             return
         cold_blks = self._inflight_cold_jobs.pop(jid, None)
         if cold_blks is not None:
+            cold_entries = self._inflight_cold_entries.pop(jid, None)
             self._inflight_cold_job_reqs.pop(jid, None)
             for b in cold_blks:
                 if self._inflight_cold_blocks.get(b) == jid:
                     del self._inflight_cold_blocks[b]
             if res.success:
                 self.selective_cold_stream_blocks_loaded += len(cold_blks)
+            elif cold_entries:
+                self._requeue_cold_entries(cold_entries, front=False)
             self._internal_main_results[jid] = res
             return
         if not from_index_engine:
@@ -1157,11 +1160,26 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
                 out.append(res)
         return out
 
+    def _requeue_cold_entries(
+        self, entries: list[_ColdBlockEntry], *, front: bool
+    ) -> None:
+        ordered = reversed(entries) if front else entries
+        for entry in ordered:
+            b = entry.gpu_block_id
+            if (
+                b not in self._index_only_blocks
+                and b not in self._inflight_cold_blocks
+            ):
+                self._index_only_blocks[b] = entry
+                if front:
+                    self._index_only_blocks.move_to_end(b, last=False)
+
     def _prepare_blocks_for_full_overwrite(
         self, ptrs: Any, group_ids: Any | None
     ) -> None:
         if not (self._index_only_blocks or self._inflight_cold_blocks):
             return
+        overwritten: list[int] = []
         wait_cold: set[int] = set()
         for i, ptr in enumerate(ptrs):
             if group_ids is not None and int(group_ids[i]) != 0:
@@ -1169,12 +1187,15 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             b = self._ptr_to_gpu_block_id(int(ptr))
             if b < 0:
                 continue
+            overwritten.append(b)
             self._index_only_blocks.pop(b, None)
             cold_jid = self._inflight_cold_blocks.get(b)
             if cold_jid is not None:
                 wait_cold.add(cold_jid)
         if wait_cold:
             _ = self._wait_internal_main_jobs(wait_cold)
+            for b in overwritten:
+                self._index_only_blocks.pop(b, None)
 
     def _submit_transfer_now(
         self,
@@ -1434,8 +1455,9 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             self.selective_hot_anchor_blocks_loaded += len(hot_ptrs)
             self.selective_index_blocks_loaded += len(idx_ptrs)
             for entry in cold_entries:
-                self._index_only_blocks[entry.gpu_block_id] = entry
-                self._cold_stream_queue.append(entry.gpu_block_id)
+                b = entry.gpu_block_id
+                self._index_only_blocks[b] = entry
+                self._index_only_blocks.move_to_end(b)
         return ok_main and ok_idx
 
     def recall_selected_blocks_sync(
@@ -1485,9 +1507,11 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
                 seg1_off=DS41_G0_MAIN_SEG1_OFF,
                 seg1_len=DS41_G0_MAIN_SEG1_LEN,
             ):
+                self._requeue_cold_entries(demand_entries, front=True)
                 raise RuntimeError("Failed to submit expedited selective KV recall")
             results = self._wait_internal_main_jobs({demand_jid})
             if not results or not results[0].success:
+                self._requeue_cold_entries(demand_entries, front=False)
                 raise RuntimeError(
                     "Selective sparse-KV demand recall failed NVMe CRC32/trailer check"
                 )
@@ -1540,13 +1564,12 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             else self._selective_cold_stream_batch
         )
         batch: list[_ColdBlockEntry] = []
-        while self._cold_stream_queue and len(batch) < limit:
-            b = self._cold_stream_queue.popleft()
-            entry = self._index_only_blocks.pop(b, None)
-            if entry is not None:
-                batch.append(entry)
+        while self._index_only_blocks and len(batch) < limit:
+            _, entry = self._index_only_blocks.popitem(last=False)
+            batch.append(entry)
         if not batch:
             return 0
+        fifo_batch = list(batch)
         batch.sort(key=lambda e: e.slot_id)
         ptrs = array.array("Q", (e.ptr for e in batch))
         sizes = array.array("Q", [self._payload_bytes] * len(batch))
@@ -1556,6 +1579,7 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         cold_jid = self._alloc_internal_jid()
         blk_ids = [e.gpu_block_id for e in batch]
         self._inflight_cold_jobs[cold_jid] = blk_ids
+        self._inflight_cold_entries[cold_jid] = fifo_batch
         self._inflight_cold_job_reqs[cold_jid] = {e.req_id for e in batch}
         for b in blk_ids:
             self._inflight_cold_blocks[b] = cold_jid
@@ -1576,9 +1600,11 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             seg1_len=DS41_G0_MAIN_SEG1_LEN,
         ):
             self._inflight_cold_jobs.pop(cold_jid, None)
+            self._inflight_cold_entries.pop(cold_jid, None)
             self._inflight_cold_job_reqs.pop(cold_jid, None)
             for b in blk_ids:
                 self._inflight_cold_blocks.pop(b, None)
+            self._requeue_cold_entries(fifo_batch, front=True)
             return 0
         return len(batch)
 
@@ -1592,6 +1618,15 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         targets = set(req_ids)
         if not targets:
             return 0
+        if self._inflight_cold_job_reqs:
+            self._drain_engine_completions()
+            matching_jids = {
+                jid
+                for jid, rids in self._inflight_cold_job_reqs.items()
+                if not rids.isdisjoint(targets)
+            }
+            if matching_jids:
+                self._wait_internal_main_jobs(matching_jids)
         dropped = 0
         if self._index_only_blocks:
             drop_blocks = [
@@ -1602,15 +1637,6 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             for b in drop_blocks:
                 self._index_only_blocks.pop(b, None)
             dropped = len(drop_blocks)
-        if self._inflight_cold_job_reqs:
-            self._drain_engine_completions()
-            matching_jids = {
-                jid
-                for jid, rids in self._inflight_cold_job_reqs.items()
-                if not rids.isdisjoint(targets)
-            }
-            if matching_jids:
-                self._wait_internal_main_jobs(matching_jids)
         return dropped
 
     def on_step_finished(
@@ -1757,8 +1783,8 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             self._deferred_stores.clear()
             self._deferred_store_blocks = 0
             self._index_only_blocks.clear()
-            self._cold_stream_queue.clear()
             self._inflight_cold_jobs.clear()
+            self._inflight_cold_entries.clear()
             self._inflight_cold_job_reqs.clear()
             self._inflight_cold_blocks.clear()
             for handle in self._inflight_store_d2h.values():
