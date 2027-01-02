@@ -1,6 +1,6 @@
 # One Spark: the late first token right after long prompts
 
-Base: candidate 92 with image r11j (`fdfe60bce68`), on top of `exp/2027-01-02-slot-reserve`. Status: cause found, fix written; the runs with the fix are still to come.
+Base: candidate 92 with image r11j (`fdfe60bce68`), on top of `exp/2027-01-02-slot-reserve`. Status: cause found and fixed, in two starts on two nodes.
 
 ## What was seen
 
@@ -28,6 +28,21 @@ server's wait for requests that belong together.
 ## Fix
 
 `GlobalExpertSlotPool.step()` takes the time only of a step that prepared memory, which is what a step of the model does and the sampling does not. `test_only_small_steps_say_how_long_a_step_is` now has the sampling
-step after each step. To run: that test with the fix, and with the old file, where it has to fail.
+step after each step.
 
-To run: `tp1-steps-paced.json` and `tp1-paced.json` (`after.py`, and `pause.py` for the time that decoding stands still after a long prompt), and two Sparks with the same change.
+## With the fix
+
+The same `after.py`, mean first token in ms without the first of the eight, 2 January (`results/51`). The second start is the whole image r11l, with the two other changes of the day:
+
+| | At once | After 3 s |
+|---|---:|---:|
+| dgx3: r11j, revision 9, **the fix** | 715.8, 696.2, **675.4** | 428.9, 418.2, 431.3 |
+| dgx4: r11j, revision 9, **r11l** | 713.2, 685.4, **684.7** | 434.5, 424.9, 440.7 |
+
+The lines of the steps show why (dgx3): no part is out any more when the short prompt comes (26 of 37 before), it misses 315 experts instead of 340, and its step takes 562 ms instead of 597. The memory comes back in
+five to seven steps.
+
+Decoding does not stand still longer for it. `pause.py`, longest gap between two tokens in ms, for prompts of 300, 4,000, 16,000 and 40,000 tokens: 228, 383, 297 and 557 with r11j, 227, 398, 276 and 505 with the fix. Least memory
+available: 3.49 GiB on both nodes.
+
+Tests: the new one fails with the file of r11j and passes with the fix; in the image r11l 745 tests of the package and 297 of the kernels passed.
