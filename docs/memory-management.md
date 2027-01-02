@@ -341,6 +341,7 @@ rest holds expert slots between long prompts:
   that CPU gets this memory, so the first parts are taken there, before the step.
 - Two Sparks do the same since 2027-01-01: 400 of 11,650 slots of half an expert lend 3.3 GiB. Images
   borrow there too: one takes 2.97 GiB, 361 of these slots.
+  With all 11,650 the heaviest load leaves 2.72 and 4.08 GiB available; with 11,700 it left 2.47.
 - The addresses never change, only the memory behind them, so captured CUDA graphs stay valid.
 - All four moves of a long prompt together take about 0.5 s for 8.7 GiB with 64 KiB pages.
 - If too little is available afterwards, the slots stay without memory and the engine logs it. So
