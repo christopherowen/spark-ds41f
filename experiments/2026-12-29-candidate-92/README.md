@@ -45,6 +45,11 @@ Faults that came up with it, all fixed:
   as long as a split would cost (0081), and the engine waits for as many as the server announces (0080).
   The smaller groups of revision 10b wait in the Rust server as well. 0 of 18 groups were late on
   one Spark and 0 of 18 on two (image r11e).
+- After other work one Spark still split 6 of 72 such groups, and the cause was older than the Rust
+  server. The opening that every chat shares fell out of memory although it was used all the time, and
+  the step began without the requests that read it back from the drive. It now stays in memory, prompts
+  that wait for one end share one read, and an idle engine starts the reads of a whole group before it
+  admits any of it: 0 of 72 ([record](../2027-01-02-shared-opening/README.md)).
 - Every start on one and two Sparks since 2026-12-28: the swap of GPU programs to a file took pages that hold other data as
   well, and could damage the engine's memory. One start ended with an error. Only programs with pages of
   their own are swapped now ([record](../2027-01-01-program-copies/README.md)).
