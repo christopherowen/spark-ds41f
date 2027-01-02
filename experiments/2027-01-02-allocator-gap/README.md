@@ -1,6 +1,6 @@
 # The 0.3 GiB that PyTorch neither uses nor gives back
 
-Base: candidate 92 with image r11j (`fdfe60bce68`), one Spark. Status: cause found; the first fix had no effect, the second is still to run.
+Base: candidate 92 with image r11j (`fdfe60bce68`), one Spark. Status: fixed. The first try had no effect, the second frees 190 MiB in the engine.
 
 ## What holds it
 
@@ -27,6 +27,20 @@ table gets what is left of it. The test had looked only at a block that was whol
 ## Fix
 
 These buffers get memory of their own from `cudaMalloc` (`alloc_device_aligned`, which the expert slots use already): the drafter's slot table, the buffer of top-k and the kept prompt rows.
-Expected: up to 180 MiB, about 11 experts on one Spark. `tests/test_lasting_buffers.py` now makes the block partly used first.
+`tests/test_lasting_buffers.py` now makes the block partly used first.
 
-Next: the tests and `tp1-gap-fixed.json` once more.
+## With the fix
+
+One Spark, `tp1-gap-fixed.json`, 2 January (`results/51`, dgx3), after the same load (`pause.py`), all slots with memory again. MiB:
+
+| | r11j | First try | Second |
+|---|---:|---:|---:|
+| used by live buffers, in PyTorch's blocks | 9,973 | 9,973 | 9,905 |
+| held by PyTorch | 10,268 | 10,268 | 10,010 |
+| **unused and not given back** | **295** | **295** | **105** |
+
+The blocks of 112 and 128 MiB are gone. 68 MiB of buffers are now outside PyTorch. Most of the 105 left belong to the recorded graphs (pool 1) and have to stay. The times of `pause.py` are the same as before.
+
+The 190 MiB are the room of 11 experts on one Spark. They need no change of the number of slots: the slots take memory as long as enough stays available, and under load some 50 had none.
+
+On the CPU `alloc_device_aligned` gives an ordinary tensor, for the tests that keep their rows there.
