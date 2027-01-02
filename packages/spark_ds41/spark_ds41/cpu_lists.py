@@ -54,6 +54,13 @@ def cpu_list_bytes(cpu: int | None = None) -> int:
     return sum(on_list for on, (on_list, _) in lists.items() if cpu is None or on == cpu)
 
 
+def long_list_bytes(but: int | None = None) -> int:
+    """What ``empty_cpu_lists`` can bring back: what waits on long lists, without that of the CPU
+    ``but``. The short ones of 20 CPUs add up to 0.4 GiB, and they stay as they are."""
+    lists = _read_lists()
+    return sum(on_list for on, (on_list, _) in lists.items() if on != but and on_list >= LONG_LIST)
+
+
 @contextlib.contextmanager
 def on_one_cpu(cpu: int | None = None):
     """Keep this thread, and no other, on the CPU it is on, or on ``cpu``, and yield that CPU.

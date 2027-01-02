@@ -50,7 +50,7 @@ import torch.nn.functional as F
 
 from spark_ds41 import prompt_memory
 from spark_ds41.cluster_features import LONG_CHUNK_EARLY_BYTES, LONG_CHUNK_TOKEN_BYTES, get_memory_guard_bytes
-from spark_ds41.cpu_lists import cpu_list_bytes, empty_cpu_lists, on_one_cpu
+from spark_ds41.cpu_lists import cpu_list_bytes, empty_cpu_lists, long_list_bytes, on_one_cpu
 
 from . import _native
 from .copied_text import CopiedText
@@ -3046,8 +3046,10 @@ class GlobalExpertSlotPool:
             with self._fill_lock:
                 self._steps_running -= 1
                 self._last_step = time.monotonic()
+                # Not every step prepares memory: the sampling after each one takes 2 ms.
                 if self._step_is_small:
                     self._small_step_seconds = self._last_step - began
+                    self._step_is_small = False
 
     def count_prompt_experts(self, view_id: int, ids: np.ndarray) -> None:
         """Count the experts that a prompt step's routes (``ids``) name in the layer."""
@@ -4420,7 +4422,7 @@ class GlobalExpertSlotPool:
         with on_one_cpu():
             torch.cuda.empty_cache()
         now = _mem_available_bytes()
-        if 0 < limit - now <= cpu_list_bytes():
+        if 0 < limit - now <= long_list_bytes():
             # The guard does not count what waits on the CPUs' lists: some 50 ms.
             empty_cpu_lists()
             now = _mem_available_bytes()
@@ -4520,9 +4522,10 @@ class GlobalExpertSlotPool:
         if slots < wanted:
             # What waits on the other CPUs' lists has to come back to the shared free memory
             # before it helps, or before the memory guard counts it: some 50 ms, so only if
-            # it decides.
+            # it decides. Short lists stay as they are, so they do not count: one Spark looked
+            # for their 0.35 GiB again and again, 5 to 10 ms each time, and got nothing.
             enough = min(wanted, self.mapped_slots + MEMORY_BACK_MIN_SLOTS)
-            others = cpu_list_bytes() - (0 if cpu is None else cpu_list_bytes(cpu))
+            others = long_list_bytes(but=cpu)
             if fit(others) >= max(slots + 1, enough):
                 empty_cpu_lists()
                 slots = fit()

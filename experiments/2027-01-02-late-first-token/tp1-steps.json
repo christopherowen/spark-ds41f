@@ -1,0 +1,27 @@
+{
+  "notes": "One Spark, candidate 92 r11j with the smaller reserve of exp/2027-01-02-slot-reserve, and one line for each step: how long it took, what it missed and read, which slots had memory.",
+  "extends": {
+    "config": "experiments/2026-12-29-candidate-92/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/cpu_lists.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/cpu_lists.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2027-01-02-late-first-token/overlay/cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
