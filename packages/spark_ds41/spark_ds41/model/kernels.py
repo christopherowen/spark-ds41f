@@ -66,6 +66,23 @@ def ab_ffn_sub_splits(local_rows: int) -> tuple[tuple[int, ...], tuple[int, ...]
     return (qa,), (qb,)
 
 
+def attention_head_rows(local_rows: int, world_size: int) -> int:
+    """Rows of a rank's prompt attention that run before the rest, else 0.
+
+    The expert input of Half A leaves for the other ranks as soon as Half A's rows are
+    through attention, WO, mHC and the router. Computing all rows of attention first
+    delays that send by the whole of Half B, and past four ranks the work that should
+    hide the transfer is too short: at eight ranks each layer of a 29k chunk waits for
+    this input for about 1.5 ms. With this split Half B's attention hides most of it.
+
+    Every row's attention, WO-A and WO-B read that row's inputs only, so the output bits
+    do not depend on the split. Up to four ranks nothing changes.
+    """
+    if world_size <= 4 or local_rows < 2048:
+        return 0
+    return ab_ffn_split(local_rows)
+
+
 def current_ab_ffn_state() -> tuple[int, object | None]:
     """Return ``(ab_split_q, wait_sh_b)`` for the active AB_FFN layer, else ``(0, None)``."""
     return _AB_FFN_STATE.get()

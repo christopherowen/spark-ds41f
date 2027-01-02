@@ -58,6 +58,11 @@ def gather_rank_rows(x: torch.Tensor, rows: tuple[int, ...]) -> torch.Tensor:
     )
 
 
+def defers_half_b() -> bool:
+    """Whether the caller runs Half B of ``project_sp_full_heads`` itself (AB_FFN)."""
+    return _DEFERRED_WOB_SLOT.get() is not None
+
+
 @contextlib.contextmanager
 def defer_sp_full_wob_half():
     """Allow ``project_sp_full_heads`` to defer Half B of WO-B for AB_FFN overlap."""
@@ -865,8 +870,71 @@ class TileLangWOProjection:
             and 0 <= sp_rows.rank < sp_rows.world_size
         )
 
+    def _project_sp_full_split(
+        self, o_local, real: int, local: int, head_rows: int, attend_tail, then
+    ) -> torch.Tensor:
+        """WO-A and WO-B of the first ``head_rows`` rows now, and a deferred Half B:
+        ``attend_tail`` writes the other rows of ``o_local``, then both project them."""
+        from . import columns
+
+        defer_slot = _DEFERRED_WOB_SLOT.get()
+        if defer_slot is None:
+            raise RuntimeError("a split prompt attention needs a deferred Half B")
+        o_q, o_sf = o_local
+        a_q = o_q.view(real, -1)
+        a_sf = o_sf.view(real, -1).view(torch.uint32)
+        full_cols = self.sp_full_groups * self.rank_width
+        device = o_q.device
+        out = torch.empty((local, self.hidden), dtype=torch.bfloat16, device=device)
+        xq = torch.empty((real, full_cols), dtype=torch.float8_e4m3fn, device=device)
+        sf = torch.empty(
+            (real, 4 * scale_words(full_cols)), dtype=torch.uint8, device=device
+        )
+
+        def project(lo: int, hi: int) -> None:
+            self.sp_full_a_kernel(
+                a_q[lo:hi],
+                a_sf[lo:hi],
+                self.sp_full_a_weight,
+                self.sp_full_a_sf,
+                xq[lo:hi],
+                sf[lo:hi],
+            )
+            self.sp_full_b_kernel(
+                xq[lo:hi],
+                self.sp_full_b_weight,
+                sf[lo:hi].view(torch.uint32),
+                self.sp_full_b_sf,
+                out[lo:hi],
+            )
+
+        project(0, head_rows)
+        held = [attend_tail, project, then]
+        del attend_tail, project, then
+
+        def run_half_b() -> None:
+            attend, project_rows, then_cb = held
+            if attend is None:
+                return
+            attend()
+            project_rows(head_rows, real)
+            if real < local:
+                columns.zero_(out[real:local])
+            held[:] = [None, None, None]
+            if then_cb is not None:
+                then_cb()
+
+        defer_slot.append(run_half_b)
+        return out
+
     def project_sp_full_heads(
-        self, o_local: torch.Tensor, sp_rows, *, then=None
+        self,
+        o_local: torch.Tensor,
+        sp_rows,
+        *,
+        then=None,
+        attend_tail=None,
+        head_rows: int = 0,
     ) -> torch.Tensor:
         """Project local full-head attention output ``o_local`` (``[real, full_heads,
         head_dim]`` BF16) through full WO-A and single-pass rank-order-rounded WO-B
@@ -885,6 +953,12 @@ class TileLangWOProjection:
         if o_rows != real:
             raise ValueError(
                 f"V4.1 SP full-head WO expects {real} local rows, got {o_rows}"
+            )
+        if attend_tail is not None:
+            if not is_mxfp8 or not 0 < head_rows < real:
+                raise ValueError(f"bad attention split {head_rows} of {real} rows")
+            return self._project_sp_full_split(
+                o_local, real, local, head_rows, attend_tail, then
             )
         out = torch.empty(
             (local, self.hidden), dtype=torch.bfloat16, device=device

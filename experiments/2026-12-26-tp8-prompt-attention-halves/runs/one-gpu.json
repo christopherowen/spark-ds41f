@@ -1,0 +1,78 @@
+{
+ "first run": {
+  "result": "bits passed, clock unusable at 3672 rows with an index (noise 6.8%), stopped there",
+  "times": [
+   {
+    "rows": 3672,
+    "index_width": 0,
+    "whole_ms": 5.388,
+    "halves": [
+     2112,
+     1560
+    ],
+    "halves_ms": 5.689,
+    "noise_percent": 0.1
+   },
+   {
+    "rows": 3672,
+    "index_width": 512,
+    "whole_ms": 7.784,
+    "halves": [
+     2112,
+     1560
+    ],
+    "halves_ms": 7.828,
+    "noise_percent": 6.8
+   }
+  ]
+ },
+ "second run": {
+  "result": "10 passed",
+  "times": [
+   {
+    "rows": 3672,
+    "index_width": 0,
+    "whole_ms": 5.385,
+    "halves": [
+     2112,
+     1560
+    ],
+    "halves_ms": 5.704,
+    "noise_percent": 0.2
+   },
+   {
+    "rows": 3672,
+    "index_width": 512,
+    "whole_ms": 7.305,
+    "halves": [
+     2112,
+     1560
+    ],
+    "halves_ms": 8.112,
+    "noise_percent": 0.7
+   },
+   {
+    "rows": 4096,
+    "index_width": 0,
+    "whole_ms": 5.978,
+    "halves": [
+     2560,
+     1536
+    ],
+    "halves_ms": 6.089,
+    "noise_percent": 0.8
+   },
+   {
+    "rows": 4096,
+    "index_width": 512,
+    "whole_ms": 8.072,
+    "halves": [
+     2560,
+     1536
+    ],
+    "halves_ms": 8.193,
+    "noise_percent": 0.0
+   }
+  ]
+ }
+}

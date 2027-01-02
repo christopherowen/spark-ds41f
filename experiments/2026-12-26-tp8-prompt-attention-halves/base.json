@@ -1,0 +1,29 @@
+{
+ "repository_commit": "408d19a2352a088ab6db24a1f0aded620cf23f08",
+ "profile": "experiments/2026-12-24-candidate-90/tp8-switched.json",
+ "image_tag": "spark-ds41f:exp-candidate-90-r10k",
+ "image_digest": "sha256:7714c39d65afc896beb3299c4dd74cdcd7e7a115f3d9aab4855c9e10fcc71315",
+ "image_note": "our own build from source at this commit, so the digest is not that of your build; the same image on all eight nodes and in every boot",
+ "model": "DeepSeek-V4.1-Flash-1214",
+ "nodes": "8 DGX Spark on one switch",
+ "kernel": "7.0.0-1028-nvidia",
+ "page_size": 4096,
+ "driver": "620.73.04",
+ "site_overrides_on_both_arms": {
+  "max_num_seqs": 64,
+  "max_num_batched_tokens": 33152,
+  "kv_cache_memory_bytes": 8589934592,
+  "gpu_memory_utilization": 0.62,
+  "engram_on_disk": true,
+  "kv_offload": false,
+  "lite": false,
+  "ultra": false,
+  "glp": "unset",
+  "defragment_before_start": false,
+  "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": 2097152,
+  "scheduling_policy": "priority",
+  "default_chat_template_kwargs": {"thinking": false, "enable_thinking": false, "reasoning_effort": 100},
+  "local_overlays": "scheduler/mixin.py runs two decode steps instead of one at each pause of a prompt while up to 8 streams write; a middleware rewrites request fields"
+ },
+ "on_both_arms": "the even expert split (experiments/2026-12-26-tp8-even-expert-split)"
+}
