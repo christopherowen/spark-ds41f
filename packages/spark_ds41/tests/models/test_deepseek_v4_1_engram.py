@@ -1764,7 +1764,7 @@ def row_cache_memory(monkeypatch):
             "vllm.config.get_current_vllm_config_or_none", lambda: config
         )
 
-    monkeypatch.setattr(engram_module, "ENGRAM_ROW_CACHE_ROWS", 262_144)
+    monkeypatch.setattr(engram_module, "ENGRAM_ROW_CACHE_ROWS", None)
     yield set_memory
     engram_module._auto_row_cache_rows.cache_clear()
 
@@ -1804,11 +1804,24 @@ def test_expert_offload_shapes_keep_default_row_cache_before_slot_pool_allocates
     assert engram_module._engram_row_cache_rows() == 262_144
 
 
-@pytest.mark.parametrize("rows", [0, 65_536, 8_388_608])
+@pytest.mark.parametrize("rows", [0, 65_536, 262_144, 8_388_608])
 def test_a_set_row_cache_size_is_used_as_is(row_cache_memory, monkeypatch, rows):
     row_cache_memory(16.5, 39.0)
     monkeypatch.setattr(engram_module, "ENGRAM_ROW_CACHE_ROWS", rows)
     assert engram_module._engram_row_cache_rows() == rows
+
+
+def test_row_cache_env_parser_distinguishes_auto_and_explicit_262144():
+    assert engram_module._parse_row_cache_rows(None) is None
+    assert engram_module._parse_row_cache_rows("") is None
+    assert engram_module._parse_row_cache_rows("auto") is None
+    assert engram_module._parse_row_cache_rows("AUTO") is None
+    assert engram_module._parse_row_cache_rows("262144") == 262_144
+    assert engram_module._parse_row_cache_rows("0") == 0
+    with pytest.raises(ValueError):
+        engram_module._parse_row_cache_rows("-1")
+    with pytest.raises(ValueError):
+        engram_module._parse_row_cache_rows("invalid")
 
 
 def _make_engram_sync_fixture(

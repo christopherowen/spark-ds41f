@@ -4,6 +4,7 @@
 
 from spark_ds41.engram_rows.rows import (
     DEFAULT_CACHE_ROWS,
+    ENGRAM_READER_STAT_KEYS,
     PACKED_PAGE_BYTES,
     PACKED_ROW_BYTES,
     PACKED_ROWS_PER_PAGE,
@@ -16,6 +17,7 @@ from spark_ds41.engram_rows.rows import (
 
 __all__ = [
     "DEFAULT_CACHE_ROWS",
+    "ENGRAM_READER_STAT_KEYS",
     "EngramDiskRows",
     "MappedHostAllocation",
     "PACKED_PAGE_BYTES",

@@ -4,8 +4,10 @@
 
 import hashlib
 import os
+from collections.abc import Sequence
 from contextlib import suppress
 from functools import lru_cache
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -23,6 +25,7 @@ from vllm.model_executor.layers.linear import ColumnParallelLinear, ReplicatedLi
 from vllm.model_executor.utils import set_weight_attrs
 from spark_ds41.direct_io.weight_transfer import copy_weight, get_file_tensor_source
 from spark_ds41.engram_rows import (
+    ENGRAM_READER_STAT_KEYS,
     EngramDiskRows,
     MappedHostAllocation,
     column_compaction_map,
@@ -37,14 +40,16 @@ _FP8_BLOCK_ROWS = 32
 
 def _roce_all_gather_chunk_rows(local_tensor: torch.Tensor, dim: int) -> int:
     """Maximum rows per all-gather slice when ``local_tensor`` (2-D ``[T, C]``)
-    exceeds the one-shot RoCE capture slot (e.g. TP4 Engram WKV at 336..408 rows);
-    returns ``T`` when a single all-gather is accepted."""
+    exceeds the one-shot RoCE capture slot or collective output limit (e.g. TP4
+    Engram WKV at 336..408 rows or TP5..TP8 at 408 rows); returns ``T`` when a
+    single all-gather is accepted."""
     num_tokens = local_tensor.shape[0]
     if num_tokens <= 1 or not model_parallel_is_initialized():
         return num_tokens
     from vllm.distributed import get_tp_group
 
-    dev_comm = getattr(get_tp_group(), "device_communicator", None)
+    tp_group = get_tp_group()
+    dev_comm = getattr(tp_group, "device_communicator", None)
     roce_comm = getattr(dev_comm, "roce_ar_comm", None)
     if (
         roce_comm is None
@@ -58,6 +63,46 @@ def _roce_all_gather_chunk_rows(local_tensor: torch.Tensor, dim: int) -> int:
         max_gather = int(getattr(roce_comm, "max_gather_bytes", 0))
     if max_gather <= 0:
         max_gather = int(getattr(roce_comm, "all_reduce_capacity_bytes", 0))
+    max_collective = 0
+    for attr in ("max_collective_bytes", "_max_collective_bytes"):
+        val = getattr(roce_comm, attr, None)
+        if callable(val):
+            try:
+                val = val()
+            except Exception:
+                val = 0
+        if val is not None and not isinstance(val, bool):
+            try:
+                parsed = int(val)
+            except (TypeError, ValueError):
+                parsed = 0
+            if parsed > 0:
+                max_collective = parsed
+                break
+    if max_collective <= 0:
+        env_collective = os.environ.get("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES")
+        if env_collective:
+            try:
+                parsed = int(env_collective)
+            except ValueError:
+                parsed = 0
+            if parsed > 0:
+                max_collective = parsed
+    if max_collective > 0:
+        tp_size = int(
+            getattr(roce_comm, "world_size", 0)
+            or getattr(tp_group, "world_size", 0)
+            or 0
+        )
+        if tp_size <= 0:
+            tp_size_fn = globals().get("get_tensor_model_parallel_world_size")
+            if callable(tp_size_fn):
+                tp_size = int(tp_size_fn())
+        if tp_size > 0:
+            per_rank_cap = max(1, max_collective // tp_size)
+            max_gather = (
+                min(max_gather, per_rank_cap) if max_gather > 0 else per_rank_cap
+            )
     if max_gather <= 0 or row_bytes <= 0:
         return num_tokens
     max_rows = max(1, max_gather // row_bytes)
@@ -257,11 +302,28 @@ ENGRAM_READ_DELAY_S = 0.0
 # the GPU's, or the step fails with both.
 ENGRAM_CHECK_EARLY_IDS = False
 ENGRAM_PACKED_DIR = os.environ.get("SPARK_DS41F_ENGRAM_PACKED_DIR", "/cache/spark-ds41f/engram-264-v1")
-# Rows of each on-disk table a rank keeps in host memory. The default stands for "as
-# many as memory allows" (``_engram_row_cache_rows``); any other number is used as is.
+# Rows of each on-disk table a rank keeps in host memory. Unset or "auto"
+# selects automatic sizing from available memory (``_engram_row_cache_rows``);
+# an explicit integer (including 262144) is used as is.
 _DEFAULT_ROW_CACHE_ROWS = 262_144
-ENGRAM_ROW_CACHE_ROWS: int = int(
-    os.environ.get("SPARK_DS41F_ENGRAM_CACHE_ROWS", _DEFAULT_ROW_CACHE_ROWS)
+
+
+def _parse_row_cache_rows(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text or text.lower() == "auto":
+        return None
+    value = int(text)
+    if value < 0:
+        raise ValueError(
+            f"SPARK_DS41F_ENGRAM_CACHE_ROWS must be >= 0 or 'auto', got {raw!r}"
+        )
+    return value
+
+
+ENGRAM_ROW_CACHE_ROWS: int | None = _parse_row_cache_rows(
+    os.environ.get("SPARK_DS41F_ENGRAM_CACHE_ROWS")
 )
 _ROW_CACHE_SIZES = (262_144, 524_288, 1_048_576, 2_097_152, 4_194_304)
 # A cached row's weights, scales, tag and use counters (engram_rows/_row_plan.h).
@@ -337,7 +399,11 @@ def _auto_row_cache_rows() -> int:
 
 
 def _engram_row_cache_rows() -> int:
-    if ENGRAM_ROW_CACHE_ROWS != _DEFAULT_ROW_CACHE_ROWS:
+    if ENGRAM_ROW_CACHE_ROWS is not None:
+        if ENGRAM_ROW_CACHE_ROWS < 0:
+            raise ValueError(
+                f"ENGRAM_ROW_CACHE_ROWS must be >= 0, got {ENGRAM_ROW_CACHE_ROWS}"
+            )
         return ENGRAM_ROW_CACHE_ROWS
     return _auto_row_cache_rows()
 
@@ -1042,7 +1108,7 @@ class ParallelEngramEmbedding(nn.Module):
         self.hashes = hashes
         self.num_tokens = num_tokens
 
-    def stage_rows(self, tokens, stream, early=None):
+    def stage_rows(self, tokens, stream, early=None, *, is_prefill: bool | None = None):
         """Queue a step's rows: hand the reader the row IDs of its ``tokens`` tokens
         (``hashes``, with the live token count in ``num_tokens``, both written before
         on ``stream``) and the IDs the host hashed (``early`` [tokens, 24] int64 on the
@@ -1050,7 +1116,12 @@ class ParallelEngramEmbedding(nn.Module):
         rows."""
         if torch.cuda.is_current_stream_capturing():
             raise RuntimeError("Disk Engram staging must run outside compile/capture")
-        self.disk_rows.stage(stream, self.hashes, tokens * 24, early)
+        if is_prefill is None:
+            self.disk_rows.stage(stream, self.hashes, tokens * 24, early)
+        else:
+            self.disk_rows.stage(
+                stream, self.hashes, tokens * 24, early, is_prefill=is_prefill
+            )
 
     def stage_no_rows(self):
         """A dummy step: the gather writes zeros and waits for nothing."""
@@ -1116,6 +1187,7 @@ def _sync_tp_after_engram_disk_open(error: str | None = None) -> None:
 
 class Engram(nn.Module):
     supports_fused_post = True
+    _supports_is_prefill = True
 
     def __init__(
         self,
@@ -1324,12 +1396,15 @@ class Engram(nn.Module):
         ):
             self.wkv.gather_sp_shards()
 
-    def stage_rows(self, tokens, stream, early=None):
+    def stage_rows(self, tokens, stream, early=None, *, is_prefill: bool | None = None):
         """Queue the disk rows of this step's ``tokens`` tokens (their row IDs in
         ``embed_tokens.hashes``; ``early``: the IDs the host hashed); the forward
         gathers them."""
         self.invalidate_disk_output()
-        self.embed_tokens.stage_rows(tokens, stream, early)
+        if is_prefill is None:
+            self.embed_tokens.stage_rows(tokens, stream, early)
+        else:
+            self.embed_tokens.stage_rows(tokens, stream, early, is_prefill=is_prefill)
         self._disk_prepared_tokens = tokens
         self._disk_prepared = True
 
@@ -1619,3 +1694,71 @@ class Engram(nn.Module):
         gate = engram_gate_blocked if blocked else engram_gate
         gate(state, kv, self.norm_weights, token_mask, mix_out, self.eps, self.hc_mult)
         return out.view_as(hidden_states)
+
+
+def collect_disk_engram_stats(models: Sequence[Any]) -> list[dict[str, Any]]:
+    """Read-only snapshot of native disk Engram reader counters across ``models``."""
+    entries: list[dict[str, Any]] = []
+    seen_readers: set[int] = set()
+    for model in models:
+        modules = model.modules() if hasattr(model, "modules") else (model,)
+        for mod in modules:
+            embed = getattr(mod, "embed_tokens", None)
+            disk_rows = getattr(embed, "disk_rows", None)
+            if disk_rows is None or id(disk_rows) in seen_readers:
+                continue
+            if getattr(disk_rows, "_closed", False) or (
+                hasattr(disk_rows, "_reader") and disk_rows._reader is None
+            ):
+                continue
+            cache_stats_fn = getattr(disk_rows, "cache_stats", None)
+            stats_fn = getattr(disk_rows, "stats", None)
+            if callable(cache_stats_fn):
+                raw = cache_stats_fn()
+            elif callable(stats_fn):
+                raw = stats_fn()
+            else:
+                continue
+            seen_readers.add(id(disk_rows))
+            caps = getattr(embed, "caps", None)
+            hits = int(raw.get("cache_hits", 0))
+            misses = int(raw.get("cache_misses", 0))
+            total = hits + misses
+            entry: dict[str, Any] = {
+                "layer_id": int(getattr(caps, "layer_id", -1)),
+                "layer_hash_index": int(getattr(mod, "layer_hash_index", -1)),
+                "tp_rank": int(getattr(caps, "tp_rank", 0)),
+                "cache_rows": int(raw.get("cache_rows", getattr(disk_rows, "cache_rows", 0))),
+                "steps": int(raw.get("steps", 0)),
+                "lookups": int(raw.get("lookups", 0)),
+                "queued": int(raw.get("queued", 0)),
+                "cache_hit_rate": float(
+                    raw.get(
+                        "cache_hit_rate",
+                        float(hits) / float(total) if total > 0 else 0.0,
+                    )
+                ),
+            }
+            for key in ENGRAM_READER_STAT_KEYS:
+                entry[key] = raw.get(key, 0.0 if key.endswith("_seconds") else 0)
+            entries.append(entry)
+    return entries
+
+
+def format_disk_engram_stats(entries: Sequence[dict[str, Any]]) -> str:
+    """Compact human-readable summary of ``collect_disk_engram_stats`` entries."""
+    lines = []
+    for e in entries:
+        lines.append(
+            f"layer={e['layer_id']} rank={e['tp_rank']} "
+            f"steps={e['steps']} lookups={e['lookups']} "
+            f"cache_hits={e['cache_hits']} cache_misses={e['cache_misses']} "
+            f"hit_rate={e['cache_hit_rate']:.4f} "
+            f"read_calls={e['read_calls']} unique_blocks={e['unique_blocks']} "
+            f"read_bytes={e['read_bytes']} "
+            f"ids_wait_seconds={e['ids_wait_seconds']:.6f} "
+            f"read_seconds={e['read_seconds']:.6f} "
+            f"consumed_wait_seconds={e['consumed_wait_seconds']:.6f} "
+            f"early_read_seconds={e['early_read_seconds']:.6f}"
+        )
+    return "; ".join(lines)
