@@ -36,5 +36,5 @@ The same load (`speed-same.py`, `after.py`), r11j before and with the change:
 One run each, so differences of 1% say little. **The late first token right after long prompts is not fixed by it**, as had been hoped. 2.77 GiB is above the 2.6 we ask for,
 but the heaviest load (`full.sh`) is still to run.
 
-Tests: 51 in `test_prompt_memory.py` and `test_cpu_lists.py`, 43 in `test_expert_pool_prefill_plan.py`, all passed on dgx2. In a first run 11 of the 43 failed because the
+Tests: 50 in `test_prompt_memory.py` and `test_cpu_lists.py`, 43 in `test_expert_pool_prefill_plan.py`, all passed on dgx2. In a first run 11 of the 43 failed because the
 container did not allow io_uring.
