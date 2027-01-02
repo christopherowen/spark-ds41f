@@ -6,6 +6,7 @@ placeholder widening, and attention-sink provisional draft-zero helpers."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import bisect
 import itertools
 import time
 from typing import TYPE_CHECKING, Any
@@ -152,6 +153,12 @@ class SparkSchedulerMixin:
     # A round figure, about 60% of tp4-ring's rate at 131K tokens. Lower lets a long
     # prompt be passed for longer after it arrives.
     _SHORTEST_FIRST_TOKENS_PER_S: float = 10_000.0
+    # By Sparks, where experts come from the drive: (tokens to prefill, seconds alone), measured
+    # 2027-01-02. The first few hundred tokens need most of the experts, so they cost the most.
+    _PROMPT_ALONE_S: dict[int, tuple[tuple[int, float], ...]] = {
+        1: ((0, 0.3), (55, 0.8), (300, 4.1), (1_150, 6.8), (4_000, 8.1), (40_000, 13.0), (145_000, 34.3)),
+        2: ((0, 0.1), (55, 0.15), (300, 0.7), (1_400, 1.2), (4_000, 1.9), (40_000, 6.8), (110_000, 16.6)),
+    }
     # A prompt of several chunks passes the long one being prefilled when it has at
     # most this fraction of that one's tokens left.
     _PASS_LENGTH_RATIO: int = 4
@@ -1259,13 +1266,24 @@ class SparkSchedulerMixin:
             yield_now, num_runnable_decodes=num_runnable_decodes
         )
 
+    def _spark_prompt_alone_s(self, tokens: int) -> float:
+        """About how long ``tokens`` that are not in the cache take to prefill alone."""
+        parallel = getattr(self, "parallel_config", None)
+        table = self._PROMPT_ALONE_S.get(getattr(parallel, "world_size", 0))
+        if table is None:
+            return tokens / self._SHORTEST_FIRST_TOKENS_PER_S
+        k = min(max(1, bisect.bisect_left(table, (tokens,))), len(table) - 1)
+        (few, short), (many, long) = table[k - 1], table[k]
+        return short + (tokens - few) * (long - short) / (many - few)
+
     def _spark_order_waiting(self, scan: int = 16) -> None:
         """Order the first ``scan`` waiting prompts by when each would finish if
         it had prefilled alone from its arrival.
 
         Prompts that arrive together go shortest first. A later prompt passes an
         earlier one only while the earlier one could still be prefilling, so no
-        prompt can be passed forever. Requests that hold blocks or wait for
+        prompt can be passed forever. What the cache has does not count: one that goes on
+        with a cached conversation is short, however long that is. Requests that hold blocks or wait for
         something keep their places, and priority scheduling keeps its order.
         """
         if (
@@ -1276,13 +1294,9 @@ class SparkSchedulerMixin:
             return
         from vllm.v1.request import RequestStatus
 
-        threshold = self.scheduler_config.long_prefill_token_threshold
-
         def finish(req: Request) -> float:
-            tokens = req.num_tokens
-            if tokens > threshold:
-                tokens -= self._spark_waiting_computed_tokens(req)
-            return req.arrival_time + tokens / self._SHORTEST_FIRST_TOKENS_PER_S
+            left = req.num_tokens - self._spark_waiting_computed_tokens(req)
+            return req.arrival_time + self._spark_prompt_alone_s(left)
 
         head = list(itertools.islice(self.waiting, scan))
         slots = [

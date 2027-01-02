@@ -1,0 +1,43 @@
+
+
+# --- Diagnosis, experiments/2027-01-02-late-first-token: one line a step in /cache/late-first-token/steps.jsonl ---
+def _write_down_each_step() -> None:
+    os.makedirs("/cache/late-first-token", exist_ok=True)
+    out = open("/cache/late-first-token/steps.jsonl", "w", buffering=1)
+    prepare, step = GlobalExpertSlotPool.prepare_memory, GlobalExpertSlotPool.step
+    keys = ("misses", "hits", "lookahead_hits", "w13_wait_ns", "w2_wait_ns", "host_sync_ns", "total_bytes_read", "bg_bytes_read")
+
+    def now(pool) -> dict:
+        with open("/proc/diskstats") as lines:
+            disk = [line.split() for line in lines]
+        disk = [d for d in disk if re.fullmatch(r"nvme\d+n\d+", d[2])]
+        found = pool.timing_summary()
+        return {k: int(found[k]) for k in keys} | {
+            "disk_read": sum(int(d[5]) for d in disk) * 512, "disk_written": sum(int(d[9]) for d in disk) * 512,
+            "slots": int(pool.mapped_slots), "resident": int(np.count_nonzero(pool.slot_owner_layer >= 0)),
+        }
+
+    def prepare_memory(self, rows, **kw):
+        began = time.monotonic()
+        prepare(self, rows, **kw)
+        self._seen_step = {"rows": int(rows), "prompt": bool(kw.get("prompt")), "prepare_ms": round(1e3 * (time.monotonic() - began), 2), "slots_then": int(self.mapped_slots)}
+
+    @contextlib.contextmanager
+    def timed(self):
+        self._seen_step, began, before = {}, time.monotonic(), now(self)
+        try:
+            with step(self):
+                entered = time.monotonic()
+                yield
+        finally:
+            ended, after = time.monotonic(), now(self)
+            line = {"at": round(time.time(), 4), "ms": round(1e3 * (ended - began), 2), "entry_ms": round(1e3 * (entered - began), 2)} | self._seen_step
+            line |= {k: after[k] - before[k] for k in (*keys, "disk_read", "disk_written")}
+            out.write(json.dumps(line | {k: after[k] for k in ("slots", "resident")} | {"parts_left": len(getattr(self, "_parts_back", ()))}) + "\n")
+
+    GlobalExpertSlotPool.prepare_memory, GlobalExpertSlotPool.step = prepare_memory, timed
+
+
+import re  # noqa: E402
+
+_write_down_each_step()

@@ -57,22 +57,35 @@ Faults that came up with it, all fixed:
   the slots took the lent memory back at once. They now get it in parts of 256 MiB beside the steps that
   follow ([record](../2027-01-01-idle-memory-return/README.md)).
 
-The [image](receipts/image-r11h.json) is built on dgx1 from `e27e27840c9`.
+The [image](receipts/image-r11l.json) is r11l, built from `e44da5cdc9e`. It has three corrections more than [r11h](receipts/image-r11h.json),
+which was in the candidate until 2027-01-02:
+
+- One Spark: a short prompt right after long ones got its first token 30 to 40 ms late, because the lent memory came back in 37
+  steps instead of a few ([record](../2027-01-02-late-first-token/README.md)).
+- Prompts that wait are ordered by what is left to compute, not by their length. Follow-ups of a conversation no longer wait
+  behind new prompts. One Spark, one request a second: the mean first token comes 20% sooner. 24 at once: 32% sooner on one Spark and 26% on two.
+  **New prompts wait longer in such a burst,** 13% on one Spark and 26% on two, and the whole burst takes 3 and 6% longer
+  ([record](../2027-01-02-cached-first/README.md)).
+- Small buffers that last kept 190 MiB unused around them. They have memory of their own now ([record](../2027-01-02-allocator-gap/README.md)).
 
 **What is checked, on 2027-01-02,** with this image unless another is named. "Full load" is a context of a million
 tokens, long and short prompts after it, and images:
 
 | Sparks | Starts | What ran | Least memory available, GiB | Late groups of eight |
 |---|---:|---|---:|---:|
-| one | 5 | answers, speed, groups, prompts of mixed length, full load | 3.32 | 0 of 72 |
-| two, 11,650 slots | 2 | the same | 2.77 | 0 of 18 |
-| three | 2 | answers, speed | 9.21 | |
-| four | 2 | answers, speed | 11.50 | |
+| one | 5 | answers, speed, groups, prompts of mixed length, full load | 2.77 | 0 of 54 |
+| two, 11,650 slots | 5 | the same, full load in two of them | 2.63, 2.77 | 0 of 36 |
+| three | 1 | answers, speed, prompts of mixed length | 9.21 | |
+| four | 1 | the same, and prompts that wait | 11.02 | |
+
+The least memory is lower than with r11j under the same load (3.05 on one Spark, 2.90 on two), but what is free is the same: more of it waited on the
+CPUs' own lists at that moment, which the number leaves out. With them it is 3.21 GiB against 3.17 on one Spark, and 3.12 and 3.10 against 3.12 on two
+([memory](../../docs/memory-management.md)). The guard, which stops the engine at 2 GiB, does not count them either.
 
 - Answers: 85 requests, greedy or seeded, are word for word the same in every start on a shape, and the same as
-  with the earlier builds of the Rust server. 109 of 109 prompts of mixed length too, on one and on two Sparks.
-- Image r11g, which differs only in the last fault above: two Sparks with the same load twice, 2.72 GiB.
-- Repository tests: `test_lab`, `test_deep_prompt_pacing` and `test_prefill_segment_starvation` fail, as
+  with the earlier builds of the Rust server. 65 prompts of mixed length too, compared on one and on two Sparks.
+- Package tests in the image: 1,042 passed, 1 skipped.
+- Repository tests, run with r11h: `test_lab`, `test_deep_prompt_pacing` and `test_prefill_segment_starvation` fail, as
   before this revision.
 
 ## Revision 10b

@@ -1,6 +1,6 @@
 # vLLM's Rust API server instead of the Python one
 
-Base: candidate 92, revision 9 (`87c073f40e1`), vLLM `770a0d5eab90` (v0.36.0). Status: in candidate 92 for every shape since revision 11; the runs of its final image are still to come.
+Base: candidate 92, revision 9 (`87c073f40e1`), vLLM `770a0d5eab90` (v0.36.0). Status: in candidate 92 for every shape since revision 11, as its only server. Result: [With the final image](#with-the-final-image).
 
 ## Question
 
@@ -204,6 +204,90 @@ These are medians of six runs, and they hide two things that only the single run
 - **That was true for a fresh engine only.** After other work 6 of 72 groups were late on one Spark, always at the same places. This cause is older than the Rust server: the 28 tokens that every chat starts with fell out of memory and were read back from the drive, and the step began without the requests that waited for them. Since image r11h 0 of 72 are late ([record](../2027-01-02-shared-opening/README.md)).
 
 The engine sets the pace here, and the server's part disappears in it. After a restart with the Rust server the prompts on the drive are still there: `KV offload: 5536 blocks (1.2 GiB a node) kept from before the restart`.
+
+### With the final image
+
+Image r11h (`e27e27840c9`) against revision 9 with the Python server, 2 January, in turns on the same nodes. Revision 9 has
+10,900 slots on two Sparks and 5,903 on one. First token in ms, decode in tokens per second. The long texts are a little
+shorter with r11h (7,879 instead of 8,541 tokens, and so on), so only the short ones are compared:
+
+| | Four Sparks, revision 9 | Four Sparks, r11h | Three Sparks, revision 9 | Three Sparks, r11h |
+|---|---:|---:|---:|---:|
+| 1 × 55, first token | 88.8, 89.5 | 85.9, 87.7, 88.0 | 106.8, 110.6 | 103.9, 105.2, 104.2, 106.9 |
+| 1 × 55, decode | 88.82, 88.66 | 88.45, 88.57, 88.32 | 66.09, 66.70 | 66.74, 66.81, 66.72, 66.48 |
+| 8 × 55, first token | 173.4, 172.9 | 159.4, 159.0, 159.4 | 197.5, 196.3 | 179.4, 181.2, 178.4, 181.1 |
+| 8 × 55, decode | 257.76, 257.79 | 256.65, 256.66, 258.04 | 202.23, 202.93 | 204.36, 202.13, 202.77, 203.37 |
+| 8 × 1,186, first token | 929, 931 | 881, 883, 880 | 1,302, 1,303 | 1,277, 1,279, 1,280, 1,281 |
+| lowest memory on the head, GiB | 10.77, 10.75 | 11.50, 11.57, 11.54 | 8.77, 8.80 | 9.67, 9.67, 9.49, 9.48 |
+
+Groups of eight get their first token 8 to 9% sooner, and the head keeps 0.7 to 0.9 GiB more. Decoding is the same on three Sparks;
+on four, one request is 0.3% slower, about what two starts of one version differed by on two Sparks (46.94 and 46.78). Two Sparks were compared the same
+way [above](#with-the-engine).
+
+One Spark decodes at the same speed (22.6 and 58.0 tokens per second, against 22.6 and 58.1). One thing is later there: the first token of a single
+short prompt right after long ones takes 564 to 572 ms on average with r11h, 578 with r11i and 571 with r11j, against 538 with revision 9. Part of it
+may be the node (dgx4 is 1 to 3% slower than dgx3 with the same image). r11i and r11j were meant to fix it and do not. Three seconds after the long prompts
+all versions are equal (373 to 396 ms).
+
+The cause is a fault in that fix. The slots get the memory that they lend to long prompts back beside the next steps, as many parts as fit into a step's time, and the time
+was taken from the 2 ms of sampling that follow each step of the model. So one part of 37 came back a step, and the next short prompt found 26 missing. With all of them back at once it
+is as fast as revision 9 (685 ms in that run, against 685 and 696 with revision 9 and 713 and 716 with r11j). The correction is in image r11l ([record](../2027-01-02-late-first-token/README.md)).
+
+### Image r11l
+
+Three corrections after r11h, each with a record of its own. Against r11j, which differs from r11h only in two attempts at the first of them:
+
+| | r11j | r11l |
+|---|---:|---:|
+| One Spark: first token of a short prompt right after long ones, two nodes, ms ([record](../2027-01-02-late-first-token/README.md)) | 716, 713 | 677, 685 |
+| One Spark: 32 prompts, one a second, mean first token, s ([record](../2027-01-02-cached-first/README.md)) | 57.7 | 45.9 |
+| Two Sparks: 24 prompts at once, mean first token, s | 9.45, 9.24 | 6.85, 7.01 |
+| the same, prompts without a cached beginning | 9.41, 9.29 | 11.66, 11.92 |
+| One Spark: memory that PyTorch holds unused, MiB ([record](../2027-01-02-allocator-gap/README.md)) | 295 | 105 |
+
+Speed otherwise (one Spark, one start each; two Sparks, against r11j with a smaller memory reserve that was not kept):
+
+| | one, r11j | one, r11l | two, before | two, r11l |
+|---|---:|---:|---:|---:|
+| 1 × 55, first token, ms | 861 | 831 | 145.0 | 144.2 |
+| 1 × 55, decode, tokens/s | 22.75 | 22.87 | 46.08 | 46.09 |
+| 8 × 55, decode, tokens/s | 57.95 | 58.17 | 138.57 | 137.31 |
+| 1 × 1,145, first token, ms | 6,890 | 6,931 | 1,219 | 1,216 |
+| 8 × 1,213, first token, ms | 12,493 | 12,506 | 3,134 | 3,136 |
+
+All 85 answers are the same as with the earlier images, on one and on two Sparks. Least memory available under the same heaviest load on one Spark: 3.05 GiB with r11j, 2.77 with r11l,
+both for about two seconds, when images come right before a long prompt. Over 99% of the time it was 3.07 and 3.13 or more.
+On two Sparks it was 2.63 and 2.77 GiB in two starts of r11l, 2.90 with r11j under the same load, and 2.69 to 2.77 in four runs of earlier images.
+
+**That is not memory that r11l takes.** `MemAvailable` leaves out what was freed and waits on the CPUs' own lists, and there was more of it at those moments. GiB:
+
+| Lowest point of the same load | r11j | r11l |
+|---|---:|---:|
+| One Spark, available | 3.05 | 2.77 |
+| with the lists | 3.17 | 3.21 |
+| Two Sparks, available | 2.90 | 2.63, 2.77 |
+| with the lists | 3.12 | 3.12, 3.10 |
+
+On two Sparks the lists were fuller only on the head, in the 90 s after the first text of a million tokens, in both starts (430 and 438 MiB in the median, 348 with r11j).
+What fills them there is not known: it is not that the engine empties them less often, which it did in none of the runs in that time.
+
+Three and four Sparks, one start each, r11l against the runs of r11h (three) and r11j (four):
+
+| | three, r11h | three, r11l | four, r11j | four, r11l |
+|---|---:|---:|---:|---:|
+| 1 × 55, first token, ms | 104.2, 106.9 | 106.6 | 86.5, 84.9 | 88.3 |
+| 1 × 55, decode, tokens/s | 66.72, 66.48 | 66.59 | 88.02, 88.12 | 88.12 |
+| 8 × 55, decode, tokens/s | 202.77, 203.37 | 204.00 | 256.1, 257.0 | 255.06 |
+| 4 × 35,988 (r11h on three: 35,943), first token, ms | 9,610, 9,641 | 9,550 | 5,842 | 5,910 |
+| least memory available on the head, GiB | 9.49, 9.48 | 9.50 | 11.40 | 11.02 |
+
+All 85 answers are the same there too. 65 prompts of mixed length had no error on any of the four shapes.
+
+**Recommendation:** the Rust server on every shape. One Spark gains 100 experts and two Sparks 750 half experts, for which the smaller server is
+one reason of three ([memory](../../docs/memory-management.md)); three and four Sparks gain the sooner first tokens of groups.
+
+Raw prompts on `/v1/completions` that are instructions, such as "Write a haiku about rain.", may give an empty text. That is the model:
+without a chat around it the end of the text is its most likely next token (probability 0.10 and 0.54 for two such prompts).
 
 **More expert slots with the memory.** On two Sparks the server's part, 0.75 GiB, would be 90 slots of 8.51 MiB. What limited the slots was another thing: PyTorch kept the blocks of every prompt length, 2.6 to 3.8 GiB under the heaviest load. Since they go back in time
 ([record](../2027-01-01-two-spark-prompt-cache/README.md)), 11,050 slots pass that load (`full.sh`: short and long prompts, a full context, requests after it, images) with 2.77 GiB or more available on both nodes of two pairs; before, 10,900 were the most. **A later run with the final image went down to 2.30 GiB**, under the 2.6 we ask for, so 11,050 is not safe as it was.

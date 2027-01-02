@@ -1,0 +1,22 @@
+{
+  "notes": "Two Sparks, the same hook as tp1-alloc; the control file exists on the head alone.",
+  "extends": {
+    "config": "experiments/2026-12-29-candidate-92/tp2-direct.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2027-01-02-engine-settings/overlay/cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

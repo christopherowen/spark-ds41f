@@ -597,6 +597,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 with monkeypatch.context() as patch:
                     patch.setattr(pool, "_processes_grow_to", 0)
                     patch.setattr(cache, "cpu_list_bytes", lambda cpu=None: 0)
+                    patch.setattr(cache, "long_list_bytes", lambda but=None: 0)
                     patch.setattr(
                         cache, "_mem_available_bytes", lambda: pool.memory_to_leave + half
                         + ends - sum(a.end for a in pool._mapped_arrays)

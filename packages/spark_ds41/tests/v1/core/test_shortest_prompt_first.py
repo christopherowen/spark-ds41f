@@ -30,7 +30,8 @@ class _Queue(deque):
 
 
 class _Scheduler(SparkSchedulerMixin):
-    def __init__(self, waiting, hits=None, policy="fcfs", window=0):
+    def __init__(self, waiting, hits=None, policy="fcfs", window=0, sparks=4):
+        self.parallel_config = SimpleNamespace(world_size=sparks)
         self.waiting = _Queue(waiting)
         self.policy = SimpleNamespace(value=policy)
         self.cache_aware_window = window
@@ -63,6 +64,30 @@ def test_prompts_that_arrive_together_run_shortest_first():
 def test_length_is_what_is_left_to_prefill():
     waiting = [_req("cold", 40_000), _req("follow-up", 200_000)]
     assert _Scheduler(waiting, {"follow-up": 198_000}).order() == ["follow-up", "cold"]
+
+
+@pytest.mark.parametrize("sparks", [1, 2, 4])
+def test_a_short_conversation_in_the_cache_counts_as_its_last_question(sparks):
+    """One Spark, 2027-01-02: 12 that went on with 2,750 cached tokens got their first token after
+    54 s on average, like 12 new ones of 3,300, since only prompts past 32,768 tokens had the
+    cached part taken off."""
+    waiting = [_req("new", 3_300), _req("follow-up", 5_000)]
+    assert _Scheduler(waiting, {"follow-up": 4_900}, sparks=sparks).order() == ["follow-up", "new"]
+
+
+def test_slow_clusters_let_a_prompt_be_passed_for_as_long_as_it_takes_there():
+    hits = {"late": 2_700}
+    for sparks, passes_until in ((1, 6.0), (2, 1.5), (4, 0.3)):
+        for arrival, order in ((passes_until, ["late", "new"]), (passes_until + 2, ["new", "late"])):
+            waiting = [_req("new", 3_300), _req("late", 2_764, arrival=arrival)]
+            assert _Scheduler(waiting, hits, sparks=sparks).order() == order
+
+
+@pytest.mark.parametrize("sparks", [1, 2, 3, 4, 8])
+def test_more_tokens_take_longer_alone(sparks):
+    alone = _Scheduler([], sparks=sparks)._spark_prompt_alone_s
+    times = [alone(n) for n in (0, 1, 55, 56, 300, 1_200, 4_000, 39_999, 145_000, 1_000_000)]
+    assert times == sorted(set(times)) and times[0] >= 0
 
 
 def test_a_long_prompt_is_passed_only_while_it_could_be_prefilling():
