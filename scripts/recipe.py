@@ -1333,7 +1333,9 @@ def _merge_lite_dict(base_lite: dict, over_lite: dict) -> dict:
 def _validate_lite_speculative(spec_cfg: object) -> tuple[dict[str, object], bool]:
     if isinstance(spec_cfg, bool):
         spec_dict: dict[str, object] = {
-            "relax_acceptance": spec_cfg,
+            # The boolean shorthand takes the runtime's defaults, and
+            # relaxation is opt-in only, so it stays off here.
+            "relax_acceptance": False,
             "dead_rows_tau": 0.30 if spec_cfg else None,
             "gcouple_scale": spec_cfg,
         }
@@ -1347,7 +1349,7 @@ def _validate_lite_speculative(spec_cfg: object) -> tuple[dict[str, object], boo
     else:
         raise SystemExit("lite.speculative must be a boolean or an object")
 
-    relax_acceptance = spec_dict.get("relax_acceptance", True)
+    relax_acceptance = spec_dict.get("relax_acceptance", False)
     if not isinstance(relax_acceptance, bool):
         raise SystemExit(
             "lite.speculative.relax_acceptance must be true or false, "

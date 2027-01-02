@@ -2352,6 +2352,7 @@ class SparkModelRunnerMixin:
         has_lite_relax = bool(
             tcfg is not None
             and tcfg.enabled
+            and tcfg.speculative.relax_acceptance
             and lite_ids
             and lite_reqs_buf is not None
             and not lite_ids.isdisjoint(input_batch.req_ids)
@@ -2715,6 +2716,7 @@ class SparkModelRunnerMixin:
         if (
             tcfg is not None
             and tcfg.enabled
+            and tcfg.speculative.relax_acceptance
             and lite_reqs_buf is not None
             and not has_min_tokens
             and hasattr(head, "packed_bf16_exponent_base")

@@ -92,6 +92,9 @@ COUPLED_DRAFT_DIVISOR = 2.0
 
 @dataclass(frozen=True, slots=True)
 class LiteSpeculativeConfig:
+    # Near-tie relaxation makes a lite row's committed tokens depend on the
+    # drafts it was batched with; it stays off unless a config opts in.
+    relax_acceptance: bool = False
     relax_top_k: int = 4
     relax_max_gap: float = 0.75
     think_relax_max_gap: float = 0.35
@@ -218,7 +221,12 @@ def _parse_speculative(raw: Any) -> LiteSpeculativeConfig:
             f"lite.speculative has unsupported keys: {', '.join(unknown)}"
         )
     defaults = LiteSpeculativeConfig()
-    _require_on(raw.get("relax_acceptance", True), "lite.speculative.relax_acceptance")
+    relax_acceptance = raw.get("relax_acceptance", defaults.relax_acceptance)
+    if not isinstance(relax_acceptance, bool):
+        raise ValueError(
+            "lite.speculative.relax_acceptance must be a boolean, "
+            f"got {relax_acceptance!r}"
+        )
     relax_top_k = raw.get("relax_top_k", defaults.relax_top_k)
     if not _is_int(relax_top_k) or not (2 <= relax_top_k <= 16):
         raise ValueError(
@@ -260,6 +268,7 @@ def _parse_speculative(raw: Any) -> LiteSpeculativeConfig:
         gcouple_scale = defaults.gcouple_scale
 
     return LiteSpeculativeConfig(
+        relax_acceptance=bool(relax_acceptance),
         relax_top_k=int(relax_top_k),
         relax_max_gap=float(relax_max_gap),
         think_relax_max_gap=float(think_relax_max_gap),
