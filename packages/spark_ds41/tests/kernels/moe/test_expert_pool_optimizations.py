@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import torch
 
+from spark_ds41.expert_slots import _native
 from spark_ds41.expert_slots.cache import (
     ExpertPackMeta,
     GlobalExpertSlotPool,
@@ -385,3 +386,140 @@ def test_touch_hits_credits_the_expert_in_decode():
         pool.touch_hits(0, exps, slots, is_prefill=False, tick=tick)
         assert view.expert_scores.tolist() == [0, 0, 0, credit, 0, credit, 0, 0]
         assert pool.slot_score.tolist() == [credit, 0, credit, 0]
+
+
+def _pair_pool(native=None) -> GlobalExpertSlotPool:
+    """Two layers without a GPU. Layer 0 holds experts 0..15 in slots 0..15."""
+    S, E = 16, 20
+    pool = object.__new__(GlobalExpertSlotPool)
+    pool.total_slots = S
+    pool.device = torch.device("cpu")
+    pool.fast_host_route = native is not None
+    pool._reader = None
+    pool._mod = native
+    pool._pending_rb_spans = None
+    pool._free_slots = []
+    pool.slot_ready_np = np.ones(S, dtype=np.uint8)
+    pool.slot_owner_layer = np.zeros(S, dtype=np.int32)
+    pool.slot_owner_expert = np.arange(S, dtype=np.int32)
+    pool.slot_score = np.zeros(S, dtype=np.float32)
+    pool.slot_last_call = np.ones(S, dtype=np.int64)
+    pool.slot_alloc_tick = np.zeros(S, dtype=np.int64)
+    pool.slot_probationary = np.zeros(S, dtype=np.bool_)
+    pool.layer_slot_count = np.array([S, 0], dtype=np.int32)
+    pool.layer_min_floor = np.zeros(2, dtype=np.int32)
+    pool._bg_prev_owner = {}
+    pool.bg_inflight_map = {}
+    pool.max_score = 32.0
+    pool.lru_window_frac = 0.5
+    pool._n_target_views = 2
+    pool.pair_gain = np.ones((2, 32), dtype=np.float32)
+    pool.views = [
+        SimpleNamespace(
+            num_experts=E,
+            nowait_decode=False,
+            expert_to_slot_np=np.arange(E, dtype=np.int32),
+            expert_scores=np.zeros(E, dtype=np.float32),
+            pair_counts=None,
+            pair_uses=None,
+            pair_prev=None,
+            pair_ptrs=(),
+            pair_steps=0,
+        )
+        for _ in range(2)
+    ]
+    pool.views[0].expert_to_slot_np[S:] = -1
+    pool.views[1].expert_to_slot_np[:] = -1
+    return pool
+
+
+@pytest.mark.parametrize("pair_eviction", [True, False])
+def test_eviction_keeps_the_experts_that_run_together(pair_eviction: bool):
+    """One text uses experts 0..7, another 8..15 and a little more. When the first
+    comes back with experts 0 and 1, its other experts stay and the second text's go.
+    By the use count alone it is the other way round."""
+    pool = _pair_pool()
+    rng = np.random.default_rng(3)
+    for first in (0, 8):
+        for _ in range(64):
+            pool.update_pair_gain(0, first + rng.choice(8, 4, replace=False))
+    pool.update_pair_gain(0, np.array([0, 1, 1, -1]))
+    gain = pool.pair_gain[0]
+    assert gain[2:8].min() > 1.0 > gain[8:16].max()
+    assert (pool.pair_gain[1] == 1.0).all()
+
+    pool.slot_score[:8], pool.slot_score[8:] = 4.0, 5.0
+    if not pair_eviction:
+        pool.pair_gain = None
+    _, victims = pool.allocate_slots(1, range(8), stream_synced=True, tick=2)
+    assert sorted(victims) == list(range(8, 16) if pair_eviction else range(8))
+
+
+def _load_native():
+    try:
+        return _native.load()
+    except RuntimeError as exc:
+        if "needs" not in str(exc):  # it did not build, or it is another version
+            raise
+        pytest.skip(str(exc))
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+def test_eviction_when_a_layer_is_wider_than_the_weights(in_c: bool):
+    """Layer 0 has more experts than the table of weights is wide. The ones outside it go
+    by their use count alone, not by the next layer's weights."""
+    pool = _pair_pool(_load_native() if in_c else None)
+    wide = pool.views[0]
+    wide.num_experts = 40
+    wide.expert_scores = np.zeros(40, dtype=np.float32)
+    wide.expert_to_slot_np = np.full(40, -1, dtype=np.int32)
+    wide.expert_to_slot_np[24:] = np.arange(16)
+    pool.slot_owner_expert[:] = np.arange(24, 40)  # the table has 32 columns
+    pool.slot_score[:8], pool.slot_score[8:] = 5.0, 1.0
+    pool.pair_gain[1] = 100.0
+    if in_c:
+        role = np.zeros((3, 16 * 4096), dtype=np.uint8)
+        tiles, codes, base = (int(row.ctypes.data) for row in role)
+        fields = (tiles, 4096, codes, 0, 0, 0, base, 4096, 4096)
+        pool._reader = pool._mod.open_pool_reader(
+            16, *fields, *fields, int(role.ctypes.data), int(pool.slot_ready_np.ctypes.data)
+        )
+
+    pool.update_pair_gain(0, np.array([30, 39]))
+    assert wide.pair_counts is None and (pool.pair_gain[0] == 1.0).all()
+    _, victims = pool.allocate_slots(1, range(8), stream_synced=True, tick=2)
+    assert sorted(victims) == list(range(8, 16))
+
+
+@pytest.mark.parametrize("experts, width", [(20, 32), (1024, 1024), (1025, None)])
+def test_pair_eviction_is_off_beyond_1024_experts(experts: int, width: int | None):
+    meta = SimpleNamespace(num_experts=experts)
+    pool = GlobalExpertSlotPool(
+        meta, total_slots=16, device="cpu", allocate_on_init=False, defer_allocation=True,
+        pair_eviction=True,
+    )
+    assert (None if pool.pair_gain is None else pool.pair_gain.shape[1]) == width
+
+
+def test_pair_gain_is_the_same_in_c_and_python():
+    """Same weights and counts to the bit, for int32 and int64 routes, dead rows, an
+    empty step, an unknown expert and the halving of the counts after 8,192 steps."""
+    c, py = _pair_pool(_load_native()), _pair_pool()
+    rng = np.random.default_rng(5)
+    likely = 1.0 / np.arange(1, 21)
+    likely /= likely.sum()
+    for step in range(8200):
+        ids = rng.choice(20, 6, p=likely)
+        ids[rng.random(6) < 0.1] = -1
+        if step == 7:
+            ids[:] = -1
+        elif step == 9:
+            ids[0] = 25  # beyond the layer's 20 experts, inside the table
+        c.update_pair_gain(0, ids.astype(np.int32 if step % 2 else np.int64))
+        py.update_pair_gain(0, ids)
+        if step % 64 < 2 or step > 8180:
+            np.testing.assert_array_equal(c.pair_gain, py.pair_gain)
+    a, b = c.views[0], py.views[0]
+    assert a.pair_steps == b.pair_steps < 8192
+    np.testing.assert_array_equal(a.pair_counts, b.pair_counts)
+    np.testing.assert_array_equal(a.pair_uses, b.pair_uses)

@@ -1,0 +1,64 @@
+DGX Spark, Ubuntu 24.04, Python 3.12.3, NumPy 2.3.5, PyTorch 2.13.0, GCC 13.3.0, one process, no engine, no reads, no GPU.
+Run with an earlier version of `replay.py RECORDINGS cpu`: the same loop, more columns. The C and Python functions are those of
+this commit; only the call in the fast decode path has changed since. _reader.c was built with the compiler flags of _native.py,
+against a stand-in for liburing that cannot read.
+"1 prose" is the first 600 steps of the benchmark prompts, prose and others. "1 chat" is long chat 1. On the pinned cores 800 steps.
+
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+same machine code with -ffp-contract=off
+fused operations in update_pair_gain: 0
+C and Python: 102600 layer steps, 0 with a different weight, counts equal: True, layer 0 at step 4904 after 9000 (halved)
+== pinned to core 0, Cortex-A725, 2808 MHz
+update_pair_gain, ms per decode step (40 layers): streams, experts per layer, mean, median, 95th percentile
+1 prose    15.0   0.361   0.352   0.455
+1 chat     13.7   0.348   0.336   0.452
+4          47.7   0.758   0.746   0.926
+8          85.6   1.325   1.318   1.535
+the one step in 4,096 that halves the counts, 8 streams: 3.80 ms
+== pinned to core 9, Cortex-X925, 3900 MHz
+update_pair_gain, ms per decode step (40 layers): streams, experts per layer, mean, median, 95th percentile
+1 prose    15.0   0.165   0.162   0.207
+1 chat     13.7   0.162   0.157   0.207
+4          47.7   0.345   0.341   0.423
+8          85.6   0.580   0.578   0.668
+the one step in 4,096 that halves the counts, 8 streams: 2.41 ms
+== core chosen by the system
+update_pair_gain, ms per decode step (40 layers): streams, experts per layer, mean, median, 95th percentile
+1 prose    14.7   0.163   0.158   0.201
+1 chat     13.8   0.162   0.157   0.209
+4          47.2   0.341   0.333   0.418
+8          85.5   0.576   0.573   0.666
+the one step in 4,096 that halves the counts, 8 streams: 2.38 ms
+routing + victims + update, ms per step, no reads: slots, streams, switch, missing/step, ms/step mean, median
+  5288 1 prose  off    52.25    1.420    1.416
+  5288 1 prose   on    43.64    1.623    1.580
+  5288 1 prose   on    43.64    1.622    1.569
+  5288 1 prose  off    52.25    1.420    1.420
+  5288 1 chat   off    69.53    1.618    1.643
+  5288 1 chat    on    55.51    1.782    1.785
+  5288 1 chat    on    55.51    1.779    1.773
+  5288 1 chat   off    69.53    1.620    1.644
+  5288 4        off   413.42    3.110    3.104
+  5288 4         on   380.48    3.527    3.513
+  5288 4         on   380.48    3.506    3.492
+  5288 4        off   413.42    3.072    3.065
+  5288 8        off  1004.34    4.271    4.264
+  5288 8         on  1048.07    5.043    5.009
+  5288 8         on  1048.07    5.063    5.024
+  5288 8        off  1004.34    4.333    4.327
+ 10240 1 prose  off     8.52    0.919    0.812
+ 10240 1 prose   on     8.43    1.134    0.978
+ 10240 1 prose   on     8.43    1.157    0.999
+ 10240 1 prose  off     8.52    0.927    0.819
+ 10240 1 chat   off    17.23    1.292    1.202
+ 10240 1 chat    on    17.19    1.580    1.475
+ 10240 1 chat    on    17.19    1.585    1.478
+ 10240 1 chat   off    17.23    1.289    1.204
+ 10240 4        off    86.75    3.064    3.075
+ 10240 4         on    71.83    3.639    3.642
+ 10240 4         on    71.83    3.635    3.624
+ 10240 4        off    86.75    3.058    3.064
+ 10240 8        off   197.63    4.214    4.236
+ 10240 8         on   166.23    5.110    5.112
+ 10240 8         on   166.23    5.080    5.088
+ 10240 8        off   197.63    4.219    4.241
