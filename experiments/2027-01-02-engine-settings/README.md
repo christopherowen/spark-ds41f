@@ -92,6 +92,8 @@ Four Sparks, two starts each, in the order 2, 3, 3, 2:
 **Rejected:** every first token comes 20 to 50 ms later, for 0.4% in the usual case. Longer prompts decode 3 to 9% faster with it, which is worth a look of its own: the gain is
 there without the later first token if only the steps after the first tokens were prepared further ahead. Not run on three Sparks.
 
+Answers: 82 of 85 have the same text in both starts with 3 as with 2. The three others are requests to `lite`, which accepts close guesses, and are alike in both starts.
+
 ## vLLM: text in larger pieces (`stream_interval`)
 
 One Spark, eight answers of 200 tokens, two rounds: 30.5 to 31.0 s with 1, 4 and 16 (34.9 in the very first round), the first token at the same time, identical answers. Only the pieces get
