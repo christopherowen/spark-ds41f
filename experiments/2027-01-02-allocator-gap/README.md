@@ -1,6 +1,6 @@
 # The 0.3 GiB that PyTorch neither uses nor gives back
 
-Base: candidate 92 with image r11j (`fdfe60bce68`), one Spark. Status: cause found, fix written and unit-tested; not yet measured in the engine.
+Base: candidate 92 with image r11j (`fdfe60bce68`), one Spark. Status: cause found; the first fix had no effect, the second is still to run.
 
 ## What holds it
 
@@ -18,12 +18,15 @@ The rounding inside blocks is another 25 MiB. It did not grow over six looks.
 
 A small buffer that stays takes its memory from an unused block if one is large enough. That segment can then never go back.
 
+## First try: no effect
+
+`before_lasting_buffer()` gave PyTorch's unused blocks back right before these buffers were made (`1c803b05daf`). Its test passed, and in the engine nothing changed: still
+295 MiB, the same two segments with the same owners (2 January, dgx3, `results/48`). At that moment another buffer uses a part of the 112 MiB, so the block cannot go back, and the small
+table gets what is left of it. The test had looked only at a block that was wholly unused.
+
 ## Fix
 
-`before_lasting_buffer()` (`worker/mem_utils.py`) gives PyTorch's unused blocks back right before these three are made, so that each gets a segment of its own size. Some 10 ms, once each.
-Expected: up to 180 MiB, about 11 experts on one Spark.
+These buffers get memory of their own from `cudaMalloc` (`alloc_device_aligned`, which the expert slots use already): the drafter's slot table, the buffer of top-k and the kept prompt rows.
+Expected: up to 180 MiB, about 11 experts on one Spark. `tests/test_lasting_buffers.py` now makes the block partly used first.
 
-`tests/test_lasting_buffers.py` shows both sides on a Spark: without the call 1.6 and 24 MiB keep a segment of 112, with it at most their own. The tests of the touched files pass
-(100: top-k, the kept prompt rows, the drafter's inputs).
-
-Next: `tp1-gap-fixed.json`, the same diagnosis with the fix.
+Next: the tests and `tp1-gap-fixed.json` once more.
