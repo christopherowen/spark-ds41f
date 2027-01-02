@@ -136,6 +136,12 @@ def test_zones_of_one_cpu_add_up(monkeypatch, tmp_path):
     assert cpu_lists.cpu_list_bytes(1) == 400 * PAGE and cpu_lists.cpu_list_bytes() == 420 * PAGE
 
 
+def test_only_long_lists_can_come_back(monkeypatch):
+    lists = {cpu: (18 * MIB, 400 * MIB) for cpu in range(20)} | {3: (90 * MIB, 400 * MIB), 7: (50 * MIB, 400 * MIB)}
+    monkeypatch.setattr(cpu_lists, "_read_lists", lambda: lists)
+    assert cpu_lists.long_list_bytes() == 140 * MIB and cpu_lists.long_list_bytes(but=3) == 50 * MIB
+
+
 @pytest.mark.skipif(not hasattr(os, "sched_setaffinity"), reason="needs Linux")
 @pytest.mark.parametrize("kind", ["host", "gpu"])
 def test_memory_freed_on_another_cpu_counts_as_available_again(kind):
