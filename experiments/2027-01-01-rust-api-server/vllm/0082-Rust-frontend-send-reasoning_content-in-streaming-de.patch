@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: contributor <contributor@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 04:40:00 +0000
+Subject: [PATCH] Rust frontend: send reasoning_content in streaming deltas
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus candidate-92 series
+(0001..0062).
+Rationale: 0063 mirrors reasoning into reasoning_content in
+collect_chat_completion() (non-streaming) and PendingChatChunk::take_delta()
+(coalesced streaming deltas), matching its commit message ("reasoning is also
+sent as reasoning_content"), but missed the primary streaming path in
+block_delta_chunk() for AssistantBlockKind::Reasoning. Streaming clients that
+only read delta.reasoning_content silently drop reasoning tokens. Populate
+reasoning_content alongside reasoning there and assert both fields (including
+serialized JSON) in the unit test.
+Quality: tokens do not change; adds the matching reasoning_content alias key
+on streaming reasoning delta chunks only.
+Tests: cargo test --release --offline --locked -j 1 -p vllm-server --lib -- routes::openai::chat_completions::tests.
+Upstream status: local.
+---
+ rust/src/server/src/routes/openai/chat_completions.rs | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/rust/src/server/src/routes/openai/chat_completions.rs b/rust/src/server/src/routes/openai/chat_completions.rs
+index f92ace3..afd0e27 100644
+--- a/rust/src/server/src/routes/openai/chat_completions.rs
++++ b/rust/src/server/src/routes/openai/chat_completions.rs
+@@ -856,6 +856,7 @@ fn block_delta_chunk(
+             ..Default::default()
+         },
+         AssistantBlockKind::Reasoning => ChatMessageDelta {
++            reasoning_content: Some(delta.clone()),
+             reasoning: Some(delta),
+             ..Default::default()
+         },
+@@ -1038,7 +1039,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn reasoning_chunk_uses_reasoning_only_delta() {
++    fn reasoning_chunk_sets_reasoning_and_reasoning_content() {
+         let envelope = stream_envelope();
+         let chunk = block_delta_chunk(
+             &envelope,
+@@ -1051,6 +1052,16 @@ mod tests {
+             chunk.choices[0].delta.reasoning.as_deref(),
+             Some("thinking")
+         );
++        assert_eq!(
++            chunk.choices[0].delta.reasoning_content.as_deref(),
++            Some("thinking")
++        );
++        let json = serde_json::to_value(&chunk).expect("serialize chunk");
++        assert_eq!(json["choices"][0]["delta"]["reasoning"], "thinking");
++        assert_eq!(
++            json["choices"][0]["delta"]["reasoning_content"],
++            "thinking"
++        );
+     }
+ 
+     #[test]
+-- 
+2.43.0
