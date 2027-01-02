@@ -1380,6 +1380,9 @@ class Engram(nn.Module):
             self.embed_tokens.gather_rows(self.staged_rows[:num_tokens])
             rows = interleaved_sp_rows(self.staged_rows[:num_tokens], sp_rows)
             ev_done.record(side_stream)
+        from spark_ds41.model import sp_prefill as _sp_mod
+
+        _sp_mod.record_side_mesh_event(dev, ev_done)
         self._prefetched_sp_rows = (num_tokens, rows, ev_done)
 
     def forward(
@@ -1413,18 +1416,59 @@ class Engram(nn.Module):
         self._prefetched_sp_rows = None
         used_prefetch = False
         if prefetched is not None and prefetched[0] == num_tokens and sp_rows is not None:
+            from spark_ds41.model import sp_prefill as _sp_mod
+
             _, rows, ev_done = prefetched
             torch.cuda.current_stream(rows.device).wait_event(ev_done)
+            _sp_mod.clear_side_mesh_event(rows.device, ev_done)
             used_prefetch = True
         else:
+            if prefetched is not None:
+                from spark_ds41.model import sp_prefill as _sp_mod
+
+                _, pf_rows, pf_ev = prefetched
+                if pf_rows.device.type == "cuda" and torch.cuda.is_available():
+                    torch.cuda.current_stream(pf_rows.device).wait_event(pf_ev)
+                    _sp_mod.clear_side_mesh_event(pf_rows.device, pf_ev)
             if self.embed_tokens.table_memory == "disk" and (
                 not self._disk_prepared or self._disk_prepared_tokens < num_tokens
             ):
                 raise RuntimeError("Disk Engram output is not prepared")
-            if sp_rows is not None and _is_banded(previous_output):
-                # Joining the ranks' rows below reuses the memory the previous
-                # layer's bands lie in. Prefetched rows were joined before them.
-                previous_output = sp_rows.release_bands(previous_output)
+            if previous_output is not None:
+                from spark_ds41.model import sp_prefill as _sp_mod
+                from spark_ds41.tilelang.collectives import RankOrderParts
+
+                _mesh = _sp_mod._tp_direct_mesh()
+                _has_release_barrier = (
+                    _mesh is not None
+                    and getattr(_mesh, "exchange_arena_base", None) is not None
+                    and callable(getattr(_mesh, "exchange_async", None))
+                )
+                if (
+                    sp_rows is not None
+                    and _is_banded(previous_output)
+                    and _has_release_barrier
+                ):
+                    # Joining the ranks' rows below reuses the memory the previous
+                    # layer's bands lie in. Prefetched rows were joined before them.
+                    previous_output = sp_rows.release_bands(previous_output)
+                elif isinstance(previous_output, RankOrderParts):
+                    previous_output.finish()
+                    if (
+                        previous_output.addend is not None
+                        or previous_output.packed.ndim != 3
+                    ):
+                        previous_output = previous_output.sum()
+                    else:
+                        detached = _sp_mod.detach_from_direct_mesh_slab(
+                            previous_output.packed
+                        )
+                        if detached is not previous_output.packed:
+                            previous_output = RankOrderParts(detached)
+                elif isinstance(previous_output, torch.Tensor):
+                    previous_output = _sp_mod.detach_from_direct_mesh_slab(
+                        previous_output
+                    )
             if self.embed_tokens.table_memory == "disk":
                 self.embed_tokens.gather_rows(self.staged_rows[:num_tokens])
         # With a column-parallel projection, kv is every rank's column block of

@@ -2928,3 +2928,95 @@ def test_unbanded_moe_slices_use_the_active_profile(monkeypatch):
     assert sp_prefill.moe_slices(4096) == 1
     assert sp_prefill.moe_slices(16384) == 1
     assert sp_prefill.moe_slices(32768) == 2
+
+
+def test_side_mesh_event_and_direct_mesh_slab_detach(monkeypatch):
+    """Side-stream DirectMesh events are awaited inside project_exchange_banded,
+    and tensors aliasing DirectMesh.slab_tensor are cloned on detach."""
+    from spark_ds41.tilelang import columns
+
+    dev = torch.device("cuda", 0)
+    waited: list[object] = []
+
+    class _FakeStream:
+        def wait_event(self, ev):
+            waited.append(ev)
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device=None: _FakeStream())
+
+    ev_a = object()
+    ev_b = object()
+    sp_prefill._PENDING_SIDE_MESH_EVENTS.clear()
+    try:
+        # Unnormalized cuda device maps to cuda:0.
+        sp_prefill.record_side_mesh_event(torch.device("cuda"), ev_a)
+        sp_prefill.clear_side_mesh_event(dev, ev_b)  # non-matching event ignored
+        assert sp_prefill._PENDING_SIDE_MESH_EVENTS.get(dev) is ev_a
+        sp_prefill.clear_side_mesh_event(dev, ev_a)
+        assert dev not in sp_prefill._PENDING_SIDE_MESH_EVENTS
+
+        # project_exchange_banded awaits pending side-stream event before reuse.
+        slab = torch.arange(64, dtype=torch.bfloat16).view(2, 2, 4, 4)
+        call_order: list[str] = []
+
+        class _FakeSession:
+            def send_buf(self, b):
+                return slab[b]
+
+            def recv_self_buf(self, b):
+                return slab[b, 0]
+
+            def launch(self, b):
+                call_order.append(f"launch:{b}")
+
+            def result_view(self):
+                return slab
+
+            def finish(self, stream=None):
+                call_order.append("finish")
+                return slab
+
+        class _FakeMesh:
+            def __init__(self, slab_tensor):
+                self.slab_tensor = slab_tensor
+
+            def banded_exchange(self, bands, local, shape, dtype):
+                assert waited == [ev_b], "pending side-stream event not awaited"
+                call_order.append("banded_exchange")
+                return _FakeSession()
+
+        monkeypatch.setattr(sp_prefill, "_tp_direct_mesh", lambda: _FakeMesh(slab))
+        monkeypatch.setattr(columns, "zero_", lambda t: t.zero_())
+
+        sp_prefill.record_side_mesh_event(dev, ev_b)
+        sp = sp_prefill.SPRows(num_tokens=8, world_size=2, rank=0, unreduced=False)
+        out = sp.project_exchange_banded(
+            lambda b: (lambda s, e, d: d.fill_(float(b))),
+            bands=2,
+            hidden=8,
+            dtype=torch.bfloat16,
+            device=dev,
+        )
+        assert out is slab
+        assert waited == [ev_b]
+        assert dev not in sp_prefill._PENDING_SIDE_MESH_EVENTS
+        assert call_order[0] == "banded_exchange"
+        sp_prefill.await_side_mesh_event(dev)  # idempotent once cleared
+        assert waited == [ev_b]
+
+        # detach_from_direct_mesh_slab clones aliasing views and leaves unrelated tensors.
+        alias = slab[1, 0, :2]
+        detached = sp_prefill.detach_from_direct_mesh_slab(alias)
+        assert detached is not alias
+        assert detached.data_ptr() != alias.data_ptr()
+        assert torch.equal(detached, alias)
+
+        unrelated = torch.ones((2, 4), dtype=torch.bfloat16)
+        assert sp_prefill.detach_from_direct_mesh_slab(unrelated) is unrelated
+
+        monkeypatch.setattr(sp_prefill, "_tp_direct_mesh", lambda: None)
+        assert sp_prefill.detach_from_direct_mesh_slab(alias) is alias
+    finally:
+        sp_prefill._PENDING_SIDE_MESH_EVENTS.clear()

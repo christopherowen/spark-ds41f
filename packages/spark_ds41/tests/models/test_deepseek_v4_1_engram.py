@@ -1939,3 +1939,308 @@ def test_process_weights_after_loading_skips_disk_sync_for_device_engram(
         ("open_disk_rows", "device"),
         ("gather_sp_shards", None),
     ]
+
+
+def test_engram_detaches_non_4d_slab_previous_output_and_preserves_4d_barrier(
+    monkeypatch,
+):
+    """Engram preserves 4D banded ``release_bands()`` when DirectMesh exposes
+    the zero-byte barrier, detaches non-4D-barrier ``previous_output`` before
+    Engram collectives reuse the slab, and tracks side-stream prefetch events."""
+    from spark_ds41.model import sp_prefill
+    from spark_ds41.tilelang import collectives
+    from spark_ds41.tilelang import engram as tl_engram
+
+    def _make_engram(events: list[str], *, clobber_slab: torch.Tensor | None = None):
+        eng = Engram.__new__(Engram)
+        nn.Module.__init__(eng)
+        eng.norm_weights = torch.zeros(4, dtype=torch.float32)
+        eng.eps = 1e-6
+        eng.hc_mult = 4
+        eng._disk_prepared = True
+        eng._disk_prepared_tokens = 8
+        eng.l2_prefetch_after_projection = None
+        eng.staged_rows = torch.zeros((8, 4), dtype=torch.float32)
+
+        def _gather_rows(dst):
+            events.append("gather_rows")
+            if clobber_slab is not None:
+                clobber_slab.fill_(float("nan"))
+
+        eng.embed_tokens = SimpleNamespace(
+            table_memory="disk",
+            columns=None,
+            gather_rows=_gather_rows,
+        )
+        eng.wkv = lambda rows: rows
+        return eng
+
+    captured: list[object] = []
+
+    def _fake_post_gate(prev, *args):
+        captured.append(prev.clone() if isinstance(prev, torch.Tensor) else prev)
+
+    monkeypatch.setattr(tl_engram, "engram_post_gate", _fake_post_gate)
+    monkeypatch.setattr(tl_engram, "engram_post_gate_blocked", _fake_post_gate)
+    monkeypatch.setattr(
+        engram_module, "tensor_model_parallel_all_reduce", lambda x: x
+    )
+
+    hash_ids = torch.zeros((4, 24), dtype=torch.int64)
+    hidden = torch.zeros((4, 4, 4), dtype=torch.float32)
+    post_mix = torch.ones((4, 4), dtype=torch.float32)
+    res_mix = torch.zeros((4, 4, 4), dtype=torch.float32)
+
+    # Case A: 4D banded with DirectMesh exposing exchange_arena_base/exchange_async
+    # keeps the release_bands() fast path untouched.
+    events_a: list[str] = []
+    mesh_barrier = SimpleNamespace(
+        slab_tensor=torch.ones((2, 2, 2, 2), dtype=torch.float32),
+        exchange_arena_base=0,
+        exchange_async=lambda *args: (lambda: None),
+    )
+    monkeypatch.setattr(sp_prefill, "_tp_direct_mesh", lambda: mesh_barrier)
+    sp_a = sp_prefill.SPRows(num_tokens=4, world_size=2, rank=0, unreduced=True)
+    monkeypatch.setattr(
+        sp_prefill.SPRows,
+        "release_bands",
+        lambda self, p: (events_a.append("release_bands"), p.sum())[1],
+    )
+    captured.clear()
+    _make_engram(events_a).forward(
+        hidden[:2],
+        hash_ids,
+        sp_rows=sp_a,
+        previous_output=collectives.RankOrderParts(mesh_barrier.slab_tensor),
+        post_mix=post_mix[:2],
+        res_mix=res_mix[:2],
+    )
+    assert events_a == ["release_bands", "gather_rows"]
+
+    # Case B: 4D banded WITHOUT a usable release barrier must NOT call
+    # release_bands(), and must materialize via finish()+sum() before
+    # gather_rows overwrites the slab. Covers missing attrs,
+    # exchange_arena_base=None, and exchange_async=None.
+    def _fail_release_bands(self, p):
+        raise AssertionError("non-barrier path must not call release_bands")
+
+    monkeypatch.setattr(sp_prefill.SPRows, "release_bands", _fail_release_bands)
+    for label, make_mesh in (
+        ("missing_attrs", lambda s: SimpleNamespace(slab_tensor=s)),
+        (
+            "arena_base_none",
+            lambda s: SimpleNamespace(
+                slab_tensor=s,
+                exchange_arena_base=None,
+                exchange_async=lambda *args: (lambda: None),
+            ),
+        ),
+        (
+            "exchange_async_none",
+            lambda s: SimpleNamespace(
+                slab_tensor=s,
+                exchange_arena_base=0,
+                exchange_async=None,
+            ),
+        ),
+    ):
+        events_b: list[str] = []
+        slab_b = torch.full((2, 2, 2, 2), 3.0, dtype=torch.float32)
+        mesh_no_barrier = make_mesh(slab_b)
+        monkeypatch.setattr(sp_prefill, "_tp_direct_mesh", lambda m=mesh_no_barrier: m)
+        sp_b = sp_prefill.SPRows(num_tokens=4, world_size=2, rank=0, unreduced=True)
+        finished_b = [False]
+        captured.clear()
+        _make_engram(events_b, clobber_slab=slab_b).forward(
+            hidden[:2],
+            hash_ids,
+            sp_rows=sp_b,
+            previous_output=collectives.RankOrderParts(
+                slab_b, finish_tail=lambda: finished_b.__setitem__(0, True)
+            ),
+            post_mix=post_mix[:2],
+            res_mix=res_mix[:2],
+        )
+        assert finished_b[0] is True, label
+        assert torch.equal(
+            captured[0], torch.full((2, 4), 6.0, dtype=torch.float32)
+        ), label
+
+    # Case C: 3D RankOrderParts aliasing slab_tensor is detached before gather_rows,
+    # and 3D RankOrderParts with addend materializes via sum() before clobber.
+    events_c: list[str] = []
+    slab_c = torch.full((2, 2, 4), 2.5, dtype=torch.float32)
+    monkeypatch.setattr(
+        sp_prefill, "_tp_direct_mesh", lambda: SimpleNamespace(slab_tensor=slab_c)
+    )
+    sp_c = sp_prefill.SPRows(num_tokens=4, world_size=2, rank=0, unreduced=True)
+    finished_c = [False]
+    captured.clear()
+    _make_engram(events_c, clobber_slab=slab_c).forward(
+        hidden[:2],
+        hash_ids,
+        sp_rows=sp_c,
+        previous_output=collectives.RankOrderParts(
+            slab_c, finish_tail=lambda: finished_c.__setitem__(0, True)
+        ),
+        post_mix=post_mix[:2],
+        res_mix=res_mix[:2],
+    )
+    assert finished_c[0] is True
+    assert torch.equal(captured[0], torch.full((2, 2, 4), 2.5, dtype=torch.float32))
+
+    events_c2: list[str] = []
+    slab_c2 = torch.full((2, 2, 4), 2.5, dtype=torch.float32)
+    addend_c2 = torch.full((2, 4), 1.25, dtype=torch.float32)
+    monkeypatch.setattr(
+        sp_prefill, "_tp_direct_mesh", lambda: SimpleNamespace(slab_tensor=slab_c2)
+    )
+    sp_c2 = sp_prefill.SPRows(num_tokens=4, world_size=2, rank=0, unreduced=True)
+    finished_c2 = [False]
+    captured.clear()
+    _make_engram(events_c2, clobber_slab=slab_c2).forward(
+        hidden[:2],
+        hash_ids,
+        sp_rows=sp_c2,
+        previous_output=collectives.RankOrderParts(
+            slab_c2,
+            addend=addend_c2,
+            finish_tail=lambda: finished_c2.__setitem__(0, True),
+        ),
+        post_mix=post_mix[:2],
+        res_mix=res_mix[:2],
+    )
+    assert finished_c2[0] is True
+    assert torch.equal(captured[0], torch.full((2, 4), 6.25, dtype=torch.float32))
+
+    # Case D: plain tensor aliasing slab_tensor is detached before gather_rows.
+    events_d: list[str] = []
+    slab_d = torch.full((2, 4), 4.0, dtype=torch.float32)
+    monkeypatch.setattr(
+        sp_prefill, "_tp_direct_mesh", lambda: SimpleNamespace(slab_tensor=slab_d)
+    )
+    sp_d = sp_prefill.SPRows(num_tokens=4, world_size=2, rank=0, unreduced=True)
+    captured.clear()
+    _make_engram(events_d, clobber_slab=slab_d).forward(
+        hidden[:2],
+        hash_ids,
+        sp_rows=sp_d,
+        previous_output=slab_d,
+        post_mix=post_mix[:2],
+        res_mix=res_mix[:2],
+    )
+    assert torch.equal(captured[0], torch.full((2, 4), 4.0, dtype=torch.float32))
+
+    # Case E: prefetch_sp_rows_async registers the side-stream event, and
+    # consuming that prefetch waits on and clears it without calling release_bands().
+    dev = torch.device("cuda", 0)
+    waited: list[object] = []
+    recorded: list[object] = []
+
+    class _FakeEvent:
+        def __init__(self, tag: str):
+            self.tag = tag
+
+        def record(self, stream):
+            recorded.append((self.tag, stream))
+
+    class _FakeStream:
+        def wait_event(self, e):
+            waited.append(e)
+
+    @contextmanager
+    def _fake_stream_ctx(s):
+        yield s
+
+    sp_prefill._PENDING_SIDE_MESH_EVENTS.clear()
+    try:
+        ev_in = _FakeEvent("in")
+        ev_done = _FakeEvent("done")
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+        monkeypatch.setattr(torch.cuda, "stream", _fake_stream_ctx)
+        monkeypatch.setattr(
+            torch.cuda, "current_stream", lambda device=None: _FakeStream()
+        )
+        events_e: list[str] = []
+        eng_e = _make_engram(events_e)
+        pf_rows = SimpleNamespace(
+            device=dev,
+            shape=(2, 4),
+            dtype=torch.float32,
+            record_stream=lambda s: None,
+        )
+
+        class _CudaDeviceTensor:
+            device = dev
+
+            def __getitem__(self, item):
+                return self
+
+        eng_e.staged_rows = _CudaDeviceTensor()
+        eng_e.embed_tokens = SimpleNamespace(
+            table_memory="disk", columns=object(), gather_rows=lambda d: None
+        )
+        wkv_e = engram_module._PaddedColumnParallelLinear.__new__(
+            engram_module._PaddedColumnParallelLinear
+        )
+        nn.Module.__init__(wkv_e)
+        wkv_e.sp_shards = (object(),)
+        wkv_e.local_sp_product = lambda rows, cap: torch.zeros((2, 2, 4))
+        eng_e.wkv = wkv_e
+        eng_e._pf_ev_in = ev_in
+        eng_e._pf_ev_done = ev_done
+        monkeypatch.setattr(
+            engram_module, "interleaved_sp_rows", lambda rows, sp: pf_rows
+        )
+        sp_e = sp_prefill.SPRows(num_tokens=4, world_size=2, rank=0, unreduced=True)
+        eng_e.prefetch_sp_rows_async(sp_e, 4, _FakeStream(), _FakeStream())
+        assert sp_prefill._PENDING_SIDE_MESH_EVENTS.get(dev) is ev_done
+        assert waited == [ev_in]
+        waited.clear()
+
+        monkeypatch.setattr(
+            sp_prefill.SPRows,
+            "release_bands",
+            lambda self, p: (_ for _ in ()).throw(
+                AssertionError("prefetch path must not call release_bands")
+            ),
+        )
+        eng_e.forward(
+            hidden[:2],
+            hash_ids,
+            sp_rows=sp_e,
+            previous_output=collectives.RankOrderParts(
+                torch.ones((2, 2, 2, 2), dtype=torch.float32)
+            ),
+            post_mix=post_mix[:2],
+            res_mix=res_mix[:2],
+        )
+        assert waited == [ev_done]
+        assert dev not in sp_prefill._PENDING_SIDE_MESH_EVENTS
+
+        # Discarded prefetch (sp_rows=None) also waits on and clears its event.
+        waited.clear()
+        ev_stale = _FakeEvent("stale")
+        eng_e._pf_ev_done = ev_stale
+        eng_e.prefetch_sp_rows_async(sp_e, 4, _FakeStream(), _FakeStream())
+        assert sp_prefill._PENDING_SIDE_MESH_EVENTS.get(dev) is ev_stale
+        waited.clear()
+        monkeypatch.setattr(tl_engram, "engram_gate", lambda *args: None)
+        monkeypatch.setattr(tl_engram, "engram_gate_blocked", lambda *args: None)
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        eng_e._disk_prepared_tokens = 8
+        eng_e.staged_rows = torch.zeros((8, 4), dtype=torch.float32)
+        eng_e.wkv = nn.Identity()
+        eng_e.embed_tokens = SimpleNamespace(
+            table_memory="disk", columns=None, gather_rows=lambda d: None
+        )
+        eng_e.forward(
+            hidden[:2],
+            hash_ids,
+            sp_rows=None,
+            previous_output=None,
+        )
+        assert waited == [ev_stale]
+        assert dev not in sp_prefill._PENDING_SIDE_MESH_EVENTS
+    finally:
+        sp_prefill._PENDING_SIDE_MESH_EVENTS.clear()

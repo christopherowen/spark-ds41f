@@ -1999,3 +1999,102 @@ def test_non_final_segment_exit_awaits_rank_order_parts_finish_tail(monkeypatch)
     assert carry.is_unreduced_parts is True
     assert torch.all(carry.hidden_states == 7.25)
     assert carry.hidden_states.data_ptr() != h.scratch.sp_parts_buffer.data_ptr()
+
+
+def test_non_final_segment_exit_preserves_rank_order_parts_addend(monkeypatch):
+    """Non-final segment exit must save and clone ``RankOrderParts.addend`` when
+    workspace-backed and restore it as ``addend=...`` when the segment resumes."""
+    num_tokens = 8
+    h = _build_synthetic_model(
+        monkeypatch,
+        num_layers=6,
+        hidden_size=16,
+        max_tokens=32,
+        ced_decoder_start=4,
+        aux_layers=(),
+        with_engram=False,
+        with_sink=False,
+        sp_min_rows=4,
+        sp_world_size=2,
+        sp_rank=0,
+        sp_unreduced=True,
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+
+    @dataclass(frozen=True)
+    class _AddendParts(_StubRankOrderParts):
+        addend: torch.Tensor | None = None
+
+        def sum(self) -> torch.Tensor:
+            out = self.packed.float().sum(dim=0)
+            if self.addend is not None:
+                out = out + self.addend.float()
+            return out.to(self.packed.dtype)
+
+    orig_l1_forward = h.model.layers[1].forward
+    orig_l2_forward = h.model.layers[2].forward
+    saved_expected_addend: list[torch.Tensor] = []
+    resumed_seen: list[tuple[torch.Tensor | None, int | None]] = []
+
+    def _wrapped_l1(*args, **kwargs):
+        hidden, residual, post_mix, res_mix, pre_mix = orig_l1_forward(*args, **kwargs)
+        rows = residual.shape[0]
+        packed_buf = h.scratch.sp_parts_buffer[:2, :rows].zero_()
+        packed_buf.fill_(1.5)
+        # Back addend by a reusable workspace buffer so pause must clone it.
+        addend_buf = h.scratch.moe_output_buffer[:rows]
+        addend_buf.copy_(
+            torch.arange(rows * residual.shape[-1], dtype=residual.dtype).view(
+                rows, residual.shape[-1]
+            )
+            + 0.25
+        )
+        saved_expected_addend.append(addend_buf.clone())
+        return (
+            _AddendParts(packed_buf, addend=addend_buf),
+            residual,
+            post_mix,
+            res_mix,
+            pre_mix,
+        )
+
+    def _wrapped_l2(hidden_states, *args, **kwargs):
+        hs = hidden_states[-1] if isinstance(hidden_states, list) else hidden_states
+        add = getattr(hs, "addend", None)
+        resumed_seen.append(
+            (
+                add.clone() if isinstance(add, torch.Tensor) else None,
+                add.data_ptr() if isinstance(add, torch.Tensor) else None,
+            )
+        )
+        return orig_l2_forward(hidden_states, *args, **kwargs)
+
+    h.model.layers[1].forward = _wrapped_l1
+    h.model.layers[2].forward = _wrapped_l2
+    ids = torch.arange(1, num_tokens + 1, dtype=torch.long)
+    pos = torch.arange(num_tokens, dtype=torch.long)
+
+    h.model.set_prefill_layer_segment("req-addend", (0, 2), is_final=False)
+    h.model.forward(ids, pos, None)
+
+    carry = h.model._paused_prefill_carry
+    assert carry is not None
+    assert carry.is_unreduced_parts is True
+    assert carry.parts_cls is _AddendParts
+    assert carry.hidden_addend is not None
+    assert carry.hidden_addend.data_ptr() != h.scratch.moe_output_buffer.data_ptr()
+    assert torch.equal(carry.hidden_addend, saved_expected_addend[0])
+
+    # Clobber shared scratch buffers before resuming to catch aliasing bugs.
+    h.scratch.sp_parts_buffer.fill_(float("nan"))
+    h.scratch.moe_output_buffer.fill_(float("nan"))
+
+    h.model.set_prefill_layer_segment("req-addend", (2, 6), is_final=True)
+    h.model.forward(ids, pos, None)
+
+    assert len(resumed_seen) == 1
+    seen_addend, seen_ptr = resumed_seen[0]
+    assert seen_addend is not None
+    assert seen_ptr != h.scratch.moe_output_buffer.data_ptr()
+    assert torch.equal(seen_addend, saved_expected_addend[0])
